@@ -1,0 +1,302 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -145,6 +145,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.77, 80, 127 */
++    @Override
++    public boolean isDfaAttackerDamagedAfterLanding() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Retractable blades can be extended for punches. Core p.194
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -101,6 +101,14 @@
+     }
+ 
+     /**
++     * Does a Mek that hits with a death from above land before its own damage is applied, so that the damage meets the
++     * water it lands in? If false, it takes the damage before it lands. Core pp.77, 80, 127
++     */
++    public boolean isDfaAttackerDamagedAfterLanding() {
++        return false;
++    }
++
++    /**
+      * What is the to-hit modifier for attacking when there is a shield on the arm.
+      *
+      * @param toHit    the to-hit data to modify
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17484,6 +17484,17 @@
+         infantry.turnsLayingExplosives = -1;
+     }
+ 
++    /** Lands the attacker of a successful death from above in the target's hex. */
++    private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest) {
++        ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
++        // HACK: to avoid automatic falls, displace from dest to dest
++        addReport(doEntityDisplacement(ae,
++              dest,
++              dest,
++              new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
++                    "executed death from above")));
++    }
++
+     /**
+      * Handle a death from above attack
+      */
+@@ -17805,6 +17816,12 @@
+             }
+         }
+ 
++        boolean landsBeforeItsDamage = (ae instanceof Mek) && (target.getTargetType() == Targetable.TYPE_ENTITY)
++              && Game.rulesManager.getRulesPhysical().isDfaAttackerDamagedAfterLanding();
++        if (landsBeforeItsDamage) {
++            landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++        }
++
+         // damage attacker
+         r = new Report(4240);
+         r.subject = ae.getId();
+@@ -17839,13 +17856,15 @@
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) {
+             return;
+         }
+-        ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+-        // HACK: to avoid automatic falls, displace from dest to dest
+-        addReport(doEntityDisplacement(ae,
+-              dest,
+-              dest,
+-              new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+-                    "executed death from above")));
++        if (!landsBeforeItsDamage) {
++            ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
++            // HACK: to avoid automatic falls, displace from dest to dest
++            addReport(doEntityDisplacement(ae,
++                  dest,
++                  dest,
++                  new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
++                        "executed death from above")));
++        }
+ 
+         // entity isn't DFA-ing anymore
+         ae.setDisplacementAttack(null);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DfaAttackerLandsInWaterTest.java
+@@ -0,0 +1,211 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.77, 80, 127: a death from above attacker takes its own damage after it lands.
++ * A Wolverine (11 points to itself: groups 5, 5, 1 on the Kick Location Table, all legs) attacks a Wolverine in the
++ * Depth 1 hex to the south, which is displaced into the dry hex beyond.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DfaAttackerLandsInWaterTest {
++
++    /** Rolls the scripted faces first, then the given face. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int then;
++
++        private void next(int afterwards, int... scripted) {
++            faces.clear();
++            then = afterwards;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? then : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final Coords LAUNCH = new Coords(0, 0);
++    private static final Coords TARGET_HEX = new Coords(0, 1);
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private Mek attacker;
++    private int legPointsBefore;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Mek addMek(Game game, Player player, int id, Coords position) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private int legPoints() {
++        int points = 0;
++        for (int location : new int[] { Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_LEG }) {
++            points += Math.max(0, attacker.getArmor(location)) + Math.max(0, attacker.getInternal(location));
++        }
++        return points;
++    }
++
++    /** The attack hits (6, 6); every later die rolls {@code afterwards}. */
++    private void resolveDfa(String rules, int afterwards) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"water:1\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nend"));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        attacker = addMek(game, red, 1, LAUNCH);
++        Mek target = addMek(game, blue, 2, TARGET_HEX);
++        target.setElevation(-1);
++        target.setLocationStatus(Mek.LOC_RIGHT_LEG, ILocationExposureStatus.WET);
++        target.setLocationStatus(Mek.LOC_LEFT_LEG, ILocationExposureStatus.WET);
++        game.setupTeams();
++        attacker.moved = EntityMovementType.MOVE_JUMP;
++        attacker.setFacing(3);
++        attacker.setSecondaryFacing(3);
++        DfaAttackAction dfa = new DfaAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), TARGET_HEX);
++        attacker.setDisplacementAttack(dfa);
++        game.addDisplacementAttack(dfa);
++        game.setPhase(GamePhase.PHYSICAL);
++        legPointsBefore = legPoints();
++        dice.next(afterwards, 6, 6);
++        Compute.setRNG(dice);
++        gameManager.resolvePhysicalAttacks();
++        assertEquals(TARGET_HEX, attacker.getPosition(), "the attack hit and the attacker landed");
++        assertEquals(-1, attacker.getElevation(), "standing in Depth 1");
++    }
++
++    private boolean legBreached() {
++        return (attacker.getLocationStatus(Mek.LOC_RIGHT_LEG) == ILocationExposureStatus.BREACHED)
++              || (attacker.getLocationStatus(Mek.LOC_LEFT_LEG) == ILocationExposureStatus.BREACHED);
++    }
++
++    /** On legs under water, 2 + 2 + 0. Breach checks roll 2, a breach under Core (4 or less). */
++    @Test
++    void coreAttackerLandsThenTakesHalvedGroupsWithBreachChecks() {
++        resolveDfa(OptionsConstants.RULES_CORE, 1);
++        assertEquals(4, legPointsBefore - legPoints(), "p.77: each group on a leg under water halved, rounding down");
++        assertEquals(true, legBreached(), "p.127: a damaged leg under water is checked for a breach");
++    }
++
++    @Test
++    void totalWarfareDamagesTheAttackerBeforeItLands() {
++        resolveDfa(OptionsConstants.RULES_TW, 6);
++        assertEquals(11, legPointsBefore - legPoints(), "Total Warfare unchanged: 11 in full");
++        assertNotEquals(true, legBreached(), "Total Warfare unchanged: no breach check in the air");
++    }
++}

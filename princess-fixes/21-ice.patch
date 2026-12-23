@@ -1,0 +1,27 @@
+Ice is ordinary ground for a Mek
+
+Ice does not break and calls for no piloting roll (Core Rulebook, p. 124, errata v0.2). MegaMek's
+bot treated a step onto ice over water as the likely loss of the Mek. That hazard is gone under
+rules where ice does not break.
+
+Test. No unit test. In 28 cases only ordinary ice over water changes, and its hazard is 0.
+
+Needs: fixes 0101 and 0102 of the Core patch.
+
+diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+@@ -2864,6 +2864,13 @@
+             return 0;
+         }
+ 
++        // Ice that never breaks (Core p. 124) is no hazard to a Mek on top of it.
++        if ((movingUnit instanceof Mek) && hex.containsTerrain(Terrains.ICE) && !hex.containsTerrain(Terrains.BLACK_ICE)
++              && Game.rulesManager.getRulesTerrain().isIceOrdinaryGroundForMeks()
++              && Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()) {
++            return (step.getElevation() < 0) ? calcWaterHazard(movingUnit, hex, step, movePath) : 0;
++        }
++
+         // Categorize a chance to skid / fall
+         double hazard = 0.0;
+         if (!movePath.isCareful()) {

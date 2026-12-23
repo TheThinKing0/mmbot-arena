@@ -1,0 +1,274 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -265,6 +265,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.87, 89, 91 */
++    @Override
++    public boolean isDestroyedLocationBlownOffDiscarded() {
++        return true;
++    }
++
+     /**
+     * {@inheritDoc}
+     * Internal explosion damage is capped (Core p.96).
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -120,6 +120,14 @@
+     }
+ 
+     /**
++     * Is a head or limb blown off discarded in the check of a location the damage has just destroyed? If false, the
++     * location counts as blown off and a limb leaves a club. Core pp.87, 89, 91
++     */
++    public boolean isDestroyedLocationBlownOffDiscarded() {
++        return false;
++    }
++
++    /**
+      * Should explosions be reduced?
+      * @return whether internal explosion damage is capped
+      */
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -1053,7 +1053,6 @@
+                     } else if (damage > 0) {
+                         // Triggers a critical hit on Vehicles and Meks.
+                         if (!Game.rulesManager.getRulesExplosions().isLocationLossCheckOnlyWithExplosiveSlots()
+-                              || (damageIS && !ammoExplosion) || hit.getSpecCrit()
+                               || hasHittableExplosiveSlot(mek, hit.getLocation())) {
+                             mods.crits++;
+                         }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23654,6 +23654,15 @@
+                     r = new Report(6325);
+                     r.subject = en.getId();
+                     vDesc.addElement(r);
++                } else if ((en instanceof Mek) && (en.getInternal(loc) <= 0)
++                      && (en.locationIsLeg(loc) || (loc == Mek.LOC_RIGHT_ARM) || (loc == Mek.LOC_LEFT_ARM)
++                      || (loc == Mek.LOC_HEAD))
++                      && Game.rulesManager.getRulesExplosions().isDestroyedLocationBlownOffDiscarded()) {
++                    // Core pp.89, 91: a limb already destroyed by the damage is not blown off and leaves no club
++                    r = new Report(6005);
++                    r.subject = en.getId();
++                    vDesc.addElement(r);
++                    return vDesc;
+                 } else if (en.locationIsLeg(loc)) {
+                     CriticalSlot cs = en.getCritical(loc, 0);
+                     if ((cs != null) && cs.isArmored()) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DestroyedLocationCheckWithoutExceptionsTest.java
+@@ -0,0 +1,211 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.HitData;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
++import megamek.common.weapons.DamageType;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.87, 89, 91, 191: the check of a destroyed location does not depend on the kind of damage, and a 12 blows
++ * nothing off. The Wolverine's left arm holds nothing explosive, its right arm holds AC/5 ammunition.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DestroyedLocationCheckWithoutExceptionsTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(dice);
++    }
++
++    /** Bares the arm down to 1 structure and readies the dice. */
++    private void bare(int arm, int... scripted) {
++        mek.setArmor(0, arm);
++        mek.setInternal(1, arm);
++        dice.next(scripted);
++    }
++
++    private boolean clubInHex() {
++        return game.getBoard().getHex(new Coords(0, 0)).containsTerrain(Terrains.ARMS);
++    }
++
++    @Test
++    void coreArmorPiercingHitOnANonExplosiveArmIsNotChecked() {
++        place(OptionsConstants.RULES_CORE);
++        bare(Mek.LOC_LEFT_ARM, 6, 6);
++        HitData armorPiercing = new HitData(Mek.LOC_LEFT_ARM, false, HitData.EFFECT_NONE, false, 0, true);
++        gameManager.damageEntity(mek, armorPiercing, 5);
++        assertTrue(mek.getInternal(Mek.LOC_LEFT_ARM) <= 0, "The arm is destroyed");
++        assertEquals(0, dice.drawn, "p.91, p.191: an armor-piercing hit that destroys the arm makes no extra check");
++        assertFalse(mek.isLocationBlownOff(Mek.LOC_LEFT_ARM));
++    }
++
++    @Test
++    void coreInternalOnlyDamageToANonExplosiveArmIsNotChecked() {
++        place(OptionsConstants.RULES_CORE);
++        bare(Mek.LOC_LEFT_ARM, 6, 6);
++        gameManager.damageEntity(mek, new HitData(Mek.LOC_LEFT_ARM), 5, false, DamageType.NONE, true);
++        assertTrue(mek.getInternal(Mek.LOC_LEFT_ARM) <= 0, "The arm is destroyed");
++        assertEquals(0, dice.drawn, "p.87 step 5: structure-only damage that destroys the arm makes no check either");
++    }
++
++    @Test
++    void coreTwelveOnADestroyedExplosiveArmBlowsNothingOff() {
++        place(OptionsConstants.RULES_CORE);
++        bare(Mek.LOC_RIGHT_ARM, 6, 6);
++        gameManager.damageEntity(mek, new HitData(Mek.LOC_RIGHT_ARM), 5);
++        assertEquals(2, dice.drawn, "Control: the arm holds ammunition, so its loss is checked (2D6)");
++        assertFalse(mek.isLocationBlownOff(Mek.LOC_RIGHT_ARM),
++              "p.91: a 12 strikes no slot and is discarded; the arm is destroyed, not blown off");
++        assertFalse(clubInHex(), "p.89: a limb lost to the elimination of its structure leaves no club");
++    }
++
++    @Test
++    void coreTwelveOnAnIntactArmStillBlowsItOff() {
++        place(OptionsConstants.RULES_CORE);
++        mek.setArmor(0, Mek.LOC_LEFT_ARM);
++        dice.next(6, 6);
++        gameManager.damageEntity(mek, new HitData(Mek.LOC_LEFT_ARM), 1);
++        assertTrue(mek.isLocationBlownOff(Mek.LOC_LEFT_ARM), "Control, p.91: a 12 on a damaged limb blows it off");
++        assertTrue(clubInHex(), "and leaves a club (p.89)");
++    }
++
++    @Test
++    void totalWarfareTwelveOnADestroyedArmBlowsItOff() {
++        place(OptionsConstants.RULES_TW);
++        bare(Mek.LOC_RIGHT_ARM, 6, 6);
++        gameManager.damageEntity(mek, new HitData(Mek.LOC_RIGHT_ARM), 5);
++        assertTrue(mek.isLocationBlownOff(Mek.LOC_RIGHT_ARM), "Total Warfare unchanged");
++    }
++}

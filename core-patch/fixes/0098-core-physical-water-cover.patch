@@ -1,0 +1,469 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -353,6 +353,14 @@
+     public abstract int getPilotDiffModifier(int attackerPiloting, int targetPiloting, boolean immobile);
+ 
+     /**
++     * Do the hit table and the attacking limb determine water cover against physical attacks? If false, the +1 applies
++     * whatever the table. Core pp.77, 127
++     */
++    public boolean isWaterCoverByPhysicalHitTable() {
++        return false;
++    }
++
++    /**
+      * Can a charge be cancelled.
+      *
+      * @return true if a charge can be cancelled
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -431,6 +431,12 @@
+         return attackerPiloting - targetPiloting;
+     }
+ 
++    /** {@inheritDoc} Core pp.77, 127 */
++    @Override
++    public boolean isWaterCoverByPhysicalHitTable() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Can charge cancel under some circumstances. Core p.78
+      */
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -42,12 +42,14 @@
+ import megamek.client.ui.Messages;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
++import megamek.common.LosEffects;
+ import megamek.common.Player;
+ import megamek.common.RangeType;
+ import megamek.common.ToHitData;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.compute.Compute;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.totalwarfare.TWRulesManager;
+@@ -174,6 +176,40 @@
+     }
+ 
+     protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target) {
++        setCommonModifiers(toHit, game, ae, target, false);
++    }
++
++    /** Punches, kicks and clubs can use different location tables depending on relative elevation. */
++    protected static boolean deferWaterCover(Game game, Entity attacker, Targetable target) {
++        if (!(attacker instanceof Mek) || !(target instanceof Mek defender) || defender.getElevation() >= 0
++              || !Game.rulesManager.getRulesPhysical().isWaterCoverByPhysicalHitTable()) {
++            return false;
++        }
++        Hex hex = game.getHexOf(defender);
++        return hex != null && (defender.isUnderwater() || (hex.terrainLevel(Terrains.WATER) == 1
++              && defender.getElevation() == -1 && !defender.isProne()));
++    }
++
++    /** Applies water cover after the final hit table has been selected. Core pp.77, 127 */
++    protected static ToHitData applyWaterCover(ToHitData toHit, Entity attacker, Targetable target, int location) {
++        int origin = location == Entity.LOC_NONE ? Mek.LOC_RIGHT_ARM : location;
++        boolean wet = attacker.getLocationStatus(origin) == ILocationExposureStatus.WET;
++        if (target.relHeight() < 0) {
++            return wet ? toHit : new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++        }
++        if ((wet && toHit.getHitTable() == ToHitData.HIT_KICK)
++              || (!wet && toHit.getHitTable() == ToHitData.HIT_PUNCH)) {
++            return toHit;
++        }
++        toHit.addModifier(1, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
++        if (toHit.getHitTable() != ToHitData.HIT_KICK) {
++            toHit.setCover(LosEffects.COVER_HORIZONTAL);
++        }
++        return toHit;
++    }
++
++    protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target,
++          boolean deferWaterCover) {
+         boolean inSameBuilding = Compute.isInSameBuilding(game, ae, target);
+         int attackerId = ae.getId();
+         int targetId = target.getId();
+@@ -294,7 +330,7 @@
+ 
+             Hex targHex = game.getHexOf(te);
+             // water partial cover?
+-            if ((te.height() > 0) && (te.getElevation() == -1)
++            if (!deferWaterCover && (te.height() > 0) && (te.getElevation() == -1)
+                   && (targHex.terrainLevel(Terrains.WATER) == te.height())) {
+                 toHit.addModifier(1, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
+             }
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -291,7 +291,8 @@
+ 
+         toHit.addModifier(Game.rulesManager.getRulesPhysical().getPunchModifier(), "Punch");
+ 
+-        PhysicalAttackAction.setCommonModifiers(toHit, game, ae, target);
++        boolean deferCover = deferWaterCover(game, ae, target);
++        setCommonModifiers(toHit, game, ae, target, deferCover);
+ 
+         // Prone Meks can only punch vehicles in the same hex.
+         if (ae.isProne()) {
+@@ -416,7 +417,7 @@
+         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
+ 
+         // done!
+-        return toHit;
++        return deferCover ? applyWaterCover(toHit, ae, target, armLoc) : toHit;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -363,7 +363,8 @@
+ 
+         toHit.addModifier(Game.rulesManager.getRulesPhysical().getKickModifier(), "Kick");
+ 
+-        PhysicalAttackAction.setCommonModifiers(toHit, game, attackingEntity, target);
++        boolean deferCover = deferWaterCover(game, attackingEntity, target);
++        setCommonModifiers(toHit, game, attackingEntity, target, deferCover);
+ 
+         // +3 modifier for kicking infantry in same hex
+         // see bug 1749177
+@@ -431,7 +432,7 @@
+         }
+ 
+         // done!
+-        return toHit;
++        return deferCover ? applyWaterCover(toHit, attackingEntity, target, kickingLeg) : toHit;
+     }
+ 
+     @Override
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -513,7 +513,8 @@
+         toHit = new ToHitData(base, "base");
+         toHit.addModifier(getHitModFor(clubType), clubType.getName());
+ 
+-        PhysicalAttackAction.setCommonModifiers(toHit, game, ae, target);
++        boolean deferCover = deferWaterCover(game, ae, target);
++        setCommonModifiers(toHit, game, ae, target, deferCover);
+ 
+         // damaged or missing actuators
+         if (bothArms) {
+@@ -606,7 +607,7 @@
+         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
+ 
+         // done!
+-        return toHit;
++        return deferCover ? applyWaterCover(toHit, ae, target, club.getLocation()) : toHit;
+     }
+ 
+     public MiscMounted getClub() {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -15237,6 +15237,19 @@
+ 
+         if (te != null) {
+             HitData hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
++            // Core p.77
++            if (ae instanceof Mek && te instanceof Mek && toHit.getCover() == LosEffects.COVER_HORIZONTAL
++                  && toHit.getHitTable() != ToHitData.HIT_KICK && te.locationIsLeg(hit.getLocation())
++                  && Game.rulesManager.getRulesPhysical().isWaterCoverByPhysicalHitTable()
++                  && te.getElevation() == -1 && game.getHexOf(te).terrainLevel(Terrains.WATER) == 1) {
++                r = new Report(3460);
++                r.subject = ae.getId();
++                r.add(te.getShortName());
++                r.add(te.getLocationAbbr(hit));
++                r.indent(2);
++                addReport(r);
++                return;
++            }
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+             r = new Report(4045);
+             r.subject = ae.getId();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PhysicalWaterCoverTest.java
+@@ -0,0 +1,282 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.lang.reflect.Method;
++import java.util.ArrayDeque;
++import java.util.Deque;
++
++import megamek.common.LosEffects;
++import megamek.common.MMRandom;
++import megamek.common.PhysicalResult;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.AbstractAttackAction;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.actions.KickAttackAction;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++class PhysicalWaterCoverTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords at, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int cycle;
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            if (maxValue != 6) {
++                return cycle++ % maxValue;
++            }
++            return (faces.isEmpty() ? 4 + (cycle++ % 2) : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private OfflineGameManager manager;
++    private Game game;
++    private Entity attacker;
++    private Entity defender;
++
++    private void place(String rules, boolean wetAttacker) {
++        manager = new OfflineGameManager();
++        game = manager.getGame();
++        game.initializeRulesManager(rules);
++        String south = wetAttacker ? "water:1" : "";
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:1\" \"\"\n"
++              + "hex 0102 0 \"" + south + "\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        attacker = unit(game, "Archer ARC-2R", 1, one, new Coords(0, 1), 0, wetAttacker ? -1 : 0);
++        defender = unit(game, "Wolverine WVR-6R", 2, two, new Coords(0, 0), 3, -1);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker.getCrew().setPiloting(5, 0);
++        manager.doSetLocationsExposure(attacker, game.getHexOf(attacker), false, attacker.getElevation());
++        manager.doSetLocationsExposure(defender, game.getHexOf(defender), false, defender.getElevation());
++        Compute.setRNG(dice);
++    }
++
++    private ToHitData kick() {
++        return KickAttackAction.toHit(game, attacker.getId(), defender, KickAttackAction.LEFT);
++    }
++
++    private ToHitData punch() {
++        return PunchAttackAction.toHit(game, attacker.getId(), defender, PunchAttackAction.LEFT, false);
++    }
++
++    @Test
++    void kickBelowWaterAndPunchAboveItIgnoreCover() {
++        place(OptionsConstants.RULES_CORE, true);
++        assertEquals(ToHitData.HIT_KICK, kick().getHitTable());
++        assertEquals(4, kick().getValue(), kick().getDesc());
++        assertEquals(ToHitData.HIT_PUNCH, punch().getHitTable());
++        assertEquals(4, punch().getValue(), punch().getDesc());
++    }
++
++    @Test
++    void vehicleKeepsTheNormalTable() {
++        game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        Player two = new Player(1, "B");
++        one.setTeam(1);
++        two.setTeam(2);
++        game.addPlayer(0, one);
++        game.addPlayer(1, two);
++        attacker = unit(game, "Archer ARC-2R", 1, one, new Coords(0, 1), 0, 0);
++        Entity vehicle = unit(game, "Vedette Medium Tank", 2, two, new Coords(0, 0), 3, 0);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        ToHitData hit = KickAttackAction.toHit(game, attacker.getId(), vehicle, KickAttackAction.LEFT);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, hit.getValue(), hit.getDesc());
++        assertEquals(ToHitData.HIT_NORMAL, hit.getHitTable());
++    }
++
++    @Test
++    void kickFromDryGroundUsesPunchTable() {
++        place(OptionsConstants.RULES_CORE, false);
++        assertEquals(ToHitData.HIT_PUNCH, kick().getHitTable());
++        assertEquals(4, kick().getValue(), kick().getDesc());
++    }
++
++    @Test
++    void totalWarfareRetainsCover() {
++        place(OptionsConstants.RULES_TW, true);
++        assertEquals(4, kick().getValue(), kick().getDesc());
++        assertEquals(6, punch().getValue(), punch().getDesc());
++    }
++
++    private ClubAttackAction hatchet(int table) throws Exception {
++        MiscMounted club = (MiscMounted) attacker.addEquipment(EquipmentType.get("Hatchet"), Mek.LOC_RIGHT_ARM);
++        return new ClubAttackAction(attacker.getId(), defender.getId(), club, table);
++    }
++
++    @Test
++    void choosingThePunchTableRetainsTheCalledShotCostOnly() throws Exception {
++        place(OptionsConstants.RULES_CORE, true);
++        ToHitData hit = hatchet(ToHitData.HIT_PUNCH).toHit(game);
++        assertEquals(8, hit.getValue(), hit.getDesc());
++        assertEquals(LosEffects.COVER_NONE, hit.getCover());
++    }
++
++    private int damage(int first, int second) throws Exception {
++        ClubAttackAction action = hatchet(ToHitData.HIT_NORMAL);
++        Method prepare = TWGameManager.class.getDeclaredMethod("preTreatPhysicalAttack", AbstractAttackAction.class);
++        prepare.setAccessible(true);
++        dice.next(6, 6);
++        PhysicalResult result = (PhysicalResult) prepare.invoke(manager, action);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, result.toHit.getValue());
++        assertEquals(5, result.toHit.getValue(), result.toHit.getDesc());
++        assertEquals(ToHitData.HIT_NORMAL, result.toHit.getHitTable());
++        Method resolve = TWGameManager.class.getDeclaredMethod("resolvePhysicalAttack", PhysicalResult.class,
++              int.class);
++        resolve.setAccessible(true);
++        dice.next(first, second);
++        int before = defender.getTotalArmor();
++        resolve.invoke(manager, result, Entity.NONE);
++        return before - defender.getTotalArmor();
++    }
++
++    @Test
++    void coveredRightLegTakesNoDamage() throws Exception {
++        place(OptionsConstants.RULES_CORE, true);
++        assertEquals(0, damage(2, 3));
++    }
++
++    @Test
++    void coveredLeftLegTakesNoDamage() throws Exception {
++        place(OptionsConstants.RULES_CORE, true);
++        assertEquals(0, damage(4, 5));
++    }
++
++    @Test
++    void exposedTorsoTakesFullDamage() throws Exception {
++        place(OptionsConstants.RULES_CORE, true);
++        assertEquals(14, damage(3, 3));
++    }
++
++    @Test
++    void totalWarfareStillDamagesTheLeg() throws Exception {
++        place(OptionsConstants.RULES_TW, true);
++        assertEquals(14, damage(2, 3));
++    }
++}

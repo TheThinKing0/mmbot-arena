@@ -1,0 +1,21 @@
+Minimum range comes from the ammunition
+
+An MML has no minimum range of its own (Core Rulebook, pp. 67, 186). MegaMek's estimate read a
+placeholder for it, which made LRM shots from an MML certain at 1 hex and impossible at 2 to 6. The
+minimum range of the loaded ammunition is used.
+
+Test. No unit test. With patch 13, the estimate for an MML 7, an ATM 12 and an LRM 20 at 1 to 8
+hexes equals WeaponAttackAction.toHit; before, the LRM shots of the MML never did.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -1116,7 +1116,7 @@
+             } else if (RangeType.RANGE_EXTREME == range) {
+                 toHit.addModifier(TH_EXTREME_RANGE);
+             } else if (RangeType.RANGE_MINIMUM == range) {
+-                toHit.addModifier((weaponType.getMinimumRange() - distance) + 1, TH_MINIMUM_RANGE);
++                toHit.addModifier((weaponRanges[RangeType.RANGE_MINIMUM] - distance) + 1, TH_MINIMUM_RANGE);
+             }
+         } else {
+             toHit.append(getInfantryRangeMods(distance, (InfantryWeapon) weapon.getType(),

@@ -1,0 +1,62 @@
+Piloting-roll odds belong to one route
+
+MegaMek stored the odds of a path under its end hex and facing, so a safe route could get the odds
+of a risky one with the same end. They are now stored per route.
+
+Test. No unit test. Checked with two routes to the same hex and facing, one of which needs a
+piloting roll: the safe one keeps its certain success before and after the other is asked for.
+
+Needs: patch 02.
+
+diff --git a/megamek/src/megamek/client/bot/princess/PathRanker.java b/megamek/src/megamek/client/bot/princess/PathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/PathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/PathRanker.java
+@@ -160,6 +160,8 @@
+ 
+     private final Princess owner;
+     private final Map<MovePath, List<TargetRoll>> cachedPsrLists = new IdentityHashMap<>();
++    // By path object: routes to the same end can need different rolls.
++    private final Map<MovePath, Double> passProbabilities = new IdentityHashMap<>();
+     private boolean psrCacheActive = false;
+ 
+     public PathRanker(Princess princess) {
+@@ -190,6 +192,7 @@
+ 
+         boolean previousPsrActive = psrCacheActive;
+         cachedPsrLists.clear();
++        passProbabilities.clear();
+         psrCacheActive = true;
+         FireControl.FireControlType[] fcTypes = FireControl.FireControlType.values();
+         @SuppressWarnings("unchecked")
+@@ -210,6 +213,7 @@
+                 }
+             }
+             cachedPsrLists.clear();
++            passProbabilities.clear();
+             psrCacheActive = previousPsrActive;
+         }
+     }
+@@ -571,10 +575,8 @@
+      * @return The probability (0.0 to 1.0) that all required piloting rolls will succeed
+      */
+     protected double getMovePathSuccessProbability(MovePath movePath) {
+-        // introduced a caching mechanism, as the success probability was being
+-        // calculated at least twice
+-        if (getPathRankerState().getPathSuccessProbabilities().containsKey(movePath.getKey())) {
+-            return getPathRankerState().getPathSuccessProbabilities().get(movePath.getKey());
++        if (psrCacheActive && passProbabilities.containsKey(movePath)) {
++            return passProbabilities.get(movePath);
+         }
+ 
+         MovePath pathCopy = movePath.clone();
+@@ -628,7 +630,9 @@
+             successProbability *= odds;
+         }
+         logger.trace("Success probability = {}", successProbability);
+-        getPathRankerState().getPathSuccessProbabilities().put(movePath.getKey(), successProbability);
++        if (psrCacheActive) {
++            passProbabilities.put(movePath, successProbability);
++        }
+ 
+         return successProbability;
+     }

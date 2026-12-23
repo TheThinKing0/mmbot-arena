@@ -1,0 +1,281 @@
+--- a/megamek/src/megamek/common/actions/BrushOffAttackAction.java
++++ b/megamek/src/megamek/common/actions/BrushOffAttackAction.java
+@@ -258,7 +258,10 @@
+                   Mek.SYSTEM_SENSORS, Mek.LOC_HEAD);
+             int sensorHits2 = ae.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM,
+                   Mek.SYSTEM_SENSORS, Mek.LOC_CENTER_TORSO);
+-            if ((sensorHits + sensorHits2) == 3) {
++            if (((sensorHits + sensorHits2) == 3)
++                  && Game.rulesManager.getRulesPhysical().isBlindTorsoCockpitPhysicalAttackAllowed()) {
++                toHit.addModifier(4, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
++            } else if ((sensorHits + sensorHits2) == 3) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Sensors Completely Destroyed for Torso-Mounted Cockpit");
+             } else if (sensorHits == 2) {
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -349,7 +349,10 @@
+             int sensorHits2 = attackingEntity.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM,
+                   Mek.SYSTEM_SENSORS,
+                   Mek.LOC_CENTER_TORSO);
+-            if ((sensorHits + sensorHits2) == 3) {
++            if (((sensorHits + sensorHits2) == 3)
++                  && Game.rulesManager.getRulesPhysical().isBlindTorsoCockpitPhysicalAttackAllowed()) {
++                toHit.addModifier(4, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
++            } else if ((sensorHits + sensorHits2) == 3) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Sensors Completely Destroyed for Torso-Mounted Cockpit");
+             } else if (sensorHits == 2) {
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -384,7 +384,10 @@
+             int sensorHits2 = ae.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM,
+                   Mek.SYSTEM_SENSORS,
+                   Mek.LOC_CENTER_TORSO);
+-            if ((sensorHits + sensorHits2) == 3) {
++            if (((sensorHits + sensorHits2) == 3)
++                  && Game.rulesManager.getRulesPhysical().isBlindTorsoCockpitPhysicalAttackAllowed()) {
++                toHit.addModifier(4, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
++            } else if ((sensorHits + sensorHits2) == 3) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
+             } else if (sensorHits == 2) {
+                 toHit.addModifier(4, "Head Sensors Destroyed for Torso-Mounted Cockpit");
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -244,7 +244,10 @@
+             int sensorHits2 = attackingMek.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM,
+                   Mek.SYSTEM_SENSORS,
+                   Mek.LOC_CENTER_TORSO);
+-            if ((sensorHits + sensorHits2) == 3) {
++            if (((sensorHits + sensorHits2) == 3)
++                  && Game.rulesManager.getRulesPhysical().isBlindTorsoCockpitPhysicalAttackAllowed()) {
++                toHit.addModifier(4, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
++            } else if ((sensorHits + sensorHits2) == 3) {
+                 toHit = new ToHitData(TargetRoll.IMPOSSIBLE, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
+                 return;
+             } else if (sensorHits == 2) {
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -354,7 +354,10 @@
+             int sensorHits2 = ae.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM,
+                   Mek.SYSTEM_SENSORS,
+                   Mek.LOC_CENTER_TORSO);
+-            if ((sensorHits + sensorHits2) == 3) {
++            if (((sensorHits + sensorHits2) == 3)
++                  && Game.rulesManager.getRulesPhysical().isBlindTorsoCockpitPhysicalAttackAllowed()) {
++                toHit.addModifier(4, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
++            } else if ((sensorHits + sensorHits2) == 3) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Sensors Completely Destroyed for Torso-Mounted Cockpit");
+             } else if (sensorHits == 2) {
+                 toHit.addModifier(4, "Head Sensors Destroyed for Torso-Mounted Cockpit");
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -60,6 +60,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.203 */
++    @Override
++    public boolean isBlindTorsoCockpitPhysicalAttackAllowed() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Shield rules for damage while punching. Core p.82, p.195
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -52,6 +52,14 @@
+     }
+ 
+     /**
++     * May a Mek whose torso-mounted cockpit has lost all its sensors still make physical attacks, at +4? If false, it
++     * cannot make the attacks. Core p.203
++     */
++    public boolean isBlindTorsoCockpitPhysicalAttackAllowed() {
++        return false;
++    }
++
++    /**
+      * Do shields boost punch damage.
+      *
+      * @param entity the entity attacking
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/TorsoCockpitBlindPhysicalAttackTest.java
+@@ -0,0 +1,176 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.203: three sensor hits on a torso-mounted cockpit add +4 to physical attacks. The Great Turtle GTR-1 (sensors:
++ * two in the head, one in the center torso) kicks and charges an Atlas.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class TorsoCockpitBlindPhysicalAttackTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Mek attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** @param blind whether all three sensor slots are destroyed */
++    private void place(String rules, boolean blind) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        attacker = (Mek) unit("Great Turtle GTR-1", 1, owner, new Coords(0, 1), 0);
++        assertEquals(Mek.COCKPIT_TORSO_MOUNTED, attacker.getCockpitType());
++        target = unit("Atlas AS7-D", 2, enemy, new Coords(0, 0), 3);
++        target.setDone(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        if (blind) {
++            int destroyed = 0;
++            for (int location : new int[] { Mek.LOC_HEAD, Mek.LOC_CENTER_TORSO }) {
++                for (int slot = 0; slot < attacker.getNumberOfCriticalSlots(location); slot++) {
++                    CriticalSlot critical = attacker.getCritical(location, slot);
++                    if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                          && (critical.getIndex() == Mek.SYSTEM_SENSORS)) {
++                        critical.setHit(true);
++                        critical.setDestroyed(true);
++                        destroyed++;
++                    }
++                }
++            }
++            assertEquals(3, destroyed, "the Great Turtle's three sensor slots");
++        }
++    }
++
++    private ToHitData kick(String rules, boolean blind) {
++        place(rules, blind);
++        return new KickAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), KickAttackAction.LEFT)
++              .toHit(game);
++    }
++
++    private ToHitData charge(String rules, boolean blind) {
++        place(rules, blind);
++        return new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), target.getPosition())
++              .toHit(game);
++    }
++
++    private static void assertPlusFour(ToHitData sighted, ToHitData blind) {
++        assertTrue(sighted.getValue() < TargetRoll.AUTOMATIC_FAIL, sighted.getDesc());
++        assertEquals(sighted.getValue() + 4, blind.getValue(), "p.203: +4 to physical attacks: " + blind.getDesc());
++        assertTrue(blind.getDesc().contains("Sensors Completely Destroyed"), blind.getDesc());
++    }
++
++    @Test
++    void coreBlindKickIsMadeAtPlusFour() {
++        assertPlusFour(kick(OptionsConstants.RULES_CORE, false), kick(OptionsConstants.RULES_CORE, true));
++    }
++
++    @Test
++    void coreBlindChargeIsMadeAtPlusFour() {
++        assertPlusFour(charge(OptionsConstants.RULES_CORE, false), charge(OptionsConstants.RULES_CORE, true));
++    }
++
++    @Test
++    void coreBlindPilotingRollsArePlusFour() {
++        place(OptionsConstants.RULES_CORE, false);
++        int sighted = attacker.getBasePilotingRoll().getValue();
++        place(OptionsConstants.RULES_CORE, true);
++        assertEquals(sighted + 4, attacker.getBasePilotingRoll().getValue(), "p.203: +4 to PSRs");
++    }
++
++    @Test
++    void totalWarfareBlindChargeIsImpossible() {
++        assertEquals(TargetRoll.IMPOSSIBLE, charge(OptionsConstants.RULES_TW, true).getValue(), "Total Warfare unchanged");
++    }
++}

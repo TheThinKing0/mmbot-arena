@@ -1,0 +1,48 @@
+Speed: no volley table that nothing reads
+
+Before each move MegaMek planned a volley for every pair of enemy and friendly units and did not use
+the result. That work is gone. No decision changes.
+
+Test. MegaMek's BasicPathRankerTest. The table had no reader.
+
+diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+@@ -2587,37 +2587,6 @@
+         return !enemy.isSelectableThisTurn() || enemy.isImmobile() || enemy.isAirborneAeroOnGroundMap();
+     }
+ 
+-    /**
+-     * Calculate who all other units would shoot at if I weren't around
+-     */
+-    @Override
+-    public void initUnitTurn(Entity unit, Game game) {
+-        bestDamageByEnemies.clear();
+-        List<Entity> enemies = getOwner().getEnemyEntities();
+-        List<Entity> friends = getOwner().getFriendEntities();
+-        for (Entity e : enemies) {
+-            double max_damage = 0;
+-            for (Entity f : friends) {
+-                if (f == unit) {
+-                    // Docstring says ignore self, so ignore self.
+-                    max_damage = 0;
+-                } else {
+-                    FiringPlanCalculationParameters guess = new Builder().buildGuess(e,
+-                          null,
+-                          f,
+-                          null,
+-                          (e.getHeatCapacity() - e.getHeat()) + 5,
+-                          null);
+-                    double damage = getFireControl(f).determineBestFiringPlan(guess).getExpectedDamage();
+-                    if (damage > max_damage) {
+-                        max_damage = damage;
+-                    }
+-                }
+-            }
+-            bestDamageByEnemies.put(e.getId(), max_damage);
+-        }
+-    }
+-
+     protected FiringPhysicalDamage calcDamageToStrategicTargets(MovePath path, Game game,
+           FireControlState fireControlState, FiringPhysicalDamage damageStructure) {
+ 

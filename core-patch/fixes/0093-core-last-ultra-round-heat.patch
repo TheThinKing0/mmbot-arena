@@ -1,0 +1,224 @@
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -54,6 +54,14 @@
+      * @return the ATM cluster size
+      */
+     public abstract int getATMClusterSize();
++
++    /**
++     * Does an Ultra autocannon build heat for only the shots it actually fires? If false, the heat follows the weapon's
++     * mode. Core pp.72, 182-183
++     */
++    public boolean usesFiredUltraShotsForHeat(Entity attacker) {
++        return false;
++    }
+ 
+     /**
+      * Can ultra autocannons jam?
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -62,6 +62,12 @@
+     @Override
+     public int getATMClusterSize() {
+         return 6;
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean usesFiredUltraShotsForHeat(Entity attacker) {
++        return attacker instanceof Mek;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
+@@ -75,6 +75,20 @@
+         twoRollsUltra = game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_UAC_TWO_ROLLS)
+               && ((weaponType.getAmmoType() == AmmoType.AmmoTypeEnum.AC_ULTRA)
+               || (weaponType.getAmmoType() == AmmoType.AmmoTypeEnum.AC_ULTRA_THB));
++    }
++
++    @Override
++    protected int getAttackHeat() {
++        int heat = super.getAttackHeat();
++        // Core pp.72, 182-183: with one round left, useAmmo reduces the shot count without changing mode
++        if ((howManyShots == 1) && (weapon.getCurrentShots() == 2) && !twoRollsUltra
++              && (weaponType.getAmmoType() == AmmoType.AmmoTypeEnum.AC_ULTRA)
++              && (weaponEntity == attackingEntity) && (weapon.getNWeapons() == 1)
++              && (heat == 2 * weaponType.getHeat()) && game.getPhase().isFiring()
++              && Game.rulesManager.getRulesWeapons().usesFiredUltraShotsForHeat(weaponEntity)) {
++            return weaponType.getHeat();
++        }
++        return heat;
+     }
+ 
+     @Override
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -2249,6 +2249,11 @@
+         return report;
+     }
+ 
++    /** Heat built by this weapon or bay for this attack. */
++    protected int getAttackHeat() {
++        return weapon.getHeatByBay();
++    }
++
+     protected void addHeat() {
+         // Only add heat for first shot in strafe
+         if (isStrafing && !isStrafingFirstShot()) {
+@@ -2265,7 +2270,7 @@
+                     attackingEntity.setArcFired(loc, rearMount);
+                 }
+             } else {
+-                weaponEntity.changeHeatBuildup(weapon.getHeatByBay(), weapon.getName());
++                weaponEntity.changeHeatBuildup(getAttackHeat(), weapon.getName());
+             }
+         }
+     }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/LastUltraRoundHeatTest.java
+@@ -0,0 +1,143 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.weapons.handlers;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Tank;
++import megamek.server.totalWarfare.TWGameManager;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++class LastUltraRoundHeatTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = new TWGameManager();
++    private final Game game = manager.getGame();
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.equals("Vedette Medium Tank"));
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 2 - id));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        unit.loadAllWeapons();
++        return unit;
++    }
++
++    private void fire(String rules, boolean tank, int rounds, int targetNumber, int expectedShots) throws Exception {
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Entity attacker = place(tank ? "Vedette Medium Tank" : "Enforcer III ENF-6M", 1);
++        Entity target = place("Archer ARC-2R", 2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        if (tank) {
++            attacker.addEquipment(EquipmentType.get("ISUltraAC10"), Tank.LOC_TURRET);
++            attacker.addEquipment(EquipmentType.get("IS Ultra AC/10 Ammo"), Tank.LOC_BODY);
++            attacker.loadAllWeapons();
++        }
++        WeaponMounted ultra = attacker.getWeaponList().stream()
++              .filter(w -> w.getType().getInternalName().equals("ISUltraAC10")).findFirst().orElseThrow();
++        ultra.setMode(1);
++        ultra.newRound(1);
++        assertEquals(2, ultra.getCurrentShots());
++        AmmoMounted linked = ultra.getLinkedAmmo();
++        assertNotNull(linked);
++        for (AmmoMounted bin : attacker.getAmmo()) {
++            if (bin.getType().equals(linked.getType())) {
++                bin.setShotsLeft(bin == linked ? rounds : 0);
++            }
++        }
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(ultra));
++        UltraWeaponHandler handler = new UltraWeaponHandler(new ToHitData(targetNumber, "test"), attack, game, manager);
++        assertEquals(targetNumber == 2, handler.roll.getIntValue() >= targetNumber);
++        handler.addHeat();
++        assertEquals(0, linked.getUsableShotsLeft());
++        assertEquals(expectedShots * ultra.getType().getHeat(), attacker.heatBuildup);
++        assertEquals(2, ultra.getCurrentShots(), "The declared mode is unchanged");
++    }
++
++    @Test
++    void finalRoundHit() throws Exception {
++        fire(OptionsConstants.RULES_CORE, false, 1, 2, 1);
++    }
++
++    @Test
++    void finalRoundMiss() throws Exception {
++        fire(OptionsConstants.RULES_CORE, false, 1, 13, 1);
++    }
++
++    @Test
++    void fullBurst() throws Exception {
++        fire(OptionsConstants.RULES_CORE, false, 2, 2, 2);
++    }
++
++    @Test
++    void totalWarfareUsesDeclaredMode() throws Exception {
++        fire(OptionsConstants.RULES_TW, false, 1, 2, 2);
++    }
++
++    @Test
++    void vehicleUsesDeclaredMode() throws Exception {
++        fire(OptionsConstants.RULES_CORE, true, 1, 2, 2);
++    }
++}

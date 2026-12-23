@@ -1,0 +1,513 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2409,6 +2409,20 @@
+                 // LAMs cannot use overdrive and MASC does not affect airborne MP.
+                 tmpWalkMP = ((LandAirMek) entity).getAirMekCruiseMP();
+                 runMPMax = runMPNoBoost = sprintMPMax = sprintMPNoBoost = ((LandAirMek) entity).getAirMekFlankMP();
++            }
++        }
++
++        // Core p.204: a failed booster adds no MP this turn
++        if ((entity.isMASCFailed() || entity.isSuperchargerFailed()) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().isFailedMPBoosterWithoutBonus()) {
++            int working = ((hasMASCBeenUsed && !entity.isMASCFailed()) ? 1 : 0)
++                  + ((hasSuperchargerBeenUsed && !entity.isSuperchargerFailed()) ? 1 : 0);
++            if (working == 0) {
++                runMPMax = runMPSingleBoost = runMPNoBoost;
++                sprintMPMax = sprintMPSingleBoost = sprintMPNoBoost;
++            } else {
++                runMPMax = runMPSingleBoost;
++                sprintMPMax = sprintMPSingleBoost;
+             }
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -342,6 +342,12 @@
+         return candidates.isEmpty() ? null : candidates.get(Compute.randomInt(candidates.size()));
+     }
+ 
++    /** {@inheritDoc} Core p.204 */
++    @Override
++    public boolean isFailedMPBoosterWithoutBonus() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Until the DFA resolves, "the attacker's level is the level of the target's hex or the attacker's hex (whichever is
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -298,6 +298,14 @@
+           int range, boolean fallerMissed);
+ 
+     /**
++     * Does a failed MASC or supercharger roll give no bonus MP, with its critical hits held until the end of the unit's
++     * movement? If false, the bonus stays and the critical hits apply at once. Core p.204
++     */
++    public boolean isFailedMPBoosterWithoutBonus() {
++        return false;
++    }
++
++    /**
+      * When performing a DFA, and we move closer to the target, what elevation is the attacker at?
+      *
+      * @param game the game object
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -1073,6 +1073,9 @@
+     protected int nSuperchargerLevel = 0;
+     protected boolean bSuperchargerWentUp = false;
+     protected boolean usedSupercharger = false; // Has Supercharger been used?
++    // whether this turn's roll failed
++    protected boolean failedMASC = false;
++    protected boolean failedSupercharger = false;
+ 
+     /**
+      * Nova CEWS can adjust the network on the fly. This keeps track of the C3 net ID to be switched to on the next
+@@ -14092,6 +14095,8 @@
+         nSuperchargerLevel = 0;
+         bSuperchargerWentUp = false;
+         usedSupercharger = false;
++        failedMASC = false;
++        failedSupercharger = false;
+         consecutiveRHSUses = 0;
+         usedRHSLastTurn = false;
+         rhsWentUp = false;
+@@ -16562,6 +16567,8 @@
+             }
+         }
+         usedSupercharger = false;
++        failedMASC = false;
++        failedSupercharger = false;
+     }
+ 
+     /**
+@@ -16589,6 +16596,24 @@
+      */
+     public void setSuperchargerUsed(boolean used) {
+         usedSupercharger = used;
++    }
++
++    /** @return whether this turn's MASC roll failed */
++    public boolean isMASCFailed() {
++        return failedMASC;
++    }
++
++    /** @return whether this turn's supercharger roll failed */
++    public boolean isSuperchargerFailed() {
++        return failedSupercharger;
++    }
++
++    public void setMASCFailed(boolean failed) {
++        failedMASC = failed;
++    }
++
++    public void setSuperchargerFailed(boolean failed) {
++        failedSupercharger = failed;
+     }
+ 
+     public int getSuperchargerTarget() {
+@@ -16783,6 +16808,11 @@
+             } else {
+                 r.choose(true);
+                 vDesc.addElement(r);
++            }
++            if (isSupercharger) {
++                failedSupercharger = bFailure;
++            } else {
++                failedMASC = bFailure;
+             }
+             return bFailure;
+         }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2111,6 +2111,8 @@
+                 }
+             }
+ 
++            // Core p.204: held from a failed MASC or supercharger roll
++            gameManager.applyHeldBoosterCriticalSlots(entity);
+             entity.setDone(true);
+         }
+ 
+@@ -2602,9 +2604,22 @@
+                     // Not necessarily a fall, but we need to give them a new turn to plot movement
+                     // with
+                     // likely reduced MP.
+-                    fellDuringMovement = gameManager.checkMASCFailure(entity,
+-                                                                      md) || gameManager.checkSuperchargerFailure(entity,
+-                                                                                                                  md);
++                    if (Game.rulesManager.getRulesMovement().isFailedMPBoosterWithoutBonus() && (entity instanceof Mek)) {
++                        // Core p.204: both boosters are rolled for before the Mek moves. A failure clears the path it
++                        // is given, hence the copy
++                        boolean mascFailed = gameManager.checkMASCFailure(entity, md.clone());
++                        boolean superchargerFailed = gameManager.checkSuperchargerFailure(entity, md.clone());
++                        fellDuringMovement = mascFailed || superchargerFailed;
++                        if (fellDuringMovement) {
++                            // the Mek has not moved yet and plots again
++                            md.clear();
++                            break;
++                        }
++                    } else {
++                        fellDuringMovement = gameManager.checkMASCFailure(entity,
++                                                                          md) || gameManager.checkSuperchargerFailure(entity,
++                                                                                                                      md);
++                    }
+                 }
+             }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -6721,7 +6721,9 @@
+             // Check for failure and process it
+             if (mascFailure) {
+                 addReport(vReport);
+-                ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                if (!holdBoosterCriticalSlots(entity, md, crits)) {
++                    ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                }
+                 return true;
+             }
+         } else {
+@@ -6793,13 +6795,71 @@
+                     }
+                     supercharger.setMode("Off");
+                 }
+-                ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                if (!holdBoosterCriticalSlots(entity, md, crits)) {
++                    ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                }
+                 return true;
+             }
+         } else {
+             addReport(vReport);
+         }
+         return false;
++    }
++
++    /** By unit id: critical hits of a failed booster roll, held until the end of the unit's movement. */
++    private Map<Integer, Map<Integer, List<CriticalSlot>>> heldBoosterCriticalSlots = new HashMap<>();
++
++    /**
++     * Holds a failed booster's critical hits until the end of the movement and gives the unit a new plot. Core p.204
++     *
++     * @return whether the critical hits were held
++     */
++    private boolean holdBoosterCriticalSlots(Entity entity, MovePath md, HashMap<Integer, List<CriticalSlot>> crits) {
++        if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().isFailedMPBoosterWithoutBonus()) {
++            return false;
++        }
++        if (heldBoosterCriticalSlots == null) {
++            heldBoosterCriticalSlots = new HashMap<>();
++        }
++        Map<Integer, List<CriticalSlot>> held = heldBoosterCriticalSlots.computeIfAbsent(entity.getId(),
++              id -> new HashMap<>());
++        crits.forEach((loc, slots) -> held.computeIfAbsent(loc, l -> new ArrayList<>()).addAll(slots));
++        md.clear();
++        return true;
++    }
++
++    /** Applies the held critical hits and resolves any Piloting Skill Roll they cause. Core p.204 */
++    void applyHeldBoosterCriticalSlots(Entity entity) {
++        Map<Integer, List<CriticalSlot>> held = (heldBoosterCriticalSlots == null) ? null
++              : heldBoosterCriticalSlots.remove(entity.getId());
++        if (held == null) {
++            return;
++        }
++        for (Map.Entry<Integer, List<CriticalSlot>> location : held.entrySet()) {
++            for (CriticalSlot slot : location.getValue()) {
++                addReport(applyCriticalHit(entity, location.getKey(), slot, true, 0, false));
++            }
++        }
++        addReport(resolvePilotingRolls(entity));
++        game.resetPSRs(entity);
++    }
++
++    /**
++     * Applies the critical hits still held at the end of the Movement Phase, for units whose turn was skipped or timed
++     * out.
++     */
++    void applyAllHeldBoosterCriticalSlots() {
++        if ((heldBoosterCriticalSlots == null) || heldBoosterCriticalSlots.isEmpty()) {
++            return;
++        }
++        for (Integer entityId : new ArrayList<>(heldBoosterCriticalSlots.keySet())) {
++            Entity entity = game.getEntity(entityId);
++            if (entity == null) {
++                heldBoosterCriticalSlots.remove(entityId);
++            } else {
++                applyHeldBoosterCriticalSlots(entity);
++            }
++        }
+     }
+ 
+     private void ApplyMASCOrSuperchargerCriticalSlots(Entity entity, MovePath md,
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -143,6 +143,8 @@
+                 gameManager.changePhase(GamePhase.MOVEMENT);
+                 break;
+             case MOVEMENT:
++                // for a movement that did not end normally
++                gameManager.applyAllHeldBoosterCriticalSlots();
+                 gameManager.detectHiddenUnits();
+                 // Recon Cameras flown in Reveal mode (TO:AUE p.150)
+                 new ReconCameraHandler(gameManager).revealHiddenUnits();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FailedMPBoosterTest.java
+@@ -0,0 +1,254 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.enums.MiscTypeFlag;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.204: a failed MASC or supercharger roll adds no Running MP, and its critical hits wait for the end of the
++ * movement. A Devastator: Walking 4, Running 6, 8 with one booster, 10 with both.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FailedMPBoosterTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The Devastator at the south end of a 1 x 12 strip, facing north. */
++    private void place(String rules, boolean superchargerArmed) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 12\n");
++        for (int y = 1; y <= 12; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);
++        assertNotNull(mek, "Devastator DVS-X10 MUSE EARTH could not be loaded");
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 11));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        for (MiscMounted booster : mek.getMisc()) {
++            if (booster.getType().hasFlag(MiscType.F_MASC)) {
++                boolean supercharger = booster.getType().hasFlag(MiscTypeFlag.S_SUPERCHARGER);
++                booster.setMode((!supercharger || superchargerArmed) ? "Armed" : "Off");
++            }
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private MovePath forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path;
++    }
++
++    private int damagedSlots() {
++        int damaged = 0;
++        for (int location = 0; location < mek.locations(); location++) {
++            for (int slot = 0; slot < mek.getNumberOfCriticalSlots(location); slot++) {
++                CriticalSlot critical = mek.getCritical(location, slot);
++                if ((critical != null) && (critical.isDamaged() || critical.isHit() || critical.isDestroyed())) {
++                    damaged++;
++                }
++            }
++        }
++        return damaged;
++    }
++
++    /** The MASC roll is 2 (failed), the failure roll 12 (three critical hits). */
++    private void runWithFailedMASC() {
++        MovePath path = forwards(8);
++        assertTrue(path.isMoveLegal(), "Control: 8 hexes with MASC armed");
++        dice.next(1, 1, 6, 6);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertTrue(mek.isMASCUsed() && mek.isMASCFailed(), "The MASC roll must have failed");
++    }
++
++    @Test
++    void coreFailedMASCGivesPlainRunningMPAndCriticalHitsAtTheEnd() {
++        place(OptionsConstants.RULES_CORE, false);
++        runWithFailedMASC();
++        assertFalse(mek.isDone(), "p.204: the roll is made before the 'Mek moves; a failure gives a new plot");
++        assertTrue(new Coords(0, 11).equals(mek.getPosition()), "The 'Mek has not moved yet");
++        assertTrue(damagedSlots() == 0, "p.204: the critical hits wait for the end of the movement");
++        assertFalse(forwards(7).isMoveLegal(), "p.204: no enhanced speed after a failed roll");
++        assertTrue(forwards(6).isMoveLegal(), "Control: the normal maximum Running MP");
++        new MovePathHandler(gameManager, mek, forwards(6), null).processMovement();
++        assertTrue(mek.isDone(), "Control: the new plot ends the move");
++        assertTrue(damagedSlots() > 0, "p.204: the critical hits are resolved at the end of the movement");
++    }
++
++    @Test
++    void coreHeldCriticalHitsAppliedWhenTheMovementPhaseEndsWithoutTheNewPlot() {
++        place(OptionsConstants.RULES_CORE, false);
++        runWithFailedMASC();
++        assertTrue(damagedSlots() == 0, "Control: the critical hits are held");
++        // the new plot never arrives and the phase ends
++        new TWPhaseEndManager(gameManager).managePhase();
++        assertTrue(damagedSlots() > 0, "p.204: the critical hits are resolved within the movement, not later");
++    }
++
++    @Test
++    void coreFailedMASCKeepsASuccessfulSupercharger() {
++        place(OptionsConstants.RULES_CORE, true);
++        mek.setMASCUsed(true);
++        mek.setMASCFailed(true);
++        mek.setSuperchargerUsed(true);
++        assertTrue(forwards(8).isMoveLegal(), "Control: the supercharger's roll succeeded, one booster's speed");
++        assertFalse(forwards(9).isMoveLegal(), "p.204: the failed MASC adds nothing");
++    }
++
++    @Test
++    void coreBothBoostersFailed() {
++        place(OptionsConstants.RULES_CORE, true);
++        mek.setMASCUsed(true);
++        mek.setMASCFailed(true);
++        mek.setSuperchargerUsed(true);
++        mek.setSuperchargerFailed(true);
++        assertTrue(forwards(6).isMoveLegal(), "Control: the normal maximum Running MP");
++        assertFalse(forwards(7).isMoveLegal(), "p.204: both rolls failed, no bonus MP");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        place(OptionsConstants.RULES_TW, false);
++        runWithFailedMASC();
++        assertTrue(damagedSlots() > 0, "Total Warfare control: the critical hits at once");
++        assertTrue(new Coords(0, 3).equals(mek.getPosition()), "Total Warfare control: the 8 hexes at MASC speed");
++    }
++}

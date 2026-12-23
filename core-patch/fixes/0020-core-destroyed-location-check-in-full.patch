@@ -1,0 +1,351 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -259,6 +259,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core pp.87, 91 */
++    @Override
++    public boolean isDestroyedLocationCheckAppliedInFull() {
++        return true;
++    }
++
+     /**
+     * {@inheritDoc}
+     * Internal explosion damage is capped (Core p.96).
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -112,6 +112,14 @@
+     public abstract boolean arePodsExplosive(Mounted<?> mounted);
+ 
+     /**
++     * Is every hit of a destroyed location's check applied, even after an earlier hit's explosion has destroyed the
++     * slots? If false, no slot is left to hit after the first explosion. Core pp.87, 91
++     */
++    public boolean isDestroyedLocationCheckAppliedInFull() {
++        return false;
++    }
++
++    /**
+      * Should explosions be reduced?
+      * @return whether internal explosion damage is capped
+      */
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23780,7 +23780,14 @@
+ 
+         // Roll critical hits in this location.
+         boolean hasUsedEdge = false;
++        // an explosion of the first hit marks the location's other slots destroyed before they are picked
++        CriticalSlotState pending = (en instanceof Mek) && (en.getInternal(loc) <= 0)
++              && Game.rulesManager.getRulesExplosions().isDestroyedLocationCheckAppliedInFull()
++              ? new CriticalSlotState(en, loc) : null;
+         while (hits > 0) {
++            if (pending != null) {
++                pending.restore();
++            }
+ 
+             // Have we hit all available slots in this location?
+             int hittableCritSlots = en.getHittableCriticalSlots(loc);
+@@ -23898,12 +23905,82 @@
+                         }
+                     }
+                 }
++                if (pending != null) {
++                    pending.picked(slotIndex);
++                }
+                 vDesc.addAll(applyCriticalHit(en, loc, slot, true, damage, isCapital));
+                 hits--;
+             }
+         } // Hit another slot in this location.
++        if (pending != null) {
++            pending.destroyed();
++        }
+ 
+         return vDesc;
++    }
++
++    /** The hit state of a destroyed location's slots and their contents when its critical check starts. Core p.87 */
++    private static final class CriticalSlotState {
++        private final Entity entity;
++        private final int location;
++        private final boolean[] slotHit;
++        private final boolean[] mountHit;
++        private final boolean[] picked;
++        /** One item explodes once, however many of its slots are struck (Core p.184). */
++        private final java.util.Set<megamek.common.equipment.Mounted<?>> pickedMounts = new java.util.HashSet<>();
++
++        CriticalSlotState(Entity entity, int location) {
++            this.entity = entity;
++            this.location = location;
++            int slots = entity.getNumberOfCriticalSlots(location);
++            slotHit = new boolean[slots];
++            mountHit = new boolean[slots];
++            picked = new boolean[slots];
++            for (int i = 0; i < slots; i++) {
++                CriticalSlot cs = entity.getCritical(location, i);
++                slotHit[i] = (cs != null) && cs.isHit();
++                mountHit[i] = (cs != null) && (cs.getMount() != null) && cs.getMount().isHit();
++            }
++        }
++
++        void picked(int slot) {
++            picked[slot] = true;
++            CriticalSlot cs = entity.getCritical(location, slot);
++            if ((cs != null) && (cs.getMount() != null)) {
++                pickedMounts.add(cs.getMount());
++            }
++        }
++
++        /**
++         * Gives the unpicked slots, and contents of which no slot was picked, their state from the start of the check.
++         */
++        void restore() {
++            for (int i = 0; i < picked.length; i++) {
++                CriticalSlot cs = entity.getCritical(location, i);
++                if ((cs != null) && !picked[i]) {
++                    cs.setHit(slotHit[i]);
++                    if ((cs.getMount() != null) && cs.getMount().getType().isHittable()
++                          && !pickedMounts.contains(cs.getMount())) {
++                        cs.getMount().setHit(mountHit[i]);
++                    }
++                }
++            }
++        }
++
++        void destroyed() {
++            if (entity.getInternal(location) > 0) {
++                return;
++            }
++            for (int i = 0; i < picked.length; i++) {
++                CriticalSlot cs = entity.getCritical(location, i);
++                if ((cs != null) && !picked[i] && (entity.getInternal(location) < 0)) {
++                    cs.setHit(true);
++                    if ((cs.getMount() != null) && cs.getMount().getType().isHittable()) {
++                        cs.getMount().setHit(true);
++                    }
++                }
++            }
++        }
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SecondExplosiveSlotTest.java
+@@ -0,0 +1,216 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.HitData;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.87, 91: every critical hit that strikes an explosive slot of a destroyed location is applied. An Atlas's
++ * right torso with two AC/20 bins and 1 structure takes 5 points. 2D6 rolls and slot picks come from separate queues.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class SecondExplosiveSlotTest {
++
++    private static final class PurposeDice extends MMRandom {
++        private final Deque<Integer> d6 = new ArrayDeque<>();
++        private final Deque<Integer> slots = new ArrayDeque<>();
++        private int next;
++
++        @Override
++        public int randomInt(int maxValue) {
++            if (maxValue == 6) {
++                return (d6.isEmpty() ? 1 : d6.poll()) - 1;
++            }
++            return slots.isEmpty() ? (next++ % maxValue) : slots.poll(); // then every slot in turn
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final PurposeDice dice = new PurposeDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void place() {
++        previousRulesManager = Game.rulesManager;
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        mek.setAutoEject(false);
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(dice);
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private List<Integer> slotsOfRightTorso(boolean ammo) {
++        List<Integer> found = new ArrayList<>();
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(Mek.LOC_RIGHT_TORSO); slot++) {
++            CriticalSlot cs = mek.getCritical(Mek.LOC_RIGHT_TORSO, slot);
++            if ((cs != null) && (cs.getMount() != null) && ((cs.getMount().getType() instanceof AmmoType) == ammo)) {
++                found.add(slot);
++            }
++        }
++        return found;
++    }
++
++    private static long explosions(java.util.Vector<megamek.common.Report> reports) {
++        return reports.stream().filter(r -> r.messageId == 6390).count();
++    }
++
++    @Test
++    void secondPickOnAnotherSlotIsNoExplosion() {
++        int rt = Mek.LOC_RIGHT_TORSO;
++        mek.setArmor(0, rt);
++        mek.setInternal(1, rt);
++        dice.d6.addAll(List.of(5, 5));
++        dice.slots.addAll(List.of(slotsOfRightTorso(true).get(0), slotsOfRightTorso(false).get(0)));
++        assertEquals(1, explosions(gameManager.damageEntity(mek, new HitData(rt), 5)),
++              "Control: one bin struck, one explosion");
++    }
++
++    @Test
++    void bothBinsStruckExplode() {
++        int rt = Mek.LOC_RIGHT_TORSO;
++        List<Integer> bins = new ArrayList<>();
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(rt); slot++) {
++            CriticalSlot cs = mek.getCritical(rt, slot);
++            if ((cs != null) && (cs.getMount() != null) && (cs.getMount().getType() instanceof AmmoType)) {
++                bins.add(slot);
++            }
++        }
++        assertEquals(2, bins.size(), "Precondition: two AC/20 bins in the right torso");
++        mek.setArmor(0, rt);
++        mek.setInternal(1, rt);
++        dice.d6.addAll(List.of(5, 5));
++        dice.slots.addAll(bins);
++        assertEquals(2, explosions(gameManager.damageEntity(mek, new HitData(rt), 5)),
++              "p.87 step 5: both bins struck by the destroyed location's check explode");
++    }
++
++    /** Core p.184. The Gauss rifle fills slots 4-10 of the Atlas AS7-C's right torso. */
++    @Test
++    void gaussRifleStruckTwiceExplodesOnce() {
++        Game game = gameManager.getGame();
++        Mek atlas = (Mek) MMTestUtilities.getEntityForUnitTesting("Atlas AS7-C", false);
++        assertNotNull(atlas);
++        atlas.setId(2);
++        atlas.setOwner(mek.getOwner());
++        game.addEntity(atlas);
++        atlas.setPosition(new Coords(0, 0));
++        atlas.setDeployed(true);
++        atlas.setAutoEject(false);
++        int rt = Mek.LOC_RIGHT_TORSO;
++        List<Integer> gauss = new ArrayList<>();
++        for (int slot = 0; slot < atlas.getNumberOfCriticalSlots(rt); slot++) {
++            CriticalSlot cs = atlas.getCritical(rt, slot);
++            if ((cs != null) && (cs.getMount() != null) && cs.getMount().getType().getName().contains("Gauss")) {
++                gauss.add(slot);
++            }
++        }
++        assertEquals(7, gauss.size(), "Precondition: a seven-slot Gauss rifle in the right torso");
++        atlas.setArmor(0, rt);
++        atlas.setInternal(1, rt);
++        dice.d6.addAll(List.of(5, 5));
++        dice.slots.addAll(List.of(gauss.get(0), gauss.get(1)));
++        assertEquals(1, explosions(gameManager.damageEntity(atlas, new HitData(rt), 5)),
++              "p.184: two hits on one Gauss rifle, one explosion");
++    }
++}

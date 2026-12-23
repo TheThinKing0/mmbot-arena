@@ -1,0 +1,180 @@
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -329,7 +329,8 @@
+         // water partial cover?
+         if ((te.height() > 0) && (te.getElevation() == -1)
+               && (targHex.terrainLevel(Terrains.WATER) == te.height())) {
+-            toHit.addModifier(3, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
++            toHit.addModifier(Game.rulesManager.getRulesPhysical().getPushWaterPartialCoverModifier(),
++                  Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
+         }
+ 
+         // target immobile
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -282,6 +282,12 @@
+         return -1;
+     }
+ 
++    /** {@inheritDoc} Core pp.66, 77 */
++    @Override
++    public int getPushWaterPartialCoverModifier() {
++        return 1;
++    }
++
+     /**
+      * {@inheritDoc} Punches are -1 to hit. Core p.82
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -205,6 +205,11 @@
+      */
+     public abstract int getPunchModifier();
+ 
++    /** The to-hit modifier of a push against a Mek standing in Depth 1 water. Core pp.66, 77 */
++    public int getPushWaterPartialCoverModifier() {
++        return 3;
++    }
++
+     /**
+      * What is the damage of the charge.
+      *
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/PushIntoWaterTest.java
+@@ -0,0 +1,136 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.TargetRollModifier;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core pp.66, 77: a push against a Mek standing in Depth 1 takes the ordinary partial cover +1. The attacker stands in
++ * Depth 1 or on dry ground at level -1.
++ */
++class PushIntoWaterTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, boolean attackerInWater) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:1\" \"\"\nhex 0102 "
++              + (attackerInWater ? "0 \"water:1\"" : "-1 \"\"") + " \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        attacker = unit("Wolverine WVR-6R", 1, owner, new Coords(0, 1), 0, attackerInWater ? -1 : 0);
++        target = unit("Atlas AS7-D", 2, enemy, new Coords(0, 0), 3, -1);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private int partialCover() {
++        ToHitData toHit = PushAttackAction.toHit(game, attacker.getId(), target);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), toHit.getDesc());
++        return toHit.getModifiers().stream().filter(m -> m.getDesc().toLowerCase().contains("partial cover"))
++              .mapToInt(TargetRollModifier::value).sum();
++    }
++
++    @ParameterizedTest(name = "attacker in water {0}")
++    @CsvSource({ "false", "true" })
++    void corePushAgainstAMekInDepthOneIsPlusOne(boolean attackerInWater) {
++        place(OptionsConstants.RULES_CORE, attackerInWater);
++        assertEquals(1, partialCover(), "p.77: a push takes the ordinary partial cover +1");
++    }
++
++    @ParameterizedTest(name = "attacker in water {0}")
++    @CsvSource({ "false", "true" })
++    void totalWarfarePushAgainstAMekInDepthOneKeepsPlusThree(boolean attackerInWater) {
++        place(OptionsConstants.RULES_TW, attackerInWater);
++        assertEquals(3, partialCover(), "Total Warfare unchanged");
++    }
++}

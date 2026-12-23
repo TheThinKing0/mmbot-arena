@@ -1,0 +1,223 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -897,6 +897,16 @@
+             setHullDown(false);
+         }
+ 
++        // Core p.50: the jump pays its first hex's MP when it starts, so the step that leaves the starting hex costs 1
++        // less
++        if (isJumping() && Game.rulesManager.getRulesMovement().isJumpInPlaceAllowed(entity)) {
++            if ((type == MoveStepType.START_JUMP) && (getAvailableJumpMP(entity) > 0)) {
++                setMp(1);
++            } else if ((distance == 1) && (prev.getDistance() == 0) && (prev.getMpUsed() > 0) && (getMp() > 0)) {
++                setMp(getMp() - 1);
++            }
++        }
++
+         // Update the entity's total MP used.
+         addMpUsed(getMp());
+ 
+@@ -1381,7 +1391,8 @@
+                              elevation);
+             }
+             legal = false;
+-        } else if (isJumping() && (distance == 0)) {
++        } else if (isJumping() && (distance == 0)
++              && !(Game.rulesManager.getRulesMovement().isJumpInPlaceAllowed(getEntity()) && (getMpUsed() > 0))) {
+             // Can't jump zero hexes.
+             legal = false;
+         } else if (hasEverUnloaded &&
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -342,4 +342,10 @@
+     public int reduceMovementWithShields(int reduceMPbyShield, int baseMP) {
+         return Math.min(reduceMPbyShield, Math.max(0, baseMP - 1));
+     }
++
++    /** {@inheritDoc} Core p.50 */
++    @Override
++    public boolean isJumpInPlaceAllowed(Entity entity) {
++        return entity instanceof Mek;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -282,4 +282,12 @@
+     public int reduceMovementWithShields(int reduceMPbyShield, int baseMP) {
+         return reduceMPbyShield;
+     }
++
++    /**
++     * May this unit jump into the hex it began the turn in, for 1 MP? If false, a jump of zero hexes is illegal. Core
++     * p.50
++     */
++    public boolean isJumpInPlaceAllowed(Entity entity) {
++        return false;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/JumpInPlaceTest.java
+@@ -0,0 +1,163 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.50: a Mek may jump into the hex it began the turn in, for 1 MP. A Wolverine (jump 5) or an Elemental squad
++ * (jump 3) on a clear 1 x 4 board, facing north.
++ */
++class JumpInPlaceTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void saveRules() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Entity place(String rules, String unit) {
++        return place(rules, unit, false);
++    }
++
++    private Entity place(String rules, String unit, boolean isBLK) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 4\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nhex 0104 0 \"\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        Entity entity = MMTestUtilities.getEntityForUnitTesting(unit, isBLK);
++        assertNotNull(entity);
++        entity.setId(1);
++        entity.setOwner(player);
++        game.addEntity(entity);
++        entity.setPosition(new Coords(0, 3));
++        entity.setFacing(0);
++        entity.setSecondaryFacing(0);
++        entity.setDeployed(true);
++        game.setPhase(GamePhase.MOVEMENT);
++        return entity;
++    }
++
++    private static MovePath path(Game game, Entity entity, MoveStepType... steps) {
++        MovePath path = new MovePath(game, entity);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    @Test
++    void coreMekJumpsInPlaceToTurnForOneMP() {
++        Entity mek = place(OptionsConstants.RULES_CORE, "Wolverine WVR-6R");
++        MovePath path = path(game, mek, MoveStepType.START_JUMP, MoveStepType.TURN_RIGHT, MoveStepType.TURN_RIGHT);
++        assertTrue(path.isMoveLegal(), "p.50: a jump into the starting hex is legal");
++        assertEquals(1, path.getMpUsed(), "p.50: for 1 MP");
++        assertEquals(EntityMovementType.MOVE_JUMP, path.getLastStepMovementType());
++        assertEquals(2, path.getFinalFacing());
++        assertEquals(new Coords(0, 3), path.getFinalCoords());
++    }
++
++    @Test
++    void coreMekJumpsInPlaceWithoutTurning() {
++        Entity mek = place(OptionsConstants.RULES_CORE, "Wolverine WVR-6R");
++        MovePath path = path(game, mek, MoveStepType.START_JUMP);
++        assertTrue(path.isMoveLegal(), "p.50: a jump into the starting hex is legal");
++        assertEquals(1, path.getMpUsed());
++        assertEquals(EntityMovementType.MOVE_JUMP, path.getLastStepMovementType());
++    }
++
++    @Test
++    void coreJumpThatLeavesTheHexCostsOneMPPerHex() {
++        Entity mek = place(OptionsConstants.RULES_CORE, "Wolverine WVR-6R");
++        MovePath straight = path(game, mek, MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS);
++        assertTrue(straight.isMoveLegal(), "Control");
++        assertEquals(2, straight.getMpUsed(), "Control: 1 MP per hex");
++        MovePath turned = path(game, mek, MoveStepType.START_JUMP, MoveStepType.TURN_RIGHT, MoveStepType.TURN_LEFT,
++              MoveStepType.FORWARDS, MoveStepType.FORWARDS, MoveStepType.FORWARDS);
++        assertTrue(turned.isMoveLegal(), "Control");
++        assertEquals(3, turned.getMpUsed(), "Control: facing is free while jumping");
++    }
++
++    @Test
++    void totalWarfareRefusesAJumpInPlace() {
++        Entity mek = place(OptionsConstants.RULES_TW, "Wolverine WVR-6R");
++        assertFalse(path(game, mek, MoveStepType.START_JUMP, MoveStepType.TURN_RIGHT).isMoveLegal(),
++              "Total Warfare control");
++        MovePath straight = path(game, mek, MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS);
++        assertEquals(2, straight.getMpUsed(), "Total Warfare control");
++    }
++
++    @Test
++    void coreNonMekKeepsTheTotalWarfareRule() {
++        Entity squad = place(OptionsConstants.RULES_CORE, "Elemental Battle Armor [Laser](Sqd5)", true);
++        assertFalse(path(game, squad, MoveStepType.START_JUMP, MoveStepType.TURN_RIGHT).isMoveLegal(),
++              "an Elemental squad cannot jump in place");
++        MovePath straight = path(game, squad, MoveStepType.START_JUMP, MoveStepType.FORWARDS);
++        assertTrue(straight.isMoveLegal(), "non-'Mek control");
++        assertEquals(1, straight.getMpUsed(), "non-'Mek control");
++    }
++}

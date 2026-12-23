@@ -1,0 +1,186 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -233,6 +233,13 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target must be within 1 elevation level");
+         }
+ 
++        // the level under each unit: its hex level plus its elevation there
++        if (Game.rulesManager.getRulesPhysical().isChargeLimitedToOneLevel() && (attackingEntity instanceof Mek)
++              && (te instanceof Mek)
++              && (Math.abs((srcHex.getLevel() + elevation) - (targHex.getLevel() + te.getElevation())) > 1)) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target more than one level away");
++        }
++
+         // can't attack mek making a different displacement attack
+         if (te.hasDisplacementAttack()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is already making a charge/DFA attack");
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -365,6 +365,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.77, Different Levels Table */
++    @Override
++    public boolean isChargeLimitedToOneLevel() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -256,6 +256,14 @@
+     public abstract boolean muleWeaponsCheck();
+ 
+     /**
++     * Is a charge limited to targets at most one level higher or lower? If false, the levels under the two units are
++     * not compared. Core p.77
++     */
++    public boolean isChargeLimitedToOneLevel() {
++        return false;
++    }
++
++    /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+      * @return {@code true} if attached iNarc pods can be removed, {@code false} if they stay until their location is
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/ChargeLevelDifferenceTest.java
+@@ -0,0 +1,135 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core pp.77, 78: a charge strikes a standing Mek at most one level higher or lower. A Wolverine on level 0 faces an
++ * Atlas whose hex is at the given level; "-" means not allowed.
++ */
++class ChargeLevelDifferenceTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(int targetLevel, boolean prone) throws Exception {
++        game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 " + targetLevel + " \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        attacker = unit("Wolverine WVR-6R", 1, owner, new Coords(0, 1), 0);
++        target = unit("Atlas AS7-D", 2, enemy, new Coords(0, 0), 3);
++        target.setProne(prone);
++        target.setDone(true); // a charge needs a target that has finished its movement (p.78)
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static String table(ToHitData toHit) {
++        if (toHit.getValue() == TargetRoll.IMPOSSIBLE) {
++            return "-";
++        }
++        return switch (toHit.getHitTable()) {
++            case ToHitData.HIT_KICK -> "kick";
++            case ToHitData.HIT_PUNCH -> "punch";
++            case ToHitData.HIT_NORMAL -> "normal";
++            default -> "table " + toHit.getHitTable();
++        };
++    }
++
++    @ParameterizedTest(name = "target level {0}, prone {1}: {2}")
++    @CsvSource({ "0, false, normal", "1, false, normal", "-1, false, normal", "0, true, -", "1, true, -",
++                 "-1, true, -", "2, false, -", "-2, false, -", "3, false, -" })
++    void charge(int level, boolean prone, String expected) throws Exception {
++        place(level, prone);
++        ToHitData toHit = new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              target.getPosition()).toHit(game);
++        assertEquals(expected, table(toHit), "p.77-78 charge: " + toHit.getDesc());
++    }
++}

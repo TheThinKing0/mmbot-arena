@@ -1,0 +1,261 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -462,10 +462,11 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No jumping allowed while charging");
+         }
+ 
+-        // no backwards
+-        if (md.contains(MoveStepType.BACKWARDS)
++        // no backwards, where the rules say so
++        if (!Game.rulesManager.getRulesPhysical().isBackwardStepInChargeApproachAllowed()
++              && (md.contains(MoveStepType.BACKWARDS)
+               || md.contains(MoveStepType.LATERAL_LEFT_BACKWARDS)
+-              || md.contains(MoveStepType.LATERAL_RIGHT_BACKWARDS)) {
++              || md.contains(MoveStepType.LATERAL_RIGHT_BACKWARDS))) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No backwards movement allowed while charging");
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -60,6 +60,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core pp.63, 78 */
++    @Override
++    public boolean isBackwardStepInChargeApproachAllowed() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core p.203 */
+     @Override
+     public boolean isBlindTorsoCockpitPhysicalAttackAllowed() {
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -52,6 +52,13 @@
+     }
+ 
+     /**
++     * May a charge's approach include backward steps? If false, a backward step rules out the charge. Core pp.63, 78
++     */
++    public boolean isBackwardStepInChargeApproachAllowed() {
++        return false;
++    }
++
++    /**
+      * May a Mek whose torso-mounted cockpit has lost all its sensors still make physical attacks, at +4? If false, it
+      * cannot make the attacks. Core p.203
+      */
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ChargeAfterBackwardStepTest.java
+@@ -0,0 +1,210 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.63, 78: a charge's approach may include backward steps, and its hexes count from the last reversal. A
++ * Wolverine walks north on a bare 1 x 8 board and charges a Wolverine; every roll passes.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class ChargeAfterBackwardStepTest {
++
++    private static final class Sixes extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return maxValue - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final Coords START = new Coords(0, 7);
++    private static final Coords TARGET_HEX = new Coords(0, 4);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Entity unit(Player owner, int id, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** The given steps, then the charge into the target's hex. */
++    private MovePath path(String rules, MoveStepType... steps) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 8\n"
++              + String.join("", java.util.stream.IntStream.rangeClosed(1, 8)
++              .mapToObj(row -> String.format("hex 01%02d 0 \"\" \"\"\n", row)).toList()) + "end"));
++        Player red = new Player(0, "Red");
++        red.setTeam(1);
++        game.addPlayer(0, red);
++        Player blue = new Player(1, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, blue);
++        attacker = unit(red, 1, START, 0);
++        target = unit(blue, 2, TARGET_HEX, 3);
++        target.setDone(true);
++        game.setupTeams();
++        Compute.setRNG(new Sixes());
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        MovePath path = new MovePath(game, attacker);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        path.addStep(MoveStepType.CHARGE, target);
++        return path;
++    }
++
++    private ToHitData charge(MovePath path) {
++        return new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), TARGET_HEX)
++              .toHit(game, path);
++    }
++
++    /** Returns the hexes counted for the charger (delta_distance). */
++    private int move(MovePath path) {
++        assertTrue(path.isMoveLegal(), "The move must be legal: " + path);
++        new MovePathHandler(gameManager, attacker, path, null).processMovement();
++        assertNotNull(attacker.getDisplacementAttack(), "the charge is declared");
++        return attacker.delta_distance;
++    }
++
++    @Test
++    void coreChargeAfterABackwardStepIsAllowed() {
++        MovePath path = path(OptionsConstants.RULES_CORE, MoveStepType.FORWARDS, MoveStepType.FORWARDS,
++              MoveStepType.BACKWARDS, MoveStepType.FORWARDS);
++        ToHitData toHit = charge(path);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), toHit.getDesc());
++    }
++
++    @Test
++    void coreChargerCountsTheHexesFromItsLastReversal() {
++        assertEquals(2, move(path(OptionsConstants.RULES_CORE, MoveStepType.FORWARDS, MoveStepType.FORWARDS,
++              MoveStepType.BACKWARDS, MoveStepType.FORWARDS)), "p.63: one hex forward and the target's hex");
++    }
++
++    @Test
++    void coreStraightChargeCountsEveryHex() {
++        assertEquals(3, move(path(OptionsConstants.RULES_CORE, MoveStepType.FORWARDS, MoveStepType.FORWARDS)),
++              "control: no reversal, two hexes and the target's hex");
++    }
++
++    @Test
++    void totalWarfareRefusesTheBackwardStep() {
++        MovePath path = path(OptionsConstants.RULES_TW, MoveStepType.FORWARDS, MoveStepType.FORWARDS,
++              MoveStepType.BACKWARDS, MoveStepType.FORWARDS);
++        assertEquals(TargetRoll.IMPOSSIBLE, charge(path).getValue(), "Total Warfare unchanged");
++    }
++}

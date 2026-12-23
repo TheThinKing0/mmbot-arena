@@ -1,0 +1,2489 @@
+//! BattleMech model: weapons, engines, heat sinks, equipment, damage state and derived values.
+
+use crate::hex::Coord;
+
+pub const LOC_HD: usize = 0;
+/// Cockpit types.
+pub const COCKPIT_STANDARD: u8 = 0;
+pub const COCKPIT_SMALL: u8 = 1;
+pub const COCKPIT_CONSOLE: u8 = 2;
+pub const COCKPIT_TORSO: u8 = 3;
+pub const COCKPIT_VR: u8 = 4;
+pub const LOC_CT: usize = 1;
+pub const LOC_LT: usize = 2;
+pub const LOC_RT: usize = 3;
+pub const LOC_LA: usize = 4;
+pub const LOC_RA: usize = 5;
+pub const LOC_LL: usize = 6;
+pub const LOC_RL: usize = 7;
+
+/// Indices of the rear torso armour in `armor[0..11]`.
+pub const ARMOR_CTR: usize = 8;
+pub const ARMOR_LTR: usize = 9;
+pub const ARMOR_RTR: usize = 10;
+
+pub const NUM_TEMPLATES: usize = 12;
+pub const MAX_WEAPONS: usize = 20;
+pub const MAX_AMMO_BINS: usize = 12;
+
+/// Location that receives transferred damage; `None` for HD and CT.
+#[inline(always)]
+pub const fn inward_location(loc: usize) -> Option<usize> {
+    match loc {
+        LOC_LA | LOC_LL => Some(LOC_LT),
+        LOC_RA | LOC_RL => Some(LOC_RT),
+        LOC_LT | LOC_RT => Some(LOC_CT),
+        _ => None,
+    }
+}
+
+/// Internal structure by tonnage: `[HD, CT, LT, RT, LA, RA, LL, RL]`.
+pub const fn internal_structure_for_tonnage(tonnage: u8) -> [u8; 8] {
+    match tonnage {
+        10 => [3, 4, 3, 3, 1, 1, 2, 2],
+        15 => [3, 5, 4, 4, 2, 2, 3, 3],
+        20 => [3, 6, 5, 5, 3, 3, 4, 4],
+        25 => [3, 8, 6, 6, 4, 4, 6, 6],
+        30 => [3, 10, 7, 7, 5, 5, 7, 7],
+        35 => [3, 11, 8, 8, 6, 6, 8, 8],
+        40 => [3, 12, 10, 10, 6, 6, 10, 10],
+        45 => [3, 14, 11, 11, 7, 7, 11, 11],
+        50 => [3, 16, 12, 12, 8, 8, 12, 12],
+        55 => [3, 18, 13, 13, 9, 9, 13, 13],
+        60 => [3, 20, 14, 14, 10, 10, 14, 14],
+        65 => [3, 21, 15, 15, 10, 10, 15, 15],
+        70 => [3, 22, 15, 15, 11, 11, 15, 15],
+        75 => [3, 23, 16, 16, 12, 12, 16, 16],
+        80 => [3, 25, 17, 17, 13, 13, 17, 17],
+        85 => [3, 27, 18, 18, 14, 14, 18, 18],
+        90 => [3, 29, 19, 19, 15, 15, 19, 19],
+        95 => [3, 30, 20, 20, 16, 16, 20, 20],
+        100 => [3, 31, 21, 21, 17, 17, 21, 21],
+        _ => [3, 16, 12, 12, 8, 8, 12, 12],
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EngineType {
+    Standard = 0,
+    ISXL = 1,
+    ClanXL = 2,
+    Light = 3,
+    Compact = 4,
+    XXL = 5,
+}
+
+impl EngineType {
+    /// Engine hits from the loss of a side torso.
+    #[inline]
+    pub const fn side_torso_engine_hits(self) -> u8 {
+        match self {
+            EngineType::Standard | EngineType::Compact => 0,
+            EngineType::ClanXL | EngineType::Light => 2,
+            EngineType::ISXL | EngineType::XXL => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MeleeWeapon {
+    None = 0,
+    Hatchet = 1, // tons / 5 up, -1 to hit (Core p.79)
+    Sword = 2,   // tons / 10 up + 1, -2 to hit (Core p.79)
+    Mace = 3,    // tons / 4 up, +1 to hit, no roll on a miss (Core p.194)
+    /// A girder or limb used as a club (Core p.79), kept on the right arm's slot
+    Club = 4,
+    /// A tree used as a club, gone after one hit (Core p.79)
+    TreeClub = 5,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WeaponClass {
+    Energy = 0,
+    Ballistic = 1,
+    Missile = 2,
+    Special = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WeaponType {
+    SmallLaser = 0,
+    MediumLaser = 1,
+    LargeLaser = 2,
+    ERSmallLaser = 3,
+    ERMediumLaser = 4,
+    ERLargeLaser = 5,
+    SmallPulseLaser = 6,
+    MediumPulseLaser = 7,
+    LargePulseLaser = 8,
+    PPC = 9,
+    ERPPC = 10,
+    LightPPC = 11,
+    HeavyPPC = 12,
+    SnubNosePPC = 13,
+    Flamer = 14,
+
+    ClanERSmallLaser = 15,
+    ClanERMediumLaser = 16,
+    ClanERLargeLaser = 17,
+    ClanSmallPulseLaser = 18,
+    ClanMediumPulseLaser = 19,
+    ClanLargePulseLaser = 20,
+    ClanHeavySmallLaser = 21,
+    ClanHeavyMediumLaser = 22,
+    ClanHeavyLargeLaser = 23,
+    ClanERMicroLaser = 24,
+    ClanMicroPulseLaser = 25,
+    ClanERPPC = 26,
+    ClanFlamer = 27,
+
+    MachineGun = 28,
+    LightMG = 29,
+    HeavyMG = 30,
+    AC2 = 31,
+    AC5 = 32,
+    AC10 = 33,
+    AC20 = 34,
+    UAC2 = 35,
+    UAC5 = 36,
+    UAC10 = 37,
+    UAC20 = 38,
+    LB2X = 39,
+    LB5X = 40,
+    LB10X = 41,
+    LB20X = 42,
+    RAC2 = 43,
+    RAC5 = 44,
+    GaussRifle = 45,
+    LightGaussRifle = 46,
+    HeavyGaussRifle = 47,
+
+    ClanMG = 48,
+    ClanUAC2 = 49,
+    ClanUAC5 = 50,
+    ClanUAC10 = 51,
+    ClanUAC20 = 52,
+    ClanLB2X = 53,
+    ClanLB5X = 54,
+    ClanLB10X = 55,
+    ClanLB20X = 56,
+    ClanGaussRifle = 57,
+    ClanAPGauss = 58,
+
+    LRM5 = 59,
+    LRM10 = 60,
+    LRM15 = 61,
+    LRM20 = 62,
+    SRM2 = 63,
+    SRM4 = 64,
+    SRM6 = 65,
+    StreakSRM2 = 66,
+    StreakSRM4 = 67,
+    StreakSRM6 = 68,
+    MRM10 = 69,
+    MRM20 = 70,
+    MRM30 = 71,
+    MRM40 = 72,
+    MML3 = 73,
+    MML5 = 74,
+    MML7 = 75,
+    MML9 = 76,
+    NarcBeacon = 77,
+    TAG = 78,
+
+    ClanLRM5 = 79,
+    ClanLRM10 = 80,
+    ClanLRM15 = 81,
+    ClanLRM20 = 82,
+    ClanSRM2 = 83,
+    ClanSRM4 = 84,
+    ClanSRM6 = 85,
+    ClanStreakSRM2 = 86,
+    ClanStreakSRM4 = 87,
+    ClanStreakSRM6 = 88,
+    ATM3 = 89,
+    ATM6 = 90,
+    ATM9 = 91,
+    ATM12 = 92,
+    ClanNarcBeacon = 93,
+    // Ammunition only; not selectable attacks.
+    ISAMSAmmo = 94,
+    ClanAMSAmmo = 95,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WeaponSpec {
+    pub name: &'static str,
+    pub class: WeaponClass,
+    pub heat: u8,
+    /// Damage per hit, or per missile or pellet.
+    pub damage: u8,
+    /// Rack size (0 for direct-fire weapons).
+    pub cluster_rack: u8,
+    /// Damage group size: 5 for LRMs and MRMs, 6 for ATMs (Core p.186), 2 for SRMs, 1 for LB-X cluster.
+    pub cluster_group: u8,
+    pub min_range: i32,
+    pub short_range: i32,
+    pub med_range: i32,
+    pub long_range: i32,
+    pub uses_ammo: bool,
+    pub ammo_per_ton: u16,
+    pub crit_slots: u8,
+    /// To-hit modifier (pulse -2, LB-X cluster -1, heavy laser +1).
+    pub to_hit_mod: i8,
+    /// Cluster roll modifier (MRM -1, ATM +2; Core p.186).
+    pub cluster_mod: i8,
+    /// Shots per attack: 2 for Ultra, 4 for rotary, 1 otherwise.
+    pub max_shots: u8,
+    pub is_streak: bool,
+    pub is_lbx: bool,
+    pub is_lrm: bool,
+    pub is_srm: bool,
+    pub is_mrm: bool,
+    pub is_atm: bool,
+    pub is_gauss: bool,
+    pub is_flamer: bool,
+    pub is_clan: bool,
+}
+
+const fn base_spec(
+    name: &'static str,
+    class: WeaponClass,
+    heat: u8,
+    damage: u8,
+    min_range: i32,
+    short_range: i32,
+    med_range: i32,
+    long_range: i32,
+    crit_slots: u8,
+) -> WeaponSpec {
+    WeaponSpec {
+        name,
+        class,
+        heat,
+        damage,
+        cluster_rack: 0,
+        cluster_group: 0,
+        min_range,
+        short_range,
+        med_range,
+        long_range,
+        uses_ammo: false,
+        ammo_per_ton: 0,
+        crit_slots,
+        to_hit_mod: 0,
+        cluster_mod: 0,
+        max_shots: 1,
+        is_streak: false,
+        is_lbx: false,
+        is_lrm: false,
+        is_srm: false,
+        is_mrm: false,
+        is_atm: false,
+        is_gauss: false,
+        is_flamer: false,
+        is_clan: false,
+    }
+}
+
+impl WeaponType {
+    pub const fn is_ams_ammo(self) -> bool {
+        matches!(self, Self::ISAMSAmmo | Self::ClanAMSAmmo)
+    }
+    pub const fn spec(self) -> WeaponSpec {
+        use WeaponClass::*;
+        use WeaponType::*;
+        match self {
+            ISAMSAmmo | ClanAMSAmmo => {
+                let mut s = base_spec("AMS ammunition", Special, 0, 2, 0, 0, 0, 0, 1);
+                s.uses_ammo = true;
+                s.is_clan = matches!(self, ClanAMSAmmo);
+                s.ammo_per_ton = if s.is_clan { 24 } else { 12 };
+                s
+            }
+            SmallLaser => base_spec("Small Laser", Energy, 1, 3, 0, 1, 2, 3, 1),
+            MediumLaser => base_spec("Medium Laser", Energy, 3, 5, 0, 3, 6, 9, 1),
+            LargeLaser => base_spec("Large Laser", Energy, 8, 8, 0, 5, 10, 15, 2),
+            ERSmallLaser => base_spec("ER Small Laser", Energy, 2, 3, 0, 2, 4, 5, 1),
+            ERMediumLaser => base_spec("ER Medium Laser", Energy, 5, 5, 0, 4, 8, 12, 1),
+            ERLargeLaser => base_spec("ER Large Laser", Energy, 12, 8, 0, 7, 14, 19, 2),
+            SmallPulseLaser => {
+                let mut s = base_spec("Small Pulse Laser", Energy, 2, 3, 0, 1, 2, 3, 1);
+                s.to_hit_mod = -2;
+                s
+            }
+            MediumPulseLaser => {
+                let mut s = base_spec("Medium Pulse Laser", Energy, 4, 6, 0, 2, 4, 6, 1);
+                s.to_hit_mod = -2;
+                s
+            }
+            LargePulseLaser => {
+                let mut s = base_spec("Large Pulse Laser", Energy, 10, 9, 0, 3, 7, 10, 2);
+                s.to_hit_mod = -2;
+                s
+            }
+            PPC => base_spec("PPC", Energy, 10, 10, 3, 6, 12, 18, 3),
+            ERPPC => base_spec("ER PPC", Energy, 15, 10, 0, 7, 14, 23, 3),
+            LightPPC => base_spec("Light PPC", Energy, 5, 5, 3, 6, 12, 18, 2),
+            HeavyPPC => base_spec("Heavy PPC", Energy, 15, 15, 3, 6, 12, 18, 4),
+            SnubNosePPC => base_spec("Snub-Nose PPC", Energy, 10, 10, 0, 9, 13, 15, 2),
+            Flamer => {
+                let mut s = base_spec("Flamer", Energy, 3, 2, 0, 1, 2, 3, 1);
+                s.is_flamer = true;
+                s
+            }
+
+            ClanERSmallLaser => {
+                let mut s = base_spec("Clan ER Small Laser", Energy, 2, 5, 0, 2, 4, 6, 1);
+                s.is_clan = true;
+                s
+            }
+            ClanERMediumLaser => {
+                let mut s = base_spec("Clan ER Medium Laser", Energy, 5, 7, 0, 5, 10, 15, 1);
+                s.is_clan = true;
+                s
+            }
+            ClanERLargeLaser => {
+                let mut s = base_spec("Clan ER Large Laser", Energy, 12, 10, 0, 8, 15, 25, 1);
+                s.is_clan = true;
+                s
+            }
+            ClanSmallPulseLaser => {
+                let mut s = base_spec("Clan Small Pulse Laser", Energy, 2, 3, 0, 2, 4, 6, 1);
+                s.to_hit_mod = -2;
+                s.is_clan = true;
+                s
+            }
+            ClanMediumPulseLaser => {
+                let mut s = base_spec("Clan Medium Pulse Laser", Energy, 4, 7, 0, 4, 8, 12, 1);
+                s.to_hit_mod = -2;
+                s.is_clan = true;
+                s
+            }
+            ClanLargePulseLaser => {
+                let mut s = base_spec("Clan Large Pulse Laser", Energy, 10, 10, 0, 6, 14, 20, 2);
+                s.to_hit_mod = -2;
+                s.is_clan = true;
+                s
+            }
+            ClanHeavySmallLaser => {
+                let mut s = base_spec("Clan Heavy Small Laser", Energy, 3, 6, 0, 1, 2, 3, 1);
+                s.to_hit_mod = 1;
+                s.is_clan = true;
+                s
+            }
+            ClanHeavyMediumLaser => {
+                let mut s = base_spec("Clan Heavy Medium Laser", Energy, 7, 10, 0, 3, 6, 9, 2);
+                s.to_hit_mod = 1;
+                s.is_clan = true;
+                s
+            }
+            ClanHeavyLargeLaser => {
+                let mut s = base_spec("Clan Heavy Large Laser", Energy, 18, 16, 0, 5, 10, 15, 3);
+                s.to_hit_mod = 1;
+                s.is_clan = true;
+                s
+            }
+            ClanERMicroLaser => {
+                let mut s = base_spec("Clan ER Micro Laser", Energy, 1, 2, 0, 1, 2, 4, 1);
+                s.is_clan = true;
+                s
+            }
+            ClanMicroPulseLaser => {
+                let mut s = base_spec("Clan Micro Pulse Laser", Energy, 1, 3, 0, 1, 2, 3, 1);
+                s.to_hit_mod = -2;
+                s.is_clan = true;
+                s
+            }
+            ClanERPPC => {
+                let mut s = base_spec("Clan ER PPC", Energy, 15, 15, 0, 7, 14, 23, 2);
+                s.is_clan = true;
+                s
+            }
+            ClanFlamer => {
+                let mut s = base_spec("Clan Flamer", Energy, 3, 2, 0, 1, 2, 3, 1);
+                s.is_flamer = true;
+                s.is_clan = true;
+                s
+            }
+
+            MachineGun => {
+                let mut s = base_spec("Machine Gun", Ballistic, 0, 2, 0, 1, 2, 3, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 200;
+                s
+            }
+            LightMG => {
+                let mut s = base_spec("Light Machine Gun", Ballistic, 0, 1, 0, 2, 4, 6, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 200;
+                s
+            }
+            HeavyMG => {
+                let mut s = base_spec("Heavy Machine Gun", Ballistic, 0, 3, 0, 1, 2, 2, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 100;
+                s
+            }
+            AC2 => {
+                let mut s = base_spec("AC/2", Ballistic, 1, 2, 4, 8, 16, 24, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 45;
+                s
+            }
+            AC5 => {
+                let mut s = base_spec("AC/5", Ballistic, 1, 5, 3, 6, 12, 18, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s
+            }
+            AC10 => {
+                let mut s = base_spec("AC/10", Ballistic, 3, 10, 0, 5, 10, 15, 7);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 10;
+                s
+            }
+            AC20 => {
+                let mut s = base_spec("AC/20", Ballistic, 7, 20, 0, 3, 6, 9, 10);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 5;
+                s
+            }
+            UAC2 => {
+                let mut s = base_spec("Ultra AC/2", Ballistic, 1, 2, 3, 8, 17, 25, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 45;
+                s.max_shots = 2;
+                s
+            }
+            UAC5 => {
+                let mut s = base_spec("Ultra AC/5", Ballistic, 1, 5, 2, 6, 13, 20, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.max_shots = 2;
+                s
+            }
+            UAC10 => {
+                let mut s = base_spec("Ultra AC/10", Ballistic, 4, 10, 0, 6, 12, 18, 7);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 10;
+                s.max_shots = 2;
+                s
+            }
+            UAC20 => {
+                let mut s = base_spec("Ultra AC/20", Ballistic, 8, 20, 0, 3, 7, 10, 10);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 5;
+                s.max_shots = 2;
+                s
+            }
+            LB2X => {
+                let mut s = base_spec("LB 2-X AC", Ballistic, 1, 1, 4, 9, 18, 27, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 45;
+                s.cluster_rack = 2;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s
+            }
+            LB5X => {
+                let mut s = base_spec("LB 5-X AC", Ballistic, 1, 1, 3, 7, 14, 21, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.cluster_rack = 5;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s
+            }
+            LB10X => {
+                let mut s = base_spec("LB 10-X AC", Ballistic, 2, 1, 0, 6, 12, 18, 6);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 10;
+                s.cluster_rack = 10;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s
+            }
+            LB20X => {
+                let mut s = base_spec("LB 20-X AC", Ballistic, 6, 1, 0, 4, 8, 12, 11);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 5;
+                s.cluster_rack = 20;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s
+            }
+            RAC2 => {
+                let mut s = base_spec("Rotary AC/2", Ballistic, 1, 2, 0, 6, 12, 18, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 45;
+                s.max_shots = 4;
+                s
+            }
+            RAC5 => {
+                let mut s = base_spec("Rotary AC/5", Ballistic, 1, 5, 0, 5, 10, 15, 6);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.max_shots = 4;
+                s
+            }
+            GaussRifle => {
+                let mut s = base_spec("Gauss Rifle", Ballistic, 1, 15, 2, 7, 15, 22, 7);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 8;
+                s.is_gauss = true;
+                s
+            }
+            LightGaussRifle => {
+                let mut s = base_spec("Light Gauss Rifle", Ballistic, 1, 8, 3, 8, 17, 25, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 16;
+                s.is_gauss = true;
+                s
+            }
+            HeavyGaussRifle => {
+                // Core p.184: no piloting roll; damage 25/20/10 by range.
+                let mut s = base_spec("Heavy Gauss Rifle", Ballistic, 2, 25, 4, 6, 13, 20, 11);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 4;
+                s.is_gauss = true;
+                s
+            }
+
+            ClanMG => {
+                let mut s = base_spec("Clan Machine Gun", Ballistic, 0, 2, 0, 1, 2, 3, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 200;
+                s.is_clan = true;
+                s
+            }
+            ClanUAC2 => {
+                let mut s = base_spec("Clan Ultra AC/2", Ballistic, 1, 2, 2, 9, 18, 27, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 45;
+                s.max_shots = 2;
+                s.is_clan = true;
+                s
+            }
+            ClanUAC5 => {
+                let mut s = base_spec("Clan Ultra AC/5", Ballistic, 1, 5, 0, 7, 14, 21, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.max_shots = 2;
+                s.is_clan = true;
+                s
+            }
+            ClanUAC10 => {
+                let mut s = base_spec("Clan Ultra AC/10", Ballistic, 3, 10, 0, 6, 12, 18, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 10;
+                s.max_shots = 2;
+                s.is_clan = true;
+                s
+            }
+            ClanUAC20 => {
+                let mut s = base_spec("Clan Ultra AC/20", Ballistic, 7, 20, 0, 4, 8, 12, 8);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 5;
+                s.max_shots = 2;
+                s.is_clan = true;
+                s
+            }
+            ClanLB2X => {
+                let mut s = base_spec("Clan LB 2-X AC", Ballistic, 1, 1, 4, 10, 20, 30, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 45;
+                s.cluster_rack = 2;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s.is_clan = true;
+                s
+            }
+            ClanLB5X => {
+                let mut s = base_spec("Clan LB 5-X AC", Ballistic, 1, 1, 3, 8, 15, 24, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.cluster_rack = 5;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s.is_clan = true;
+                s
+            }
+            ClanLB10X => {
+                let mut s = base_spec("Clan LB 10-X AC", Ballistic, 2, 1, 0, 6, 12, 18, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 10;
+                s.cluster_rack = 10;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s.is_clan = true;
+                s
+            }
+            ClanLB20X => {
+                let mut s = base_spec("Clan LB 20-X AC", Ballistic, 6, 1, 0, 4, 8, 12, 9);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 5;
+                s.cluster_rack = 20;
+                s.cluster_group = 1;
+                s.to_hit_mod = -1;
+                s.is_lbx = true;
+                s.is_clan = true;
+                s
+            }
+            ClanGaussRifle => {
+                let mut s = base_spec("Clan Gauss Rifle", Ballistic, 1, 15, 2, 7, 15, 22, 6);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 8;
+                s.is_gauss = true;
+                s.is_clan = true;
+                s
+            }
+            ClanAPGauss => {
+                let mut s = base_spec("Clan AP Gauss Rifle", Ballistic, 1, 3, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 40;
+                s.is_gauss = true;
+                s.is_clan = true;
+                s
+            }
+
+            LRM5 => {
+                let mut s = base_spec("LRM 5", Missile, 2, 1, 6, 7, 14, 21, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 24;
+                s.cluster_rack = 5;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            LRM10 => {
+                let mut s = base_spec("LRM 10", Missile, 4, 1, 6, 7, 14, 21, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 12;
+                s.cluster_rack = 10;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            LRM15 => {
+                let mut s = base_spec("LRM 15", Missile, 5, 1, 6, 7, 14, 21, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 8;
+                s.cluster_rack = 15;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            LRM20 => {
+                let mut s = base_spec("LRM 20", Missile, 6, 1, 6, 7, 14, 21, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 6;
+                s.cluster_rack = 20;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            SRM2 => {
+                let mut s = base_spec("SRM 2", Missile, 2, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 50;
+                s.cluster_rack = 2;
+                s.cluster_group = 2;
+                s.is_srm = true;
+                s
+            }
+            SRM4 => {
+                let mut s = base_spec("SRM 4", Missile, 3, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 25;
+                s.cluster_rack = 4;
+                s.cluster_group = 2;
+                s.is_srm = true;
+                s
+            }
+            SRM6 => {
+                let mut s = base_spec("SRM 6", Missile, 4, 2, 0, 3, 6, 9, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 15;
+                s.cluster_rack = 6;
+                s.cluster_group = 2;
+                s.is_srm = true;
+                s
+            }
+            StreakSRM2 => {
+                let mut s = base_spec("Streak SRM 2", Missile, 2, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 50;
+                s.cluster_rack = 2;
+                s.cluster_group = 2;
+                s.is_streak = true;
+                s.is_srm = true;
+                s
+            }
+            StreakSRM4 => {
+                let mut s = base_spec("Streak SRM 4", Missile, 3, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 25;
+                s.cluster_rack = 4;
+                s.cluster_group = 2;
+                s.is_streak = true;
+                s.is_srm = true;
+                s
+            }
+            StreakSRM6 => {
+                let mut s = base_spec("Streak SRM 6", Missile, 4, 2, 0, 3, 6, 9, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 15;
+                s.cluster_rack = 6;
+                s.cluster_group = 2;
+                s.is_streak = true;
+                s.is_srm = true;
+                s
+            }
+            MRM10 => {
+                // Core p.186: -1 on the cluster roll, 0 with Apollo
+                let mut s = base_spec("MRM 10", Missile, 4, 1, 0, 3, 8, 15, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 24;
+                s.cluster_rack = 10;
+                s.cluster_group = 5;
+                s.cluster_mod = -1;
+                s.is_mrm = true;
+                s
+            }
+            MRM20 => {
+                let mut s = base_spec("MRM 20", Missile, 6, 1, 0, 3, 8, 15, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 12;
+                s.cluster_rack = 20;
+                s.cluster_group = 5;
+                s.cluster_mod = -1;
+                s.is_mrm = true;
+                s
+            }
+            MRM30 => {
+                let mut s = base_spec("MRM 30", Missile, 10, 1, 0, 3, 8, 15, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 8;
+                s.cluster_rack = 30;
+                s.cluster_group = 5;
+                s.cluster_mod = -1;
+                s.is_mrm = true;
+                s
+            }
+            MRM40 => {
+                let mut s = base_spec("MRM 40", Missile, 12, 1, 0, 3, 8, 15, 7);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 6;
+                s.cluster_rack = 40;
+                s.cluster_group = 5;
+                s.cluster_mod = -1;
+                s.is_mrm = true;
+                s
+            }
+            MML3 => {
+                let mut s = base_spec("MML 3", Missile, 2, 1, 6, 7, 14, 21, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 40;
+                s.cluster_rack = 3;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            MML5 => {
+                let mut s = base_spec("MML 5", Missile, 3, 1, 6, 7, 14, 21, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 24;
+                s.cluster_rack = 5;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            MML7 => {
+                let mut s = base_spec("MML 7", Missile, 4, 1, 6, 7, 14, 21, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 17;
+                s.cluster_rack = 7;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            MML9 => {
+                let mut s = base_spec("MML 9", Missile, 5, 1, 6, 7, 14, 21, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 13;
+                s.cluster_rack = 9;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s
+            }
+            NarcBeacon => {
+                let mut s = base_spec("Narc Missile Beacon", Special, 0, 0, 0, 3, 6, 9, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 6;
+                s
+            }
+            TAG => base_spec("TAG", Special, 0, 0, 0, 5, 10, 15, 1),
+
+            ClanLRM5 => {
+                let mut s = base_spec("Clan LRM 5", Missile, 2, 1, 0, 7, 14, 21, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 24;
+                s.cluster_rack = 5;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanLRM10 => {
+                let mut s = base_spec("Clan LRM 10", Missile, 4, 1, 0, 7, 14, 21, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 12;
+                s.cluster_rack = 10;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanLRM15 => {
+                let mut s = base_spec("Clan LRM 15", Missile, 5, 1, 0, 7, 14, 21, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 8;
+                s.cluster_rack = 15;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanLRM20 => {
+                let mut s = base_spec("Clan LRM 20", Missile, 6, 1, 0, 7, 14, 21, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 6;
+                s.cluster_rack = 20;
+                s.cluster_group = 5;
+                s.is_lrm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanSRM2 => {
+                let mut s = base_spec("Clan SRM 2", Missile, 2, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 50;
+                s.cluster_rack = 2;
+                s.cluster_group = 2;
+                s.is_srm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanSRM4 => {
+                let mut s = base_spec("Clan SRM 4", Missile, 3, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 25;
+                s.cluster_rack = 4;
+                s.cluster_group = 2;
+                s.is_srm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanSRM6 => {
+                let mut s = base_spec("Clan SRM 6", Missile, 4, 2, 0, 3, 6, 9, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 15;
+                s.cluster_rack = 6;
+                s.cluster_group = 2;
+                s.is_srm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanStreakSRM2 => {
+                let mut s = base_spec("Clan Streak SRM 2", Missile, 2, 2, 0, 4, 8, 12, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 50;
+                s.cluster_rack = 2;
+                s.cluster_group = 2;
+                s.is_streak = true;
+                s.is_srm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanStreakSRM4 => {
+                let mut s = base_spec("Clan Streak SRM 4", Missile, 3, 2, 0, 4, 8, 12, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 25;
+                s.cluster_rack = 4;
+                s.cluster_group = 2;
+                s.is_streak = true;
+                s.is_srm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanStreakSRM6 => {
+                let mut s = base_spec("Clan Streak SRM 6", Missile, 4, 2, 0, 4, 8, 12, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 15;
+                s.cluster_rack = 6;
+                s.cluster_group = 2;
+                s.is_streak = true;
+                s.is_srm = true;
+                s.is_clan = true;
+                s
+            }
+            ATM3 => {
+                // Core p.186: groups of 6, Artemis built in
+                let mut s = base_spec("ATM 3", Missile, 2, 2, 4, 5, 10, 15, 2);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.cluster_rack = 3;
+                s.cluster_group = 6;
+                s.cluster_mod = 2;
+                s.is_atm = true;
+                s.is_clan = true;
+                s
+            }
+            ATM6 => {
+                let mut s = base_spec("ATM 6", Missile, 4, 2, 4, 5, 10, 15, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 10;
+                s.cluster_rack = 6;
+                s.cluster_group = 6;
+                s.cluster_mod = 2;
+                s.is_atm = true;
+                s.is_clan = true;
+                s
+            }
+            ATM9 => {
+                let mut s = base_spec("ATM 9", Missile, 6, 2, 4, 5, 10, 15, 4);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 7;
+                s.cluster_rack = 9;
+                s.cluster_group = 6;
+                s.cluster_mod = 2;
+                s.is_atm = true;
+                s.is_clan = true;
+                s
+            }
+            ATM12 => {
+                let mut s = base_spec("ATM 12", Missile, 8, 2, 4, 5, 10, 15, 5);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 5;
+                s.cluster_rack = 12;
+                s.cluster_group = 6;
+                s.cluster_mod = 2;
+                s.is_atm = true;
+                s.is_clan = true;
+                s
+            }
+            ClanNarcBeacon => {
+                let mut s = base_spec("Clan Narc Beacon", Special, 0, 0, 0, 4, 8, 12, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 6;
+                s.is_clan = true;
+                s
+            }
+        }
+    }
+
+    #[inline]
+    pub const fn is_autocannon(self) -> bool {
+        use WeaponType::*;
+        matches!(
+            self,
+            AC2 | AC5 | AC10 | AC20
+                | UAC2 | UAC5 | UAC10 | UAC20
+                | LB2X | LB5X | LB10X | LB20X
+                | RAC2 | RAC5
+                | ClanUAC2 | ClanUAC5 | ClanUAC10 | ClanUAC20
+                | ClanLB2X | ClanLB5X | ClanLB10X | ClanLB20X
+        )
+    }
+
+    #[inline]
+    pub const fn is_energy(self) -> bool {
+        matches!(self.spec().class, WeaponClass::Energy)
+    }
+
+    /// Whether a Targeting Computer helps this weapon.
+    #[inline]
+    pub const fn uses_targeting_computer(self) -> bool {
+        let s = self.spec();
+        matches!(s.class, WeaponClass::Energy | WeaponClass::Ballistic)
+            && !s.is_lbx
+            && !s.is_flamer
+            && !matches!(self, WeaponType::MachineGun | WeaponType::LightMG | WeaponType::HeavyMG | WeaponType::ClanMG)
+    }
+
+    /// Damage per hit at range `dist`.
+    #[inline]
+    pub const fn damage_at_range(self, dist: i32) -> u8 {
+        match self {
+            WeaponType::SnubNosePPC => {
+                if dist <= 9 { 10 } else if dist <= 13 { 8 } else { 5 }
+            }
+            WeaponType::HeavyGaussRifle => {
+                if dist <= 6 { 25 } else if dist <= 13 { 20 } else { 10 }
+            }
+            WeaponType::ATM3 | WeaponType::ATM6 | WeaponType::ATM9 | WeaponType::ATM12 => {
+                // ATM ammunition by range: HE to 9 (3 damage), standard to 15 (2), ER to 27 (1)
+                if dist <= 9 { 3 } else if dist <= 15 { 2 } else { 1 }
+            }
+            _ => self.spec().damage,
+        }
+    }
+
+    /// Expected damage on a hit, at short range or at the given range.
+    pub fn expected_damage_on_hit_with_mod(self, dist: i32, cluster_mod: i32) -> f32 {
+        let s = self.spec();
+        let dmg = self.damage_at_range(dist) as f32;
+        if s.cluster_rack == 0 {
+            if s.max_shots > 1 {
+                // Average number of hits: Ultra about 1.417, rotary about 2.64
+                expected_cluster_hits(s.max_shots, 0) * dmg
+            } else {
+                dmg
+            }
+        } else if s.is_streak {
+            (s.cluster_rack as f32) * dmg
+        } else {
+            expected_cluster_hits(s.cluster_rack, cluster_mod) * dmg
+        }
+    }
+
+    pub fn expected_damage_on_hit(self) -> f32 {
+        let s = self.spec();
+        self.expected_damage_on_hit_with_mod(s.short_range.max(1), s.cluster_mod as i32)
+    }
+
+    /// Damage per shot in an ammunition explosion: the full rack.
+    pub const fn ammo_explosion_dmg_per_shot(self) -> u32 {
+        let s = self.spec();
+        if s.is_gauss {
+            // Gauss ammunition is inert (Core p.96)
+            return 0;
+        }
+        if s.cluster_rack == 0 {
+            s.damage as u32
+        } else {
+            (s.cluster_rack as u32) * (s.damage as u32)
+        }
+    }
+
+    /// Range modifier with minimum range; `None` if out of range. Underwater ranges for energy weapons (Core p.127).
+    #[inline]
+    pub const fn range_modifier_env(self, dist: i32, underwater: bool) -> Option<i32> {
+        let s = self.spec();
+        if dist <= 0 {
+            return None;
+        }
+        if underwater && self.is_energy() {
+            if dist > s.med_range {
+                return None;
+            }
+            let base = if dist <= s.short_range { 2 } else { 4 };
+            let min_pen = if s.min_range > 0 && dist <= s.min_range {
+                s.min_range - dist + 1
+            } else {
+                0
+            };
+            return Some(base + min_pen);
+        }
+
+        // ATM: HE (0/3/6/9), standard (4/5/10/15), ER (4/9/18/27)
+        if s.is_atm {
+            let (min_r, sr, mr, lr) = if dist <= 9 {
+                (0, 3, 6, 9)
+            } else if dist <= 15 {
+                (4, 5, 10, 15)
+            } else {
+                (4, 9, 18, 27)
+            };
+            if dist > lr {
+                return None;
+            }
+            let base = if dist <= sr { 0 } else if dist <= mr { 2 } else { 4 };
+            let min_pen = if min_r > 0 && dist <= min_r { min_r - dist + 1 } else { 0 };
+            return Some(base + min_pen);
+        }
+
+        if dist > s.long_range {
+            return None;
+        }
+        let base = if dist <= s.short_range {
+            0
+        } else if dist <= s.med_range {
+            2
+        } else {
+            4
+        };
+        let min_pen = if s.min_range > 0 && dist <= s.min_range {
+            s.min_range - dist + 1
+        } else {
+            0
+        };
+        Some(base + min_pen)
+    }
+
+    #[inline]
+    pub const fn range_modifier(self, dist: i32) -> Option<i32> {
+        self.range_modifier_env(dist, false)
+    }
+}
+
+/// Cluster Hits Table; `roll` is clamped to `2..=12`.
+pub const fn cluster_hits(rack_size: u8, roll_2d6: i32) -> u8 {
+    let idx = if roll_2d6 < 2 {
+        0
+    } else if roll_2d6 > 12 {
+        10
+    } else {
+        (roll_2d6 - 2) as usize
+    };
+    const CLUSTER_2: [u8; 11] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2];
+    const CLUSTER_3: [u8; 11] = [1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3];
+    const CLUSTER_4: [u8; 11] = [1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4];
+    const CLUSTER_5: [u8; 11] = [1, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5];
+    const CLUSTER_6: [u8; 11] = [2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6];
+    const CLUSTER_7: [u8; 11] = [2, 2, 3, 4, 4, 4, 4, 6, 6, 7, 7];
+    const CLUSTER_9: [u8; 11] = [3, 3, 4, 5, 5, 5, 5, 7, 7, 9, 9];
+    const CLUSTER_10: [u8; 11] = [3, 3, 4, 6, 6, 6, 6, 8, 8, 10, 10];
+    const CLUSTER_12: [u8; 11] = [4, 4, 5, 8, 8, 8, 8, 10, 10, 12, 12];
+    const CLUSTER_15: [u8; 11] = [5, 5, 6, 9, 9, 9, 9, 12, 12, 15, 15];
+    const CLUSTER_20: [u8; 11] = [6, 6, 9, 12, 12, 12, 12, 16, 16, 20, 20];
+    const CLUSTER_30: [u8; 11] = [10, 10, 12, 18, 18, 18, 18, 24, 24, 30, 30];
+    const CLUSTER_40: [u8; 11] = [12, 12, 18, 24, 24, 24, 24, 32, 32, 40, 40];
+    match rack_size {
+        2 => CLUSTER_2[idx],
+        3 => CLUSTER_3[idx],
+        4 => CLUSTER_4[idx],
+        5 => CLUSTER_5[idx],
+        6 => CLUSTER_6[idx],
+        7 => CLUSTER_7[idx],
+        9 => CLUSTER_9[idx],
+        10 => CLUSTER_10[idx],
+        12 => CLUSTER_12[idx],
+        15 => CLUSTER_15[idx],
+        20 => CLUSTER_20[idx],
+        30 => CLUSTER_30[idx],
+        40 => CLUSTER_40[idx],
+        other => other,
+    }
+}
+
+/// Expected cluster hits over 2d6 with `roll_mod`.
+pub fn expected_cluster_hits(rack_size: u8, roll_mod: i32) -> f32 {
+    const WEIGHTS: [f32; 11] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+    let mut sum = 0.0f32;
+    for i in 0..11 {
+        let r = (i as i32) + 2 + roll_mod;
+        sum += WEIGHTS[i] * (cluster_hits(rack_size, r) as f32);
+    }
+    sum / 36.0
+}
+
+/// Escalating Failure Table (Core pp.180, 204).
+#[inline]
+pub const fn escalating_failure_tn(level: u8) -> u8 {
+    match level {
+        0 => 2,
+        1 => 3,
+        2 => 5,
+        3 => 7,
+        4 => 10,
+        5 => 11,
+        _ => 13,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CritSlot {
+    Empty,
+    LifeSupport,
+    Sensors,
+    Cockpit,
+    Engine,
+    Gyro,
+    Shoulder,
+    UpperArm,
+    LowerArm,
+    Hand,
+    Hip,
+    UpperLeg,
+    LowerLeg,
+    Foot,
+    HeatSink,
+    JumpJet,
+    Weapon(u8),
+    ArtemisIV(u8),
+    C3Slave,
+    /// An A-Pod or B-Pod, without effect among 'Mechs.
+    AntiPersonnelPod,
+    Ammo(u8),
+    ECM,
+    BAP,
+    AMS,
+    MASC,
+    TargetingComputer,
+    Melee(u8), // 0=LA, 1=RA
+    /// A C3 master, boosted C3 or C3i slot: can be hit, never networked.
+    C3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MountedWeapon {
+    pub wtype: WeaponType,
+    pub loc: u8,
+    pub rear_mounted: bool,
+    pub destroyed: bool,
+    /// Core p.183: the second critical hit destroys an autocannon.
+    pub ac_damaged: bool,
+    /// Linked Artemis IV (+2 on the cluster roll).
+    pub has_artemis_iv: bool,
+    /// Linked Apollo (Core p.197).
+    pub has_apollo: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct AmmoBin {
+    pub wtype: WeaponType,
+    pub loc: u8,
+    pub shots: u16,
+    pub destroyed: bool,
+    /// The bin's munition (Core pp.190-193). Only `Standard` is modelled.
+    pub munition: Munition,
+}
+
+/// A standard bin prints without its munition, which keeps trace hashes stable.
+impl std::fmt::Debug for AmmoBin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("AmmoBin");
+        d.field("wtype", &self.wtype).field("loc", &self.loc).field("shots", &self.shots).field("destroyed", &self.destroyed);
+        if self.munition != Munition::Standard {
+            d.field("munition", &self.munition);
+        }
+        d.finish()
+    }
+}
+
+/// Munitions (Core pp.190-193). `Other` is any outside Core. Artemis- and Narc-capable bins are standard ammunition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Munition {
+    #[default]
+    Standard = 0,
+    /// Autocannon: armour-piercing, caseless, flak, precision; LB-X cluster.
+    ArmorPiercing,
+    Caseless,
+    Flak,
+    Precision,
+    Cluster,
+    /// Missiles: acid (AX), inferno, semi-guided, thunder.
+    Acid,
+    Inferno,
+    SemiGuided,
+    Thunder,
+    /// MML bins hold LRM or SRM ammunition; ATM bins standard, extended-range or high-explosive.
+    MmlLrm,
+    MmlSrm,
+    AtmEr,
+    AtmHe,
+    /// Arrow IV homing; Narc and iNarc pods.
+    Homing,
+    NarcExplosive,
+    NarcHaywire,
+    NarcEcm,
+    NarcNemesis,
+    /// A munition outside Core.
+    Other,
+}
+
+impl Munition {
+    /// True if the simulator models this munition.
+    pub fn modelled(self) -> bool {
+        self == Munition::Standard
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MoveMode {
+    Stationary = 0,
+    Walk = 1,
+    Run = 2,
+    Jump = 3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Mech {
+    pub id: u8,
+    pub team: u8,
+    pub template_id: u8,
+    pub name_buf: [u8; 48],
+    pub name_len: u8,
+    pub tonnage: u8,
+    pub bv: u16,
+    pub is_clan: bool,
+    pub engine_type: EngineType,
+    pub double_heat_sinks: bool,
+
+    pub base_walk: u8,
+    pub base_jump: u8,
+
+    pub gunnery: u8,
+    pub piloting: u8,
+    pub pilot_hits: u8,
+    pub pilot_unconscious: bool,
+    /// True only between the first lost consciousness roll and this turn's recovery.
+    pub pilot_ko_this_round: bool,
+
+    pub pos: Coord,
+    pub facing: u8,
+    pub torso_twist: i8,
+    pub twisted_in_weapon_phase: bool,
+    pub prone: bool,
+    pub shutdown: bool,
+    pub alive: bool,
+
+    pub moved_this_turn: bool,
+    pub move_mode: MoveMode,
+    pub hexes_moved: u8,
+    pub movement_heat: u8,
+    pub used_masc_this_turn: bool,
+    pub used_minimum_movement: bool,
+    /// For a charge, hexes_moved includes the target's hex.
+    pub charge: Option<crate::charge::ChargeOrder>,
+    /// Core p.51: open after a fall or failed stand in this unit's own move, while MP of the declared mode are left.
+    pub mwin: Option<crate::move_window::MoveWindow>,
+    pub masc_consecutive: u8,
+
+    // Armour (0..8 front and limbs, 8=CTR, 9=LTR, 10=RTR)
+    pub armor: [u8; 11],
+    pub max_armor: [u8; 11],
+    pub internal: [u8; 8],
+    pub max_internal: [u8; 8],
+
+    // 8 locations x 12 slots
+    pub crits: [[CritSlot; 12]; 8],
+    pub crit_hit: [[bool; 12]; 8],
+    pub crit_counts: [u8; 8],
+
+    pub has_case: [bool; 8],
+    pub has_case_ii: [bool; 8],
+
+    pub has_ecm: bool,
+    pub has_bap: bool,
+    pub has_tag: bool,
+    pub has_ams: bool,
+    pub ams_ammo: u16,
+    pub ams_shots_this_turn: u8,
+    pub has_masc: bool,
+    pub has_tsm: bool,
+    pub has_stealth_armor: bool,
+    pub stealth_active: bool,
+    pub has_targeting_computer: bool,
+    pub melee_weapon: [MeleeWeapon; 2],
+    pub narc_attached: bool,
+
+    pub engine_hits: u8,
+    /// Engine slots already counted in engine_hits, by side torso (left, right). crit_hit also covers breached slots.
+    side_engine_hits: [u8; 2],
+    pub gyro_hits: u8,
+    pub sensor_hits: u8,
+    pub life_support_hit: bool,
+    pub pending_con_roll: bool,
+    /// Bit i: location i had a slot open to critical hits when this attack phase began.
+    pub attack_crit_start: u8,
+    pub arm_shoulder_hit: [bool; 2],
+    pub arm_upper_hit: [bool; 2],      // Core p.98: +1 to hit
+    pub arm_has_lower: [bool; 2],
+    pub arm_has_hand: [bool; 2],
+    /// Core p.127. A flooded leg is still present.
+    pub leg_breached: [bool; 2],
+    /// Flooded locations other than legs. Their slots are still present.
+    pub hull_breaches: u8,
+    pub leg_hip_hit: [bool; 2],        // 0=LL, 1=RL (Core pp.99, 110)
+    pub leg_upper_lower_hits: [u8; 2],
+    pub leg_foot_hit: [bool; 2],       // -1 MP, no piloting modifier (Core pp.110-111)
+
+    pub heat: i16,
+    pub active_heat_sinks: u8,
+    pub leg_heat_sinks: u8, // heat sinks in the legs, for Depth 1 cooling
+    pub active_jump_jets: u8,
+
+    pub weapons: [MountedWeapon; MAX_WEAPONS],
+    pub num_weapons: u8,
+    pub ammo: [AmmoBin; MAX_AMMO_BINS],
+    pub num_ammo: u8,
+
+    pub damage_taken_this_phase: u16,
+    pub arm_fired_this_turn: [bool; 2],
+    /// Virtual Reality Piloting Pod (Interstellar Operations: Alternate Eras p.63): Gunnery -1, Piloting -2; under
+    /// hostile ECM no weapon attacks and Piloting +3.
+    pub vr_pod: bool,
+    /// Cockpit type (`COCKPIT_*`, Core p.203). MegaMek treats the VR pod as torso-mounted for damage.
+    pub cockpit: u8,
+    /// Core p.203: the command console's second MechWarrior. The `pilot_*` fields always hold the current pilot;
+    /// `console_seat` is true while that is the second slot's.
+    pub crew2: crate::equipment_rules::Warrior,
+    pub console_seat: bool,
+    /// Core p.62: the arms are reversed this turn. Cleared at the turn's end.
+    pub arms_reversed: bool,
+    /// Core pp.102-103: outside heat gained this turn, at most 15.
+    pub outside_heat: u8,
+    /// Core p.39: 0 on the map; k = 1..=4 waits to walk on from edge k - 1 (0 north, 1 east, 2 south, 3 west). Its
+    /// `pos` is then a parking hex that it does not occupy.
+    pub walk_on: u8,
+    /// Core pp.79, 90, 97: the hex where each severed limb (left arm, right arm, left leg, right leg) lies until it
+    /// is picked up.
+    pub limbs_left: [Option<Coord>; 4],
+    /// Core pp.69-70: this unit spots for indirect fire this turn (+1 to its own attacks).
+    pub spotting: bool,
+    pub leg_fired_this_turn: [bool; 2],
+    pub weapon_heat_this_turn: u8,
+    pub total_damage_dealt: u32,
+}
+
+impl Mech {
+    pub fn hull_breached(&self, location: usize) -> bool {
+        location < 8 && self.hull_breaches & (1 << location) != 0
+    }
+
+    pub fn leg_flooded(&self, location: usize) -> bool {
+        match location {
+            LOC_LL => self.leg_breached[0],
+            LOC_RL => self.leg_breached[1],
+            _ => false,
+        }
+    }
+
+    pub fn leg_unusable(&self, location: usize) -> bool {
+        self.internal[location] == 0 || self.leg_flooded(location)
+    }
+
+    #[inline]
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(&self.name_buf[..self.name_len as usize]).unwrap_or("")
+    }
+
+    #[inline]
+    pub fn total_armor(&self) -> u32 {
+        self.armor.iter().map(|&v| v as u32).sum()
+    }
+
+    #[inline]
+    pub fn total_max_armor(&self) -> u32 {
+        self.max_armor.iter().map(|&v| v as u32).sum()
+    }
+
+    #[inline]
+    pub fn total_internal(&self) -> u32 {
+        self.internal.iter().map(|&v| v as u32).sum()
+    }
+
+    #[inline]
+    pub fn total_max_internal(&self) -> u32 {
+        self.max_internal.iter().map(|&v| v as u32).sum()
+    }
+
+    #[inline]
+    pub fn health_frac(&self) -> f32 {
+        if !self.alive {
+            return 0.0;
+        }
+        let cur = (self.total_armor() + self.total_internal()) as f32;
+        let max = (self.total_max_armor() + self.total_max_internal()).max(1) as f32;
+        cur / max
+    }
+
+    /// Triple-Strength Myomer is active at heat 9 or more.
+    #[inline]
+    pub const fn tsm_active(&self) -> bool {
+        self.has_tsm && self.heat >= 9
+    }
+
+    /// MP lost to heat.
+    #[inline]
+    pub const fn heat_mp_penalty(&self) -> u8 {
+        if self.heat >= 25 {
+            5
+        } else if self.heat >= 20 {
+            4
+        } else if self.heat >= 15 {
+            3
+        } else if self.heat >= 10 {
+            2
+        } else if self.heat >= 5 {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// To-hit modifier from heat.
+    #[inline]
+    pub const fn heat_fire_mod(&self) -> i32 {
+        if self.heat >= 24 {
+            4
+        } else if self.heat >= 17 {
+            3
+        } else if self.heat >= 13 {
+            2
+        } else if self.heat >= 8 {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Cooling per turn: 1 per single sink, 2 per double.
+    #[inline]
+    pub const fn base_cooling(&self) -> u8 {
+        if self.double_heat_sinks {
+            self.active_heat_sinks.saturating_mul(2)
+        } else {
+            self.active_heat_sinks
+        }
+    }
+
+    /// Hip damage or a destroyed leg (Core pp.47, 90).
+    #[inline]
+    pub fn has_hip_or_leg_level_restriction(&self) -> bool {
+        self.leg_unusable(LOC_LL)
+            || self.leg_unusable(LOC_RL)
+            || self.leg_hip_hit[0]
+            || self.leg_hip_hit[1]
+    }
+
+    /// Omitted from movement and initiative (Core pp.41, 49).
+    #[inline]
+    pub fn is_immobile(&self) -> bool {
+        if !self.alive || self.shutdown || self.pilot_unconscious {
+            return true;
+        }
+        self.leg_unusable(LOC_LL) && self.leg_unusable(LOC_RL)
+    }
+
+    /// Core p.98. A destroyed gyro restricts movement but does not make the unit immobile.
+    #[inline]
+    pub fn has_destroyed_gyro(&self) -> bool {
+        self.gyro_hits >= 2
+    }
+
+    #[inline]
+    pub fn legs_forcing_running_psr(&self) -> u8 {
+        let mut n = 0u8;
+        if self.leg_unusable(LOC_LL) || self.leg_hip_hit[0] {
+            n += 1;
+        }
+        if self.leg_unusable(LOC_RL) || self.leg_hip_hit[1] {
+            n += 1;
+        }
+        n
+    }
+
+    #[inline]
+    pub fn legs_forcing_landing_psr(&self) -> u8 {
+        let mut n = 0u8;
+        if self.leg_unusable(LOC_LL)
+            || self.leg_hip_hit[0]
+            || self.leg_upper_lower_hits[0] > 0
+            || self.leg_foot_hit[0]
+        {
+            n += 1;
+        }
+        if self.leg_unusable(LOC_RL)
+            || self.leg_hip_hit[1]
+            || self.leg_upper_lower_hits[1] > 0
+            || self.leg_foot_hit[1]
+        {
+            n += 1;
+        }
+        n
+    }
+
+    /// Actuator damage leaves at least 1 MP; heat can then reduce it to 0.
+    pub fn effective_walk_mp(&self) -> u8 {
+        if self.is_immobile() {
+            return 0;
+        }
+        if self.leg_unusable(LOC_LL) || self.leg_unusable(LOC_RL) {
+            // Core p.90: one remaining leg gives Walk 1 and Run 2. TSM does not raise it.
+            return 1u8.saturating_sub(self.heat_mp_penalty());
+        }
+        let mut mp = self.base_walk as i32;
+        if self.leg_hip_hit[0] { mp -= 1; }
+        if self.leg_hip_hit[1] { mp -= 1; }
+        mp -= (self.leg_upper_lower_hits[0] + self.leg_upper_lower_hits[1]) as i32;
+        if self.leg_foot_hit[0] { mp -= 1; }
+        if self.leg_foot_hit[1] { mp -= 1; }
+        mp = mp.max(1);
+        mp -= self.heat_mp_penalty() as i32;
+        if self.tsm_active() {
+            mp += 2;
+        }
+        mp.max(0) as u8
+    }
+
+    /// Rounded up after all Walk modifiers.
+    pub fn effective_run_mp(&self) -> u8 {
+        let walk = self.effective_walk_mp();
+        walk.saturating_add(walk.div_ceil(2))
+    }
+
+    /// MASC doubles the adjusted Walk MP.
+    pub fn effective_masc_run_mp(&self) -> u8 {
+        if !self.has_masc || self.leg_unusable(LOC_LL) || self.leg_unusable(LOC_RL) {
+            return 0;
+        }
+        self.effective_walk_mp().saturating_mul(2)
+    }
+
+    pub fn effective_jump_mp(&self) -> u8 {
+        if self.is_immobile() || self.prone {
+            return 0;
+        }
+        self.active_jump_jets
+    }
+
+    #[inline]
+    pub fn tmm(&self) -> i32 {
+        self.earned_tmm() - if self.is_immobile(){4}else{0}
+    }
+
+    /// Core p.63: the modifier stays if a fall or immobility follows the move.
+    #[inline]
+    pub fn earned_tmm(&self) -> i32 {
+        let base = match self.hexes_moved {
+            0..=2 => 0,
+            3..=4 => 1,
+            5..=6 => 2,
+            7..=9 => 3,
+            10..=17 => 4,
+            _ => 5,
+        };
+        if self.move_mode == MoveMode::Jump {
+            base + 1
+        } else {
+            base
+        }
+    }
+
+    /// Attacker movement modifier: 0, +1, +2 or +3 by mode (Core pp.63, 70). The +2 for firing prone (p.67) is
+    /// separate.
+    #[inline]
+    pub fn movement_mode_mod(&self) -> i32 {
+        match self.move_mode {
+            MoveMode::Stationary => 0,
+            MoveMode::Walk => 1,
+            MoveMode::Run => 2,
+            MoveMode::Jump => 3,
+        }
+    }
+
+    /// Spotter movement modifier (Core p.70).
+    #[inline]
+    pub fn spotter_move_mod(&self) -> i32 {
+        if !crate::move_rules::on(crate::move_rules::SPOTTER_MOVE_MOD) { self.attacker_move_mod() } else { self.movement_mode_mod() }
+    }
+
+    /// Movement modifier plus +2 while prone, cumulative (Core p.68).
+    #[inline]
+    pub fn attacker_move_mod(&self) -> i32 {
+        // Core pp.63, 67. Prone firing is additional to movement.
+        let movement = match self.move_mode {
+            MoveMode::Stationary => 0,
+            MoveMode::Walk => 1,
+            MoveMode::Run => 2,
+            MoveMode::Jump => 3,
+        };
+        movement + if self.prone { 2 } else { 0 }
+    }
+
+    #[inline]
+    pub fn ammo_for(&self, wtype: WeaponType) -> u16 {
+        let mut total = 0u16;
+        for i in 0..(self.num_ammo as usize) {
+            let b = self.ammo[i];
+            if !b.destroyed && b.wtype == wtype && !self.hull_breached(b.loc as usize) {
+                total = total.saturating_add(b.shots);
+            }
+        }
+        total
+    }
+
+    /// The bin MegaMek draws from: the first usable one in equipment order (LL, RL, LA, RA, LT, RT, CT, HD; slots
+    /// ascending).
+    pub fn megamek_ammo_bin(&self, wtype: WeaponType) -> Option<usize> {
+        const JAVA_INDEX: [u8; 8] = [0, 1, 3, 2, 5, 4, 7, 6]; // simulator location -> MegaMek location index
+        let mut best: Option<((u8, usize), usize)> = None;
+        for i in 0..(self.num_ammo as usize) {
+            let b = self.ammo[i];
+            if b.destroyed || b.wtype != wtype || b.shots == 0 || self.hull_breached(b.loc as usize) {
+                continue;
+            }
+            let loc = b.loc as usize;
+            let slot = self.crits[loc].iter().position(|c| *c == CritSlot::Ammo(i as u8)).unwrap_or(12);
+            let key = (7 - JAVA_INDEX[loc], slot);
+            if best.is_none_or(|(k, _)| key < k) {
+                best = Some((key, i));
+            }
+        }
+        best.map(|(_, i)| i)
+    }
+
+    /// One shot of `wtype` from bin `bin` while it can supply it, else as `consume_ammo`.
+    pub fn consume_ammo_from(&mut self, wtype: WeaponType, bin: u8) -> bool {
+        if bin != crate::combat::BIN_AUTO && crate::game_rules::on(crate::game_rules::NAMED_BIN) && crate::equipment_rules::bin_usable(self, wtype, bin as usize) {
+            self.ammo[bin as usize].shots -= 1;
+            return true;
+        }
+        self.consume_ammo(wtype)
+    }
+
+    pub fn consume_ammo(&mut self, wtype: WeaponType) -> bool {
+        if let Some(pick) = crate::equipment_rules::choose_bin(self, wtype) { // Core p.72: the player's choice
+            return match pick {
+                Some(i) => {
+                    self.ammo[i].shots -= 1;
+                    true
+                }
+                None => false,
+            };
+        }
+        if crate::attack_rules::on(crate::attack_rules::AUTOMATIC_BIN) {
+            return match self.megamek_ammo_bin(wtype) {
+                Some(i) => {
+                    self.ammo[i].shots -= 1;
+                    true
+                }
+                None => false,
+            };
+        }
+        for i in 0..(self.num_ammo as usize) {
+            if self.hull_breached(self.ammo[i].loc as usize) { continue; }
+            let b = &mut self.ammo[i];
+            if !b.destroyed && b.wtype == wtype && b.shots > 0 {
+                b.shots -= 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn consume_ams_round(&mut self) {
+        if self.ams_ammo == 0 { return; }
+        let flooded = self.hull_breaches;
+        for b in &mut self.ammo[..self.num_ammo as usize] {
+            if flooded & (1 << b.loc) != 0 { continue; }
+            if b.wtype.is_ams_ammo() && !b.destroyed && b.shots > 0 {
+                b.shots -= 1;
+                break;
+            }
+        }
+        self.ams_ammo -= 1;
+    }
+
+    pub fn has_live_ammo(&self) -> bool {
+        for i in 0..(self.num_ammo as usize) {
+            let b = self.ammo[i];
+            if !b.destroyed && b.shots > 0 && b.wtype.ammo_explosion_dmg_per_shot() > 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Piloting modifier from damage: gyro hit +2, destroyed leg +4, destroyed hip +1, upper or lower leg +1, foot 0.
+    #[inline]
+    /// Cockpit modifier to piloting rolls: small or torso-mounted +1 (Core pp.111, 203), VR pod -2.
+    pub fn cockpit_psr_mod(&self) -> i32 {
+        let vr = if self.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) { -2 } else { 0 };
+        let k = if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) && matches!(self.cockpit, COCKPIT_SMALL | COCKPIT_TORSO) { 1 } else { 0 };
+        vr + k + self.sensor_physical_mod() // Core p.203
+    }
+
+    /// Every piloting modifier the unit itself carries: damage and cockpit.
+    pub fn psr_forecast_mod(&self) -> i32 {
+        self.psr_damage_mod() + if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) { self.cockpit_psr_mod() } else { 0 }
+    }
+
+    /// Core p.62: neither arm was built with a lower arm or hand actuator, and the unit is not prone.
+    pub fn can_reverse_arms(&self) -> bool {
+        crate::attack_rules::on(crate::attack_rules::ARM_REVERSAL) && !self.prone
+            && [LOC_LA, LOC_RA].iter().all(|&l| !self.crits[l].iter().any(|c| matches!(c, CritSlot::LowerArm | CritSlot::Hand)))
+    }
+
+    /// Torso-mounted cockpit or VR pod, as MegaMek's `hasTorsoMountedCockpit`.
+    #[inline]
+    pub fn torso_cockpit(&self) -> bool {
+        crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) && matches!(self.cockpit, COCKPIT_TORSO | COCKPIT_VR)
+    }
+
+    pub fn psr_damage_mod(&self) -> i32 {
+        let mut m = if self.gyro_hits > 0 { 2 } else { 0 };
+        if self.leg_unusable(LOC_LL) {
+            m += 4;
+        } else {
+            if self.leg_hip_hit[0] { m += 1; }
+            m += self.leg_upper_lower_hits[0] as i32;
+        }
+        if self.leg_unusable(LOC_RL) {
+            m += 4;
+        } else {
+            if self.leg_hip_hit[1] { m += 1; }
+            m += self.leg_upper_lower_hits[1] as i32;
+        }
+        m
+    }
+
+    /// Arm weapon modifier (Core pp.97-98): shoulder +4, upper arm +1, lower arm 0.
+    #[inline]
+    pub fn arm_fire_mod(&self, loc: usize) -> i32 {
+        let arm = match loc {
+            LOC_LA => 0,
+            LOC_RA => 1,
+            _ => return 0,
+        };
+        if self.arm_shoulder_hit[arm] {
+            4
+        } else if self.arm_upper_hit[arm] {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Core pp.69, 81: +2 per upper or lower leg actuator, +1 per foot. Damage in either leg applies to every kick.
+    #[inline]
+    pub fn kick_actuator_mod(&self) -> i32 {
+        2 * (i32::from(self.leg_upper_lower_hits[0]) + i32::from(self.leg_upper_lower_hits[1]))
+            + i32::from(self.leg_foot_hit[0])
+            + i32::from(self.leg_foot_hit[1])
+    }
+
+    /// Core pp.69, 82: hand +1, lower arm +2, upper arm +2, missing by design or destroyed.
+    #[inline]
+    pub fn punch_actuator_mod(&self, arm: usize) -> i32 {
+        2 * i32::from(self.arm_upper_hit[arm])
+            + 2 * i32::from(!self.arm_has_lower[arm])
+            + i32::from(!self.arm_has_hand[arm])
+    }
+
+    /// Core p.82: lower arm +2, upper arm +2. A destroyed shoulder or hand forbids the attack.
+    #[inline]
+    pub fn melee_actuator_mod(&self, arm: usize) -> i32 {
+        2 * i32::from(self.arm_upper_hit[arm]) + 2 * i32::from(!self.arm_has_lower[arm])
+    }
+
+    #[inline]
+    pub fn weapon_ready(&self, idx: usize) -> bool {
+        if idx >= self.num_weapons as usize {
+            return false;
+        }
+        let w = self.weapons[idx];
+        if w.destroyed || self.internal[w.loc as usize] == 0 || self.leg_flooded(w.loc as usize) || self.hull_breached(w.loc as usize) {
+            return false;
+        }
+        let spec = w.wtype.spec();
+        if spec.uses_ammo && self.ammo_for(w.wtype) == 0 {
+            return false;
+        }
+        true
+    }
+
+    /// Core p.81: halved, rounded down, for each destroyed upper or lower leg actuator in either leg, after TSM; at
+    /// least 1.
+    #[inline]
+    pub const fn kick_damage(&self) -> u8 {
+        let mut base=self.tonnage/5;
+        if self.tsm_active(){base=base.saturating_mul(2)}
+        if self.leg_hip_hit[0] || self.leg_hip_hit[1] {return 0}
+        let mut losses=self.leg_upper_lower_hits[0]+self.leg_upper_lower_hits[1];
+        while losses>0 {base/=2; losses-=1}
+        if base==0 {1} else {base}
+    }
+
+    /// Core p.82: halved, rounded down, for the upper arm and again for the lower arm, after TSM; at least 1. A
+    /// destroyed shoulder gives 0.
+    #[inline]
+    pub const fn punch_damage(&self, arm: usize) -> u8 {
+        if self.arm_shoulder_hit[arm] {
+            return 0;
+        }
+        let mut base = (self.tonnage + 9) / 10;
+        if self.tsm_active() {
+            base = base.saturating_mul(2);
+        }
+        if self.arm_shoulder_hit[arm]{return 0}
+        // Core pp.82, 97-98. Apply each loss after base modifiers and round down.
+        if self.arm_upper_hit[arm]{base/=2}
+        if !self.arm_has_lower[arm]{base/=2}
+        if base==0 {1} else {base}
+    }
+
+    /// Damage of a hatchet, sword, mace or club, doubled by active TSM.
+    #[inline]
+    pub const fn melee_damage(&self, arm: usize) -> u8 {
+        let base = match self.melee_weapon[arm] {
+            MeleeWeapon::None => 0,
+            MeleeWeapon::Hatchet => (self.tonnage + 4) / 5,
+            MeleeWeapon::Sword => ((self.tonnage + 9) / 10) + 1,
+            MeleeWeapon::Mace => (self.tonnage + 3) / 4,
+            MeleeWeapon::Club | MeleeWeapon::TreeClub => self.tonnage / 5, // Core p.79: tons / 5, rounded down
+        };
+        // Core p.82: actuator damage changes the target number, never the damage.
+        if self.tsm_active() { base.saturating_mul(2) } else { base }
+    }
+
+    #[inline]
+    pub const fn fall_damage(&self) -> u8 {
+        (self.tonnage + 9) / 10
+    }
+
+    pub fn push_crit(&mut self, loc: usize, slot: CritSlot) {
+        let c = self.crit_counts[loc] as usize;
+        let max_slots = if loc == LOC_HD || loc == LOC_LL || loc == LOC_RL { 6 } else { 12 };
+        if c < max_slots {
+            self.crits[loc][c] = slot;
+            self.crit_counts[loc] += 1;
+        }
+    }
+
+    pub fn add_weapon(&mut self, wtype: WeaponType, loc: usize, rear_mounted: bool) -> Option<u8> {
+        let idx = self.num_weapons;
+        if (idx as usize) >= MAX_WEAPONS {
+            return None;
+        }
+        self.weapons[idx as usize] = MountedWeapon {
+            wtype,
+            loc: loc as u8,
+            rear_mounted,
+            destroyed: false,
+            ac_damaged: false,
+            has_artemis_iv: false,
+            has_apollo: false,
+        };
+        self.num_weapons += 1;
+        let slots = wtype.spec().crit_slots;
+        for _ in 0..slots {
+            self.push_crit(loc, CritSlot::Weapon(idx));
+        }
+        Some(idx)
+    }
+
+    pub fn add_ammo(&mut self, wtype: WeaponType, loc: usize, tons: u8) {
+        for _ in 0..tons {
+            let idx = self.num_ammo;
+            if (idx as usize) >= MAX_AMMO_BINS {
+                return;
+            }
+            self.ammo[idx as usize] = AmmoBin {
+                wtype,
+                loc: loc as u8,
+                shots: wtype.spec().ammo_per_ton,
+                destroyed: false,
+                munition: Munition::Standard,
+            };
+            self.num_ammo += 1;
+            self.push_crit(loc, CritSlot::Ammo(idx));
+        }
+    }
+
+    /// Core pp.91, 97. A destroyed side torso counts each engine slot in it once; critical hits elsewhere still
+    /// count.
+    pub(crate) fn record_engine_damage(&mut self, loc: usize, location_lost: bool) {
+        let added = if matches!(loc, LOC_LT | LOC_RT) {
+            let side = usize::from(loc == LOC_RT);
+            let previous = self.side_engine_hits[side];
+            let count = if location_lost {
+                self.engine_type.side_torso_engine_hits().saturating_sub(previous)
+            } else {
+                1
+            };
+            self.side_engine_hits[side] = previous.saturating_add(count);
+            count
+        } else {
+            debug_assert!(!location_lost);
+            1
+        };
+        self.engine_hits = self.engine_hits.saturating_add(added);
+        if self.engine_hits >= 3 {
+            self.alive = false;
+        }
+    }
+
+    pub(crate) const fn slots_per_sink(&self) -> u8 {
+        if !self.double_heat_sinks { 1 } else if self.is_clan { 2 } else { 3 }
+    }
+
+    /// Core pp.95, 98. Mark only the struck slot. Other slots of the same sink still absorb critical hits without a
+    /// further loss of cooling.
+    pub(crate) fn hit_sink_slot(&mut self, loc: usize, slot: usize) {
+        debug_assert_eq!(self.crits[loc][slot], CritSlot::HeatSink);
+        let width = self.slots_per_sink() as usize;
+        let slots = &self.crits[loc][..self.crit_counts[loc] as usize];
+        let ordinal = slots[..slot].iter().filter(|&&s| s == CritSlot::HeatSink).count();
+        let already_lost = slots.iter().enumerate()
+            .filter(|&(_, &s)| s == CritSlot::HeatSink)
+            .skip(ordinal / width * width)
+            .take(width)
+            .any(|(i, _)| self.crit_hit[loc][i]);
+        self.crit_hit[loc][slot] = true;
+        if !already_lost {
+            self.active_heat_sinks = self.active_heat_sinks.saturating_sub(1);
+            if matches!(loc, LOC_LL | LOC_RL) {
+                self.leg_heat_sinks = self.leg_heat_sinks.saturating_sub(1);
+            }
+        }
+    }
+
+    pub fn add_heat_sinks(&mut self, loc: usize, count: u8) {
+        for _ in 0..count {
+            for _ in 0..self.slots_per_sink() {
+                self.push_crit(loc, CritSlot::HeatSink);
+            }
+            if loc == LOC_LL || loc == LOC_RL {
+                self.leg_heat_sinks += 1;
+            }
+        }
+    }
+
+    pub fn add_jump_jets(&mut self, loc: usize, count: u8) {
+        for _ in 0..count {
+            self.push_crit(loc, CritSlot::JumpJet);
+        }
+    }
+
+    pub fn new_empty(
+        id: u8,
+        team: u8,
+        template_id: u8,
+        name: &str,
+        tonnage: u8,
+        bv: u16,
+        is_clan: bool,
+        engine_type: EngineType,
+        double_heat_sinks: bool,
+        walk: u8,
+        jump: u8,
+        heat_sinks: u8,
+        armor: [u8; 11],
+        has_lower_arms: [bool; 2],
+        has_hands: [bool; 2],
+    ) -> Self {
+        let internal = internal_structure_for_tonnage(tonnage);
+        let mut name_buf = [0u8; 48];
+        let bytes = name.as_bytes();
+        let name_len = bytes.len().min(48);
+        name_buf[..name_len].copy_from_slice(&bytes[..name_len]);
+        Self {
+            id,
+            team,
+            template_id,
+            name_buf,
+            name_len: name_len as u8,
+            tonnage,
+            bv,
+            is_clan,
+            engine_type,
+            double_heat_sinks,
+            base_walk: walk,
+            base_jump: jump,
+            gunnery: 4,
+            piloting: 5,
+            pilot_hits: 0,
+            pilot_unconscious: false,
+            pilot_ko_this_round: false,
+            pos: Coord::new(0, 0),
+            facing: 0,
+            torso_twist: 0,
+            twisted_in_weapon_phase: false,
+            prone: false,
+            shutdown: false,
+            alive: true,
+            moved_this_turn: false,
+            move_mode: MoveMode::Stationary,
+            hexes_moved: 0,
+            movement_heat: 0,
+            used_masc_this_turn: false,
+            used_minimum_movement: false,
+            mwin: None,
+            charge: None,
+            masc_consecutive: 0,
+            armor,
+            max_armor: armor,
+            internal,
+            max_internal: internal,
+            crits: [[CritSlot::Empty; 12]; 8],
+            crit_hit: [[false; 12]; 8],
+            crit_counts: [0; 8],
+            has_case: [is_clan; 8], // Clan 'Mechs have CASE in every location
+            has_case_ii: [false; 8],
+            has_ecm: false,
+            has_bap: false,
+            has_tag: false,
+            has_ams: false,
+            ams_ammo: 0,
+            ams_shots_this_turn: 0,
+            has_masc: false,
+            has_tsm: false,
+            has_stealth_armor: false,
+            stealth_active: false,
+            has_targeting_computer: false,
+            melee_weapon: [MeleeWeapon::None; 2],
+            narc_attached: false,
+            engine_hits: 0,
+            side_engine_hits: [0; 2],
+            gyro_hits: 0,
+            sensor_hits: 0,
+            life_support_hit: false,
+            pending_con_roll: false,
+            attack_crit_start: 0,
+            arm_shoulder_hit: [false; 2],
+            arm_upper_hit: [false; 2],
+            arm_has_lower: has_lower_arms,
+            arm_has_hand: has_hands,
+            leg_breached: [false; 2],
+            hull_breaches: 0,
+            leg_hip_hit: [false; 2],
+            leg_upper_lower_hits: [0; 2],
+            leg_foot_hit: [false; 2],
+            heat: 0,
+            active_heat_sinks: heat_sinks,
+            leg_heat_sinks: 0,
+            active_jump_jets: jump,
+            weapons: [MountedWeapon {
+                wtype: WeaponType::SmallLaser,
+                loc: 0,
+                rear_mounted: false,
+                destroyed: true,
+                ac_damaged: false,
+                has_artemis_iv: false,
+                has_apollo: false,
+            }; MAX_WEAPONS],
+            num_weapons: 0,
+            ammo: [AmmoBin {
+                wtype: WeaponType::MachineGun,
+                loc: 0,
+                shots: 0,
+                destroyed: true,
+                munition: Munition::Standard,
+            }; MAX_AMMO_BINS],
+            num_ammo: 0,
+            damage_taken_this_phase: 0,
+            arm_fired_this_turn: [false; 2],
+            vr_pod: false,
+            cockpit: 0,
+            crew2: crate::equipment_rules::Warrior::default(),
+            console_seat: false,
+            arms_reversed: false,
+            outside_heat: 0,
+            walk_on: 0,
+            limbs_left: [None; 4],
+            spotting: false,
+            leg_fired_this_turn: [false; 2],
+            weapon_heat_this_turn: 0,
+            total_damage_dealt: 0,
+        }
+    }
+
+    fn new_chassis(
+        id: u8,
+        team: u8,
+        template_id: u8,
+        name: &'static str,
+        tonnage: u8,
+        bv: u16,
+        walk: u8,
+        jump: u8,
+        heat_sinks: u8,
+        armor: [u8; 11],
+        has_lower_arms: [bool; 2],
+        has_hands: [bool; 2],
+    ) -> Self {
+        let mut m = Self::new_empty(
+            id,
+            team,
+            template_id,
+            name,
+            tonnage,
+            bv,
+            false,
+            EngineType::Standard,
+            false,
+            walk,
+            jump,
+            heat_sinks,
+            armor,
+            has_lower_arms,
+            has_hands,
+        );
+
+        m.push_crit(LOC_HD, CritSlot::LifeSupport);
+        m.push_crit(LOC_HD, CritSlot::Sensors);
+        m.push_crit(LOC_HD, CritSlot::Cockpit);
+        m.push_crit(LOC_HD, CritSlot::Sensors);
+        m.push_crit(LOC_HD, CritSlot::LifeSupport);
+
+        for _ in 0..6 {
+            m.push_crit(LOC_CT, CritSlot::Engine);
+        }
+        for _ in 0..4 {
+            m.push_crit(LOC_CT, CritSlot::Gyro);
+        }
+
+        for (i, &loc) in [LOC_LA, LOC_RA].iter().enumerate() {
+            m.push_crit(loc, CritSlot::Shoulder);
+            m.push_crit(loc, CritSlot::UpperArm);
+            if has_lower_arms[i] {
+                m.push_crit(loc, CritSlot::LowerArm);
+            }
+            if has_hands[i] {
+                m.push_crit(loc, CritSlot::Hand);
+            }
+        }
+
+        for &loc in &[LOC_LL, LOC_RL] {
+            m.push_crit(loc, CritSlot::Hip);
+            m.push_crit(loc, CritSlot::UpperLeg);
+            m.push_crit(loc, CritSlot::LowerLeg);
+            m.push_crit(loc, CritSlot::Foot);
+        }
+
+        m
+    }
+
+    /// One of 12 built-in BattleMechs (`template_id` in `0..12`).
+    pub fn from_template(id: u8, team: u8, template_id: u8) -> Self {
+        use WeaponType::*;
+        match template_id % (NUM_TEMPLATES as u8) {
+            0 => {
+                let mut m = Self::new_chassis(
+                    id, team, 0, "Locust LCT-1V", 20, 432, 8, 0, 10,
+                    [8, 10, 8, 8, 4, 4, 8, 8, 2, 2, 2],
+                    [false, false], [false, false],
+                );
+                m.add_weapon(MediumLaser, LOC_CT, false);
+                m.add_weapon(MachineGun, LOC_LA, false);
+                m.add_weapon(MachineGun, LOC_RA, false);
+                m.add_ammo(MachineGun, LOC_CT, 1);
+                m.add_heat_sinks(LOC_LT, 2);
+                m.add_heat_sinks(LOC_RT, 2);
+                m
+            }
+            1 => {
+                let mut m = Self::new_chassis(
+                    id, team, 1, "Jenner JR7-D", 35, 875, 7, 5, 10,
+                    [7, 10, 8, 8, 4, 4, 6, 6, 3, 4, 4],
+                    [false, false], [false, false],
+                );
+                m.add_weapon(MediumLaser, LOC_LA, false);
+                m.add_weapon(MediumLaser, LOC_LA, false);
+                m.add_weapon(MediumLaser, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_RA, false);
+                m.add_weapon(SRM4, LOC_CT, false);
+                m.add_ammo(SRM4, LOC_CT, 1);
+                m.add_jump_jets(LOC_LT, 2);
+                m.add_jump_jets(LOC_RT, 2);
+                m.add_jump_jets(LOC_LL, 1);
+                m.add_heat_sinks(LOC_LT, 1);
+                m
+            }
+            2 => {
+                let mut m = Self::new_chassis(
+                    id, team, 2, "Panther PNT-9R", 35, 769, 4, 4, 13,
+                    [9, 14, 10, 10, 10, 10, 12, 12, 7, 5, 5],
+                    [true, true], [true, true],
+                );
+                m.add_weapon(PPC, LOC_RA, false);
+                m.add_weapon(SRM4, LOC_CT, false);
+                m.add_ammo(SRM4, LOC_LT, 1);
+                m.add_jump_jets(LOC_LL, 2);
+                m.add_jump_jets(LOC_RL, 2);
+                m.add_heat_sinks(LOC_LT, 4);
+                m.add_heat_sinks(LOC_RT, 4);
+                m
+            }
+            3 => {
+                let mut m = Self::new_chassis(
+                    id, team, 3, "Wolverine WVR-6R", 55, 1101, 5, 5, 12,
+                    [9, 20, 16, 16, 16, 16, 20, 20, 7, 6, 6],
+                    [true, true], [true, true],
+                );
+                m.add_weapon(AC5, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_HD, false);
+                m.add_weapon(SRM6, LOC_LT, false);
+                m.add_ammo(AC5, LOC_LT, 1);
+                m.add_ammo(SRM6, LOC_LT, 1);
+                m.add_jump_jets(LOC_CT, 1);
+                m.add_jump_jets(LOC_LL, 2);
+                m.add_jump_jets(LOC_RL, 2);
+                m.add_heat_sinks(LOC_RT, 2);
+                m
+            }
+            4 => {
+                let mut m = Self::new_chassis(
+                    id, team, 4, "Hunchback HBK-4G", 50, 1041, 4, 0, 13,
+                    [9, 26, 20, 20, 16, 16, 20, 20, 5, 4, 4],
+                    [true, true], [true, true],
+                );
+                m.add_weapon(AC20, LOC_RT, false);
+                m.add_weapon(MediumLaser, LOC_LA, false);
+                m.add_weapon(MediumLaser, LOC_RA, false);
+                m.add_weapon(SmallLaser, LOC_HD, false);
+                m.add_ammo(AC20, LOC_LT, 2);
+                m.add_heat_sinks(LOC_LT, 3);
+                m.add_heat_sinks(LOC_LL, 1);
+                m.add_heat_sinks(LOC_RL, 1);
+                m
+            }
+            5 => {
+                let mut m = Self::new_chassis(
+                    id, team, 5, "Hunchback HBK-4P", 50, 1138, 4, 0, 23,
+                    [9, 26, 20, 20, 16, 16, 20, 20, 5, 4, 4],
+                    [true, true], [true, true],
+                );
+                for _ in 0..6 {
+                    m.add_weapon(MediumLaser, LOC_RT, false);
+                }
+                m.add_weapon(MediumLaser, LOC_LA, false);
+                m.add_weapon(MediumLaser, LOC_RA, false);
+                m.add_weapon(SmallLaser, LOC_HD, false);
+                m.add_heat_sinks(LOC_LT, 8);
+                m.add_heat_sinks(LOC_RT, 3);
+                m.add_heat_sinks(LOC_LL, 2);
+                m.add_heat_sinks(LOC_RL, 2);
+                m
+            }
+            6 => {
+                let mut m = Self::new_chassis(
+                    id, team, 6, "Centurion CN9-A", 50, 945, 4, 0, 10,
+                    [9, 18, 13, 13, 16, 16, 16, 16, 7, 6, 6],
+                    [true, true], [true, false],
+                );
+                m.add_weapon(AC10, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_CT, false);
+                m.add_weapon(MediumLaser, LOC_CT, true);
+                m.add_weapon(LRM10, LOC_LT, false);
+                m.add_ammo(AC10, LOC_RT, 2);
+                m.add_ammo(LRM10, LOC_LT, 2);
+                m.add_heat_sinks(LOC_LL, 1);
+                m.add_heat_sinks(LOC_RL, 1);
+                m
+            }
+            7 => {
+                let mut m = Self::new_chassis(
+                    id, team, 7, "Catapult CPLT-C1", 65, 1399, 4, 4, 15,
+                    [9, 24, 19, 19, 13, 13, 18, 18, 11, 8, 8],
+                    [false, false], [false, false],
+                );
+                m.add_weapon(LRM15, LOC_LA, false);
+                m.add_weapon(LRM15, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_CT, false);
+                m.add_weapon(MediumLaser, LOC_CT, false);
+                m.add_weapon(MediumLaser, LOC_LT, false);
+                m.add_weapon(MediumLaser, LOC_RT, false);
+                m.add_ammo(LRM15, LOC_LT, 1);
+                m.add_ammo(LRM15, LOC_RT, 1);
+                m.add_jump_jets(LOC_LT, 2);
+                m.add_jump_jets(LOC_RT, 2);
+                m.add_heat_sinks(LOC_LT, 2);
+                m.add_heat_sinks(LOC_RT, 2);
+                m.add_heat_sinks(LOC_LL, 1);
+                m
+            }
+            8 => {
+                let mut m = Self::new_chassis(
+                    id, team, 8, "Thunderbolt TDR-5S", 65, 1335, 4, 0, 15,
+                    [9, 30, 24, 24, 20, 20, 29, 29, 11, 6, 6],
+                    [true, true], [true, true],
+                );
+                m.add_weapon(LargeLaser, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_LT, false);
+                m.add_weapon(MediumLaser, LOC_LT, false);
+                m.add_weapon(MediumLaser, LOC_LT, false);
+                m.add_weapon(LRM15, LOC_RT, false);
+                m.add_weapon(SRM2, LOC_LT, false);
+                m.add_weapon(MachineGun, LOC_LA, false);
+                m.add_weapon(MachineGun, LOC_LA, false);
+                m.add_ammo(LRM15, LOC_RT, 2);
+                m.add_ammo(SRM2, LOC_LT, 1);
+                m.add_ammo(MachineGun, LOC_CT, 1);
+                m.add_heat_sinks(LOC_LL, 2);
+                m.add_heat_sinks(LOC_RL, 2);
+                m.add_heat_sinks(LOC_RT, 1);
+                m
+            }
+            9 => {
+                let mut m = Self::new_chassis(
+                    id, team, 9, "Warhammer WHM-6R", 70, 1299, 4, 0, 18,
+                    [9, 22, 17, 17, 20, 20, 15, 15, 9, 8, 8],
+                    [true, true], [false, false],
+                );
+                m.add_weapon(PPC, LOC_LA, false);
+                m.add_weapon(PPC, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_LT, false);
+                m.add_weapon(MediumLaser, LOC_RT, false);
+                m.add_weapon(SmallLaser, LOC_LT, false);
+                m.add_weapon(SmallLaser, LOC_RT, false);
+                m.add_weapon(SRM6, LOC_RT, false);
+                m.add_weapon(MachineGun, LOC_LT, false);
+                m.add_weapon(MachineGun, LOC_RT, false);
+                m.add_ammo(SRM6, LOC_CT, 1);
+                m.add_ammo(MachineGun, LOC_CT, 1);
+                m.add_heat_sinks(LOC_LT, 3);
+                m.add_heat_sinks(LOC_RT, 2);
+                m.add_heat_sinks(LOC_LL, 2);
+                m.add_heat_sinks(LOC_RL, 1);
+                m
+            }
+            10 => {
+                let mut m = Self::new_chassis(
+                    id, team, 10, "Awesome AWS-8Q", 80, 1605, 3, 0, 28,
+                    [9, 30, 24, 24, 24, 24, 33, 33, 19, 10, 10],
+                    [true, true], [true, false],
+                );
+                m.add_weapon(PPC, LOC_RA, false);
+                m.add_weapon(PPC, LOC_RT, false);
+                m.add_weapon(PPC, LOC_LT, false);
+                m.add_weapon(SmallLaser, LOC_HD, false);
+                m.add_heat_sinks(LOC_LT, 6);
+                m.add_heat_sinks(LOC_RT, 6);
+                m.add_heat_sinks(LOC_LA, 2);
+                m.add_heat_sinks(LOC_LL, 2);
+                m.add_heat_sinks(LOC_RL, 2);
+                m
+            }
+            _ => {
+                let mut m = Self::new_chassis(
+                    id, team, 11, "Atlas AS7-D", 100, 1897, 3, 0, 20,
+                    [9, 47, 32, 32, 34, 34, 41, 41, 14, 10, 10],
+                    [true, true], [true, true],
+                );
+                m.add_weapon(AC20, LOC_RT, false);
+                m.add_weapon(LRM20, LOC_LT, false);
+                m.add_weapon(SRM6, LOC_LT, false);
+                m.add_weapon(MediumLaser, LOC_LA, false);
+                m.add_weapon(MediumLaser, LOC_RA, false);
+                m.add_weapon(MediumLaser, LOC_CT, true);
+                m.add_weapon(MediumLaser, LOC_CT, true);
+                m.add_ammo(AC20, LOC_RT, 2);
+                m.add_ammo(LRM20, LOC_LT, 2);
+                m.add_ammo(SRM6, LOC_LT, 1);
+                m.add_heat_sinks(LOC_LT, 4);
+                m.add_heat_sinks(LOC_LL, 2);
+                m.add_heat_sinks(LOC_RL, 2);
+                m
+            }
+        }
+    }
+}

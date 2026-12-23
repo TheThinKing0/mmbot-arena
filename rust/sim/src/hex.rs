@@ -1,0 +1,585 @@
+//! Hex grid (odd-q offset, as MegaMek), board parser and random map generator.
+
+use std::fs;
+use std::path::Path;
+use crate::rng::Rng;
+
+/// 0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW.
+pub const DIR_N: u8 = 0;
+pub const DIR_NE: u8 = 1;
+pub const DIR_SE: u8 = 2;
+pub const DIR_S: u8 = 3;
+pub const DIR_SW: u8 = 4;
+pub const DIR_NW: u8 = 5;
+
+/// For even `x` (0-indexed).
+const NEIGHBORS_EVEN_X: [(i16, i16); 6] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (0, 1),
+    (-1, 0),
+    (-1, -1),
+];
+
+/// For odd `x` (0-indexed).
+const NEIGHBORS_ODD_X: [(i16, i16); 6] = [
+    (0, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Coord {
+    pub x: i16,
+    pub y: i16,
+}
+
+impl Coord {
+    #[inline(always)]
+    pub const fn new(x: i16, y: i16) -> Self {
+        Self { x, y }
+    }
+
+    /// Offset `(x, y)` to cube `(q, r, s)` with `q + r + s == 0`.
+    #[inline(always)]
+    pub const fn to_cube(self) -> (i32, i32, i32) {
+        let q = self.x as i32;
+        let r = (self.y as i32) - (q >> 1);
+        let s = -q - r;
+        (q, r, s)
+    }
+
+    /// Cube back to offset.
+    #[inline(always)]
+    pub const fn from_cube(q: i32, r: i32) -> Self {
+        let x = q as i16;
+        let y = (r + (q >> 1)) as i16;
+        Self { x, y }
+    }
+
+    #[inline(always)]
+    pub const fn distance(self, other: Self) -> i32 {
+        let (q1, r1, s1) = self.to_cube();
+        let (q2, r2, s2) = other.to_cube();
+        let dq = (q1 - q2).abs();
+        let dr = (r1 - r2).abs();
+        let ds = (s1 - s2).abs();
+        (dq + dr + ds) / 2
+    }
+
+    #[inline(always)]
+    pub const fn neighbor(self, dir: u8) -> Self {
+        let d = (dir % 6) as usize;
+        let (dx, dy) = if (self.x & 1) == 0 {
+            NEIGHBORS_EVEN_X[d]
+        } else {
+            NEIGHBORS_ODD_X[d]
+        };
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+        }
+    }
+
+    /// Centre of the hex; circumradius 1, neighbours sqrt(3) apart, +x east, +y south.
+    #[inline(always)]
+    pub fn to_world(self) -> (f64, f64) {
+        const SQRT3: f64 = 1.7320508075688772;
+        let px = (self.x as f64) * 1.5;
+        let py = SQRT3 * ((self.y as f64) + if (self.x & 1) != 0 { 0.5 } else { 0.0 });
+        (px, py)
+    }
+
+    /// Direction (0..6) closest to the vector from `self` to `target`.
+    pub fn direction_to(self, target: Self) -> u8 {
+        if self == target {
+            return DIR_N;
+        }
+        let (ax, ay) = self.to_world();
+        let (tx, ty) = target.to_world();
+        let dx = tx - ax;
+        let dy = ty - ay;
+        // Degrees clockwise from north.
+        let deg = dx.atan2(-dy).to_degrees();
+        let norm = (deg + 360.0 + 30.0) % 360.0;
+        ((norm / 60.0) as u8) % 6
+    }
+
+    /// Clockwise angle in degrees in `(-180.0, 180.0]` from `facing` (0..6) to `target`.
+    pub fn relative_angle_deg(self, facing: u8, target: Self) -> f64 {
+        if self == target {
+            return 0.0;
+        }
+        let (ax, ay) = self.to_world();
+        let (tx, ty) = target.to_world();
+        let deg = (tx - ax).atan2(-(ty - ay)).to_degrees();
+        let face_deg = (facing % 6) as f64 * 60.0;
+        let mut rel = (deg - face_deg) % 360.0;
+        if rel > 180.0 {
+            rel -= 360.0;
+        } else if rel <= -180.0 {
+            rel += 360.0;
+        }
+        rel
+    }
+}
+
+/// `delta` is -1 for left, +1 for right.
+#[inline(always)]
+pub const fn rotate_facing(facing: u8, delta: i8) -> u8 {
+    ((facing as i8 + delta).rem_euclid(6)) as u8
+}
+
+#[inline(always)]
+pub const fn opposite_facing(facing: u8) -> u8 {
+    (facing + 3) % 6
+}
+
+/// Fewest hexside turns between two facings (0..=3).
+#[inline(always)]
+pub const fn facing_diff(a: u8, b: u8) -> u8 {
+    let d = ((a as i8 - b as i8).rem_euclid(6)) as u8;
+    if d <= 3 { d } else { 6 - d }
+}
+
+/// As MegaMek's `IdealHex.isIntersectedBy`.
+#[inline]
+fn ideal_hex_center(c: Coord) -> (f64, f64) {
+    const X_CONST: f64 = 0.5773502691896257; // tan(pi / 6)
+    let ox = (c.x as f64) * X_CONST * 3.0;
+    let oy = (c.y as f64) * 2.0 + if (c.x & 1) != 0 { 1.0 } else { 0.0 };
+    (ox + X_CONST * 2.0, oy + 1.0)
+}
+
+#[inline]
+fn turns(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> i8 {
+    let cross = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if cross > 1e-6 {
+        1
+    } else if cross < -1e-6 {
+        -1
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn ideal_hex_intersected(c: Coord, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    const X_CONST: f64 = 0.5773502691896257;
+    let ox = (c.x as f64) * X_CONST * 3.0;
+    let oy = (c.y as f64) * 2.0 + if (c.x & 1) != 0 { 1.0 } else { 0.0 };
+    let cy = oy + 1.0;
+
+    let vx = [
+        ox + X_CONST,
+        ox + X_CONST * 3.0,
+        ox + X_CONST * 4.0,
+        ox + X_CONST * 3.0,
+        ox + X_CONST,
+        ox,
+    ];
+    let vy = [oy, oy, cy, oy + 2.0, oy + 2.0, cy];
+
+    let side1 = turns(x0, y0, x1, y1, vx[0], vy[0]);
+    if side1 == 0 {
+        return true;
+    }
+    for i in 1..6 {
+        let j = turns(x0, y0, x1, y1, vx[i], vy[i]);
+        if j == 0 || j != side1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// One step along a line of sight. If the line runs along a hexside, `primary` is the left hex and `alt` the right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterveningStep {
+    pub primary: Coord,
+    pub alt: Option<Coord>,
+}
+
+/// Hexes strictly between `from` and `to`, as MegaMek's `Coords.intervening`.
+pub fn intervening_hexes(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> usize {
+    let dist = from.distance(to);
+    if dist <= 1 {
+        return 0;
+    }
+
+    let (x0, y0) = ideal_hex_center(from);
+    let (x1, y1) = ideal_hex_center(to);
+    let rad = (x1 - x0).atan2(-(y1 - y0)).rem_euclid(std::f64::consts::TAU);
+    let deg = rad.to_degrees();
+    let is_divided = ((deg.rem_euclid(60.0)) - 30.0).abs() < 1e-3;
+
+    const HEX_SIDE: f64 = std::f64::consts::PI / 3.0;
+    let center_dir = if is_divided {
+        (((rad + 0.0001) / HEX_SIDE).round() as i32).rem_euclid(6) as u8
+    } else {
+        ((rad / HEX_SIDE).round() as i32).rem_euclid(6) as u8
+    };
+    let dirs = [
+        (center_dir + 1) % 6,
+        (center_dir + 5) % 6,
+        center_dir,
+    ];
+
+    let mut raw = [Coord::new(0, 0); 96];
+    let mut n_raw = 0usize;
+    let mut cur = from;
+    let mut guard = 0usize;
+    while cur != to && guard < 95 {
+        guard += 1;
+        let mut next = to;
+        for &d in &dirs {
+            let cand = cur.neighbor(d);
+            if ideal_hex_intersected(cand, x0, y0, x1, y1) {
+                next = cand;
+                break;
+            }
+        }
+        if next == to {
+            break;
+        }
+        if n_raw < raw.len() {
+            raw[n_raw] = next;
+            n_raw += 1;
+        }
+        cur = next;
+    }
+
+    if !is_divided {
+        let n = n_raw.min(64);
+        for i in 0..n {
+            out[i] = InterveningStep {
+                primary: raw[i],
+                alt: None,
+            };
+        }
+        return n;
+    }
+
+    // Along a hexside: [L, R, centre, L, R, centre, ...], as LosEffects.losDivided
+    let mut n_out = 0usize;
+    let mut idx = 0usize;
+    while idx < n_raw && n_out < 64 {
+        if idx + 1 < n_raw {
+            out[n_out] = InterveningStep {
+                primary: raw[idx],
+                alt: Some(raw[idx + 1]),
+            };
+            n_out += 1;
+            idx += 2;
+        } else {
+            break;
+        }
+        if idx < n_raw && n_out < 64 {
+            out[n_out] = InterveningStep {
+                primary: raw[idx],
+                alt: None,
+            };
+            n_out += 1;
+            idx += 1;
+        }
+    }
+    n_out
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hex {
+    /// Ground or water surface level; the water's floor is `elevation - water`.
+    pub elevation: i8,
+    /// 0 = clear, 1 = light woods, 2 = heavy woods.
+    pub woods: u8,
+    /// Exposed water depth in levels. A unit on intact ice is on the surface.
+    pub water: u8,
+    /// Core p.124. None for open terrain, Some(0) for ice on land, Some(depth) for ice over water.
+    pub ice: Option<u8>,
+    /// Rough terrain (+1 MP).
+    pub rough: bool,
+    /// Core p.53: road to road, a level change costs 1 MP less and may be 1 level more.
+    pub road: bool,
+    /// Building class; 0 means no building.
+    pub building_class: u8,
+    pub building_height: u8,
+    /// Core pp.102, 123-124: 0 not burning, `FIRE_NEW` set this turn, `FIRE_OLD` burning since an earlier turn or the
+    /// mission's start.
+    pub fire: u8,
+    /// p.124: the mission's smoke, 1 light, 2 heavy.
+    pub smoke: u8,
+    /// p.124: the smoke a unit sees: the mission's, one level more in a burning hex, at most 2; 0 under Wind (p.121).
+    /// Kept by `fire_smoke`.
+    pub haze: u8,
+    /// Core p.79: rubble; a girder club can be found here.
+    pub rubble: bool,
+}
+
+pub const FIRE_NEW: u8 = 1;
+pub const FIRE_OLD: u8 = 2;
+
+impl Hex {
+    /// p.124: woods and smoke for line of sight and attack modifiers, at most 2.
+    #[inline(always)]
+    pub const fn cover(self) -> u8 {
+        let w = if self.woods > 2 { 2 } else { self.woods };
+        let s = w + self.haze;
+        if s > 2 { if w > 2 { w } else { 2 } } else { s }
+    }
+
+    /// Level where a BattleMech's feet rest.
+    #[inline(always)]
+    pub const fn floor_elevation(self) -> i8 {
+        self.elevation.saturating_sub(self.water as i8)
+    }
+
+    /// Top of the woods (ground + 2), if any.
+    #[inline(always)]
+    pub const fn woods_top(self) -> i8 {
+        self.elevation + 2
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Board {
+    pub width: i16,
+    pub height: i16,
+    pub hexes: Vec<Hex>,
+}
+
+impl Board {
+    pub fn new_flat(width: i16, height: i16) -> Self {
+        Self {
+            width,
+            height,
+            hexes: vec![Hex::default(); (width as usize) * (height as usize)],
+        }
+    }
+
+    #[inline(always)]
+    pub fn in_bounds(&self, c: Coord) -> bool {
+        c.x >= 0 && c.x < self.width && c.y >= 0 && c.y < self.height
+    }
+
+    #[inline(always)]
+    pub fn index(&self, c: Coord) -> usize {
+        (c.y as usize) * (self.width as usize) + (c.x as usize)
+    }
+
+    #[inline(always)]
+    pub fn get(&self, c: Coord) -> Hex {
+        debug_assert!(self.in_bounds(c));
+        self.hexes[self.index(c)]
+    }
+
+    #[inline(always)]
+    pub fn get_mut(&mut self, c: Coord) -> &mut Hex {
+        let idx = self.index(c);
+        &mut self.hexes[idx]
+    }
+
+    /// Parse a MegaMek `.board` file from text.
+    pub fn from_megamek_board_str(content: &str) -> Result<Self, String> {
+        let mut width: i16 = 16;
+        let mut height: i16 = 17;
+        let mut board: Option<Board> = None;
+
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("size ") {
+                let mut parts = rest.split_whitespace();
+                width = parts
+                    .next()
+                    .ok_or_else(|| "missing width in size line".to_string())?
+                    .parse::<i16>()
+                    .map_err(|e| format!("invalid width: {e}"))?;
+                height = parts
+                    .next()
+                    .ok_or_else(|| "missing height in size line".to_string())?
+                    .parse::<i16>()
+                    .map_err(|e| format!("invalid height: {e}"))?;
+                board = Some(Board::new_flat(width, height));
+            } else if let Some(rest) = line.strip_prefix("hex ") {
+                let b = board.get_or_insert_with(|| Board::new_flat(width, height));
+                // hex XXYY <elev> "<terrains>" "<theme>"
+                let mut parts = rest.splitn(3, ' ');
+                let coord_str = parts.next().ok_or("missing hex coord")?;
+                let elev_str = parts.next().ok_or("missing hex elevation")?;
+                let tail = parts.next().unwrap_or("");
+
+                let half = coord_str.len() / 2;
+                let col: i16 = coord_str[..half]
+                    .parse()
+                    .map_err(|e| format!("bad hex col '{coord_str}': {e}"))?;
+                let row: i16 = coord_str[half..]
+                    .parse()
+                    .map_err(|e| format!("bad hex row '{coord_str}': {e}"))?;
+                let c = Coord::new(col - 1, row - 1);
+                if !b.in_bounds(c) {
+                    continue;
+                }
+                let elev: i8 = elev_str
+                    .parse()
+                    .map_err(|e| format!("bad elev '{elev_str}': {e}"))?;
+
+                let mut hex = Hex {
+                    elevation: elev,
+                    woods: 0,
+                    water: 0,
+                    ice: None,
+                    rough: false,
+                    road: false,
+                    building_class: 0,
+                    building_height: 0,
+                    fire: 0,
+                    smoke: 0,
+                    haze: 0,
+                    rubble: false,
+                };
+
+                if let Some(q1) = tail.find('"') {
+                    let after_q1 = &tail[q1 + 1..];
+                    if let Some(q2) = after_q1.find('"') {
+                        let terrain_str = &after_q1[..q2];
+                        for token in terrain_str.split(';') {
+                            let tok = token.trim();
+                            if tok.is_empty() {
+                                continue;
+                            }
+                            let mut kv = tok.split(':');
+                            let name = kv.next().unwrap_or("");
+                            let level: u8 = kv
+                                .next()
+                                .and_then(|v| v.parse::<i32>().ok())
+                                .map(|v| v.clamp(0, i8::MAX as i32) as u8)
+                                .unwrap_or(1);
+                            match name {
+                                "woods" | "jungle" => {
+                                    hex.woods = hex.woods.max(level.min(2));
+                                }
+                                "water" => {
+                                    hex.water = hex.water.max(level);
+                                }
+                                "building" => hex.building_class = level,
+                                "bldg_elev" => hex.building_height = level,
+                                "ice" => hex.ice = Some(0),
+                                "rough" | "rubble" => {
+                                    hex.rough = true;
+                                    hex.rubble |= name == "rubble";
+                                }
+                                "road" | "pavement" => {
+                                    hex.road = true;
+                                }
+                                // p.123: a mission fire burns from the start
+                                "fire" if crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) => hex.fire = FIRE_OLD,
+                                "smoke" if crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) => hex.smoke = level.min(2),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                // Tokens may come in either order. The submerged depth is kept apart so that surface movement stays
+                // dry.
+                if hex.ice.is_some() {
+                    hex.ice = Some(std::mem::take(&mut hex.water));
+                }
+                crate::fire_smoke::set_haze(&mut hex);
+                *b.get_mut(c) = hex;
+            }
+        }
+
+        board.ok_or_else(|| "no board data found".to_string())
+    }
+
+    /// Load a MegaMek `.board` file from disk.
+    pub fn from_megamek_board_file<P: AsRef<Path>>(path: P) -> Result<Self, String> {
+        let content = fs::read_to_string(path.as_ref())
+            .map_err(|e| format!("failed to read board {:?}: {e}", path.as_ref()))?;
+        Self::from_megamek_board_str(&content)
+    }
+
+    /// Random map with hills, woods, a pond and rough.
+    pub fn generate_procedural(width: i16, height: i16, seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let mut board = Board::new_flat(width, height);
+
+        let num_hills = 2 + rng.gen_range(3);
+        for _ in 0..num_hills {
+            let cx = (2 + rng.gen_range((width - 4).max(1) as usize)) as i16;
+            let cy = (2 + rng.gen_range((height - 4).max(1) as usize)) as i16;
+            let center = Coord::new(cx, cy);
+            let radius = 1 + rng.gen_range(3) as i32;
+            let peak = 1 + rng.gen_range(2) as i8;
+            for y in 0..height {
+                for x in 0..width {
+                    let c = Coord::new(x, y);
+                    let d = c.distance(center);
+                    if d <= radius {
+                        let elev = if d == 0 { peak } else { (peak - 1).max(1) };
+                        let h = board.get_mut(c);
+                        if elev > h.elevation {
+                            h.elevation = elev;
+                        }
+                    }
+                }
+            }
+        }
+
+        let num_woods = 3 + rng.gen_range(4);
+        for _ in 0..num_woods {
+            let cx = rng.gen_range(width as usize) as i16;
+            let cy = rng.gen_range(height as usize) as i16;
+            let center = Coord::new(cx, cy);
+            let radius = 1 + rng.gen_range(2) as i32;
+            let heavy = rng.gen_range(3) == 0;
+            for y in 0..height {
+                for x in 0..width {
+                    let c = Coord::new(x, y);
+                    let d = c.distance(center);
+                    if d <= radius && rng.gen_range(10) < 7 {
+                        let h = board.get_mut(c);
+                        h.woods = if heavy && d == 0 { 2 } else { h.woods.max(1) };
+                    }
+                }
+            }
+        }
+
+        if rng.gen_range(2) == 0 {
+            let cx = (3 + rng.gen_range((width - 6).max(1) as usize)) as i16;
+            let cy = (3 + rng.gen_range((height - 6).max(1) as usize)) as i16;
+            let center = Coord::new(cx, cy);
+            for y in 0..height {
+                for x in 0..width {
+                    let c = Coord::new(x, y);
+                    if c.distance(center) <= 1 {
+                        let h = board.get_mut(c);
+                        if h.elevation == 0 && h.woods == 0 {
+                            h.water = 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let num_rough = 4 + rng.gen_range(6);
+        for _ in 0..num_rough {
+            let c = Coord::new(
+                rng.gen_range(width as usize) as i16,
+                rng.gen_range(height as usize) as i16,
+            );
+            let h = board.get_mut(c);
+            if h.water == 0 && h.woods == 0 {
+                h.rough = true;
+            }
+        }
+
+        board
+    }
+}

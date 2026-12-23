@@ -1,0 +1,59 @@
+Woods and smoke between two units count once
+
+The to-hit estimate added the woods and smoke in between, and then added them again with the line of
+sight. Only the target's own hex is added now, besides the line of sight.
+
+Test. FireControlTest.testGuessToHitModifierHelperForAnyAttack, updated: light woods two hexes away
+give 1, not 2.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -437,13 +437,9 @@
+             toHitData.addModifier(TH_TAR_SPRINT);
+         }
+ 
+-        // terrain modifiers, since "compute" won't let me do these remotely
+-        LosEffects los = LosEffects.calculateLOS(game, shooter, target);
+-
+-        // We want to check the target hex _and_ the intervening hexes for woods, smoke, etc.
++        // Terrain in between comes with the line of sight.
+         final Hex targetHex = game.getBoard(target.getBoardId()).getHex(targetState.getPosition());
+-        int woodsLevel = targetHex.terrainLevel(Terrains.WOODS) +
+-              ((los.thruWoods()) ? los.getLightWoods() + los.getHeavyWoods() + los.getUltraWoods() : 0);
++        int woodsLevel = targetHex.terrainLevel(Terrains.WOODS);
+         if (targetHex.terrainLevel(Terrains.JUNGLE) > woodsLevel) {
+             woodsLevel = targetHex.terrainLevel(Terrains.JUNGLE);
+         }
+@@ -451,9 +447,7 @@
+             toHitData.addModifier(woodsLevel, TH_WOODS);
+         }
+ 
+-        // final int smokeLevel = targetHex.terrainLevel(Terrains.SMOKE);
+-        final int smokeLevel = targetHex.terrainLevel(Terrains.SMOKE) +
+-              los.getLightSmoke() + los.getHeavySmoke();
++        final int smokeLevel = targetHex.terrainLevel(Terrains.SMOKE);
+         if (1 <= smokeLevel) {
+             // Smoke level doesn't necessarily correspond to the to-hit modifier
+             // even levels are light smoke, odd are heavy smoke
+diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
+--- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
+@@ -1502,14 +1502,15 @@
+                     1,
+                     mockGame));
+ 
+-        // Stand the target farther away in light woods
++        // Stand the target farther away in light woods. Only its own hex counts here: the guess for a weapon adds the
++        // woods in between with the line of sight.
+         mockShooterCoords = new Coords(0, 0);
+         when(mockShooter.getPosition()).thenReturn(mockShooterCoords);
+         mockTargetCoords = new Coords(0, 2);
+         when(mockTarget.getPosition()).thenReturn(mockTargetCoords);
+ 
+         expected = new ToHitData();
+-        expected.addModifier(2, FireControl.TH_WOODS);
++        expected.addModifier(1, FireControl.TH_WOODS);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierHelperForAnyAttack(mockShooter,
+                     mockShooterState,

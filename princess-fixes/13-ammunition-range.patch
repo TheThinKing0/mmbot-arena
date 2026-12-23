@@ -1,0 +1,47 @@
+ATM and MML launchers reach as far as their ammunition
+
+The range of these launchers depends on the ammunition (Core Rulebook, pp. 186, 252). MegaMek's
+movement estimate gave an MML range 0 and an ATM range 15. It now uses the longest range among the
+ammunition left.
+
+Test. MegaMek's BotArtilleryRangeTest for the other weapons. Checked: a Bombardier BMB-14K reaches
+21 hexes, not 3, and a Black Hawk (Nova) E 27, not 15.
+
+diff --git a/megamek/src/megamek/client/bot/princess/ArtilleryReach.java b/megamek/src/megamek/client/bot/princess/ArtilleryReach.java
+--- a/megamek/src/megamek/client/bot/princess/ArtilleryReach.java
++++ b/megamek/src/megamek/client/bot/princess/ArtilleryReach.java
+@@ -32,6 +32,7 @@
+  */
+ package megamek.client.bot.princess;
+ 
++import megamek.common.RangeType;
+ import megamek.common.board.Board;
+ import megamek.common.compute.ArtilleryRange;
+ import megamek.common.equipment.AmmoMounted;
+@@ -127,7 +128,8 @@
+     /**
+      * The furthest the unit can attack this turn, in hexes. This matches {@link Entity#getMaxWeaponRange(boolean)}
+      * except that direct-fire artillery counts as {@link #DIRECT_FIRE_MAXIMUM_RANGE} rather than its range in map
+-     * sheets. Airborne units and attacks on airborne targets use the entity's own answer unchanged.
++     * sheets, and ATM and MML launchers reach as far as the ammunition they have left.
++     * Airborne units and attacks on airborne targets use the entity's own answer unchanged.
+      *
+      * @param entity         the unit
+      * @param airborneTarget whether the target is airborne
+@@ -160,6 +162,16 @@
+             } else {
+                 WeaponType weaponType = weapon.getType();
+                 range = useExtremeRange ? weaponType.getExtremeRange() : weaponType.getLongRange();
++                if (weaponType.getAmmoType().isAnyOf(AmmoType.AmmoTypeEnum.ATM, AmmoType.AmmoTypeEnum.IATM,
++                      AmmoType.AmmoTypeEnum.MML)) {
++                    range = 0;
++                    for (AmmoMounted ammo : entity.getAmmo(weapon)) {
++                        if (ammo.getUsableShotsLeft() > 0) {
++                            range = Math.max(range, weaponType.getRanges(weapon, ammo)[useExtremeRange
++                                  ? RangeType.RANGE_EXTREME : RangeType.RANGE_LONG]);
++                        }
++                    }
++                }
+             }
+             maxRange = Math.max(maxRange, range);
+         }

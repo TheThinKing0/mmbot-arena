@@ -1,0 +1,176 @@
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -312,6 +312,12 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+         }
+ 
++        // Core p.77
++        if ((te instanceof Mek) && te.isUnderwater()
++              && Game.rulesManager.getRulesPhysical().isDeathFromAboveBarredAgainstSubmergedMek()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++        }
++
+         // Attacks against adjacent buildings automatically hit.
+         if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK) ||
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -272,6 +272,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.77 */
++    @Override
++    public boolean isDeathFromAboveBarredAgainstSubmergedMek() {
++        return true;
++    }
++
+     /**
+      * A Mek's charge is halved per damage group in the damage code (Core p.77); other units have the whole charge
+      * halved.
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -206,6 +206,11 @@
+         return false;
+     }
+ 
++    /** Is a death from above impossible against a fully submerged Mek? If false, depth does not matter. Core p.77 */
++    public boolean isDeathFromAboveBarredAgainstSubmergedMek() {
++        return false;
++    }
++
+     /**
+      * Missed charges, where does the attacker end up?
+      *
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/DfaAgainstSubmergedMekTest.java
+@@ -0,0 +1,129 @@
++package megamek.common.actions;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.77: no death from above against a fully submerged Mek. A Wolverine on clear ground at 0102 aims at an Atlas at
++ * 0101.
++ */
++class DfaAgainstSubmergedMekTest {
++    private RulesManager previous;
++    private Game game;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previous = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    private int dfa(String rules, String targetHex, int elevation, boolean prone) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 " + targetHex + " \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        Entity wolverine = unit("Wolverine WVR-6R", 1, one, new Coords(0, 1), 0);
++        Entity atlas = unit("Atlas AS7-D", 2, two, new Coords(0, 0), elevation);
++        atlas.setProne(prone);
++        atlas.setDone(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        return DfaAttackAction.toHit(game, wolverine.getId(), atlas, new Coords(0, 1)).getValue();
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords at, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(0);
++        unit.setSecondaryFacing(0);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    @Test
++    void coreNoDeathFromAboveOnAMekStandingInDepth2() {
++        assertEquals(TargetRoll.IMPOSSIBLE, dfa(OptionsConstants.RULES_CORE, "0 \"water:2\"", -2, false));
++    }
++
++    @Test
++    void coreNoDeathFromAboveOnAMekProneInDepth1() {
++        assertEquals(TargetRoll.IMPOSSIBLE, dfa(OptionsConstants.RULES_CORE, "0 \"water:1\"", -1, true));
++    }
++
++    @Test
++    void coreDeathFromAboveOnAMekStandingInDepth1StillPossible() {
++        assertNotEquals(TargetRoll.IMPOSSIBLE, dfa(OptionsConstants.RULES_CORE, "0 \"water:1\"", -1, false),
++              "p.127: standing in Depth 1 only the legs are submerged");
++    }
++
++    @Test
++    void totalWarfareUnchanged() {
++        assertNotEquals(TargetRoll.IMPOSSIBLE, dfa(OptionsConstants.RULES_TW, "0 \"water:2\"", -2, false));
++    }
++}

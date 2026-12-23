@@ -1,0 +1,153 @@
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -1904,7 +1904,8 @@
+     public boolean isAllUnderwater(Game game) {
+         for (MoveStep step : steps) {
+             Hex hex = game.getBoard(getFinalBoardId()).getHex(step.getPosition());
+-            if (!hex.containsTerrain(Terrains.WATER) || (step.getElevation() >= -entity.height())) {
++            // a submitted path can hold a step off the board; only its legal steps are executed
++            if ((hex == null) || !hex.containsTerrain(Terrains.WATER) || (step.getElevation() >= -entity.height())) {
+                 return false;
+             }
+         }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/OffBoardStepInMovePathTest.java
+@@ -0,0 +1,138 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** A submitted path with a step off the board is executed up to its last legal step, under every rule set. */
++class OffBoardStepInMovePathTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    @ParameterizedTest(name = "{0}")
++    @ValueSource(strings = { OptionsConstants.RULES_CORE, OptionsConstants.RULES_TW })
++    void pathWithAStepOffTheBoardDoesNotCrashTheServer(String rules) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 5\n");
++        for (int y = 1; y <= 5; y++) {
++            for (int x = 1; x <= 5; x++) {
++                board.append(String.format("hex %02d%02d 0 \"\" \"\"\n", x, y));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        Coords start = new Coords(2, 0);
++        mek.setPosition(start);
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(game.getBoard().contains(path.getLastStep().getPosition()), "Precondition: a step off the board");
++        assertDoesNotThrow(() -> path.isAllUnderwater(game), "MovePath.isAllUnderwater reads every step");
++
++        assertDoesNotThrow(() -> new MovePathHandler(gameManager, mek, path, null).processMovement(),
++              "The server must not fail on the path");
++        assertTrue(game.getBoard().contains(mek.getPosition()), "The unit stays on the board");
++    }
++}

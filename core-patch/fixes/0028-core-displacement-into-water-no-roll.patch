@@ -1,0 +1,206 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -184,6 +184,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.113 */
++    @Override
++    public boolean isDisplacementIntoWaterWithoutRoll() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Core rules p.114
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -182,6 +182,14 @@
+     public abstract boolean isMoveIntoWaterDangerous(EntityMovementType movementType, EntityMovementMode movementMode);
+ 
+     /**
++     * Does displacement into water force no water-entry roll? If false, the roll is added to that of the action. Core
++     * p.113
++     */
++    public boolean isDisplacementIntoWaterWithoutRoll() {
++        return false;
++    }
++
++    /**
+      * What are the criteria to allow for domino effect changes
+      *
+      * @param direction The direction the violation is coming from
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10029,7 +10029,8 @@
+               (entity.getMovementMode() != EntityMovementMode.WIGE) &&
+               (entity.getMovementMode() != EntityMovementMode.INF_UMU)) {
+             displacementReport.addAll(destroyEntity(entity, "a watery grave", false));
+-        } else if ((waterDepth > 0) && !(entity.getMovementMode() == EntityMovementMode.HOVER)) {
++        } else if ((waterDepth > 0) && !(entity.getMovementMode() == EntityMovementMode.HOVER)
++              && !Game.rulesManager.getRulesMovement().isDisplacementIntoWaterWithoutRoll()) {
+             PilotingRollData waterRoll = entity.checkWaterMove(waterDepth, entity.moved);
+             if (waterRoll.getValue() != TargetRoll.CHECK_FALSE) {
+                 doSkillCheckInPlace(entity, waterRoll, displacementReport);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DisplacementIntoWaterTest.java
+@@ -0,0 +1,159 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core p.113: displacement into water forces no roll of its own. The dice drawn are counted. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DisplacementIntoWaterTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:1\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 1));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.PHYSICAL);
++        Compute.setRNG(dice);
++    }
++
++    /** Returns the dice drawn. */
++    private int pushIntoWater() {
++        mek.moved = megamek.common.units.EntityMovementType.MOVE_RUN;
++        dice.next();
++        gameManager.addReport(gameManager.doEntityDisplacement(mek, new Coords(0, 1), new Coords(0, 0), null));
++        assertEquals(new Coords(0, 0), mek.getPosition());
++        return dice.drawn;
++    }
++
++    @Test
++    void coreDisplacementIntoWaterMakesNoRoll() {
++        place(OptionsConstants.RULES_CORE);
++        assertEquals(0, pushIntoWater(), "p.113: displacement does not by itself cause a Piloting Skill Roll");
++    }
++}

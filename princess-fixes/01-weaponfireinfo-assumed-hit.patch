@@ -1,0 +1,383 @@
+Speed: expected damage of a hit without a full to-hit calculation
+
+The movement estimate asked Compute.getExpectedDamage for the damage of a certain hit. That method
+first works out the whole to-hit number from the units' present positions and then does not use it.
+WeaponFireInfo now computes the same damage directly. No decision changes.
+
+Test. MegaMek's WeaponFireInfoTest. Compared with the old calculation in 1,733 movement and 1,604
+firing decisions: no difference.
+
+diff --git a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+--- a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
++++ b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+@@ -48,21 +48,29 @@
+ import java.util.Objects;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.ECMInfo;
+ import megamek.common.Hex;
+ import megamek.common.HexTarget;
++import megamek.common.RangeType;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.ArtilleryAttackAction;
+ import megamek.common.actions.WeaponAttackAction;
++import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.compute.ComputeECM;
+ import megamek.common.compute.scatter.Scatter;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.enums.TechBase;
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.AmmoType.AmmoTypeEnum;
+ import megamek.common.equipment.BombLoadout;
+ import megamek.common.equipment.BombMounted;
++import megamek.common.equipment.EquipmentActivation;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+@@ -71,6 +79,7 @@
+ import megamek.common.moves.MovePath;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.BuildingTarget;
++import megamek.common.units.ConvInfantry;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
+ import megamek.common.units.LargeSupportTank;
+@@ -81,6 +90,7 @@
+ import megamek.common.units.Terrains;
+ import megamek.common.units.VTOL;
+ import megamek.common.weapons.capitalWeapons.CapitalMissileWeapon;
++import megamek.common.weapons.gaussRifles.HAGWeapon;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+ import megamek.common.weapons.handlers.DamageFalloff;
+ import megamek.common.weapons.infantry.InfantryWeapon;
+@@ -102,6 +112,8 @@
+     /** The number of ways two dice can roll each total, indexed by the total. */
+     private static final int[] WAYS_TO_ROLL_ON_TWO_DICE = { 0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1 };
+     private static final double TWO_DICE_OUTCOMES = 36.0;
++    private static final float[] EXPECTED_HITS_BY_RACK_SIZE = { 0.0f, 1.0f, 1.58f, 2.0f, 2.63f, 3.17f, 4.0f,
++          4.49f, 4.98f, 5.47f, 6.31f, 7.23f, 8.14f, 8.59f, 9.04f, 9.5f, 10.1f, 10.8f, 11.42f, 12.1f, 12.7f };
+ 
+     private WeaponAttackAction action;
+     private Entity shooter;
+@@ -700,8 +712,8 @@
+         }
+ 
+         if (getTarget() instanceof Entity) {
+-            double dmg = Compute.getExpectedDamage(getGame(), getAction(),
+-                  true, owner.getPrecognition().getECMInfo());
++            double dmg = computeAssumedHitExpectedDamage(getGame(), getAction(),
++                  owner.getPrecognition().getECMInfo());
+             if (weaponType.hasFlag(WeaponType.F_PLASMA)) {
+                 dmg += 3; // Account for potential plasma heat.
+             }
+@@ -709,6 +721,304 @@
+         }
+ 
+         return new double[] { weaponType.getDamage(), 0D, 0D };
++    }
++
++    /** The expected damage of a hit, without {@code WeaponAttackAction.toHit}, which can relink ammunition. */
++    private static float computeAssumedHitExpectedDamage(final Game game,
++          final WeaponAttackAction weaponAttackAction,
++          final List<ECMInfo> allECMInfo) {
++        if (weaponAttackAction.getAssumedHit() && (weaponAttackAction.getExpectedDamage() >= 0.0f)) {
++            return weaponAttackAction.getExpectedDamage();
++        }
++        weaponAttackAction.setAssumedHit(true);
++
++        boolean useTable = false;
++        AmmoType loadedAmmo;
++        final Entity attacker = weaponAttackAction.getEntity(game);
++        final Entity target = game.getEntity(weaponAttackAction.getTargetId());
++
++        if (attacker == null) {
++            weaponAttackAction.setExpectedDamage(0.0f);
++            return 0.0f;
++        }
++
++        int baShootingStrength = attacker instanceof BattleArmor ba ? ba.getShootingStrength() : 0;
++        int infShootingStrength = 0;
++        double infDamagePerTrooper = 0;
++
++        WeaponMounted weapon = (WeaponMounted) attacker.getEquipment(weaponAttackAction.getWeaponId());
++        Mounted<?> guideLink;
++
++        if (attacker instanceof ConvInfantry infantry) {
++            infShootingStrength = infantry.getShootingStrength();
++            infDamagePerTrooper = infantry.getDamagePerTrooper();
++        }
++
++        WeaponType wt = weapon.getType();
++        float fDamage = 0.0f;
++
++        if (wt.getDamage() == WeaponType.DAMAGE_BY_CLUSTER_TABLE) {
++            useTable = true;
++        }
++        if (attacker.isCapitalFighter()) {
++            useTable = false;
++        }
++
++        if ((wt.getAmmoType() == AmmoTypeEnum.AC_LBX) || (wt.getAmmoType() == AmmoTypeEnum.AC_LBX_THB)) {
++            loadedAmmo = (AmmoType) weapon.getLinked().getType();
++            if (((loadedAmmo.getAmmoType() == AmmoTypeEnum.AC_LBX)
++                  || (loadedAmmo.getAmmoType() == AmmoTypeEnum.AC_LBX_THB))
++                  && (loadedAmmo.getMunitionType().contains(AmmoType.Munitions.M_CLUSTER))) {
++                useTable = true;
++            }
++        }
++
++        if ((wt.getAmmoType() == AmmoTypeEnum.AC_ULTRA)
++              || (wt.getAmmoType() == AmmoTypeEnum.AC_ULTRA_THB)
++              || (wt.getAmmoType() == AmmoTypeEnum.AC_ROTARY)) {
++            String modeName = weapon.curMode().getName();
++            if ("Ultra".equals(modeName) || "2-shot".equals(modeName) || "3-shot".equals(modeName)
++                  || "4-shot".equals(modeName) || "5-shot".equals(modeName) || "6-shot".equals(modeName)) {
++                useTable = true;
++            }
++        }
++
++        if (attacker instanceof BattleArmor) {
++            if (!Objects.equals(wt.getInternalName(), Infantry.SWARM_MEK)
++                  && !Objects.equals(wt.getInternalName(), Infantry.LEG_ATTACK)) {
++                useTable = true;
++            }
++        }
++
++        if (useTable) {
++            if (!(attacker instanceof BattleArmor) && (weapon.getLinked() == null)) {
++                weaponAttackAction.setExpectedDamage(0.0f);
++                return 0.0f;
++            }
++
++            AmmoType at = null;
++            if (weaponAttackAction.getAmmoId() != WeaponAttackAction.UNASSIGNED) {
++                at = weaponAttackAction.getEntity(game).getAmmo(weaponAttackAction.getAmmoId()).getType();
++            } else if ((weapon.getLinked() != null) && (weapon.getLinked().getType() instanceof AmmoType)) {
++                at = (AmmoType) weapon.getLinked().getType();
++            }
++            fDamage = (at != null) ? at.getDamagePerShot() : fDamage;
++
++            float fHits;
++            if ((wt.getRackSize() != 40) && (wt.getRackSize() != 30)) {
++                fHits = EXPECTED_HITS_BY_RACK_SIZE[wt.getRackSize()];
++            } else {
++                fHits = 2.0f * EXPECTED_HITS_BY_RACK_SIZE[wt.getRackSize() / 2];
++            }
++
++            if ((wt.getAmmoType() == AmmoTypeEnum.SRM_STREAK)
++                  || (wt.getAmmoType() == AmmoTypeEnum.LRM_STREAK)
++                  || ((wt.getAmmoType() == AmmoTypeEnum.IATM)
++                  && !ComputeECM.isAffectedByAngelECM(attacker, attacker.getPosition(),
++                  target.getPosition(), allECMInfo))) {
++                fHits = wt.getRackSize();
++            }
++            if ((wt.getAmmoType() == AmmoTypeEnum.AC_ULTRA)
++                  || (wt.getAmmoType() == AmmoTypeEnum.AC_ULTRA_THB)
++                  || (wt.getAmmoType() == AmmoTypeEnum.AC_ROTARY)) {
++                String modeName = weapon.curMode().getName();
++                if ("Ultra".equals(modeName) || "2-shot".equals(modeName)) {
++                    fHits = EXPECTED_HITS_BY_RACK_SIZE[2];
++                } else if ("3-shot".equals(modeName)) {
++                    fHits = EXPECTED_HITS_BY_RACK_SIZE[3];
++                } else if ("4-shot".equals(modeName)) {
++                    fHits = EXPECTED_HITS_BY_RACK_SIZE[4];
++                } else if ("5-shot".equals(modeName)) {
++                    fHits = EXPECTED_HITS_BY_RACK_SIZE[5];
++                } else if ("6-shot".equals(modeName)) {
++                    fHits = EXPECTED_HITS_BY_RACK_SIZE[6];
++                }
++            }
++
++            if (attacker instanceof BattleArmor) {
++                fHits = EXPECTED_HITS_BY_RACK_SIZE[baShootingStrength];
++                if (wt.getDamage() == WeaponType.DAMAGE_BY_CLUSTER_TABLE) {
++                    fHits *= EXPECTED_HITS_BY_RACK_SIZE[wt.getRackSize()];
++                } else if (wt.getDamage() != WeaponType.DAMAGE_VARIABLE) {
++                    fDamage = wt.getDamage();
++                } else {
++                    fDamage = wt.getRackSize();
++                }
++                if (wt.hasFlag(WeaponType.F_MISSILE_HITS)) {
++                    fHits *= EXPECTED_HITS_BY_RACK_SIZE[wt.getRackSize()];
++                }
++            }
++
++            Entity ecmCheckTarget = game.getEntity(weaponAttackAction.getWeaponId());
++            if ((ecmCheckTarget != null)
++                  && !ComputeECM.isAffectedByECM(attacker, attacker.getPosition(),
++                        ecmCheckTarget.getPosition(), allECMInfo)
++                  && (wt.getDamage() == WeaponType.DAMAGE_BY_CLUSTER_TABLE)
++                  && wt.hasFlag(WeaponType.F_MISSILE) && (at != null)) {
++                if ((wt.getAmmoType() == AmmoTypeEnum.LRM)
++                      || (wt.getAmmoType() == AmmoTypeEnum.LRM_IMP)
++                      || (wt.getAmmoType() == AmmoTypeEnum.MML)
++                      || (wt.getAmmoType() == AmmoTypeEnum.SRM)
++                      || (wt.getAmmoType() == AmmoTypeEnum.SRM_IMP)) {
++                    guideLink = weapon.getLinkedBy();
++                    if (EquipmentActivation.isGuidanceActive(guideLink, MiscType.F_ARTEMIS)) {
++                        if (((weapon.curMode() == null) || !weapon.curMode().equals("Indirect"))
++                              && at.getMunitionType().contains(AmmoType.Munitions.M_ARTEMIS_CAPABLE)) {
++                            fHits *= 1.2f;
++                        }
++                        if (((weapon.curMode() == null) || !weapon.curMode().equals("Indirect"))
++                              && at.getMunitionType().contains(AmmoType.Munitions.M_ARTEMIS_V_CAPABLE)) {
++                            fHits *= 1.3f;
++                        }
++                    }
++                }
++                if (wt.getAmmoType() == AmmoTypeEnum.ATM) {
++                    fHits *= 1.2f;
++                }
++                if ((target != null)
++                      && (target.isNarcedBy(attacker.getOwner().getTeam())
++                      || target.isINarcedBy(attacker.getOwner().getTeam()))) {
++                    if (((at.getAmmoType() == AmmoTypeEnum.LRM)
++                          || (at.getAmmoType() == AmmoTypeEnum.LRM_IMP)
++                          || (at.getAmmoType() == AmmoTypeEnum.MML)
++                          || (at.getAmmoType() == AmmoTypeEnum.SRM)
++                          || (at.getAmmoType() == AmmoTypeEnum.SRM_IMP))
++                          && at.getMunitionType().contains(AmmoType.Munitions.M_NARC_CAPABLE)) {
++                        fHits *= 1.2f;
++                    }
++                }
++            }
++
++            if (wt.getAmmoType() == AmmoTypeEnum.MRM) {
++                guideLink = weapon.getLinkedBy();
++                if (EquipmentActivation.isGuidanceActive(guideLink, MiscType.F_APOLLO)) {
++                    boolean saturation = weaponAttackAction.getTargetType() == Targetable.TYPE_SATURATION;
++                    fHits *= saturation ? .333f : .9f;
++                }
++            }
++
++            if ((wt.getDamage() == WeaponType.DAMAGE_BY_CLUSTER_TABLE) && wt.hasFlag(WeaponType.F_MISSILE)) {
++                List<WeaponMounted> vCounters = weaponAttackAction.getCounterEquipment();
++                if (vCounters != null) {
++                    for (WeaponMounted vCounter : vCounters) {
++                        EquipmentType type = vCounter.getType();
++                        if ((type != null) && type.hasFlag(WeaponType.F_AMS)) {
++                            fHits *= 0.6f;
++                        }
++                    }
++                }
++            }
++
++            if ((target != null) && (wt instanceof HAGWeapon)) {
++                int distance = attacker.getPosition().distance(target.getPosition());
++                if (distance <= wt.getShortRange()) {
++                    fHits *= 1.2f;
++                } else if (distance > wt.getMediumRange()) {
++                    fHits *= 0.8f;
++                }
++            }
++
++            fDamage *= fHits;
++
++            if ((wt.getAmmoType() == AmmoTypeEnum.AC_ULTRA)
++                  || (wt.getAmmoType() == AmmoTypeEnum.AC_ULTRA_THB)
++                  || (wt.getAmmoType() == AmmoTypeEnum.AC_ROTARY)) {
++                fDamage = fHits * wt.getDamage();
++            }
++        } else {
++            if ((attacker.getPosition() != null) && (target != null) && (target.getPosition() != null)) {
++                int rangeToTarget = attacker.getPosition().distance(target.getPosition());
++                if (attacker.usesWeaponBays()) {
++                    double threat = wt.isCapital() ? 12 : 1;
++                    int range = RangeType.rangeBracket(rangeToTarget, wt.getATRanges(), true, false);
++                    double av = 0;
++                    for (WeaponMounted bayW : weapon.getBayWeapons()) {
++                        av += bayW.getAttackValue(range);
++                    }
++                    fDamage = (float) (av * threat);
++                } else if (attacker.isCapitalFighter()) {
++                    double av = 0;
++                    double threat = wt.isCapital() ? 12 : 1;
++                    if (wt.usesCapitalRangeBrackets()) {
++                        if (rangeToTarget > 50) {
++                            av = 0;
++                        } else if (rangeToTarget > 40) {
++                            av += (wt.getExtAV() * weapon.getNWeapons());
++                        } else if (rangeToTarget > 25) {
++                            av += (wt.getLongAV() * weapon.getNWeapons());
++                        } else if (rangeToTarget > 12) {
++                            av += (wt.getMedAV() * weapon.getNWeapons());
++                        } else {
++                            av += (wt.getShortAV() * weapon.getNWeapons());
++                        }
++                    } else {
++                        if (rangeToTarget > 25) {
++                            av = 0;
++                        } else if (rangeToTarget > 20) {
++                            av += (wt.getExtAV() * weapon.getNWeapons());
++                        } else if (rangeToTarget > 12) {
++                            av += (wt.getLongAV() * weapon.getNWeapons());
++                        } else if (rangeToTarget > 6) {
++                            av += (wt.getMedAV() * weapon.getNWeapons());
++                        } else {
++                            av += (wt.getShortAV() * weapon.getNWeapons());
++                        }
++                    }
++                    fDamage = (float) (av * threat);
++                } else if ((wt.getAmmoType() == AmmoTypeEnum.ARROW_IV)
++                      || (wt.getAmmoType() == AmmoTypeEnum.ARROWIV_PROTO)
++                      || (wt.getAmmoType() == AmmoTypeEnum.ARROW_IV_BOMB)) {
++                    fDamage = wt.getRackSize();
++                } else {
++                    fDamage = wt.getDamage(rangeToTarget);
++                }
++            }
++
++            if (attacker instanceof Infantry) {
++                if (Objects.equals(wt.getInternalName(), Infantry.LEG_ATTACK)) {
++                    fDamage = 20.0f;
++                } else {
++                    boolean targetCanBeSwarmed = (target instanceof Mek) || (target instanceof Tank);
++                    if (attacker.isConventionalInfantry()) {
++                        if (Objects.equals(wt.getInternalName(), Infantry.SWARM_MEK)) {
++                            if ((target != null) && (target.getSwarmAttackerId() == Entity.NONE)
++                                  && targetCanBeSwarmed) {
++                                fDamage = 1.5f * (float) infDamagePerTrooper * infShootingStrength;
++                            } else {
++                                fDamage = 0.0f;
++                            }
++                        } else {
++                            fDamage = 0.6f * (float) infDamagePerTrooper * infShootingStrength;
++                        }
++                    } else if (Objects.equals(wt.getInternalName(), Infantry.SWARM_MEK)) {
++                        if ((target != null) && (target.getSwarmAttackerId() == Entity.NONE)
++                              && targetCanBeSwarmed) {
++                            fDamage = 10.0f * baShootingStrength;
++                        } else {
++                            fDamage = 0.0f;
++                        }
++                    }
++                }
++            }
++        }
++
++        Entity weaponTarget = game.getEntity(weaponAttackAction.getTargetId());
++        if ((weaponTarget != null) && weaponTarget.isConventionalInfantry()) {
++            fDamage = Compute.directBlowInfantryDamage(fDamage, 0, wt.getInfantryDamageClass(),
++                  ((Infantry) weaponTarget).isMechanized(), false);
++            Hex targetHex = game.getBoard().getHex(weaponTarget.getPosition().getX(),
++                  weaponTarget.getPosition().getY());
++            if (!targetHex.containsTerrain(Terrains.WOODS)
++                  && !targetHex.containsTerrain(Terrains.JUNGLE)
++                  && !targetHex.containsTerrain(Terrains.BUILDING)) {
++                fDamage *= 2.0f;
++            }
++            if (infShootingStrength > 0) {
++                fDamage = Math.min(infShootingStrength, fDamage);
++            }
++        }
++        weaponAttackAction.setExpectedDamage(fDamage);
++        return fDamage;
+     }
+ 
+     /**

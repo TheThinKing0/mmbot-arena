@@ -1,0 +1,41 @@
+The bot's pause request holds
+
+Precognition cleared the bot's own pause request, so a move could wait until every queued path list
+was finished. It now pauses after the list in hand, and the bot finishes the rest itself. Units off
+the map are skipped, as Precognition already did.
+
+Test. MegaMek's PrecognitionTest and PrincessWalkOnUnpauseTest. With 2 and 12 units and up to 200
+updates arriving, the thread pauses after one list and the bot lists the rest.
+
+Needs: patch 28.
+
+diff --git a/megamek/src/megamek/client/bot/princess/Precognition.java b/megamek/src/megamek/client/bot/princess/Precognition.java
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -435,7 +435,7 @@
+ 
+                 if (entityId != null) {
+                     Entity entity = getGame().getEntity(entityId);
+-                    if (entity != null) {
++                    if ((entity != null) && isEntityOnMap(entity)) {
+                         // Pass the entity itself: log4j only calls toString() when DEBUG is enabled, whereas
+                         // getDisplayName() would build the string eagerly on every pass of this hot loop.
+                         LOGGER.debug("ensureToDate = recalculating paths for {}", entity);
+@@ -486,14 +486,14 @@
+     }
+ 
+     private void runOnePass() {
+-        if (!getEventsToProcess().isEmpty()) {
++        // While paused, ensureUpToDate() does this work.
++        if (!getWaitWhenDone().get() && !getEventsToProcess().isEmpty()) {
+             processEventsAndEcm();
+-        } else if (!getDirtyUnits().isEmpty()) {
++        } else if (!getWaitWhenDone().get() && !getDirtyUnits().isEmpty()) {
+             Integer entityId = getDirtyUnits().pollFirst();
+             if (entityId != null) {
+                 Entity entity = getGame().getEntity(entityId);
+                 if ((entity != null) && isEntityOnMap(entity)) {
+-                    unPause();
+                     // Entity toString() is only evaluated when DEBUG is enabled; see ensureUpToDate.
+                     LOGGER.debug("run = recalculating paths for {}", entity);
+                     getPathEnumerator().recalculateMovesFor(entity);

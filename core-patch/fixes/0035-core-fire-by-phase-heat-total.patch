@@ -1,0 +1,571 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -555,6 +555,7 @@
+ 3425=The remaining <data> missile(s) find no new target.
+ 3426=The remaining <data> missile(s) find no new target due to hostile ECM interference.
+ 3430=Needs <data> [<data>] to ignite, rolls <data>
++3431=<data> heat and <data> inferno missile(s) toward setting the hex on fire; this phase <data> heat, <data> inferno missile(s) (4 of either sets it on fire at the end of the phase)
+ 3433=-2 bonus for laser-guided bomb against tagged target!
+ 3434=<data><data><data> points of damage at level <data>.
+ 3435=<data><data><data> points of damage.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -39,6 +39,12 @@
+ import megamek.common.units.Terrains;
+ 
+ public class CoreRulesTerrain extends RulesTerrain {
++
++    /** {@inheritDoc} Core p.123 */
++    @Override
++    public boolean isHexIgnitedByPhaseHeatTotal() {
++        return true;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -37,5 +37,13 @@
+ 
+ public abstract class RulesTerrain {
++
++    /**
++     * Does only the heat or the inferno missiles dealt to a hex over a phase set it on fire, at the end of the phase
++     * and without a roll? If false, the optional ignition rolls apply. Core p.123
++     */
++    public boolean isHexIgnitedByPhaseHeatTotal() {
++        return false;
++    }
+ 
+     /**
+      * Do we change the road elevation cost.
+--- a/megamek/src/megamek/common/weapons/FlamerHandlerHelper.java
++++ b/megamek/src/megamek/common/weapons/FlamerHandlerHelper.java
+@@ -72,13 +72,17 @@
+     }
+ 
+     private static Report heatReport(Entity entityTarget, WeaponType weaponType, int subjectId, HitData hit) {
++        return WeaponHandler.externalHeatReport(entityTarget, hit, heatPoints(weaponType), subjectId, weaponType);
++    }
++
++    /** @return the heat a flamer of this type deals to a target that tracks heat */
++    public static int heatPoints(WeaponType weaponType) {
+         int heatDamage = weaponType.getDamage();
+ 
+         // ER flamers don't do as much heat damage
+         if (weaponType.hasFlag(WeaponType.F_ER_FLAMER)) {
+             heatDamage = Math.max(1, heatDamage / 2);
+         }
+-
+-        return WeaponHandler.externalHeatReport(entityTarget, hit, heatDamage, subjectId, weaponType);
++        return heatDamage;
+     }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/FlamerHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/FlamerHandler.java
+@@ -135,6 +135,10 @@
+             r.newlines = 0;
+             vPhaseReport.addElement(r);
+         }
++        // Core p.123: a hex takes the heat dealt to a BattleMek
++        if (recordHexIgnitionHeat(FlamerHandlerHelper.heatPoints(weaponType), 0, vPhaseReport)) {
++            return;
++        }
+         TargetRoll tn = new TargetRoll(weaponType.getFireTN(), weaponType.getName());
+         if (tn.getValue() != TargetRoll.IMPOSSIBLE) {
+             Report.addNewline(vPhaseReport);
+--- a/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaCannonHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaCannonHandler.java
+@@ -291,6 +291,10 @@
+             r.newlines = 0;
+             vPhaseReport.addElement(r);
+         }
++        // Core pp.123, 189: a hex takes the heat dealt to a BattleMek
++        if (recordHexIgnitionHeat(PlasmaRifleHandler.rollPlasmaHeat(weaponType), 0, vPhaseReport)) {
++            return;
++        }
+         TargetRoll tn = new TargetRoll(weaponType.getFireTN(), weaponType.getName());
+         if (tn.getValue() != TargetRoll.IMPOSSIBLE) {
+             Report.addNewline(vPhaseReport);
+--- a/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaRifleHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaRifleHandler.java
+@@ -179,6 +179,10 @@
+             report.newlines = 0;
+             vPhaseReport.addElement(report);
+         }
++        // Core pp.123, 189: a hex takes the heat dealt to a BattleMek
++        if (recordHexIgnitionHeat(rollPlasmaHeat(weaponType), 0, vPhaseReport)) {
++            return;
++        }
+ 
+         TargetRoll targetRoll = new TargetRoll(weaponType.getFireTN(), weaponType.getName());
+         if (targetRoll.getValue() != TargetRoll.IMPOSSIBLE) {
+--- a/megamek/src/megamek/common/weapons/handlers/VehicleFlamerHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/VehicleFlamerHandler.java
+@@ -157,6 +157,10 @@
+             r.newlines = 0;
+             vPhaseReport.addElement(r);
+         }
++        // Core pp.123, 184: a hex takes the heat dealt to a BattleMek
++        if (recordHexIgnitionHeat(FlamerHandlerHelper.heatPoints(weaponType), 0, vPhaseReport)) {
++            return;
++        }
+         TargetRoll tn = new TargetRoll(weaponType.getFireTN(), weaponType.getName());
+         if (tn.getValue() != TargetRoll.IMPOSSIBLE) {
+             Report.addNewline(vPhaseReport);
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1929,6 +1929,10 @@
+             r.newlines = 0;
+             vPhaseReport.addElement(r);
+         }
++        // a weapon that deals no heat adds nothing to the phase's total
++        if (recordHexIgnitionHeat(0, 0, vPhaseReport)) {
++            return;
++        }
+         TargetRoll tn = getFireTNRoll();
+         if (tn.getValue() != TargetRoll.IMPOSSIBLE) {
+             Report.addNewline(vPhaseReport);
+@@ -1939,6 +1943,24 @@
+ 
+     protected void handleClearDamage(Vector<Report> vPhaseReport, IBuilding bldg, int nDamage) {
+         handleClearDamage(vPhaseReport, bldg, nDamage, true);
++    }
++
++    /**
++     * Records a successful attack's heat and inferno missiles against a hex attacked for igniting. Core p.123
++     *
++     * @param heat            the heat the weapon deals to a BattleMek, 0 for none
++     * @param infernoMissiles the inferno missiles that struck
++     * @return true if the rules sum the heat over the phase, so that no ignition roll is made
++     */
++    protected boolean recordHexIgnitionHeat(int heat, int infernoMissiles, Vector<Report> vPhaseReport) {
++        if (!Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal()
++              || (target.getTargetType() != Targetable.TYPE_HEX_IGNITE)) {
++            return false;
++        }
++        Report.addNewline(vPhaseReport);
++        gameManager.addHexIgnitionHeat(target.getPosition(), target.getBoardId(), subjectId, heat, infernoMissiles,
++              vPhaseReport);
++        return true;
+     }
+ 
+     protected void handleClearDamage(Vector<Report> vPhaseReport, IBuilding bldg, int nDamage,
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -110,6 +110,7 @@
+ import megamek.common.planetaryConditions.Atmosphere;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.planetaryConditions.TaintedAtmosphereRules;
++import megamek.common.planetaryConditions.Weather;
+ import megamek.common.planetaryConditions.Wind;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.Roll;
+@@ -218,6 +219,9 @@
+     // Woods clearing tracker is stored on Game for serialization - access via game.getWoodsClearingTracker()
+ 
+     private final List<DynamicTerrainProcessor> terrainProcessors = new ArrayList<>();
++
++    /** {heat, inferno missiles} dealt this phase to each hex attacked for igniting. */
++    private final Map<BoardLocation, int[]> hexIgnitionTotals = new LinkedHashMap<>();
+ 
+     private final ArrayList<int[]> scheduledNukes = new ArrayList<>();
+     private final ArrayList<OrbitalBombardment> scheduledOrbitalBombardment = new ArrayList<>();
+@@ -7570,6 +7574,12 @@
+                     vPhaseReport.addElement(r);
+                 }
+                 vPhaseReport.addAll(tryClearHex(t.getPosition(), t.getBoardId(), missiles * 4, attId));
++                if ((t.getTargetType() == Targetable.TYPE_HEX_IGNITE)
++                      && Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal()) {
++                    // Core p.123
++                    addHexIgnitionHeat(t.getPosition(), t.getBoardId(), attId, 0, missiles, vPhaseReport);
++                    break;
++                }
+                 tryIgniteHex(t.getPosition(), t.getBoardId(), attId, false, true, new TargetRoll(0, "inferno"), -1,
+                       vPhaseReport);
+                 break;
+@@ -12418,8 +12428,9 @@
+                   ObjectiveDestructionHandler.FragileRisk.HEAT_WEAPON);
+         }
+ 
+-        // Ignore if fire is not enabled as a game option
+-        if (!game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE)) {
++        // Ignore if fire is not enabled as a game option, or if only the phase's heat total lights a hex
++        if (!game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE)
++              || Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal()) {
+             return false;
+         }
+ 
+@@ -12535,6 +12546,63 @@
+           TargetRoll nTargetRoll,
+           int accidentTarget, Vector<Report> vPhaseReport) {
+         return tryIgniteHex(c, boardId, entityId, bHotGun, bInferno, nTargetRoll, false, accidentTarget, vPhaseReport);
++    }
++
++    /**
++     * Records heat or inferno missiles dealt to a hex attacked for igniting. Core p.123
++     *
++     * @param infernoMissiles the inferno missiles that struck, counted apart from heat
++     */
++    public void addHexIgnitionHeat(Coords c, int boardId, int entityId, int heat, int infernoMissiles,
++          Vector<Report> vPhaseReport) {
++        if ((game.getHex(c, boardId) == null) || ((heat <= 0) && (infernoMissiles <= 0))) {
++            return;
++        }
++        new ObjectiveDestructionHandler(this).checkFragileObjectivesInHex(c, boardId,
++              ObjectiveDestructionHandler.FragileRisk.HEAT_WEAPON);
++        int[] total = hexIgnitionTotals.computeIfAbsent(BoardLocation.of(c, boardId), location -> new int[2]);
++        total[0] += Math.max(heat, 0);
++        total[1] += Math.max(infernoMissiles, 0);
++        Report r = new Report(3431);
++        r.subject = entityId;
++        r.indent(2);
++        r.add(heat);
++        r.add(infernoMissiles);
++        r.add(total[0]);
++        r.add(total[1]);
++        vPhaseReport.add(r);
++    }
++
++    /**
++     * Sets on fire every flammable hex dealt 4 heat or 4 inferno missiles this phase, then clears the totals. Core
++     * p.123. Building hexes have their own threshold (p.136) and are left out.
++     */
++    void igniteHexesByPhaseHeatTotal() {
++        for (Map.Entry<BoardLocation, int[]> entry : hexIgnitionTotals.entrySet()) {
++            Coords c = entry.getKey().coords();
++            int boardId = entry.getKey().boardId();
++            Hex hex = game.getHex(c, boardId);
++            int[] total = entry.getValue();
++            if ((hex == null) || hex.containsTerrain(Terrains.FIRE) || ((total[0] < 4) && (total[1] < 4))
++                  || !isFlammableByPhaseHeatTotal(hex)) {
++                continue;
++            }
++            Vector<Report> reports = new Vector<>();
++            ignite(c, boardId, Terrains.FIRE_LVL_NORMAL, reports, true);
++            reports.forEach(this::addReport);
++        }
++        hexIgnitionTotals.clear();
++    }
++
++    /** Core p.123, Flammable Hexes. Buildings are left out (p.136). */
++    private boolean isFlammableByPhaseHeatTotal(Hex hex) {
++        Weather weather = game.getPlanetaryConditions().getWeather();
++        return (hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE))
++              && !hex.containsTerrain(Terrains.BUILDING) && !hex.containsTerrain(Terrains.ICE)
++              && !hex.containsTerrain(Terrains.BLACK_ICE) && !hex.containsTerrain(Terrains.MUD)
++              && !hex.containsTerrain(Terrains.SNOW) && !hex.containsTerrain(Terrains.SWAMP)
++              && !(weather.isLightRain() || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
++              || weather.isGustingRain() || weather.isLightningStorm());
+     }
+ 
+     public Vector<Report> tryClearHex(Coords c, int nDamage, int entityId) {
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -202,6 +202,7 @@
+                 gameManager.resolveOnlyWeaponAttacks();
+                 gameManager.assignAMS();
+                 gameManager.handleAttacks();
++                gameManager.igniteHexesByPhaseHeatTotal();
+                 gameManager.resolveBoobyTraps();  // booby trap says it resolves "immediately"... could be problematic
+                 gameManager.resolveScheduledNukes();
+                 gameManager.resolveScheduledOrbitalBombardments();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/HexIgnitionByHeatTotalTest.java
+@@ -0,0 +1,296 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.HexTarget;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.Report;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.common.units.Terrains;
++import megamek.common.weapons.Weapon;
++import megamek.common.weapons.handlers.AttackHandler;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.123: 4 heat or 4 inferno missiles in a phase set a flammable hex on fire at the end of the phase. Archers with
++ * added flamers or inferno ammunition fire at the hex to their north; every die rolls 6.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class HexIgnitionByHeatTotalTest {
++
++    private static final class SixDice extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, 6) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final Coords HEX = new Coords(1, 0);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The hex (1, 0) carries the given terrain; attackers stand at (0, 1), (1, 1) and (2, 1), facing it. */
++    private void board(String rules, String terrain) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 3 2\nhex 0101 0 \"\" \"\"\nhex 0201 0 \"" + terrain
++              + "\" \"\"\nhex 0301 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nhex 0202 0 \"\" \"\"\nhex 0302 0 \"\" \"\"\nend"));
++        player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(new SixDice());
++    }
++
++    private Entity archer(int id, Coords position, int facing) {
++        Entity archer = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(archer);
++        archer.setId(id);
++        archer.setOwner(player);
++        game.addEntity(archer);
++        archer.setPosition(position);
++        archer.setFacing(facing);
++        archer.setSecondaryFacing(facing);
++        archer.setDeployed(true);
++        return archer;
++    }
++
++    /** Legs first: their slots are free. */
++    private static Object fit(Entity archer, EquipmentType type) throws LocationFullException {
++        for (int location : new int[] { Mek.LOC_LEFT_LEG, Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_TORSO, Mek.LOC_RIGHT_TORSO,
++                                        Mek.LOC_CENTER_TORSO }) {
++            try {
++                return archer.addEquipment(type, location);
++            } catch (LocationFullException e) {
++                // try the next location
++            }
++        }
++        throw new LocationFullException(type.getName());
++    }
++
++    private WeaponMounted add(Entity archer, String weapon) throws LocationFullException {
++        WeaponMounted mounted = (WeaponMounted) fit(archer, EquipmentType.get(weapon));
++        if (mounted.getType().getAmmoType() != AmmoType.AmmoTypeEnum.NA) {
++            AmmoType ammo = AmmoType.getMunitionsFor(mounted.getType().getAmmoType()).stream()
++                  .filter(a -> a.getMunitionType().contains(AmmoType.Munitions.M_STANDARD)
++                        && (a.getRackSize() == mounted.getType().getRackSize()))
++                  .findFirst().orElseThrow();
++            archer.loadWeapon(mounted, (AmmoMounted) fit(archer, ammo));
++        }
++        return mounted;
++    }
++
++    private void fireAtTheHex(Entity attacker, WeaponMounted weapon) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), Targetable.TYPE_HEX_IGNITE,
++              new HexTarget(HEX, 0, Targetable.TYPE_HEX_IGNITE).getId(), attacker.getEquipmentNum(weapon));
++        AttackHandler handler = ((Weapon) weapon.getType()).fire(attack, game, gameManager);
++        assertNotNull(handler, "the hex can be attacked: " + attack.toHit(game).getDesc());
++        handler.handle(GamePhase.FIRING, new Vector<Report>());
++    }
++
++    private boolean burning() {
++        return game.getBoard().getHex(HEX).containsTerrain(Terrains.FIRE);
++    }
++
++    private void endOfPhase() {
++        try {
++            TWGameManager.class.getDeclaredMethod("igniteHexesByPhaseHeatTotal").invoke(gameManager);
++        } catch (NoSuchMethodException e) {
++            // the rules under test have no end-of-phase ignition
++        } catch (ReflectiveOperationException e) {
++            throw new AssertionError("TWGameManager.igniteHexesByPhaseHeatTotal", e);
++        }
++    }
++
++    @Test
++    void coreTwoFlamersSetWoodsOnFireAtTheEndOfThePhase() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "woods:1");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        WeaponMounted first = add(archer, "ISFlamer");
++        WeaponMounted second = add(archer, "ISFlamer");
++        fireAtTheHex(archer, first);
++        fireAtTheHex(archer, second);
++        assertFalse(burning(), "p.123: the hex is on fire only at the end of the phase");
++        endOfPhase();
++        assertTrue(burning(), "p.123: 2 + 2 heat in one phase sets a woods hex on fire, no roll");
++    }
++
++    @Test
++    void coreAttackersAddUp() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "jungle:1");
++        Entity west = archer(1, new Coords(0, 1), 1);
++        Entity east = archer(2, new Coords(2, 1), 5);
++        fireAtTheHex(west, add(west, "ISFlamer"));
++        fireAtTheHex(east, add(east, "ISFlamer"));
++        endOfPhase();
++        assertTrue(burning(), "p.123: heat from several attackers is cumulative; jungle burns");
++    }
++
++    @Test
++    void coreOneFlamerIsNotEnough() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "woods:1");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        fireAtTheHex(archer, add(archer, "ISFlamer"));
++        endOfPhase();
++        assertFalse(burning(), "Control: 2 heat is below 4");
++    }
++
++    @Test
++    void coreHeavyFlamerAloneIsEnough() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "woods:2");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        fireAtTheHex(archer, add(archer, "ISHeavyFlamer"));
++        endOfPhase();
++        assertTrue(burning(), "p.123, p.184: a heavy flamer deals 4 heat");
++    }
++
++    @Test
++    void coreFourInfernoMissilesSetWoodsOnFire() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "woods:1");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        WeaponMounted srm = (WeaponMounted) fit(archer, EquipmentType.get("ISSRM4"));
++        AmmoType inferno = AmmoType.getMunitionsFor(srm.getType().getAmmoType()).stream()
++              .filter(ammo -> (ammo.getRackSize() == 4) && ammo.getMunitionType().contains(AmmoType.Munitions.M_INFERNO))
++              .findFirst().orElseThrow();
++        AmmoMounted bin = (AmmoMounted) fit(archer, inferno);
++        archer.loadWeapon(srm, bin);
++        fireAtTheHex(archer, srm);
++        endOfPhase();
++        assertTrue(burning(), "p.123, p.192: 4 inferno missiles set the hex on fire");
++    }
++
++    @Test
++    void coreLasersCannotSetAFire() {
++        board(OptionsConstants.RULES_CORE, "woods:1");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        archer.getWeaponList().stream()
++              .filter(w -> w.getType().getName().equals("Medium Laser") && !w.isRearMounted())
++              .forEach(laser -> fireAtTheHex(archer, laser));
++        endOfPhase();
++        assertFalse(burning(), "p.123: a laser creates no heat in a BattleMek it strikes");
++    }
++
++    @Test
++    void coreSnowKeepsWoodsFromBurning() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "woods:1;snow:1");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        fireAtTheHex(archer, add(archer, "ISHeavyFlamer"));
++        endOfPhase();
++        assertFalse(burning(), "p.123: snow makes a hex ineligible to be set aflame");
++    }
++
++    @Test
++    void coreClearHexDoesNotBurn() throws LocationFullException {
++        board(OptionsConstants.RULES_CORE, "");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        fireAtTheHex(archer, add(archer, "ISHeavyFlamer"));
++        endOfPhase();
++        assertFalse(burning(), "p.123: only building, foliage, jungle and woods hexes burn");
++    }
++
++    @Test
++    void totalWarfareUnchangedWithoutTheStartFireOption() throws LocationFullException {
++        board(OptionsConstants.RULES_TW, "woods:1");
++        Entity archer = archer(1, new Coords(1, 1), 0);
++        fireAtTheHex(archer, add(archer, "ISHeavyFlamer"));
++        fireAtTheHex(archer, add(archer, "ISHeavyFlamer"));
++        assertFalse(burning(), "Total Warfare without the Tactical Operations option: no fire");
++    }
++}

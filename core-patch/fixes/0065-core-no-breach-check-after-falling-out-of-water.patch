@@ -1,0 +1,217 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
+@@ -381,4 +381,10 @@
+     public int getWaterLevelModifier(final int waterLevel) {
+         return 0;
+     }
++
++    /** {@inheritDoc} Core p.127 */
++    @Override
++    public boolean isFallExposureSetBeforeDamage() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesPSR.java
++++ b/megamek/src/megamek/common/rules/RulesPSR.java
+@@ -246,4 +246,12 @@
+      */
+     public abstract FallDamageInWater reduceFallDamageIntoWater(int damage, int waterDepth, int fallHeight,
+           double weight);
++
++    /**
++     * Does a Mek that falls into a dry hex leave the water before the fall's damage is applied, so that no hull breach
++     * check is made? If false, damaged locations are still checked for a breach. Core p.127
++     */
++    public boolean isFallExposureSetBeforeDamage() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -25629,6 +25629,12 @@
+         if (entity instanceof Mek) {
+             Game.rulesManager.getRulesPSR().facingChangeAfterFall(entity, facing);
+         }
++        // Core p.127
++        if ((entity instanceof Mek) && (waterDepth == 0)
++              && !(fallHex.containsTerrain(Terrains.WATER) && (newElevation < 0))
++              && Game.rulesManager.getRulesPSR().isFallExposureSetBeforeDamage()) {
++            vPhaseReport.addAll(doSetLocationsExposure(entity, fallHex, false, newElevation));
++        }
+ 
+         // if falling into a bog-down hex, the entity automatically gets stuck (except
+         // when on a bridge or building)
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FallOutOfWaterBreachTest.java
+@@ -0,0 +1,171 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.127: the damage of a fall out of water into a dry hex makes no hull breach check.
++ * A Wolverine in Depth 2 water (bottom at level 1) falls into the clear level 0 hex to the south. With every die a 1
++ * the damage hits the center torso, and a breach check there would breach.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FallOutOfWaterBreachTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.0f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final Coords POOL = new Coords(0, 0);
++    private static final Coords DRY = new Coords(0, 1);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, int face) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 3 \"water:2\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(POOL);
++        mek.setElevation(-2);
++        mek.setDeployed(true);
++        for (int loc = 0; loc < mek.locations(); loc++) {
++            mek.setLocationStatus(loc, ILocationExposureStatus.WET);
++        }
++        game.setPhase(GamePhase.PHYSICAL);
++        Compute.setRNG(new FixedDice(face));
++    }
++
++    /** The fall is one level. */
++    private void fallOutOfWater() {
++        gameManager.addReport(gameManager.doEntityFall(mek, DRY, 1, 0,
++              new PilotingRollData(mek.getId(), 5, "test"), false, false));
++        assertEquals(DRY, mek.getPosition());
++    }
++
++    @Test
++    void coreFallOutOfWaterMakesNoBreachCheck() {
++        place(OptionsConstants.RULES_CORE, 1);
++        fallOutOfWater();
++        assertNotEquals(ILocationExposureStatus.BREACHED, mek.getLocationStatus(Mek.LOC_CENTER_TORSO),
++              "p.127: the fall damage lands on dry ground, no hull breach check");
++        assertEquals(ILocationExposureStatus.NORMAL, mek.getLocationStatus(Mek.LOC_CENTER_TORSO));
++    }
++
++    @Test
++    void totalWarfareKeepsStockBreachCheck() {
++        // Total Warfare breaches on a high roll: every die 6, the damage hits the head, the check rolls 12
++        place(OptionsConstants.RULES_TW, 6);
++        fallOutOfWater();
++        assertEquals(ILocationExposureStatus.BREACHED, mek.getLocationStatus(Mek.LOC_HEAD),
++              "Total Warfare keeps MegaMek's behaviour");
++    }
++}

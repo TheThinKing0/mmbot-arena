@@ -1,0 +1,208 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2357,6 +2357,19 @@
+         // as a result of interrupted turns due to failed PSRs, pointblank shots, etc.
+         final boolean hasMASCBeenUsed = entity.isMASCUsed();
+         final boolean hasSuperchargerBeenUsed = entity.isSuperchargerUsed();
++
++        // Core p.204: a continued move cannot engage a booster that was not engaged before the unit first moved
++        if (((entity.mpUsed > 0) || hasMASCBeenUsed || hasSuperchargerBeenUsed) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().isMPBoosterEngagedOnlyBeforeMoving()) {
++            int engaged = (hasMASCBeenUsed ? 1 : 0) + (hasSuperchargerBeenUsed ? 1 : 0);
++            if (engaged == 0) {
++                runMPMax = runMPSingleBoost = runMPNoBoost;
++                sprintMPMax = sprintMPSingleBoost = sprintMPNoBoost;
++            } else if (engaged == 1) {
++                runMPMax = runMPSingleBoost;
++                sprintMPMax = sprintMPSingleBoost;
++            }
++        }
+ 
+         final boolean hasPoorPerformance = entity.hasQuirk(OptionsConstants.QUIRK_NEG_POOR_PERFORMANCE);
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -274,6 +274,12 @@
+         return Math.max(1, fallElevation - (hitHeight + 1));
+     }
+ 
++    /** {@inheritDoc} Core p.204 */
++    @Override
++    public boolean isMPBoosterEngagedOnlyBeforeMoving() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * A faller that misses "lands in an adjacent hex as close as possible to the hex from which it fell"; the unit
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -253,6 +253,14 @@
+     public abstract int getAccidentalFallElevation(final int fallElevation, final int hitHeight);
+ 
+     /**
++     * Are MASC and a supercharger engaged only before the unit first moves? If false, a continued move can engage them.
++     * Core p.204
++     */
++    public boolean isMPBoosterEngagedOnlyBeforeMoving() {
++        return false;
++    }
++
++    /**
+      * How should we displace a unit that had another fall on it accidentally?
+      * If null is returned, no valid displacement could be found
+      *
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/BoosterOnlyBeforeMovingTest.java
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.204: a continued move cannot engage MASC or a supercharger. A Devastator (Walking 4, Running 6; both boosters
++ * armed) on a clear 1 x 12 board, facing north. A continued move is one made with MP already used this turn.
++ */
++class BoosterOnlyBeforeMovingTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void saveRules() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, int mpAlreadyUsed, boolean mascEngaged) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 12\n");
++        for (int y = 1; y <= 12; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 11));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        for (MiscMounted booster : mek.getMisc()) {
++            if (booster.getType().hasFlag(MiscType.F_MASC)) {
++                booster.setMode("Armed");
++            }
++        }
++        mek.mpUsed = mpAlreadyUsed;
++        mek.setMASCUsed(mascEngaged);
++        game.setPhase(GamePhase.MOVEMENT);
++    }
++
++    private boolean forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path.isMoveLegal();
++    }
++
++    @Test
++    void coreContinuedMoveCannotEngageMASC() {
++        place(OptionsConstants.RULES_CORE, 2, false);
++        assertTrue(forwards(4), "Control: 6 MP in all, plain running");
++        assertFalse(forwards(5), "p.204: MASC is engaged only before the 'Mek moves");
++    }
++
++    @Test
++    void coreFirstMoveMayEngageMASC() {
++        place(OptionsConstants.RULES_CORE, 0, false);
++        assertTrue(forwards(7), "Control: MASC engaged as the move is declared");
++    }
++
++    @Test
++    void coreContinuedMoveKeepsAnEngagedMASC() {
++        place(OptionsConstants.RULES_CORE, 2, true);
++        assertTrue(forwards(6), "Control: MASC engaged before moving holds for the turn (p.204)");
++    }
++
++    @Test
++    void coreMoveAfterAFailedMASCRollCannotAddTheSupercharger() {
++        // a failed MASC roll gives a new plot with no MP spent: it keeps MASC (8 hexes) but cannot add the supercharger
++        place(OptionsConstants.RULES_CORE, 0, true);
++        assertTrue(forwards(8), "Control: MASC engaged before moving holds for the turn");
++        assertFalse(forwards(9), "p.204: the supercharger was not engaged when the mode was declared");
++    }
++
++    @Test
++    void totalWarfareContinuedMoveMayEngageMASC() {
++        place(OptionsConstants.RULES_TW, 2, false);
++        assertTrue(forwards(5), "Total Warfare control");
++    }
++}

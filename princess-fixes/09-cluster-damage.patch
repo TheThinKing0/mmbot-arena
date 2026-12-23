@@ -1,0 +1,176 @@
+Cluster weapons: full damage, one hit location per damage group
+
+SRM missiles do 2 points each and ATM missiles 1 to 3, and each damage group rolls its own location
+(Core Rulebook, pp. 74, 181-182, 186). MegaMek counted 1 point per missile and tested armor with the
+whole volley. Each missile now counts its damage, and one damage group is tested against the armor
+of a location.
+
+Test. No unit test. Checked shot by shot (an SRM 6 does 8 points when it hits, not 4; an LRM 20
+cannot destroy a fresh head) and in volleys from 4,680 positions; Meks without such weapons plan the
+same volleys.
+
+Needs: patch 01.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -3621,6 +3621,7 @@
+ 
+             // Remember the best bracket for this weapon/set of ammo.
+             int bestBracket = RangeType.RANGE_OUT;
++            int damagePerMissile = 1;
+ 
+             // For energy weapons / ammo-independent weapons
+             if (effectivelyAmmoless(weaponType)) {
+@@ -3651,6 +3652,9 @@
+                     if (bracket < bestBracket) {
+                         bestBracket = bracket;
+                     }
++                    if ((bracket != RangeType.RANGE_OUT) && (ammo != null) && (ammo.getUsableShotsLeft() > 0)) {
++                        damagePerMissile = Math.max(damagePerMissile, WeaponFireInfo.damagePerMissile(ammo));
++                    }
+                 }
+             }
+ 
+@@ -3662,6 +3666,9 @@
+             // still better than just discounting them completely.
+             if (weaponDamage == WeaponType.DAMAGE_BY_CLUSTER_TABLE || weaponType.hasFlag(WeaponType.F_ARTILLERY)) {
+                 weaponDamage = weaponType.getRackSize();
++                if (!weaponType.hasFlag(WeaponType.F_ARTILLERY)) {
++                    weaponDamage *= damagePerMissile;
++                }
+             } else if (weaponDamage == WeaponType.DAMAGE_VARIABLE && shooter.isConventionalInfantry()) {
+             	ConvInfantry infantryShooter = (ConvInfantry) shooter;
+ 
+diff --git a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+--- a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
++++ b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+@@ -289,6 +289,8 @@
+     private void addVehicleKillProbability(Tank vehicle) {
+         boolean hasTurret = !vehicle.hasNoTurret();
+         boolean hasDualTurret = hasTurret && !vehicle.hasNoDualTurret();
++        final double damageGroup = getDamageGroup();
++        final double groupsOnHit = getGroupsOnHit();
+         for (int location = Tank.LOC_FRONT; location < vehicle.locations(); location++) {
+             double locationOdds = ProbabilityCalculator.getVehicleHitProbability(getDamageDirection(), location,
+                   hasTurret, hasDualTurret);
+@@ -298,8 +300,9 @@
+             int armor = Math.max(0, vehicle.getArmor(location));
+             int internal = Math.max(0, vehicle.getInternal(location));
+             // would a hit destroy it: the damage if it hits, with the chance to hit counted once, below
+-            if (getDamageOnHit() >= (armor + internal)) {
+-                setKillProbability(getKillProbability() + (locationOdds * getProbabilityToHit()));
++            if (damageGroup >= (armor + internal)) {
++                setKillProbability(getKillProbability()
++                      + (chanceOfAnyGroup(locationOdds, groupsOnHit) * getProbabilityToHit()));
+             }
+         }
+     }
+@@ -535,6 +538,58 @@
+         diveBomb.setBombPayloads(bombPayloads);
+ 
+         return diveBomb;
++    }
++
++    /** The damage of each missile that hits. Infernos count 1 for the heat they deliver. */
++    static int damagePerMissile(@Nullable final AmmoMounted ammo) {
++        if ((ammo == null) || ammo.getType().getMunitionType().contains(AmmoType.Munitions.M_INFERNO)) {
++            return 1;
++        }
++        return Math.max(1, ammo.getType().getDamagePerShot());
++    }
++
++    /** The damage of one damage group, which rolls its own hit location (Core Rulebook, pp. 181-182). */
++    private double getDamageGroup() {
++        final double volley = getDamageOnHit();
++        final WeaponType weaponType = getWeapon().getType();
++        if (!getWeapon().getBayWeapons().isEmpty() || (getShooter() instanceof Infantry)) {
++            return volley;
++        }
++        if ((weaponType.getAmmoType() == AmmoTypeEnum.AC_ULTRA)
++              || (weaponType.getAmmoType() == AmmoTypeEnum.AC_ULTRA_THB)
++              || (weaponType.getAmmoType() == AmmoTypeEnum.AC_ROTARY)) {
++            return Math.min(volley, weaponType.getDamage());
++        }
++        final AmmoMounted ammo = (preferredAmmo != null) ? preferredAmmo : getWeapon().getLinkedAmmo();
++        if (ammo == null) {
++            return volley;
++        }
++        final AmmoType ammoType = ammo.getType();
++        if (weaponType.getDamage() != WeaponType.DAMAGE_BY_CLUSTER_TABLE) {
++            final boolean isLbxCluster = ammoType.getAmmoType().isAnyOf(AmmoTypeEnum.AC_LBX, AmmoTypeEnum.AC_LBX_THB)
++                  && ammoType.getMunitionType().contains(AmmoType.Munitions.M_CLUSTER);
++            return isLbxCluster ? Math.min(volley, 1) : volley;
++        }
++        if (ammoType.getMunitionType().contains(AmmoType.Munitions.M_INFERNO)) {
++            return 0;
++        }
++        return switch (ammoType.getAmmoType()) {
++            case SRM, SRM_IMP, SRM_STREAK, SRM_TORPEDO -> damagePerMissile(ammo);
++            case MML -> ammoType.hasFlag(AmmoType.F_MML_LRM) ? Math.min(volley, 5) : damagePerMissile(ammo);
++            case ATM, IATM -> Math.min(volley, Game.rulesManager.getRulesWeapons().getATMClusterSize());
++            default -> Math.min(volley, 5);
++        };
++    }
++
++    /** The chance that at least one of the damage groups strikes a location. */
++    private static double chanceOfAnyGroup(final double chance, final double groups) {
++        return (groups == 1) ? chance : 1 - Math.pow(1 - chance, groups);
++    }
++
++    /** The number of damage groups this shot scores when it hits. */
++    private double getGroupsOnHit() {
++        final double group = getDamageGroup();
++        return (group <= 0) ? 0 : Math.max(1, getDamageOnHit() / group);
+     }
+ 
+     double[] computeExpectedDamage() {
+@@ -661,6 +716,9 @@
+                 boolean artillery = (weaponType.getDamage() == WeaponType.DAMAGE_ARTILLERY);
+                 int rs = weaponType.getRackSize();
+                 double damage = Compute.calculateClusterHitTableAmount(7, rs);
++                if (!artillery) {
++                    damage *= damagePerMissile((preferredAmmo != null) ? preferredAmmo : weapon.getLinkedAmmo());
++                }
+ 
+                 // Account for Incendiary-modded munitions when firing on infantry
+                 if ((target != null && target.isInfantry()) &&
+@@ -1469,7 +1527,9 @@
+ 
+         // there's always the chance of rolling a '2'
+         final double ROLL_TWO = 0.028;
+-        setExpectedCriticals(ROLL_TWO * expectedCriticalHitCount * getProbabilityToHit());
++        final double damageGroup = getDamageGroup();
++        final double groupsOnHit = getGroupsOnHit();
++        setExpectedCriticals(ROLL_TWO * expectedCriticalHitCount * getProbabilityToHit() * groupsOnHit);
+ 
+         // now guess how many critical hits will be done
+         setKillProbability(0);
+@@ -1537,19 +1597,21 @@
+             // If a hit could destroy the location outright... The damage if it hits, not the expected damage: the
+             // chance to hit is multiplied in below, and counting it here as well made a sure kill on a hit look like
+             // none (issue #9178).
+-            if (getDamageOnHit() >= (targetArmor + targetInternals)) {
+-                setExpectedCriticals(getExpectedCriticals() + (hitLocationProbability * getProbabilityToHit()));
++            if (damageGroup >= (targetArmor + targetInternals)) {
++                final double destroyChance = chanceOfAnyGroup(hitLocationProbability, groupsOnHit)
++                      * getProbabilityToHit();
++                setExpectedCriticals(getExpectedCriticals() + destroyChance);
+                 if (Mek.LOC_CENTER_TORSO == hitLocation) {
+-                    setKillProbability(getKillProbability() + (hitLocationProbability * getProbabilityToHit()));
++                    setKillProbability(getKillProbability() + destroyChance);
+                 } else if ((Mek.LOC_HEAD == hitLocation) && !targetMek.hasTorsoMountedCockpit()) {
+-                    setKillProbability(getKillProbability() + (hitLocationProbability * getProbabilityToHit()));
++                    setKillProbability(getKillProbability() + destroyChance);
+                 }
+ 
+                 // If the armor can be breached, but the location not destroyed...
+-            } else if (getDamageOnHit() > targetArmor) {
++            } else if (damageGroup > targetArmor) {
+                 setExpectedCriticals(getExpectedCriticals() +
+                       (hitLocationProbability * getProbabilityToHit() *
+-                            expectedCriticalHitCount));
++                            expectedCriticalHitCount * groupsOnHit));
+             }
+         }
+ 

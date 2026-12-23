@@ -1,0 +1,54 @@
+Speed: wake the bot when its background thread is ready
+
+Before each move the bot polled its background thread every 100 ms. It now waits to be notified,
+with the 100 ms check kept as a fallback. No decision changes.
+
+Test. MegaMek's PrecognitionTest: a failed pass or a dead thread does not freeze a movement turn.
+
+diff --git a/megamek/src/megamek/client/bot/princess/Precognition.java b/megamek/src/megamek/client/bot/princess/Precognition.java
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -372,12 +372,12 @@
+         }
+     }
+ 
+-    private void pause() {
++    private synchronized void pause() {
+         getWaitWhenDone().set(true);
+         while (!getWaiting().get() && !getDone().get()) {
+             try {
+-                Thread.sleep(100);
+-            } catch (Exception ignored) {
++                wait(100);
++            } catch (InterruptedException ignored) {
+ 
+             }
+         }
+@@ -462,7 +462,7 @@
+             // Mark the thread done so a movement turn stops waiting for it, then let the Error end the thread
+             LOGGER.error(error, "Precognition for {} stopped unexpectedly; movement turns will no longer wait for it",
+                   getOwner().getName());
+-            getDone().set(true);
++            signalDone();
+             throw error;
+         }
+     }
+@@ -498,8 +498,9 @@
+         }
+     }
+ 
+-    void signalDone() {
++    synchronized void signalDone() {
+         getDone().set(true);
++        notifyAll();
+     }
+ 
+     /**
+@@ -516,6 +517,7 @@
+                       getEventsToProcess().size(),
+                       getDirtyUnits().size());
+                 getWaiting().set(true);
++                notifyAll();
+                 try {
+                     wait();
+                 } catch (InterruptedException ignored) {

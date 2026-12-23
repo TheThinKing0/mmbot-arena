@@ -1,0 +1,430 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -1066,6 +1066,12 @@
+             isRunProhibited = true;
+         }
+ 
++        // a continued Mek move keeps its declared walk
++        if ((entity instanceof Mek) && (entity.mpUsed > 0) && (entity.moved == EntityMovementType.MOVE_WALK)
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()) {
++            isRunProhibited = true;
++        }
++
+         elevation = entity.getElevation();
+         altitude = entity.getAltitude();
+         movementType = entity.moved;
+@@ -1774,6 +1780,13 @@
+ 
+         // guilty until proven innocent
+         movementType = EntityMovementType.MOVE_ILLEGAL;
++
++        // Core p.45: a running Mek may not move backward
++        if ((entity instanceof Mek) && isThisStepBackwards() && (entity.mpUsed > 0)
++              && (entity.moved == EntityMovementType.MOVE_RUN)
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()) {
++            return;
++        }
+ 
+         // Crushing buildings creates rubble, and Dropships can't drive on
+         // rubble, so they get stuck
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -94,6 +94,12 @@
+         return runMP;
+     }
+ 
++    /** {@inheritDoc} Core pp.44, 45, 51 */
++    @Override
++    public boolean isMovementModeDeclaredBeforeMoving() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Fully underwater hexes cost 2MP. Core p.51
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -132,6 +132,12 @@
+     public abstract int getMekRunMP(int badLegs, int walkMP, int runMP, boolean isQuad);
+ 
+     /**
++     * Is the walk or run chosen before moving, whatever MP are then spent? If true, the mode holds for the whole
++     * Movement Phase, also after a fall. If false, it follows the MP spent. Core p.51
++     */
++    public abstract boolean isMovementModeDeclaredBeforeMoving();
++
++    /**
+      * Can it change more than 1 level when missing a leg?
+      *
+      * @param mek the MEK to check
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -138,6 +138,12 @@
+         } else {
+             return walkMP;
+         }
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isMovementModeDeclaredBeforeMoving() {
++        return false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -121,6 +121,8 @@
+     private int mpUsed;
+     private EntityMovementType moveType;
+     private EntityMovementType overallMoveType;
++    // the declared walk or run, or for a continued move the mode it continues
++    private EntityMovementType declaredMoveType;
+     private EntityMovementType lastStepMoveType;
+     private boolean firstStep;
+     private MoveStep prevStep = null;
+@@ -1177,6 +1179,9 @@
+         entity.setVectors(md.getFinalVectors());
+ 
+         overallMoveType = md.getLastStepMovementType();
++        boolean continuedMove = (entity.mpUsed > 0)
++              && ((entity.moved == EntityMovementType.MOVE_WALK) || (entity.moved == EntityMovementType.MOVE_RUN));
++        declaredMoveType = continuedMove ? entity.moved : overallMoveType;
+ 
+         Hex startingHex = getGame().getHex(entity.getBoardLocation());
+         if (startingHex == null) {
+@@ -1303,6 +1308,11 @@
+         entity.setFacing(curFacing);
+         entity.setSecondaryFacing(curFacing);
+         entity.delta_distance = distance;
++        // a move cut short or continued after a fall keeps the declared run
++        if ((entity instanceof Mek) && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++              && (declaredMoveType == EntityMovementType.MOVE_RUN) && (moveType == EntityMovementType.MOVE_WALK)) {
++            moveType = EntityMovementType.MOVE_RUN;
++        }
+         entity.moved = moveType;
+         entity.mpUsed = mpUsed;
+         if (md.isAllUnderwater(getGame())) {
+@@ -1950,7 +1960,7 @@
+                                        && (fellDuringMovement && !entity.isCarefulStand())
+                                        // Careful standing takes up the whole turn
+                                        && !turnOver
+-                                       && (entity.mpUsed < entity.getRunMP())
++                                       && (entity.mpUsed < continuationMPLimit())
+                                        && (overallMoveType != EntityMovementType.MOVE_JUMP);
+         if ((continueTurnFromFall
+              || continueTurnFromPBS
+@@ -5688,4 +5698,13 @@
+                     position,
+                     requiredTurns);
+     }
++
++    /** The MP a unit may have used and still get the rest of its move after a fall. Core pp.44, 51 */
++    private int continuationMPLimit() {
++        if (Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++              && (entity.moved == EntityMovementType.MOVE_WALK)) {
++            return entity.getWalkMP();
++        }
++        return entity.getRunMP();
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DeclaredMovementModeTest.java
+@@ -0,0 +1,297 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.44, 45, 51: the declared movement mode holds however few MP are spent. A prone Wolverine (5/8) on a flat
++ * board.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DeclaredMovementModeTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int MEK_ID = 1;
++    private static final int NORTH = 0;
++    private static final int BOARD_HEIGHT = 14;
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void placeProneWolverine(String rules) {
++        placeProneWolverine(rules, BOARD_HEIGHT - 1);
++    }
++
++    private void placeProneWolverine(String rules, int row) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 " + BOARD_HEIGHT + "\n");
++        for (int y = 1; y <= BOARD_HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                board.append(String.format("hex %02d%02d 0 \"\" \"\"\n", x, y));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek, "Wolverine WVR-6R could not be loaded");
++        mek.setId(MEK_ID);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(2, row));
++        mek.setFacing(NORTH);
++        mek.setSecondaryFacing(NORTH);
++        mek.setDeployed(true);
++        mek.setProne(true);
++        assertEquals(5, mek.getWalkMP(), "The test needs Walking 5");
++        assertEquals(8, mek.getRunMP(), "The test needs Running 8");
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private void move(MovePath path) {
++        assertTrue(path.isMoveLegal(), "The move must be legal: " + path);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++    }
++
++    /** 6 MP, a run; the attempt to stand rolls snake eyes and fails. */
++    private void declareRunAndFailToStand() {
++        dice.next(1, 1);
++        move(path(MoveStepType.GET_UP, MoveStepType.FORWARDS, MoveStepType.FORWARDS, MoveStepType.FORWARDS,
++              MoveStepType.FORWARDS));
++        assertTrue(mek.isProne(), "The attempt to stand must have failed");
++        assertEquals(2, mek.mpUsed, "Only the attempt to stand was paid");
++    }
++
++    /** 4 MP, a walk; the attempt to stand fails. */
++    private void declareWalkAndFailToStand() {
++        dice.next(1, 1);
++        move(path(MoveStepType.GET_UP, MoveStepType.FORWARDS, MoveStepType.FORWARDS));
++        assertTrue(mek.isProne(), "The attempt to stand must have failed");
++        assertEquals(2, mek.mpUsed, "Only the attempt to stand was paid");
++    }
++
++    @Test
++    void coreFailedStandKeepsTheDeclaredRun() {
++        placeProneWolverine(OptionsConstants.RULES_CORE);
++
++        declareRunAndFailToStand();
++
++        assertEquals(EntityMovementType.MOVE_RUN, mek.moved, "The declared run holds however few MP were spent");
++        assertFalse(mek.isDone(), "The rest of the move is still offered");
++    }
++
++    @Test
++    void coreRunContinuedWithinWalkingMPStaysARun() {
++        placeProneWolverine(OptionsConstants.RULES_CORE);
++        declareRunAndFailToStand();
++
++        dice.next(6, 6);
++        move(path(MoveStepType.GET_UP, MoveStepType.FORWARDS));
++
++        assertFalse(mek.isProne(), "The second attempt to stand must have succeeded");
++        assertEquals(5, mek.mpUsed);
++        assertEquals(EntityMovementType.MOVE_RUN, mek.moved, "5 MP spent, but the move was declared a run");
++    }
++
++    @Test
++    void coreFailedStandKeepsADeclaredWalk() {
++        placeProneWolverine(OptionsConstants.RULES_CORE);
++
++        declareWalkAndFailToStand();
++
++        assertEquals(EntityMovementType.MOVE_WALK, mek.moved);
++    }
++
++    @Test
++    void coreWalkContinuedAfterAFallCannotSpendRunningMP() {
++        placeProneWolverine(OptionsConstants.RULES_CORE);
++        declareWalkAndFailToStand();
++
++        assertFalse(path(MoveStepType.GET_UP, MoveStepType.FORWARDS, MoveStepType.FORWARDS).isMoveLegal(),
++              "2 MP spent + 4 more is beyond the Walking MP of a unit that walks");
++        assertTrue(path(MoveStepType.GET_UP, MoveStepType.FORWARDS).isMoveLegal(), "2 MP spent + 3 more is still a walk");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeProneWolverine(OptionsConstants.RULES_TW);
++        declareRunAndFailToStand();
++
++        assertEquals(EntityMovementType.MOVE_WALK, mek.moved, "Only the Core rule set is changed");
++    }
++
++    @Test
++    void coreContinuedRunCannotStepBackward() {
++        // mid-board, so that a step backward (south) stays on the map
++        placeProneWolverine(OptionsConstants.RULES_CORE, BOARD_HEIGHT / 2);
++        declareRunAndFailToStand();
++
++        assertFalse(path(MoveStepType.GET_UP, MoveStepType.BACKWARDS).isMoveLegal(),
++              "A running 'Mek may not move backward (Core p.45), also within walking MP");
++    }
++
++    @Test
++    void coreContinuedWalkMayStepBackward() {
++        placeProneWolverine(OptionsConstants.RULES_CORE, BOARD_HEIGHT / 2);
++        declareWalkAndFailToStand();
++
++        assertTrue(path(MoveStepType.GET_UP, MoveStepType.BACKWARDS).isMoveLegal(), "Control: a walk may back up");
++    }
++
++    /** A Vedette (5/8) that has spent 2 MP walking may still flank. */
++    @Test
++    void coreVehicleContinuingAWalkKeepsStockTyping() {
++        placeProneWolverine(OptionsConstants.RULES_CORE);
++        Entity tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        assertNotNull(tank);
++        tank.setId(MEK_ID + 1);
++        tank.setOwner(game.getPlayer(0));
++        game.addEntity(tank);
++        tank.setPosition(new Coords(4, BOARD_HEIGHT - 1));
++        tank.setFacing(NORTH);
++        tank.setSecondaryFacing(NORTH);
++        tank.setDeployed(true);
++        tank.mpUsed = 2;
++        tank.moved = EntityMovementType.MOVE_WALK;
++        MovePath path = new MovePath(game, tank);
++        for (int step = 0; step < 4; step++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        assertEquals(EntityMovementType.MOVE_RUN, path.getLastStepMovementType(),
++              "a vehicle past its cruising MP flanks");
++    }
++}

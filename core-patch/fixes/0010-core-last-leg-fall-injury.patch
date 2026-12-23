@@ -1,0 +1,170 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPilot.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPilot.java
+@@ -46,6 +46,7 @@
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesPilot;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ import megamek.logging.MMLogger;
+@@ -254,7 +255,8 @@
+             return roll;
+         }
+         PilotingRollData prd;
+-        if (entity.isImmobile()) {
++        // Core pp.90, 117: a leg destroyed by the damage that causes the fall is only doomed when the fall is resolved
++        if (entity.isImmobile() || hasLostBothLegs(entity)) {
+             prd = new PilotingRollData(entity.getId(), TargetRoll.AUTOMATIC_FAIL, "unit is immobile");
+         } else {
+             prd = new PilotingRollData(entity.getId(), piloting, "Base piloting skill");
+@@ -265,4 +267,11 @@
+         }
+         return prd;
+     }
++
++    /** Counts a leg destroyed earlier in the current phase. */
++    private static boolean hasLostBothLegs(Entity entity) {
++        return (entity instanceof BipedMek)
++              && (entity.isLocationBad(Mek.LOC_LEFT_LEG) || entity.isLocationDoomed(Mek.LOC_LEFT_LEG))
++              && (entity.isLocationBad(Mek.LOC_RIGHT_LEG) || entity.isLocationDoomed(Mek.LOC_RIGHT_LEG));
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/rules/core/LastLegFallInjuryTest.java
+@@ -0,0 +1,135 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayList;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.90, 117: a biped that falls after losing both legs is immobile, so its MekWarrior is hit without a roll. */
++class LastLegFallInjuryTest {
++
++    private RulesManager previousRulesManager;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void placeAtlas() {
++        Game game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(mek, "Atlas AS7-D could not be loaded");
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private PilotingRollData seatbeltRoll() {
++        PilotingRollData base = new PilotingRollData(mek.getId(), 5, "Base piloting skill");
++        return Game.rulesManager.getRulesPilot().getSeatbeltRoll(mek, 0, 5, new ArrayList<>(), base);
++    }
++
++    @Test
++    void secondLegLostThisPhaseMakesTheInjuryAutomatic() {
++        placeAtlas();
++        // lost in an earlier phase
++        mek.destroyLocation(Mek.LOC_LEFT_LEG);
++        mek.applyDamage();
++        assertTrue(mek.isLocationBad(Mek.LOC_LEFT_LEG));
++        // lost in this phase: doomed until the phase's damage is applied
++        mek.destroyLocation(Mek.LOC_RIGHT_LEG);
++        assertTrue(mek.isLocationDoomed(Mek.LOC_RIGHT_LEG));
++
++        assertEquals(TargetRoll.AUTOMATIC_FAIL, seatbeltRoll().getValue(),
++              "With both legs gone the Atlas is immobile: the MekWarrior takes the hit automatically");
++    }
++
++    @Test
++    void oneLegLostStillRolls() {
++        placeAtlas();
++        mek.destroyLocation(Mek.LOC_RIGHT_LEG);
++
++        assertNotEquals(TargetRoll.AUTOMATIC_FAIL, seatbeltRoll().getValue(),
++              "One lost leg does not make the Atlas immobile: the MekWarrior rolls");
++    }
++
++    @Test
++    void bothLegsLostEarlierStaysAutomatic() {
++        placeAtlas();
++        mek.destroyLocation(Mek.LOC_LEFT_LEG);
++        mek.destroyLocation(Mek.LOC_RIGHT_LEG);
++        mek.applyDamage();
++
++        assertEquals(TargetRoll.AUTOMATIC_FAIL, seatbeltRoll().getValue(), "p.117: the hit is automatic");
++    }
++}

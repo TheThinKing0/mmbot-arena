@@ -1,0 +1,9 @@
+/* Copy MegaMek's resolved application libraries into one folder: gradlew -I runtime-libraries.gradle :megamek:copyRuntimeLibraries */
+gradle.afterProject { project ->
+    if (project.path == ':megamek') {
+        project.tasks.register('copyRuntimeLibraries', Copy) {
+            from { project.configurations.runtimeClasspath.files.findAll { it.name.endsWith('.jar') } }
+            into project.rootProject.layout.projectDirectory.dir('../runtime-libraries')
+        }
+    }
+}

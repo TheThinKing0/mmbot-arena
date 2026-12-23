@@ -1,0 +1,759 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2588,6 +2588,15 @@
+             (getEntity().getPosition().distance(getPosition()) <= 1) &&
+             (Math.abs(entity.getElevation() - getElevation()) <= entity.getMaxElevationChange()) &&
+             (movementType != EntityMovementType.MOVE_JUMP)) {
++            movementType = EntityMovementType.MOVE_WALK;
++        }
++
++        // Core p.114: a dodge spends no MP
++        if (noCost && (game.getPhase().isPhysical() || game.getPhase().isMovement()) && entity instanceof BipedMek
++              && Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
++              && (stepType == MoveStepType.FORWARDS || stepType == MoveStepType.BACKWARDS)
++              && !entity.isProne() && !entity.isImmobile() && !entity.isStuck()
++              && game.getEntitiesVector(entity.getPosition(), boardId).size() > 1) {
+             movementType = EntityMovementType.MOVE_WALK;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -192,3 +192,21 @@
+     @Override
+     public boolean getDominoDisplacementCostsMP() { return false; }
++
++    /** {@inheritDoc} Core pp.113, 114 (errata) */
++    @Override
++    public boolean isDominoEffectResolvedAtOnce() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core pp.113, 114, 116 */
++    @Override
++    public boolean isDisplacementIntoOccupiedHexLegal() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core pp.114, 115 */
++    @Override
++    public boolean isDisplacementFallCountedToWaterBottom() {
++        return true;
++    }
+ 
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -79,6 +79,30 @@
+     public abstract boolean enableBackwardsElevationChange(boolean toBackwardsElevation, Entity entity);
+ 
+     /**
++     * Does the resident of the hex roll at once, step aside for no MP, and die if it has no legal hex? If false, a
++     * dodge costs MP and the roll can wait until the end of the phase. Core pp.113, 114 (errata)
++     */
++    public boolean isDominoEffectResolvedAtOnce() {
++        return false;
++    }
++
++    /**
++     * Does only the first hex of a displacement decide whether it is legal, whatever lies beyond an occupied hex? If
++     * false, a prohibited hex further on also stops it. Core pp.113, 114, 116
++     */
++    public boolean isDisplacementIntoOccupiedHexLegal() {
++        return false;
++    }
++
++    /**
++     * Is the fall of a unit displaced from dry ground into water counted to the bottom? If false, the levels are
++     * counted between the surfaces. Core pp.114, 115
++     */
++    public boolean isDisplacementFallCountedToWaterBottom() {
++        return false;
++    }
++
++    /**
+      * Do we add leg damage together, or do hips override.
+      *
+      * @param b true if using cumulative leg damage
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9864,6 +9864,17 @@
+         }
+         int bldgElev = destHex.containsTerrain(Terrains.BLDG_ELEV) ? destHex.terrainLevel(Terrains.BLDG_ELEV) : 0;
+         int fallElevation = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + bldgElev);
++        // Core pp.51, 114, 115: only the levels are compared here; the resolver computes the fall damage
++        if (Game.rulesManager.getRulesMovement().isDisplacementFallCountedToWaterBottom()
++              && entity instanceof BipedMek && entity.getElevation() == 0
++              && srcHex.depth(false) == 0 && srcHex.getLevel() >= destHex.getLevel()
++              && destHex.terrainLevel(Terrains.WATER) > 0
++              && !srcHex.containsTerrain(Terrains.ICE) && !destHex.containsTerrain(Terrains.ICE)
++              && !srcHex.containsTerrain(Terrains.BRIDGE) && !destHex.containsTerrain(Terrains.BRIDGE)
++              && !srcHex.containsTerrain(Terrains.BUILDING) && !destHex.containsTerrain(Terrains.BUILDING)
++              && game.getEntitiesVector(dest, entity.getBoardId()).isEmpty()) {
++            fallElevation = srcHex.getLevel() - destHex.floor();
++        }
+         if (fallElevation > 1) {
+             if (roll == null) {
+                 roll = entity.getBasePilotingRoll();
+@@ -10021,8 +10032,13 @@
+             stepBackwards.addStep(MoveStepType.BACKWARDS, bNoCost);
+             stepForward.compile(getGame(), violation, false);
+             stepBackwards.compile(getGame(), violation, false);
+-            if (Game.rulesManager.getRulesMovement().dominoEffectMovementCriteria(direction, entity, stepForward,
+-                  stepBackwards, violation) && !violation.isProne() && !violation.isImmobile()) {
++            boolean canDodge = Game.rulesManager.getRulesMovement().dominoEffectMovementCriteria(direction, entity,
++                  stepForward, stepBackwards, violation) && !violation.isProne() && !violation.isImmobile();
++            boolean coreDomino = Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
++                  && (game.getPhase().isPhysical() || game.getPhase().isMovement())
++                  && violation instanceof BipedMek && entity instanceof BipedMek
++                  && !violation.isProne() && !violation.isImmobile();
++            if (canDodge || coreDomino) {
+                 // First, the unit already in the hex makes a PSR to see if it can step out
+                 Roll diceRoll = Compute.rollD6(2);
+                 PilotingRollData dodgeRoll = violation.getBasePilotingRoll();
+@@ -10035,7 +10051,21 @@
+                 r.add(diceRoll);
+                 displacementReport.add(r);
+ 
+-                if (diceRoll.getIntValue() < dodgeRoll.getValue()) {
++                if (coreDomino && (!canDodge || diceRoll.getIntValue() < dodgeRoll.getValue())) {
++                    // Core p.114 (errata): the resident rolls even without an escape route
++                    boolean passed = diceRoll.getIntValue() >= dodgeRoll.getValue();
++                    r.choose(passed);
++                    Coords next = dest.translated(direction);
++                    if (!coreOccupiedLevel(violation, dest, next)
++                          && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
++                        displacementReport.addAll(destroyEntity(violation, "no legal domino displacement"));
++                    } else {
++                        displacementReport.addAll(doEntityDisplacement(violation, dest, next, null));
++                        if (!passed && !game.isOutOfGame(violation) && violation.canFall() && !violation.isProne()) {
++                            displacementReport.addAll(doEntityFall(violation, next, 0, dodgeRoll));
++                        }
++                    }
++                } else if (diceRoll.getIntValue() < dodgeRoll.getValue()) {
+                     r.choose(false);
+                     Vector<Report> newReports = doEntityDisplacement(violation,
+                           dest,
+@@ -10080,8 +10110,10 @@
+                                 displacementReport.add(r);
+                                 // Move unit
+                                 violation.setPosition(mp.getFinalCoords());
+-                                violation.mpUsed += mp.getMpUsed();
+-                                violation.moved = mp.getLastStepMovementType();
++                                if (!coreDomino) {
++                                    violation.mpUsed += mp.getMpUsed();
++                                    violation.moved = mp.getLastStepMovementType();
++                                }
+                             } else { // User decided to do nothing
+                                 r = new Report(2358);
+                                 r.indent(3);
+@@ -10107,11 +10139,20 @@
+                 r.subject = violation.getId();
+                 r.addDesc(violation);
+                 displacementReport.add(r);
+-                displacementReport.addAll(doEntityDisplacement(violation,
+-                      dest,
+-                      dest.translated(direction),
+-                      new PilotingRollData(violation.getId(), 0, "domino effect")));
+-
++                Coords next = dest.translated(direction);
++                // Core pp.113, 114: a resident that cannot dodge is displaced; with no legal hex it is destroyed
++                if (Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
++                      && (game.getPhase().isPhysical() || game.getPhase().isMovement())
++                      && (violation instanceof BipedMek) && (entity instanceof BipedMek)
++                      && game.getBoard(violation).contains(next) && !coreOccupiedLevel(violation, dest, next)
++                      && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
++                    displacementReport.addAll(destroyEntity(violation, "no legal domino displacement"));
++                } else {
++                    displacementReport.addAll(doEntityDisplacement(violation,
++                          dest,
++                          next,
++                          new PilotingRollData(violation.getId(), 0, "domino effect")));
++                }
+             }
+             // Update the violating entity's position on the client,
+             // if it didn't get displaced off the board.
+@@ -10121,6 +10162,32 @@
+         }
+ 
+         return displacementReport;
++    }
++
++    // Core pp.113-116: an occupied hex at most two levels up is legal whatever lies beyond it
++    private boolean coreOccupiedLevel(Entity displaced, Coords src, Coords dest) {
++        return Game.rulesManager.getRulesMovement().isDisplacementIntoOccupiedHexLegal()
++              && displaced instanceof BipedMek && game.getBoard(displaced).contains(dest)
++              && game.getBoard(displaced).getHex(dest).floor() - game.getBoard(displaced).getHex(src).floor() <= 2
++              && !displaced.isLocationProhibited(dest)
++              && Compute.stackingViolation(game, displaced.getId(), dest, false) instanceof BipedMek;
++    }
++
++    // Core pp.80, 81: straight on unless that hex is prohibited, then the hex nearest that hexside. Null if the Core
++    // rule does not apply or no hex is legal.
++    private Coords coreDisplacementNearest(Entity attacker, Entity displaced, Coords src, int direction) {
++        if (!Game.rulesManager.getRulesMovement().isDisplacementIntoOccupiedHexLegal()
++              || !(attacker instanceof BipedMek) || !(displaced instanceof BipedMek)) {
++            return null;
++        }
++        for (int offset : new int[] { 0, 1, 5, 2, 4, 3 }) {
++            Coords dest = src.translated((direction + offset) % 6);
++            if ((!dest.equals(attacker.getPosition()) && coreOccupiedLevel(displaced, src, dest))
++                  || Compute.isValidDisplacement(game, displaced.getId(), src, dest)) {
++                return dest;
++            }
++        }
++        return null;
+     }
+ 
+     private void sendDominoEffectCFR(Entity e, int direction) {
+@@ -15006,7 +15073,8 @@
+ 
+         PilotingRollData pushPRD = getKickPushPSR(te, ae, te, "was pushed");
+ 
+-        if (Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
++        if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
++              || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+             r = new Report(4170);
+             r.subject = ae.getId();
+             r.newlines = 0;
+@@ -16452,7 +16520,9 @@
+             Coords src = te.getPosition();
+             Coords dest = src.translated(direction);
+ 
+-            if (Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
++            // Core pp.78, 113
++            if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
++                  || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+                 addNewLines();
+                 addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
+                 addReport(doEntityDisplacement(ae, ae.getPosition(), src, chargePSR));
+@@ -17288,7 +17358,10 @@
+             }
+             // Target entities are pushed away or destroyed.
+             if (targetEntity != null) {
+-                Coords targetDest = Compute.getValidDisplacement(game, targetEntity.getId(), dest, direction);
++                Coords targetDest = coreDisplacementNearest(ae, targetEntity, dest, direction);
++                if (targetDest == null) {
++                    targetDest = Compute.getValidDisplacement(game, targetEntity.getId(), dest, direction);
++                }
+                 if (targetDest != null) {
+                     addReport(doEntityDisplacement(targetEntity,
+                           dest,
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreDisplacementTest.java
+@@ -0,0 +1,517 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.lang.reflect.Method;
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.PhysicalResult;
++import megamek.common.actions.AbstractAttackAction;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.actions.PushAttackAction;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Targetable;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Displacement and the domino effect. Core pp.83, 113-115 (errata). No dodge is legal where a player would be asked.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class CoreDisplacementTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6; other draws cycle. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int cycle;
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            if (faces.isEmpty() && (maxValue != 6)) { // a reroll of a critical slot must end
++                return cycle++ % maxValue;
++            }
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int SOUTH = 3;
++    private static final int COLUMN = 2;
++    private static final int HEIGHT = 8;
++    /** A 100-ton Mek takes 10 points per level fallen plus one (Core p.115). */
++    private static final int ATLAS_FALL_DAMAGE_PER_LEVEL = 10;
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private int nextId = 1;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The hex in the middle column, {@code row} hexes from the south edge of the board. */
++    private static Coords hex(int row) {
++        return new Coords(COLUMN, HEIGHT - 1 - row);
++    }
++
++    /**
++     * @param middleColumn from south to north, one entry per hex: a level such as {@code "3"}, or {@code "w2"} for
++     * Depth 2 water at level 0; other hexes are clear at level 0
++     */
++    private void board(String... middleColumn) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        StringBuilder board = new StringBuilder("size 5 " + HEIGHT + "\n");
++        for (int y = 1; y <= HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                int row = HEIGHT - y;
++                String spec = ((x == COLUMN + 1) && (row < middleColumn.length)) ? middleColumn[row] : "0";
++                boolean water = spec.startsWith("w");
++                board.append(String.format("hex %02d%02d %s \"%s\" \"\"\n", x, y, water ? "0" : spec,
++                      water ? "water:" + spec.substring(1) : ""));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        game.setPhase(GamePhase.PHYSICAL);
++        Compute.setRNG(dice);
++    }
++
++    private Entity atlas(int row, int facing) {
++        int id = nextId++;
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(unit, "Atlas AS7-D could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(hex(row));
++        unit.setElevation(0);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** It ran and faces the hex the intruder comes from, so neither forward nor backward is legal. */
++    private Entity atlasThatCannotDodge(int row) {
++        Entity unit = atlas(row, SOUTH);
++        unit.moved = EntityMovementType.MOVE_RUN;
++        return unit;
++    }
++
++    private void displaceNorth(Entity unit, int fromRow) {
++        gameManager.addReport(gameManager.doEntityDisplacement(unit, hex(fromRow), hex(fromRow + 1), null));
++    }
++
++    @Test
++    void unitDisplacedOffTheBoardIsDestroyed() {
++        board();
++        Entity pushed = atlas(HEIGHT - 1, NORTH);
++
++        displaceNorth(pushed, HEIGHT - 1);
++
++        assertNull(game.getEntity(pushed.getId()), "A Mek displaced off the playing area is out of the game (p.114)");
++        assertEquals(IEntityRemovalConditions.REMOVE_PUSHED,
++              game.getOutOfGameEntity(pushed.getId()).getRemovalCondition());
++    }
++
++    @Test
++    void unitDisplacedTwoLevelsDownFallsTheFullHeight() {
++        board("2", "0");
++        Entity pushed = atlas(0, NORTH);
++        int armor = pushed.getTotalArmor();
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertTrue(pushed.isProne(), "Two or more levels down is an automatic fall (p.114)");
++        assertEquals(ATLAS_FALL_DAMAGE_PER_LEVEL * 3, armor - pushed.getTotalArmor(),
++              "A two-level fall deals the falling damage three times (p.115)");
++    }
++
++    @Test
++    void unitDisplacedOneLevelDownDoesNotFallByItself() {
++        board("1", "0");
++        Entity pushed = atlas(0, NORTH);
++        int armor = pushed.getTotalArmor();
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertFalse(pushed.isProne(), "One level down follows the normal rules of the action (p.113)");
++        assertEquals(armor, pushed.getTotalArmor());
++    }
++
++    @Test
++    void unitDisplacedIntoDepthTwoWaterFallsToTheBottom() {
++        board("0", "w2");
++        Entity pushed = atlas(0, NORTH);
++        int armor = pushed.getTotalArmor();
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertTrue(pushed.isProne(), "The floor of Depth 2 water is two levels down: an automatic fall (p.114)");
++        assertEquals((ATLAS_FALL_DAMAGE_PER_LEVEL * 3) / 2, armor - pushed.getTotalArmor(),
++              "A fall into water deals half the damage of a fall of that height (p.115)");
++    }
++
++    @Test
++    void displacementThreeLevelsUpIsProhibitedAndTwoIsNot() {
++        board("0", "3", "0", "2");
++        Entity blocked = atlas(0, NORTH);
++        Entity allowed = atlas(2, NORTH);
++
++        assertFalse(Compute.isValidDisplacement(game, blocked.getId(), hex(0), hex(1)),
++              "A Mek cannot be displaced into a hex three or more levels higher (p.114)");
++        assertTrue(Compute.isValidDisplacement(game, allowed.getId(), hex(2), hex(3)),
++              "One or two levels higher is a legal displacement (p.113)");
++    }
++
++    @Test
++    void dominoTargetThatFailsItsRollIsDisplacedAndFallsAtOnce() {
++        board();
++        Entity pushed = atlas(0, NORTH);
++        Entity resident = atlas(1, NORTH);
++        dice.next(1, 1);
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertEquals(hex(2), resident.getPosition(), "The target is displaced on in the same direction (p.114)");
++        assertTrue(resident.isProne(), "The target that fails its roll falls in that hex, immediately (p.113, p.114)");
++        assertTrue(game.getPSRsForEntity(resident).isEmpty(), "No roll is left for the end of the phase");
++    }
++
++    @Test
++    void dominoTargetWithoutALegalDodgeStillRollsAtOnceAndStaysUp() {
++        board();
++        Entity pushed = atlas(0, NORTH);
++        Entity resident = atlasThatCannotDodge(1);
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(2), resident.getPosition(), "It is still forced into the next hex (p.114)");
++        assertFalse(resident.isProne(), "A target that passes its roll does not fall (p.114)");
++        assertTrue(game.getPSRsForEntity(resident).isEmpty(), "The roll was made at once, not queued");
++    }
++
++    @Test
++    void dominoTargetWithoutALegalDodgeThatFailsFallsAtOnce() {
++        board();
++        Entity pushed = atlas(0, NORTH);
++        Entity resident = atlasThatCannotDodge(1);
++        dice.next(1, 1);
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(2), resident.getPosition());
++        assertTrue(resident.isProne(), "The target that fails its roll falls in the hex it is displaced into (p.114)");
++    }
++
++    @Test
++    void dominoRunsDownALineOfUnits() {
++        board();
++        Entity pushed = atlas(0, NORTH);
++        Entity second = atlasThatCannotDodge(1);
++        Entity third = atlasThatCannotDodge(2);
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertEquals(hex(2), second.getPosition());
++        assertEquals(hex(3), third.getPosition(), "Domino effects continue down the line (p.114)");
++    }
++
++    @Test
++    void lastUnitOfADominoChainWithNoLegalHexIsDestroyed() {
++        board("0", "0", "0", "3");
++        Entity pushed = atlas(0, NORTH);
++        Entity second = atlasThatCannotDodge(1);
++        Entity last = atlasThatCannotDodge(2);
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertEquals(hex(2), second.getPosition(), "The earlier links of the chain still move");
++        assertTrue(last.isDestroyed() || last.isDoomed() || (game.getEntity(last.getId()) == null),
++              "With no legal hex to be displaced into, the last Mek of the chain is destroyed (p.114)");
++    }
++
++    @Test
++    void proneResidentWithNoLegalHexIsDestroyed() {
++        board("0", "0", "3");
++        Entity pushed = atlas(0, NORTH);
++        Entity resident = atlas(1, NORTH);
++        resident.setProne(true);
++
++        displaceNorth(pushed, 0);
++
++        assertEquals(hex(1), pushed.getPosition());
++        assertTrue(resident.isDestroyed() || resident.isDoomed() || (game.getEntity(resident.getId()) == null),
++              "A prone resident cannot dodge; with its onward hex three levels up (prohibited, p.113) it is the last"
++                    + " unit of the chain and is destroyed (p.114), not moved up");
++    }
++
++    @Test
++    void lastUnitOfADominoChainAtTheBoardEdgeIsDestroyed() {
++        board();
++        Entity pushed = atlas(HEIGHT - 3, NORTH);
++        Entity second = atlasThatCannotDodge(HEIGHT - 2);
++        Entity last = atlasThatCannotDodge(HEIGHT - 1);
++
++        displaceNorth(pushed, HEIGHT - 3);
++
++        assertEquals(hex(HEIGHT - 1), second.getPosition());
++        assertNull(game.getEntity(last.getId()), "A Mek displaced off the playing area is out of the game (p.114)");
++    }
++
++    private void push(Entity attacker, Entity target, int... scripted) {
++        resolve(new PushAttackAction(attacker.getId(), target.getId(), target.getPosition()), scripted);
++    }
++
++    private boolean gone(Entity unit) {
++        return unit.isDestroyed() || unit.isDoomed() || (game.getEntity(unit.getId()) == null);
++    }
++
++    /** Core pp.113, 114: the hex beyond the resident is three levels up, so the resident is destroyed. */
++    @Test
++    void pushIntoAnOccupiedHexOneLevelDownWithAProhibitedHexBeyondIsResolved() {
++        board("1", "1", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity pushed = atlas(1, NORTH);
++        Entity resident = atlas(2, NORTH);
++        resident.setProne(true);
++
++        push(attacker, pushed, 6, 6);
++
++        assertEquals(hex(2), pushed.getPosition(), "The push is not cancelled: the pushed Mek enters the lower hex");
++        assertTrue(gone(resident), "The prone resident cannot dodge and has no legal hex: destroyed (p.114)");
++    }
++
++    /** Core p.116: two levels down is an accidental fall from above. */
++    @Test
++    void pushIntoAnOccupiedHexTwoLevelsDownWithAProhibitedHexBeyondIsResolved() {
++        board("2", "2", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity pushed = atlas(1, NORTH);
++        Entity resident = atlas(2, NORTH);
++
++        push(attacker, pushed, 6, 6);
++
++        assertFalse(hex(1).equals(pushed.getPosition()), "The push is not cancelled: the pushed Mek falls from above");
++        assertTrue(pushed.isProne(), "A Mek displaced two or more levels down falls (pp.114, 116)");
++        assertFalse(pushed.getPosition().equals(resident.getPosition()) && !gone(resident),
++              "Afterwards the two Meks do not share a hex (p.116: the target is displaced, or the faller misses)");
++    }
++
++    private void charge(Entity attacker, Entity target, int... scripted) {
++        target.setDone(true);
++        attacker.moved = EntityMovementType.MOVE_RUN;
++        attacker.delta_distance = 3;
++        ChargeAttackAction charge = new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              target.getPosition());
++        attacker.setDisplacementAttack(charge);
++        resolve(charge, scripted);
++    }
++
++    private void deathFromAbove(Entity attacker, Entity target, int... scripted) {
++        target.setDone(true);
++        attacker.moved = EntityMovementType.MOVE_JUMP;
++        attacker.delta_distance = 2;
++        DfaAttackAction dfa = new DfaAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              target.getPosition());
++        attacker.setDisplacementAttack(dfa);
++        resolve(dfa, scripted);
++    }
++
++    private void resolve(AbstractAttackAction action, int... scripted) {
++        dice.next(scripted);
++        try {
++            Method pre = TWGameManager.class.getDeclaredMethod("preTreatPhysicalAttack", AbstractAttackAction.class);
++            pre.setAccessible(true);
++            PhysicalResult result = (PhysicalResult) pre.invoke(gameManager, action);
++            Method resolve = TWGameManager.class.getDeclaredMethod("resolvePhysicalAttack", PhysicalResult.class,
++                  int.class);
++            resolve.setAccessible(true);
++            resolve.invoke(gameManager, result, Entity.NONE);
++        } catch (ReflectiveOperationException e) {
++            throw new AssertionError("TWGameManager physical attack resolution", e);
++        }
++    }
++
++    /** Core pp.78, 113, 114: the prone resident has no legal hex and is destroyed; the attacker advances. */
++    @Test
++    void chargeIntoAnOccupiedHexWithAProhibitedHexBeyondIsResolved() {
++        board("0", "0", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity target = atlas(1, NORTH);
++        Entity resident = atlas(2, NORTH);
++        resident.setProne(true);
++
++        charge(attacker, target, 6, 6);
++
++        assertEquals(hex(2), target.getPosition(), "The target is displaced into the occupied hex (p.78, p.113)");
++        assertEquals(hex(1), attacker.getPosition(), "The attacker advances into the target's hex (p.78)");
++        assertTrue(gone(resident), "The prone resident cannot dodge and has no legal hex: destroyed (p.114)");
++    }
++
++    /** Core pp.78, 114 */
++    @Test
++    void chargeIntoAHexThreeLevelsUpLeavesBothInPlace() {
++        board("0", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity target = atlas(1, NORTH);
++
++        charge(attacker, target, 6, 6);
++
++        assertEquals(hex(1), target.getPosition(), "Three levels up is prohibited displacement (p.114)");
++        assertEquals(hex(0), attacker.getPosition(), "Neither Mek moves (p.78)");
++    }
++
++    /** Core pp.80, 81: a blocked chain beyond an occupied hex does not move the target sideways. */
++    @Test
++    void deathFromAboveIntoAnOccupiedHexWithAProhibitedHexBeyondIsResolved() {
++        board("0", "0", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity target = atlas(1, SOUTH);
++        Entity resident = atlas(2, NORTH);
++        resident.setProne(true);
++
++        deathFromAbove(attacker, target, 6, 6);
++
++        assertEquals(hex(2), target.getPosition(), "The target is displaced straight on into the occupied hex (p.80)");
++        assertTrue(gone(resident), "The prone resident cannot dodge and has no legal hex: destroyed (p.114)");
++        assertEquals(hex(1), attacker.getPosition(), "The attacker lands in the target's hex (p.80)");
++    }
++
++    /** Core p.80 */
++    @Test
++    void deathFromAboveIntoAHexThreeLevelsUpChoosesASideHex() {
++        board("0", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity target = atlas(1, SOUTH);
++
++        deathFromAbove(attacker, target, 6, 6);
++
++        assertEquals(1, target.getPosition().distance(hex(1)), "Displaced into an adjacent hex (p.80)");
++        assertFalse(hex(2).equals(target.getPosition()) || hex(0).equals(target.getPosition()),
++              "Not straight on (prohibited) and not back into the attacker's hex");
++        assertEquals(hex(1), attacker.getPosition());
++    }
++
++    /** Core p.113 */
++    @Test
++    void pushIntoAnOccupiedHexThreeLevelsUpIsStillCancelled() {
++        board("0", "0", "3");
++        Entity attacker = atlas(0, NORTH);
++        Entity pushed = atlas(1, NORTH);
++        Entity resident = atlas(2, NORTH);
++        resident.setElevation(0);
++
++        push(attacker, pushed, 6, 6);
++
++        assertEquals(hex(1), pushed.getPosition(), "A Mek cannot be displaced three levels up (p.113)");
++        assertEquals(hex(2), resident.getPosition());
++    }
++}

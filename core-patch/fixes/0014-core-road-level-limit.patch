@@ -1,0 +1,221 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3563,7 +3563,8 @@
+             int deltaElevation = Math.abs(nSrcEl - nDestEl);
+             if (isMek && (deltaElevation > Game.rulesManager.getRulesTerrain().getMaxElevationChangeAllowed(srcHex,
+                                                                                                             destHex,
+-                                                                                                            getEntity().getMaxElevationChange()))) {
++                                                                                                            getEntity().getMaxElevationChange(),
++                                                                                                            getEntity()))) {
+                 LOGGER.debug("calcMovementCostFor elevation: prevEl={}, elevation={}, " +
+                              "srcHex.level={}, destHex.level={}, nSrcEl={}, nDestEl={}, deltaElevation={}",
+                              prevEl, elevation, srcHex.getLevel(), destHex.getLevel(),
+@@ -3573,7 +3574,8 @@
+                 isMek &&
+                 (deltaElevation > Game.rulesManager.getRulesTerrain().getMaxElevationChangeAllowed(srcHex,
+                                                                                                    destHex,
+-                                                                                                   getEntity().getMaxElevationChange())) &&
++                                                                                                   getEntity().getMaxElevationChange(),
++                                                                                                   getEntity())) &&
+                 (nDestEl < nSrcEl)) {
+                 // leaping (moving down more than 2 hexes) always costs 4 mp
+                 // regardless of anything else
+@@ -3608,7 +3610,8 @@
+                                   && (deltaElevation > Game.rulesManager.getRulesTerrain()
+                                                                         .getMaxElevationChangeAllowed(srcHex,
+                                                                                                       destHex,
+-                                                                                                      entity.getMaxElevationChange()));
++                                                                                                      entity.getMaxElevationChange(),
++                                                                                                      entity));
+             boolean isEdgeDescent = canUseClimbing && isCliffDrop && !isClimbing;
+             if (isEdgeDescent) {
+                 int climbCostPerLevel = ClimbingHelper.getClimbingMPCostPerLevel((Mek) entity);
+@@ -4040,7 +4043,7 @@
+         if ((movementType != EntityMovementType.MOVE_JUMP) && !isVTOLFlight) {
+             int maxDown = Game.rulesManager.getRulesTerrain().getMaxElevationChangeAllowed(srcHex, destHex,
+                                                                                            entity.getMaxElevationDown(
+-                                                                                                   srcAlt));
++                                                                                                   srcAlt), entity);
+             if (movementMode == EntityMovementMode.WIGE &&
+                 (srcEl == 0 ||
+                  (srcHex.containsTerrain(Terrains.BLDG_ELEV) &&
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -35,6 +35,7 @@
+ import megamek.common.Hex;
+ import megamek.common.rules.RulesTerrain;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Terrains;
+ 
+ public class CoreRulesTerrain extends RulesTerrain {
+@@ -51,9 +52,18 @@
+         return 0;
+     }
+ 
++    /** {@inheritDoc} Core pp.46, 53, 142: a road raises the limit only for vehicle and infantry Assets. */
++    @Override
++    public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange, Entity entity) {
++        if (entity instanceof Mek) {
++            return maxElevationChange;
++        }
++        return getMaxElevationChangeAllowed(srcHex, destHex, maxElevationChange);
++    }
++
+     /**
+      * {@inheritDoc}
+-     * Using roads can increase the max elevation change by 1. Core p.53
++     * Using roads can increase the max elevation change by 1 for vehicle and infantry Assets. Core p.142
+      */
+     @Override
+     public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange) {
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -33,6 +33,7 @@
+  */
+ 
+ import megamek.common.Hex;
++import megamek.common.units.Entity;
+ 
+ public abstract class RulesTerrain {
+ 
+@@ -69,4 +70,17 @@
+      * @return the adjusted maximum elevation change allowed
+      */
+     public abstract int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange);
++
++    /**
++     * Can this unit change more levels than normally allowed between these hexes? Core pp.46, 53, 142
++     *
++     * @param srcHex the source hexagon
++     * @param destHex the destination hexagon
++     * @param maxElevationChange the maximum elevation change normally allowed
++     * @param entity the moving unit
++     * @return the adjusted maximum elevation change allowed
++     */
++    public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange, Entity entity) {
++        return getMaxElevationChangeAllowed(srcHex, destHex, maxElevationChange);
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/rules/core/RoadLevelLimitTest.java
+@@ -0,0 +1,119 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.46, 53, 142: a road does not raise a Mek's limit of two levels per hex. A Wolverine steps north between road
++ * hexes.
++ */
++class RoadLevelLimitTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private MovePath stepFrom(int from, int to, String rules) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\n"
++              + "hex 0101 " + to + " \"road:1\" \"\"\n"
++              + "hex 0102 " + from + " \"road:1\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek, "Wolverine WVR-6R could not be loaded");
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 1));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        return path;
++    }
++
++    @Test
++    void threeLevelsDownBetweenRoadHexesIsProhibited() {
++        assertFalse(stepFrom(3, 0, OptionsConstants.RULES_CORE).isMoveLegal(),
++              "p.46: no more than two levels; a road lowers the cost only (p.53)");
++    }
++
++    @Test
++    void twoLevelsDownBetweenRoadHexesIsAllowed() {
++        assertTrue(stepFrom(2, 0, OptionsConstants.RULES_CORE).isMoveLegal(), "Control: two levels down");
++    }
++
++    @Test
++    void threeLevelsUpBetweenRoadHexesIsProhibited() {
++        assertFalse(stepFrom(0, 3, OptionsConstants.RULES_CORE).isMoveLegal(), "Control: never three levels up");
++    }
++}

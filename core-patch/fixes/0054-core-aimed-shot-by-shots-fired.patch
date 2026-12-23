@@ -1,0 +1,221 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -7555,6 +7555,19 @@
+         return mountable;
+     }
+ 
++    /**
++     * The shots the attack fires in the weapon's current mode; for a Mek, where the rules say so, no more than the
++     * rounds left. Core pp.70, 182-183
++     */
++    private static int shotsFired(WeaponMounted weapon, @Nullable AmmoType ammoType) {
++        int shots = weapon.getCurrentShots();
++        if ((shots > 1) && (ammoType != null) && (weapon.getEntity() instanceof Mek)
++              && Game.rulesManager.getRulesTarget().isAimedShotDecidedByShotsFired()) {
++            shots = Math.min(shots, Math.max(1, weapon.getEntity().getTotalAmmoOfType(ammoType)));
++        }
++        return shots;
++    }
++
+     public static boolean allowAimedShotWith(WeaponMounted weapon, AimingMode aimingMode) {
+         WeaponType weaponType = weapon.getType();
+         boolean isWeaponInfantry = weaponType.hasFlag(WeaponType.F_INFANTRY);
+@@ -7577,7 +7590,7 @@
+             case NONE:
+                 return false;
+             case IMMOBILE:
+-                if (weapon.getCurrentShots() > 1) {
++                if (shotsFired(weapon, ammoType) > 1) {
+                     return false;
+                 }
+ 
+@@ -7645,7 +7658,7 @@
+                       || (weaponType instanceof HAGWeapon)) {
+                     return false;
+                 }
+-                if (weapon.getCurrentShots() > 1) {
++                if (shotsFired(weapon, ammoType) > 1) {
+                     return false;
+                 }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -99,6 +99,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.70, 182-183 */
++    @Override
++    public boolean isAimedShotDecidedByShotsFired() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Secondary arcs are +1. Core p.64
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -104,6 +104,14 @@
+     }
+ 
+     /**
++     * Is an aimed shot with a rapid-fire weapon decided by the shots the attack will fire, rather than by its mode? If
++     * false, a mode that fires more than one shot cannot aim. Core pp.70, 182-183
++     */
++    public boolean isAimedShotDecidedByShotsFired() {
++        return false;
++    }
++
++    /**
+      * What is the secondary arc modifier.
+      *
+      * @return the secondary arc modifier
+--- /dev/null
++++ b/megamek/unittests/megamek/common/compute/AimedShotWithLastUltraRoundTest.java
+@@ -0,0 +1,146 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.enums.AimingMode;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.units.Entity;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.70, 182-183: an Ultra AC in Ultra mode with one round left fires one shot and may aim. The target is
++ * immobile, or the unit has a targeting computer.
++ */
++class AimedShotWithLastUltraRoundTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** May the Ultra AC/10 in Ultra mode aim, with {@code rounds} rounds left on the unit? */
++    private boolean mayAim(String rules, int rounds) {
++        return mayAim(rules, rounds, AimingMode.IMMOBILE, false);
++    }
++
++    private boolean mayAim(String rules, int rounds, AimingMode aiming, boolean vehicle) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        Entity enforcer = MMTestUtilities.getEntityForUnitTesting(vehicle ? "Vedette Medium Tank" : "Enforcer III ENF-6M",
++              vehicle);
++        assertNotNull(enforcer);
++        game.addEntity(enforcer);
++        if (vehicle) {
++            try {
++                enforcer.addEquipment(EquipmentType.get("ISUltraAC10"), Tank.LOC_TURRET);
++                enforcer.addEquipment(EquipmentType.get("IS Ultra AC/10 Ammo"), Tank.LOC_BODY);
++            } catch (LocationFullException e) {
++                throw new IllegalStateException(e);
++            }
++            enforcer.loadAllWeapons();
++        }
++        WeaponMounted ultra = enforcer.getWeaponList().stream()
++              .filter(w -> w.getType().getInternalName().equals("ISUltraAC10")).findFirst().orElseThrow();
++        ultra.setMode(1);
++        ultra.newRound(1);
++        assertEquals(2, ultra.getCurrentShots(), "Ultra mode");
++        int left = rounds;
++        for (AmmoMounted bin : enforcer.getAmmo()) {
++            if (bin.getType().getInternalName().contains("Ultra")) {
++                bin.setShotsLeft(Math.min(left, bin.getBaseShotsLeft()));
++                left -= bin.getBaseShotsLeft();
++                left = Math.max(0, left);
++            }
++        }
++        return Compute.allowAimedShotWith(ultra, aiming);
++    }
++
++    @Test
++    void oneRoundLeftFiresOneShotAndMayAim() {
++        assertTrue(mayAim(OptionsConstants.RULES_CORE, 1), "p.70: a single shot may be aimed");
++    }
++
++    @Test
++    void twoRoundsLeftFireTwoShotsAndMayNotAim() {
++        assertFalse(mayAim(OptionsConstants.RULES_CORE, 2), "p.70: two shots cannot be aimed");
++    }
++
++    @Test
++    void totalWarfareTheModeDecides() {
++        assertFalse(mayAim(OptionsConstants.RULES_TW, 1), "Total Warfare: Ultra mode never aims");
++    }
++
++    @Test
++    void targetingComputerOneRoundLeftMayAim() {
++        assertTrue(mayAim(OptionsConstants.RULES_CORE, 1, AimingMode.TARGETING_COMPUTER, false),
++              "p.70: a single shot may be aimed with a targeting computer");
++        assertFalse(mayAim(OptionsConstants.RULES_CORE, 2, AimingMode.TARGETING_COMPUTER, false),
++              "p.70: two shots cannot be aimed with a targeting computer");
++    }
++
++    /** A vehicle is judged by the weapon's mode. */
++    @Test
++    void coreVehicleTheModeDecides() {
++        assertFalse(mayAim(OptionsConstants.RULES_CORE, 1, AimingMode.IMMOBILE, true), "non-'Mek: Ultra mode never aims");
++        assertFalse(mayAim(OptionsConstants.RULES_CORE, 1, AimingMode.TARGETING_COMPUTER, true),
++              "non-'Mek: Ultra mode never aims with a targeting computer");
++    }
++}

@@ -1,0 +1,298 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -330,6 +330,12 @@
+         return attackerLevel - attackerHexLevel;
+     }
+ 
++    /** {@inheritDoc} Core pp.46, 115 */
++    @Override
++    public boolean isPathFacingCommittedBeforeRolls() {
++        return true;
++    }
++
+     /**
+      * Core rules max mp reduction by shield is to 1 movement.
+      *
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -272,6 +272,14 @@
+     public abstract int getDFAElevation(Game game, int attackerId, int targetId, MoveStep step, Coords attackHex);
+ 
+     /**
++     * Is a roll during a move, and any fall from it, made with the facing the path has reached at that step? If false,
++     * the facing from before the move can apply. Core pp.46, 115
++     */
++    public boolean isPathFacingCommittedBeforeRolls() {
++        return false;
++    }
++
++    /**
+      * Shields can reduce the MP to effectively 0
+      *
+      * @param reduceMPbyShield what the shield reduction is
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3643,6 +3643,11 @@
+             curPos = step.getPosition();
+             if (!(step.isUsingMekJumpBooster() && step.isJumping())) {
+                 curFacing = step.getFacing();
++                // Core pp.46, 115: later rolls and falls of this move use the paid facing
++                if ((entity instanceof Mek) && Game.rulesManager.getRulesMovement().isPathFacingCommittedBeforeRolls()) {
++                    entity.setFacing(curFacing);
++                    entity.setSecondaryFacing(curFacing);
++                }
+             }
+             // check if a building PSR will be needed later, before setting the
+             // new elevation
+@@ -4817,6 +4822,11 @@
+ 
+             // moving backwards over elevation change
+             if ((entity instanceof Mek) && !movesAsVehicle && isBackwardLevelChange(step, curHex)) {
++                // Core p.115
++                if (Game.rulesManager.getRulesMovement().isPathFacingCommittedBeforeRolls()) {
++                    entity.setFacing(curFacing);
++                    entity.setSecondaryFacing(curFacing);
++                }
+ 
+                 // per TacOps, if the mek is walking backwards over an elevation change and
+                 // falls
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FallAfterPaidTurnFacingTest.java
+@@ -0,0 +1,237 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.46, 115: a Mek that turns and then falls keeps the facing it turned to. A Wolverine stands on a level 1 hex
++ * on a level 0 board, facing south; the hex southwest of it is rubble. The roll fails on snake eyes.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FallAfterPaidTurnFacingTest {
++
++    /** Rolls the scripted faces first, then 3 and 4 in turn (7 on 2D6: damage stays in the center torso). */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int last = 4;
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            if (faces.isEmpty()) {
++                last = 7 - last;
++                return Math.min(maxValue, last) - 1;
++            }
++            return Math.min(maxValue, faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int SOUTH = 3;
++    private static final int SOUTHWEST = 4;
++    private static final Coords START = new Coords(1, 1);
++    private static final Coords RUBBLE = START.translated(SOUTHWEST);
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 3 3\n");
++        for (int y = 1; y <= 3; y++) {
++            for (int x = 1; x <= 3; x++) {
++                boolean rubble = (x == RUBBLE.getX() + 1) && (y == RUBBLE.getY() + 1);
++                board.append(String.format("hex %02d%02d %d \"%s\" \"\"\n", x, y, ((x == 2) && (y == 2)) ? 1 : 0,
++                      rubble ? "rubble:1" : ""));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(START);
++        mek.setFacing(SOUTH);
++        mek.setSecondaryFacing(SOUTH);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private void moveAndFail(MovePath path) {
++        assertTrue(path.isMoveLegal(), "Backing down one level is legal under Core");
++        dice.next(1, 1);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertTrue(mek.isProne(), "The Wolverine must have fallen");
++    }
++
++    @Test
++    void coreFallAfterAPaidTurnKeepsTheTurnedFacing() {
++        place(OptionsConstants.RULES_CORE);
++        // turned right to face southwest, backing moves it northeast, down to level 0
++        moveAndFail(path(MoveStepType.TURN_RIGHT, MoveStepType.BACKWARDS));
++        assertEquals(START.translated((SOUTHWEST + 3) % 6), mek.getPosition(), "p.115: it falls in the lower hex");
++        assertEquals(SOUTHWEST, mek.getFacing(), "p.115: the facing it had while standing, after the paid turn");
++    }
++
++    @Test
++    void coreStraightFallKeepsTheStartingFacing() {
++        place(OptionsConstants.RULES_CORE);
++        moveAndFail(path(MoveStepType.BACKWARDS));
++        assertEquals(START.translated(0), mek.getPosition(), "Control");
++        assertEquals(SOUTH, mek.getFacing(), "Control");
++    }
++
++    private void turnIntoRubbleAndFail() {
++        MovePath path = path(MoveStepType.TURN_RIGHT, MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        dice.next(1, 1);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertTrue(mek.isProne(), "The Wolverine must have fallen in the rubble");
++        assertEquals(RUBBLE, mek.getPosition());
++    }
++
++    @Test
++    void coreFallInRubbleAfterAPaidTurnKeepsTheTurnedFacing() {
++        place(OptionsConstants.RULES_CORE);
++        turnIntoRubbleAndFail();
++        assertEquals(SOUTHWEST, mek.getFacing(), "p.115: the facing it had while standing, after the paid turn");
++    }
++
++    @Test
++    void totalWarfareFallInRubbleKeepsStockFacing() {
++        place(OptionsConstants.RULES_TW);
++        turnIntoRubbleAndFail();
++        // Total Warfare turns a fallen unit by a die roll (here the scripted 3 after the fall: facing 5)
++        assertEquals(5, mek.getFacing(), "Total Warfare keeps MegaMek's behaviour");
++    }
++
++    @Test
++    void totalWarfareForbidsBackingDownALevel() {
++        place(OptionsConstants.RULES_TW);
++        assertFalse(path(MoveStepType.TURN_RIGHT, MoveStepType.BACKWARDS).isMoveLegal(), "Total Warfare control");
++    }
++}

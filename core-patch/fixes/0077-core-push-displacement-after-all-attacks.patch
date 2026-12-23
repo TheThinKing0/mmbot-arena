@@ -1,0 +1,473 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -712,6 +712,9 @@
+ 4175=\ into hex <data>.
+ 4180=\ off the board.
+ 4185=succeeds, but target can't be moved.
++4186=succeeds, but the target has already been moved this phase and is not pushed.
++4187=<data> (<data>) has already been moved this phase and does not follow.
++4188=succeeds, but the target has been destroyed this phase and is not pushed.
+ 4190=Charge cancelled as the target has been destroyed.
+ 4191=TeleMissile attack cancelled as the target has been destroyed.
+ 4192=Ram cancelled as the target has been destroyed.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -294,6 +294,12 @@
+         return 1;
+     }
+ 
++    /** {@inheritDoc} Core p.76 */
++    @Override
++    public boolean isPushDisplacementAfterAllAttacks() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Punches are -1 to hit. Core p.82
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -219,6 +219,14 @@
+     }
+ 
+     /**
++     * Are pushes resolved after the phase's other physical attacks, each from the hexes the units held when the attacks
++     * began? If false, each push displaces its target at once. Core p.76
++     */
++    public boolean isPushDisplacementAfterAllAttacks() {
++        return false;
++    }
++
++    /**
+      * What is the damage of the charge.
+      *
+      * @param entity     the attacking entity
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -210,6 +210,9 @@
+     // Track Physical Action results, HACK to deal with opposing pushes
+     // canceling each other
+     private final Vector<PhysicalResult> physicalResults = new Vector<>();
++
++    /** By unit id; filled only where the rules resolve push displacements after all attacks. Core p.76 */
++    private Map<Integer, Coords> physicalAttacksStartHexes = new HashMap<>();
+ 
+     /** @param direction the direction in which the faller entered the hex */
+     private record PendingFallDomino(Coords hex, int direction) {
+@@ -12860,6 +12863,7 @@
+                 }
+             }
+         }
++        deferPushDisplacements();
+         int cen = Entity.NONE;
+         for (PhysicalResult pr : physicalResults) {
+             resolvePhysicalAttack(pr, cen);
+@@ -15464,7 +15468,21 @@
+ 
+         PilotingRollData pushPRD = getKickPushPSR(te, ae, te, "was pushed");
+ 
+-        if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
++        if ((te.isDoomed() || te.isDestroyed())
++              && Game.rulesManager.getRulesPhysical().isPushDisplacementAfterAllAttacks()) {
++            // Core p.114: a destroyed Mek is not displaced, and the pusher stays
++            r = new Report(4188);
++            r.subject = ae.getId();
++            addReport(r);
++        } else if (isMovedSincePhysicalAttacksBegan(te)) {
++            // a unit already moved is not displaced again, but still rolls for the push
++            r = new Report(4186);
++            r.subject = ae.getId();
++            addReport(r);
++            if (te.canFall()) {
++                game.addPSR(pushPRD);
++            }
++        } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
+               || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+             r = new Report(4170);
+             r.subject = ae.getId();
+@@ -15484,7 +15502,14 @@
+             addReport(doEntityDisplacement(te, src, dest, pushPRD));
+ 
+             // if push actually moved the target, attacker follows through
+-            if (!te.getPosition().equals(src)) {
++            if (!te.getPosition().equals(src) && isMovedSincePhysicalAttacksBegan(ae)) {
++                // ... unless it has itself been moved from the hex it attacked from
++                r = new Report(4187);
++                r.subject = ae.getId();
++                r.indent(2);
++                r.addDesc(ae);
++                addReport(r);
++            } else if (!te.getPosition().equals(src)) {
+                 ae.setPosition(src);
+             }
+         } else {
+@@ -15511,6 +15536,39 @@
+               Mek.LOC_RIGHT_ARM);
+ 
+         addNewLines();
++    }
++
++    /**
++     * Moves the pushes, in attack order, to the end of the phase's attacks and notes where every unit is. A push does
++     * no damage, so only its displacement is late. Core p.76
++     */
++    private void deferPushDisplacements() {
++        physicalAttacksStartHexes = new HashMap<>();
++        if (!Game.rulesManager.getRulesPhysical().isPushDisplacementAfterAllAttacks()) {
++            return;
++        }
++        for (Entity entity : game.getEntitiesVector()) {
++            if (entity.getPosition() != null) {
++                physicalAttacksStartHexes.put(entity.getId(), entity.getPosition());
++            }
++        }
++        List<PhysicalResult> pushes = new ArrayList<>();
++        for (PhysicalResult result : physicalResults) {
++            if (result.aaa instanceof PushAttackAction) {
++                pushes.add(result);
++            }
++        }
++        physicalResults.removeAll(pushes);
++        physicalResults.addAll(pushes);
++    }
++
++    /**
++     * Has this unit been displaced since the phase's physical attacks began? Always {@code false} where the rules
++     * displace at once.
++     */
++    private boolean isMovedSincePhysicalAttacksBegan(Entity entity) {
++        Coords start = (physicalAttacksStartHexes == null) ? null : physicalAttacksStartHexes.get(entity.getId());
++        return (start != null) && !start.equals(entity.getPosition());
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PushDisplacementAfterAllAttacksTest.java
+@@ -0,0 +1,327 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.Report;
++import megamek.common.actions.KickAttackAction;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.actions.PushAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.76: push displacements follow all physical attacks, in attack order, from the hexes held when the attacks
++ * began. Every die rolls 6, so every attack hits.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class PushDisplacementAfterAllAttacksTest {
++
++    private static final class Sixes extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, 6) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int NORTHEAST = 1;
++    private static final int SOUTHWEST = 4;
++    private static final Coords CENTRE = new Coords(2, 2);
++    private static final Coords TARGET_HEX = CENTRE.translated(NORTH);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player red;
++    private Player blue;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void newGame(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 5\n");
++        for (int y = 1; y <= 5; y++) {
++            for (int x = 1; x <= 5; x++) {
++                board.append(String.format("hex %02d%02d 0 \"\" \"\"\n", x, y));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        red = new Player(1, "Red");
++        blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        // Entering the phase clears pending actions
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Mek addMek(Player owner, int id, Coords position, int facing) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(owner);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setFacing(facing);
++        mek.setSecondaryFacing(facing);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private void push(Mek attacker, Mek target) {
++        game.addAction(new PushAttackAction(attacker.getId(), target.getId(), target.getPosition()));
++    }
++
++    private void resolve() {
++        game.setupTeams();
++        Compute.setRNG(new Sixes());
++        gameManager.resolvePhysicalAttacks();
++    }
++
++    private int firstReport(int messageId) {
++        List<Report> reports = gameManager.getMainPhaseReport();
++        for (int index = 0; index < reports.size(); index++) {
++            if (reports.get(index).messageId == messageId) {
++                return index;
++            }
++        }
++        return -1;
++    }
++
++    /**
++     * Q (declared first) pushes P to the south-west; P (declared second) pushes T to the north.
++     *
++     * @return {P, T, Q}
++     */
++    private Mek[] pushedPusher(String rules) {
++        newGame(rules);
++        Mek pusher = addMek(red, 1, CENTRE, NORTH);
++        Mek target = addMek(blue, 2, TARGET_HEX, NORTH);
++        Mek first = addMek(blue, 3, CENTRE.translated(NORTHEAST), SOUTHWEST);
++        push(first, pusher);
++        push(pusher, target);
++        resolve();
++        return new Mek[] { pusher, target, first };
++    }
++
++    /**
++     * P1 (declared first) pushes T to the north; P2 (declared second) pushes T to the south-west.
++     *
++     * @return {P1, T, P2}
++     */
++    private Mek[] targetPushedTwice(String rules) {
++        newGame(rules);
++        Mek first = addMek(red, 1, CENTRE, NORTH);
++        Mek target = addMek(blue, 2, TARGET_HEX, NORTH);
++        Mek second = addMek(red, 3, TARGET_HEX.translated(NORTHEAST), SOUTHWEST);
++        push(first, target);
++        push(second, target);
++        resolve();
++        return new Mek[] { first, target, second };
++    }
++
++    /** P pushes T to the north (declared first); K kicks T (declared second). */
++    private void pushThenKick(String rules) {
++        newGame(rules);
++        Mek pusher = addMek(red, 1, CENTRE, NORTH);
++        Mek target = addMek(blue, 2, TARGET_HEX, NORTH);
++        Mek kicker = addMek(red, 3, TARGET_HEX.translated(NORTHEAST), SOUTHWEST);
++        push(pusher, target);
++        game.addAction(new KickAttackAction(kicker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              KickAttackAction.RIGHT));
++        resolve();
++    }
++
++    @Test
++    void coreAttackerMovedByAnEarlierPushDoesNotFollow() {
++        Mek[] units = pushedPusher(OptionsConstants.RULES_CORE);
++        assertEquals(TARGET_HEX.translated(NORTH), units[1].getPosition(), "T is pushed from its phase-start hex");
++        assertEquals(CENTRE.translated(SOUTHWEST), units[0].getPosition(),
++              "P, already pushed away, stays where it was pushed");
++        assertEquals(CENTRE, units[2].getPosition(), "Q follows P into P's hex");
++        assertTrue(firstReport(4187) >= 0, "The report says that P does not follow");
++    }
++
++    @Test
++    void totalWarfareAttackerMovedByAnEarlierPushStillFollows() {
++        Mek[] units = pushedPusher(OptionsConstants.RULES_TW);
++        assertEquals(TARGET_HEX.translated(NORTH), units[1].getPosition());
++        assertEquals(TARGET_HEX, units[0].getPosition(), "Total Warfare: P follows T from wherever it is");
++        assertEquals(CENTRE, units[2].getPosition());
++    }
++
++    @Test
++    void coreTargetMovedByAnEarlierPushIsNotPushedAgain() {
++        Mek[] units = targetPushedTwice(OptionsConstants.RULES_CORE);
++        assertEquals(TARGET_HEX.translated(NORTH), units[1].getPosition(), "T is displaced once only");
++        assertEquals(TARGET_HEX, units[0].getPosition(), "P1 follows T");
++        assertEquals(TARGET_HEX.translated(NORTHEAST), units[2].getPosition(), "P2 stays where it attacked from");
++        assertTrue(firstReport(4186) >= 0, "The report says that T is not pushed again");
++        assertEquals(2, game.getPSRsForEntity(units[1]).size(), "T still rolls for each push that hit");
++    }
++
++    @Test
++    void totalWarfareTargetIsPushedAgainFromItsNewHex() {
++        Mek[] units = targetPushedTwice(OptionsConstants.RULES_TW);
++        assertEquals(TARGET_HEX.translated(NORTH).translated(SOUTHWEST), units[1].getPosition(),
++              "Total Warfare: the second push displaces T again, from its new hex");
++        assertEquals(TARGET_HEX.translated(NORTH), units[2].getPosition());
++    }
++
++    @Test
++    void corePushDeclaredBeforeAKickIsResolvedAfterIt() {
++        pushThenKick(OptionsConstants.RULES_CORE);
++        int kick = firstReport(4055);
++        int push = firstReport(4155);
++        assertTrue((kick >= 0) && (push >= 0), "both attacks are resolved");
++        assertTrue(kick < push, "The kick is made before the push displaces its target");
++    }
++
++    @Test
++    void totalWarfarePushIsResolvedInDeclarationOrder() {
++        pushThenKick(OptionsConstants.RULES_TW);
++        int kick = firstReport(4055);
++        int push = firstReport(4155);
++        assertTrue((kick >= 0) && (push >= 0), "both attacks are resolved");
++        assertTrue(push < kick, "Total Warfare: the push declared first is resolved first");
++    }
++
++    /**
++     * P pushes T to the north (declared first); K punches T in the head (declared second) and destroys it.
++     *
++     * @return {P, T}
++     */
++    private Mek[] pushThenDestroyingPunch(String rules) {
++        newGame(rules);
++        Mek pusher = addMek(red, 1, CENTRE, NORTH);
++        Mek target = addMek(blue, 2, TARGET_HEX, NORTH);
++        target.setArmor(0, Mek.LOC_HEAD);
++        target.setInternal(1, Mek.LOC_HEAD);
++        Mek puncher = addMek(red, 3, TARGET_HEX.translated(NORTHEAST), SOUTHWEST);
++        push(pusher, target);
++        game.addAction(new PunchAttackAction(puncher.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              PunchAttackAction.RIGHT));
++        resolve();
++        return new Mek[] { pusher, target };
++    }
++
++    @Test
++    void coreTargetDestroyedEarlierInThePhaseIsNotPushed() {
++        Mek[] units = pushThenDestroyingPunch(OptionsConstants.RULES_CORE);
++        assertTrue(units[1].isDoomed() || units[1].isDestroyed(), "Control: the punch destroyed T before the push");
++        assertEquals(TARGET_HEX, units[1].getPosition(), "p.114: the destroyed 'Mek is not displaced");
++        assertEquals(CENTRE, units[0].getPosition(), "The pusher does not follow into the wreck's hex");
++        assertTrue(firstReport(4188) >= 0, "The report says that T is not pushed");
++    }
++
++    @Test
++    void totalWarfarePushBeforeTheDestroyingPunchStillDisplaces() {
++        Mek[] units = pushThenDestroyingPunch(OptionsConstants.RULES_TW);
++        assertEquals(TARGET_HEX.translated(NORTH), units[1].getPosition(), "Total Warfare: the push moves T");
++        assertEquals(TARGET_HEX, units[0].getPosition(), "Total Warfare: the pusher follows");
++    }
++
++    @Test
++    void coreSinglePushStillDisplacesAndTheAttackerFollows() {
++        newGame(OptionsConstants.RULES_CORE);
++        Mek pusher = addMek(red, 1, CENTRE, NORTH);
++        Mek target = addMek(blue, 2, TARGET_HEX, NORTH);
++        push(pusher, target);
++        resolve();
++        assertEquals(TARGET_HEX.translated(NORTH), target.getPosition());
++        assertEquals(TARGET_HEX, pusher.getPosition());
++    }
++}

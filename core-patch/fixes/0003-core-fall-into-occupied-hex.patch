@@ -1,0 +1,636 @@
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -2589,6 +2589,7 @@
+ DeploymentDisplay.cantDeployInto={0} can not deploy into {1}.
+ DeploymentDisplay.stackingRefused={0} cannot deploy at {1}: {2} is already there.
+ DeploymentDisplay.stackingRefusedUnseen={0} cannot deploy at {1}: that hex is not available.
++MovementDisplay.fallStopRefused={0} fell in another unit''s hex at {1} and can still leave it, so its move may not end there: stand up (if prone) and move into another hex.
+ DeploymentDisplay.buildingCannotTurn={0} does not fit at {1} in any facing, so it cannot be turned here.
+ DeploymentDisplay.buildingCannotFace={0} cannot face that way at {1}: part of it would be off the map. Use Facing to see the facings that fit.
+ DeploymentDisplay.outsideDeployArea=This position is outside of this unit's deployment area.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -192,6 +192,12 @@
+     @Override
+     public boolean getDominoDisplacementCostsMP() { return false; }
+ 
++    /** {@inheritDoc} Core p.114 (errata) */
++    @Override
++    public boolean isFallDominoEffectDelayed() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * The damage multiplier is "the number of levels fallen, minus the target's height; minimum result of 1" (Core
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -144,6 +144,12 @@
+     public abstract boolean getDominoDisplacementCostsMP();
+ 
+     /**
++     * Does the domino effect of a fall in an occupied hex wait until the faller can no longer leave the hex this turn?
++     * If false, the effect follows at once. Core p.114 (errata)
++     */
++    public abstract boolean isFallDominoEffectDelayed();
++
++    /**
+      * This is a helper for dominoEffectMovementCriteria. It returns true if you can move in that direction
+      *
+      * @param direction direction of source of domino
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -198,6 +198,12 @@
+      */
+     @Override
+     public boolean getDominoDisplacementCostsMP() {return true;}
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isFallDominoEffectDelayed() {
++        return false;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -150,6 +150,8 @@
+     // Track if we already sent a special report popup for EMP mines during this move
+     private boolean sentEMPPopupThisMove = false;
+     private boolean deploymentRefused = false;
++    // The occupied hex this unit fell in earlier in this movement, if it starts this path there
++    private Coords fallDominoHexAtStart = null;
+ 
+     // get a list of coordinates that the unit passed through this turn
+     // so that I can later recover potential bombing targets
+@@ -1139,6 +1141,7 @@
+         mpUsed = entity.mpUsed;
+         moveType = entity.moved;
+         wasProne = entity.isProne();
++        fallDominoHexAtStart = gameManager.getPendingFallDominoHex(entity);
+         fellDuringMovement = false;
+         crashedDuringMovement = false;
+         dropshipStillUnloading = false;
+@@ -1935,6 +1938,10 @@
+         // Need to check here if the 'Mek actually went from non-prone to prone
+         // here because 'fellDuringMovement' is sometimes abused just to force
+         // another turn and so doesn't reliably tell us.
++        // Core pp.49, 114: a unit still in the occupied hex it fell in gets no further turn to leave it
++        boolean stillInFallDominoHex = (fallDominoHexAtStart != null)
++              && fallDominoHexAtStart.equals(gameManager.getPendingFallDominoHex(entity));
++        gameManager.setFallDominoEntry(entity, lastPos, curPos);
+         boolean continueTurnFromFall = !(getGame().getOptions()
+                                                   .booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_FALLS_END_MOVEMENT)
+                                          && (entity instanceof Mek)
+@@ -1950,7 +1957,9 @@
+              || continueTurnFromFishtail
+              || continueTurnFromLevelDrop
+              || continueTurnFromCliffAscent
+-             || detectedHiddenHazard) && entity.isSelectableThisTurn() && !entity.isDoomed()) {
++             || detectedHiddenHazard) && entity.isSelectableThisTurn() && !entity.isDoomed()
++              && !stillInFallDominoHex) {
++            addReport(gameManager.resolveFallDominoEffects(entity));
+             entity.applyDamage();
+             entity.setDone(false);
+             entity.setTurnInterrupted(true);
+@@ -1968,6 +1977,7 @@
+                 gameManager.sendNewSpecialReportsTo(entity.getOwner().getId());
+             }
+         } else {
++            addReport(gameManager.resolveFallDominoEffects(null));
+             if (entity.getMovementMode() == EntityMovementMode.WIGE) {
+                 Hex hex = getGame().getBoard(curBoardId).getHex(curPos);
+                 if (md.automaticWiGELanding(false)) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -207,6 +207,13 @@
+     // Track Physical Action results, HACK to deal with opposing pushes
+     // canceling each other
+     private final Vector<PhysicalResult> physicalResults = new Vector<>();
++
++    /** @param direction the direction in which the faller entered the hex */
++    private record PendingFallDomino(Coords hex, int direction) {
++    }
++
++    /** By entity id: units that fell in an occupied hex and may still leave it. Core p.114 */
++    private final Map<Integer, PendingFallDomino> pendingFallDominoes = new LinkedHashMap<>();
+ 
+     // Woods clearing tracker is stored on Game for serialization - access via game.getWoodsClearingTracker()
+ 
+@@ -4622,6 +4629,19 @@
+                 return;
+             }
+ 
++            if (isFallDominoStopRefused(entity, movePath)) {
++                LOGGER.info("Refused movement from connection {}: {} fell in an occupied hex at {} and can still "
++                            + "leave it, but the path ends there; resending the turn so the sender can act again",
++                      connectionId,
++                      entity.getShortName(),
++                      entity.getPosition());
++                sendServerChat(connectionId, Messages.getString("MovementDisplay.fallStopRefused",
++                      entity.getShortName(), entity.getPosition().getBoardNum()));
++                send(connectionId, packetHelper.createTurnListPacket());
++                send(connectionId, packetHelper.createTurnIndexPacket(connectionId));
++                return;
++            }
++
+             // looks like mostly everything's okay
+             Coords positionBeforeMovement = entity.getPosition();
+             MovePathHandler handler = new MovePathHandler(this, entity, movePath, losCache);
+@@ -9691,7 +9711,14 @@
+             // damage as normal
+             vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, roll));
+             Entity violation = Compute.stackingViolation(game, entity, dest, null, entity.climbMode(), false);
+-            if (violation != null) {
++            if ((violation != null) && !(violation instanceof Dropship) && game.getPhase().isMovement()
++                  && Game.rulesManager.getRulesMovement().isFallDominoEffectDelayed()) {
++                // Core p.114: resolved when the faller's movement ends
++                PendingFallDomino pending = pendingFallDominoes.get(entity.getId());
++                if ((pending == null) || !pending.hex().equals(dest)) {
++                    pendingFallDominoes.put(entity.getId(), new PendingFallDomino(dest, direction));
++                }
++            } else if (violation != null) {
+                 PilotingRollData prd = new PilotingRollData(violation.getId(), 0, "domino effect");
+                 if (violation instanceof Dropship) {
+                     violation = entity;
+@@ -9707,6 +9734,84 @@
+             }
+         }
+         return vPhaseReport;
++    }
++
++    /**
++     * Resolves the domino effects of falls in occupied hexes, except for a unit that can still leave. Core p.114
++     *
++     * @param stillMoving the unit that has just been given another movement turn after its fall, or {@code null}
++     */
++    Vector<Report> resolveFallDominoEffects(@Nullable Entity stillMoving) {
++        Vector<Report> reports = new Vector<>();
++        for (Map.Entry<Integer, PendingFallDomino> pending : List.copyOf(pendingFallDominoes.entrySet())) {
++            Entity faller = game.getEntity(pending.getKey());
++            if ((faller != null) && (faller == stillMoving)) {
++                continue;
++            }
++            pendingFallDominoes.remove(pending.getKey());
++            Coords hex = pending.getValue().hex();
++            if ((faller == null) || faller.isDestroyed() || faller.isDoomed() || !hex.equals(faller.getPosition())) {
++                continue;
++            }
++            Entity violation = Compute.stackingViolation(game, faller, hex, null, faller.climbMode(), false);
++            if (violation != null) {
++                reports.addAll(resolveDominoEffect(faller, violation, hex, pending.getValue().direction()));
++            }
++        }
++        return reports;
++    }
++
++    /** @return the occupied hex the unit fell in and may still leave, or {@code null} */
++    @Nullable
++    Coords getPendingFallDominoHex(Entity faller) {
++        PendingFallDomino pending = pendingFallDominoes.get(faller.getId());
++        return ((pending != null) && pending.hex().equals(faller.getPosition())) ? pending.hex() : null;
++    }
++
++    /** Does this path end a fallen Mek's move in another Mek's hex although it could still leave? Core pp.49, 114 */
++    boolean isFallDominoStopRefused(Entity faller, MovePath path) {
++        Coords hex = getPendingFallDominoHex(faller);
++        return (hex != null) && (faller instanceof Mek)
++              && Game.rulesManager.getRulesMovement().isFallDominoEffectDelayed()
++              && hex.equals(path.getFinalCoords()) && (path.getFinalBoardId() == faller.getBoardId())
++              && canLeaveFallHex(faller);
++    }
++
++    /** Can the unit stand up (if prone) and legally end its movement in an adjacent hex with the MP it has left? */
++    boolean canLeaveFallHex(Entity faller) {
++        MoveStepType[][] turns = { {}, { MoveStepType.TURN_LEFT }, { MoveStepType.TURN_RIGHT },
++                                   { MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT },
++                                   { MoveStepType.TURN_RIGHT, MoveStepType.TURN_RIGHT },
++                                   { MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT } };
++        MoveStepType[] steps = { MoveStepType.FORWARDS, MoveStepType.BACKWARDS, MoveStepType.LATERAL_LEFT,
++                                 MoveStepType.LATERAL_RIGHT };
++        for (MoveStepType[] turn : turns) {
++            for (MoveStepType step : steps) {
++                MovePath path = new MovePath(game, faller);
++                if (faller.isProne()) {
++                    path.addStep(MoveStepType.GET_UP);
++                }
++                for (MoveStepType facingChange : turn) {
++                    path.addStep(facingChange);
++                }
++                path.addStep(step);
++                if (path.isMoveLegal() && !faller.getPosition().equals(path.getFinalCoords())) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Notes the hexside by which a moving unit entered the hex, which a fall resolved inside the hex does not know.
++     * Core p.114
++     */
++    void setFallDominoEntry(Entity faller, @Nullable Coords from, @Nullable Coords into) {
++        PendingFallDomino pending = pendingFallDominoes.get(faller.getId());
++        if ((pending != null) && (from != null) && pending.hex().equals(into) && !from.equals(into)) {
++            pendingFallDominoes.put(faller.getId(), new PendingFallDomino(pending.hex(), from.direction(into)));
++        }
+     }
+ 
+     /**
+@@ -9891,6 +9996,21 @@
+ 
+         // Update the entity's position on the client.
+         entityUpdate(entity.getId());
++
++        displacementReport.addAll(resolveDominoEffect(entity, violation, dest, direction));
++        return displacementReport;
++    }
++
++    /**
++     * @param entity    the unit that came into the hex
++     * @param violation the unit that was already in the hex, or {@code null}
++     * @param dest      the hex both units are in
++     * @param direction the direction in which the entering unit came into the hex
++     */
++    private Vector<Report> resolveDominoEffect(Entity entity, @Nullable Entity violation, Coords dest,
++          int direction) {
++        Vector<Report> displacementReport = new Vector<>();
++        Report r;
+ 
+         if (violation != null) {
+             // Can the violating unit move out of the way?
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -155,6 +155,8 @@
+                 gameManager.applyBuildingDamage();
+                 gameManager.checkForPSRFromDamage();
+                 gameManager.resolveForcedObjectiveDrops();
++                // Core p.49: no two units end the Movement Phase in one hex
++                gameManager.addReport(gameManager.resolveFallDominoEffects(null));
+                 gameManager.addReport(gameManager.resolvePilotingRolls()); // Skids cause damage in
+                 // movement phase
+                 gameManager.checkForFlamingDamage();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FallIntoOccupiedHexTest.java
+@@ -0,0 +1,359 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.49, 114 (errata): the unit in the hex is displaced only when the faller cannot leave. A Locust runs north
++ * through a Depth 1 hex occupied by a friendly Atlas and falls there (p.45).
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FallIntoOccupiedHexTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        private final List<String> chat = new ArrayList<>();
++
++        @Override
++        public void sendServerChat(int connId, String message) {
++            chat.add(message);
++        }
++
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int FALLER_ID = 1;
++    private static final int RESIDENT_ID = 2;
++    private static final int NORTH = 0;
++    private static final int COLUMN = 2;
++    private static final int BOARD_HEIGHT = 14;
++    /** 2 MP into the water, 2 MP out of it and 6 more: a run. */
++    private static final int RUN = 8;
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++    private Entity faller;
++    private Entity resident;
++    private Coords water;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static String boardWithWaterAt(int waterRow) {
++        StringBuilder board = new StringBuilder("size 5 " + BOARD_HEIGHT + "\n");
++        for (int y = 1; y <= BOARD_HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                String terrain = ((x == COLUMN + 1) && (y == waterRow + 1)) ? "water:1" : "";
++                board.append(String.format("hex %02d%02d 0 \"%s\" \"\"\n", x, y, terrain));
++            }
++        }
++        return board.append("end").toString();
++    }
++
++    /** @param hexesAhead how many hexes north of the Locust the water hex is */
++    private void placeUnits(String rules, int hexesAhead) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        Coords start = new Coords(COLUMN, BOARD_HEIGHT - 1);
++        water = new Coords(COLUMN, BOARD_HEIGHT - 1 - hexesAhead);
++        game.setBoard(BoardLoader.initializeBoard(boardWithWaterAt(water.getY())));
++        game.setCurrentRound(2);
++        player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++
++        faller = addUnit("Locust LCT-1V", FALLER_ID, start, 0);
++        resident = addUnit("Atlas AS7-D", RESIDENT_ID, water, -1);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        // A second turn keeps the phase open after the faller's move ends
++        game.setTurnVector(List.of(new GameTurn(player.getId()), new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private Entity addUnit(String name, int id, Coords position, int elevation) {
++        return addUnit(name, false, id, position, elevation);
++    }
++
++    private Entity addUnit(String name, boolean isBlk, int id, Coords position, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, isBlk);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(elevation);
++        unit.setFacing(NORTH);
++        unit.setSecondaryFacing(NORTH);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** The first roll, for entering the water, is snake eyes. */
++    private void moveIntoTheWaterAndFall(int steps) {
++        MovePath path = new MovePath(game, faller);
++        for (int step = 0; step < steps; step++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        assertTrue(path.isMoveLegal(), "The move through the friendly unit's hex must be legal; MP used "
++              + path.getMpUsed() + " of " + faller.getRunMP() + ", " + path.getLastStep().getMovementType(true));
++        dice.next(1, 1);
++
++        new MovePathHandler(gameManager, faller, path, null).processMovement();
++
++        assertTrue(faller.isProne(), "The Locust must have fallen");
++        assertEquals(water, faller.getPosition(), "The Locust must have fallen in the friendly unit's hex");
++    }
++
++    private MovePath path(Entity unit, MoveStepType... steps) {
++        MovePath path = new MovePath(game, unit);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private void continueMovement(MoveStepType... steps) {
++        new MovePathHandler(gameManager, faller, path(faller, steps), null).processMovement();
++    }
++
++    private void sendMovement(Entity unit, MoveStepType... steps) {
++        gameManager.handlePacket(player.getId(), new Packet(PacketCommand.ENTITY_MOVE, unit.getId(),
++              path(unit, steps)));
++    }
++
++    @Test
++    void coreFallerWithMovementLeftLeavesTheResidentAlone() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++
++        moveIntoTheWaterAndFall(RUN);
++
++        assertEquals(water, resident.getPosition(), "The faller can still leave, so there is no domino effect yet");
++        assertFalse(faller.isDone(), "The faller keeps the rest of its movement");
++    }
++
++    @Test
++    void coreFallerThatLeavesNeverDisplacesTheResident() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        moveIntoTheWaterAndFall(RUN);
++
++        continueMovement(MoveStepType.GET_UP, MoveStepType.FORWARDS);
++
++        assertFalse(faller.isProne(), "The Locust must have stood up");
++        assertEquals(water.translated(NORTH), faller.getPosition(), "The Locust must have left the hex");
++        assertEquals(water, resident.getPosition(), "The resident is never displaced");
++        assertFalse(resident.isProne());
++        assertTrue(game.getPSRsForEntity(resident).isEmpty(), "The resident never has to roll");
++    }
++
++    @Test
++    void coreFallerThatCanLeaveMayNotEndItsMoveInTheHex() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        moveIntoTheWaterAndFall(RUN);
++
++        sendMovement(faller);
++        sendMovement(faller, MoveStepType.GET_UP);
++        sendMovement(faller, MoveStepType.TURN_LEFT);
++
++        assertEquals(3, gameManager.chat.size(), "Each refused path is answered with the reason");
++        assertEquals(water, faller.getPosition(), "Nothing of a refused path is carried out");
++        assertTrue(faller.isProne(), "Nothing of a refused path is carried out");
++        assertFalse(faller.isDone(), "The faller keeps its turn");
++        assertEquals(water, resident.getPosition(), "A refused path does not start the domino effect");
++        assertTrue(game.getPSRsForEntity(resident).isEmpty(), "The resident has not had to roll");
++    }
++
++    @Test
++    void coreFallerThatCanLeaveMayStandAndMoveOut() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        moveIntoTheWaterAndFall(RUN);
++
++        sendMovement(faller, MoveStepType.GET_UP, MoveStepType.FORWARDS);
++
++        assertTrue(gameManager.chat.isEmpty(), "A path out of the hex is accepted");
++        assertEquals(water.translated(NORTH), faller.getPosition(), "The Locust must have left the hex");
++        assertEquals(water, resident.getPosition(), "The resident is never displaced");
++    }
++
++    @Test
++    void coreFallerWithoutAWayOutDisplacesTheResidentWhenItStops() {
++        // The move uses 9 of 12 running MP; standing up (2) and climbing out of the water (3) would need 14
++        placeUnits(OptionsConstants.RULES_CORE, 8);
++        moveIntoTheWaterAndFall(9);
++        assertFalse(faller.isDone(), "The faller is given its continued movement");
++        assertEquals(water, resident.getPosition());
++        // The resident fails its roll
++        dice.next(1, 1);
++
++        sendMovement(faller);
++
++        assertTrue(gameManager.chat.isEmpty(), "With no way out, stopping in the hex is accepted");
++        assertEquals(water, faller.getPosition(), "The Locust stays where it fell");
++        assertEquals(water.translated(NORTH), resident.getPosition(),
++              "The resident is displaced away from the hexside the faller came in by");
++    }
++
++    @Test
++    void coreFallerThatFailsToStandDisplacesTheResidentAtOnce() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        // A prone unit cannot dodge, so no player has to be asked
++        resident.setProne(true);
++        moveIntoTheWaterAndFall(RUN);
++        // The attempt to stand fails
++        dice.next(1, 1);
++
++        sendMovement(faller, MoveStepType.GET_UP, MoveStepType.FORWARDS);
++
++        assertTrue(gameManager.chat.isEmpty(), "A path out of the hex is accepted");
++        assertTrue(faller.isProne(), "The Locust must have failed to stand");
++        assertEquals(water, faller.getPosition(), "The Locust stays where it fell");
++        assertTrue(faller.isDone(), "A failed stand attempt ends the faller's move");
++        assertEquals(water.translated(NORTH), resident.getPosition(),
++              "The resident is displaced at once, away from the hexside the faller first came in by");
++    }
++
++    @Test
++    void totalWarfareDisplacesTheResidentAtOnce() {
++        placeUnits(OptionsConstants.RULES_TW, 1);
++
++        moveIntoTheWaterAndFall(3);
++
++        assertFalse(water.equals(resident.getPosition()), "Only the Core rule set is changed");
++        assertFalse(faller.isDone(), "The faller is given its continued movement");
++
++        sendMovement(faller);
++
++        assertTrue(gameManager.chat.isEmpty(), "Under Total Warfare the faller may stop");
++        assertTrue(faller.isDone(), "Under Total Warfare the faller may stop");
++    }
++
++    @Test
++    void coreUnitOtherThanAMekMayStopInTheHex() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        Coords south = water.translated(NORTH + 3);
++        Entity proto = addUnit("Minotaur", true, 3, south, 0);
++        game.setupTeams();
++        gameManager.addReport(gameManager.doEntityFallsInto(proto, 0, south, water,
++              new PilotingRollData(proto.getId(), 0, "test"), false, 0));
++        assertEquals(water, proto.getPosition(), "The ProtoMek must have fallen in the Atlas's hex");
++
++        sendMovement(proto);
++
++        assertTrue(gameManager.chat.isEmpty(), "Only a Mek must try to leave");
++        assertTrue(proto.isDone(), "The ProtoMek's move is over");
++    }
++}

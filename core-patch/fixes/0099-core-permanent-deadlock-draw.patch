@@ -1,0 +1,353 @@
+--- a/megamek/src/megamek/common/rules/RulesGame.java
++++ b/megamek/src/megamek/common/rules/RulesGame.java
+@@ -144,6 +144,11 @@
+      */
+     public abstract boolean allowMinefields(boolean toMinefields);
+ 
++    /** Does permanent incapacity on both sides end a default game in a draw? If false, the game goes on. Core p.41 */
++    public boolean isPermanentDeadlockDraw() {
++        return false;
++    }
++
+     /**
+      * Helped function for tagBVBump to get the equipment descriptor for a mounted item.
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesGame.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesGame.java
+@@ -124,6 +124,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.41 */
++    @Override
++    public boolean isPermanentDeadlockDraw() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Core has walk on deployment by default (Core p.37)
+      *
+--- a/megamek/src/megamek/server/victory/VictoryHelper.java
++++ b/megamek/src/megamek/server/victory/VictoryHelper.java
+@@ -39,8 +39,15 @@
+ import java.util.List;
+ import java.util.Map;
+ 
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.ArmorType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
+ import megamek.logging.MMLogger;
+ import megamek.server.scriptedEvents.TriggeredEvent;
+ import megamek.server.scriptedEvents.VictoryTriggeredEvent;
+@@ -138,6 +145,9 @@
+             if (battlefieldControlVR.isVictory()) {
+                 return resolveLastSideStanding(game, context, battlefieldControlVR);
+             }
++            if (isPermanentDeadlock(game)) {
++                return VictoryResult.drawResult();
++            }
+         }
+ 
+         return VictoryResult.noResult();
+@@ -271,4 +281,87 @@
+             victoryConditions.add(new EnemyCmdrDestroyedVictory());
+         }
+     }
++
++    // Core p.41: only irreversibly disarmed bipeds on a bare board; the lack of a legal shot now is not enough
++    private boolean isPermanentDeadlock(Game game) {
++        if ((game.getPhase() != GamePhase.END && game.getPhase() != GamePhase.END_REPORT)
++              || !Game.rulesManager.getRulesGame().isPermanentDeadlockDraw()
++              || !game.getOptions().booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_EJECTED_PILOTS_FLEE)
++              || game.isForceVictory() || !victoryConditions.isEmpty() || !game.scriptedEvents().isEmpty()
++              || !game.getVictoryPointLevels().isEmpty()
++              || (game.getVictoryContext() != null && !game.getVictoryContext().isEmpty())
++              || game.getPlayersList().size() != 2 || game.getNoOfTeams() != 2
++              || game.getPlayersList().stream().anyMatch(p -> p.isObserver() || p.getStartingVictoryPoints() != 0)) {
++            return false;
++        }
++        var options = game.getOptions();
++        for (String key : List.of(OptionsConstants.VICTORY_USE_GAME_TURN_LIMIT,
++              OptionsConstants.VICTORY_USE_OBJECTIVES, OptionsConstants.VICTORY_USE_SENSOR_CHECK,
++              OptionsConstants.VICTORY_VP_SUDDEN_DEATH, OptionsConstants.VICTORY_USE_BV_DESTROYED,
++              OptionsConstants.VICTORY_USE_BV_RATIO, OptionsConstants.VICTORY_USE_KILL_COUNT,
++              OptionsConstants.VICTORY_COMMANDER_KILLED, OptionsConstants.ADVANCED_DOUBLE_BLIND)) {
++            if (options.booleanOption(key)) {
++                return false;
++            }
++        }
++        if (options.intOption(OptionsConstants.VICTORY_VP_WIN_THRESHOLD) != 0
++              || options.intOption(OptionsConstants.VICTORY_ACHIEVE_CONDITIONS) != 1
++              || game.getBoards().size() != 1 || !game.getBoard().isGround()
++              || game.getInGameObjects().size() != 2 || game.getEntitiesVector().size() != 2) {
++            return false;
++        }
++        var units = game.getEntitiesVector();
++        if (!units.get(0).isEnemyOf(units.get(1))) {
++            return false;
++        }
++        for (var entity : units) {
++            if (entity.getClass() != BipedMek.class || !entity.isActive()
++                  || !entity.isDeployed() || entity.isHidden() || entity.isOffBoard() || entity.isAirborne()
++                  || entity.isDestroyed() || entity.isDoomed() || entity.isCaptured() || entity.isCarcass()
++                  || entity.isAbandoned() || entity.getPosition() == null || !game.hasBoardLocationOf(entity)
++                  || !entity.isProne() || !entity.isImmobile() || !entity.getCrew().isActive()
++                  || !entity.isLocationTrulyDestroyed(Mek.LOC_LEFT_LEG)
++                  || !entity.isLocationTrulyDestroyed(Mek.LOC_RIGHT_LEG)
++                  || entity.getWalkMP() != 0 || entity.getOriginalJumpMP() != 0 || entity.getJumpMP() != 0
++                  || !entity.getLoadedUnits().isEmpty() || !entity.getAmmo().isEmpty()
++                  || entity.getFailedEquipment().hasNext() || entity.getWeaponList().isEmpty()
++                  || entity.getWeaponListWithHHW().stream().anyMatch(w -> !w.isDestroyed())) {
++                return false;
++            }
++            for (var mount : entity.getEquipment()) {
++                if (mount instanceof WeaponMounted && mount.isDestroyed()) {
++                    continue;
++                }
++                if (mount.getType() instanceof ArmorType armor
++                      && armor.getArmorType() == EquipmentType.T_ARMOR_STANDARD) {
++                    continue;
++                }
++                if (!(mount.getType().hasFlag(MiscType.F_HEAT_SINK)
++                      || mount.getType().hasFlag(MiscType.F_DOUBLE_HEAT_SINK))) {
++                    return false;
++                }
++            }
++        }
++        // at any distance: neither can close it, and a prone Mek makes no physical attack on a Mek (p.77)
++        var weather = game.getPlanetaryConditions();
++        if (!game.getAttacksVector().isEmpty() || !game.getActionsVector().isEmpty()
++              || game.getArtilleryAttacks().hasMoreElements() || game.getOrbitalBombardmentAttacks().hasMoreElements()
++              || !game.getChargesVector().isEmpty() || !game.getRamsVector().isEmpty()
++              || !game.getTeleMissileAttacksVector().isEmpty() || game.getMinedCoords().hasMoreElements()
++              || !game.getGroundObjects().isEmpty() || !game.getSmokeCloudList().isEmpty()
++              || !weather.getAtmosphere().isStandard() || !weather.getWeather().isClear()
++              || !weather.getWind().isCalm()) {
++            return false;
++        }
++        var board = game.getBoard();
++        for (int x = 0; x < board.getWidth(); x++) {
++            for (int y = 0; y < board.getHeight(); y++) {
++                var hex = board.getHex(x, y);
++                if (hex == null || hex.getLevel() != 0 || hex.terrainsPresent() != 0) {
++                    return false;
++                }
++            }
++        }
++        return true;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/victory/PermanentDeadlockDrawTest.java
+@@ -0,0 +1,205 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.victory;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.HashMap;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.ArmorType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.Mounted;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.41, 77: two legless, disarmed Crabs in an otherwise empty game. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class PermanentDeadlockDrawTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static boolean outsideTheGuard(Mounted<?> mounted) {
++        return (mounted.getType() instanceof ArmorType) || mounted.getType().hasFlag(MiscType.F_ECM)
++              || mounted.getType().hasFlag(MiscType.F_C3I);
++    }
++
++    private Mek wreck(Game game, Player owner, int id, Coords position, boolean disarmed) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Crab CRB-30", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(owner);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setDeployed(true);
++        mek.setArmorType(EquipmentType.T_ARMOR_STANDARD);
++        // the guard admits standard armor, heat sinks and destroyed weapons only
++        mek.getEquipment().removeIf(PermanentDeadlockDrawTest::outsideTheGuard);
++        mek.getMisc().removeIf(PermanentDeadlockDrawTest::outsideTheGuard);
++        mek.destroyLocation(Mek.LOC_LEFT_LEG);
++        mek.destroyLocation(Mek.LOC_RIGHT_LEG);
++        mek.applyDamage();
++        mek.setProne(true);
++        if (disarmed) {
++            for (WeaponMounted weapon : mek.getWeaponList()) {
++                weapon.setHit(true);
++                weapon.setDestroyed(true);
++            }
++        }
++        return mek;
++    }
++
++    private boolean draw(String rules, int distance, boolean disarmed) {
++        Game game = position(rules, distance, disarmed);
++        return draw(game);
++    }
++
++    private Game position(String rules, int distance, boolean disarmed) {
++        Game game = new Game();
++        game.getOptions().getOption(OptionsConstants.RULES_SYSTEM).setValue(rules);
++        game.getOptions().getOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_EJECTED_PILOTS_FLEE).setValue(true);
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 10\n");
++        for (int row = 1; row <= 10; row++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", row));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player red = new Player(0, "Red");
++        red.setTeam(1);
++        game.addPlayer(0, red);
++        Player blue = new Player(1, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, blue);
++        wreck(game, red, 1, new Coords(0, 0), true);
++        wreck(game, blue, 2, new Coords(0, distance), disarmed);
++        game.setupTeams();
++        game.setPhase(GamePhase.END);
++        return game;
++    }
++
++    private boolean draw(Game game) {
++        VictoryResult result = new VictoryHelper(game).checkForVictory(game, new HashMap<>());
++        return result.isVictory() && result.isDraw();
++    }
++
++    @Test
++    void coreTwoHexesApartIsADraw() {
++        assertTrue(draw(OptionsConstants.RULES_CORE, 2, true), "p.41: neither can move nor damage the other");
++    }
++
++    @Test
++    void coreAdjacentIsADraw() {
++        assertTrue(draw(OptionsConstants.RULES_CORE, 1, true), "p.77: a prone Mek cannot attack another Mek physically");
++    }
++
++    @Test
++    void coreEightHexesApartIsADraw() {
++        assertTrue(draw(OptionsConstants.RULES_CORE, 8, true), "no weapon or movement remains");
++    }
++
++    @Test
++    void coreAWorkingWeaponIsNoDraw() {
++        assertFalse(draw(OptionsConstants.RULES_CORE, 2, false), "control: one side can still damage the other");
++    }
++
++    @Test
++    void totalWarfareIsNoDraw() {
++        assertFalse(draw(OptionsConstants.RULES_TW, 2, true), "Total Warfare unchanged");
++    }
++
++    @Test
++    void pendingActionPreventsDraw() {
++        Game game = position(OptionsConstants.RULES_CORE, 2, true);
++        game.addAction(new megamek.common.actions.PunchAttackAction(1, 2, 1));
++        assertFalse(draw(game));
++    }
++
++    @Test
++    void anAdditionalVehiclePreventsDraw() {
++        Game game = position(OptionsConstants.RULES_CORE, 2, true);
++        var tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        assertNotNull(tank);
++        tank.setId(3);
++        tank.setOwner(game.getPlayer(0));
++        game.addEntity(tank);
++        tank.setPosition(new Coords(0, 5));
++        tank.setDeployed(true);
++        assertFalse(draw(game));
++    }
++
++    @Test
++    void movementPhaseDoesNotEndTheGame() {
++        Game game = position(OptionsConstants.RULES_CORE, 2, true);
++        game.setPhase(GamePhase.MOVEMENT);
++        assertFalse(draw(game));
++    }
++
++    @Test
++    void turnLimitTakesPrecedence() {
++        Game game = position(OptionsConstants.RULES_CORE, 2, true);
++        game.getOptions().getOption(OptionsConstants.VICTORY_USE_GAME_TURN_LIMIT).setValue(true);
++        game.getOptions().getOption(OptionsConstants.VICTORY_GAME_TURN_LIMIT).setValue(40);
++        assertFalse(draw(game));
++    }
++}

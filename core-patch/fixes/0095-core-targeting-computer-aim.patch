@@ -1,0 +1,250 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeAttackerToHitMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeAttackerToHitMods.java
+@@ -343,7 +343,14 @@
+                   && weaponType.hasFlag(WeaponType.F_DIRECT_FIRE)
+                   && !weaponType.hasAnyFlag(WeaponType.F_CWS, WeaponType.F_TASER)
+                   && (!usesAmmo || !(usesLBXCluster || usesHAGFlak || isSBGauss || isFlakAmmo))) {
+-                toHit.addModifier(-1, Messages.getString("WeaponAttackAction.TComp"));
++                // Core pp.70, 185, 200: a manual head aim or an aimed pulse shot gets no computer bonus
++                boolean manualAim = aimingMode.isImmobile() && (aimingAt != Entity.LOC_NONE)
++                      && (attacker instanceof Mek) && (target instanceof Mek) && target.isImmobile()
++                      && ((aimingAt == Mek.LOC_HEAD) || weaponType.hasFlag(WeaponType.F_PULSE))
++                      && Game.rulesManager.getRulesTarget().adjustsComputerAimByTarget();
++                if (!manualAim) {
++                    toHit.addModifier(-1, Messages.getString("WeaponAttackAction.TComp"));
++                }
+             }
+         }
+ 
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -648,6 +648,19 @@
+ 
+         // Collect the modifiers for the crew/pilot
+         toHit = ComputeAttackerToHitMods.compileCrewToHitMods(game, ae, toHit, weapon);
++
++        // Core pp.70, 200: the +3 for a computer-assisted aim applies against a mobile target
++        if (aimingMode.isTargetingComputer() && (aimingAt != Entity.LOC_NONE)
++              && (ae instanceof Mek) && (target instanceof Mek) && ae.hasTargComp()
++              && !isIndirect && !underWater && !ae.hasActiveEiCockpit() && !ae.hasTCPAimedShotCapability()
++              && Game.rulesManager.getRulesTarget().adjustsComputerAimByTarget()) {
++            if ((aimingAt == Mek.LOC_HEAD) || !Compute.allowAimedShotWith(weapon, aimingMode)) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Location or weapon ineligible for targeting computer aim");
++            }
++            if (target.isImmobile()) {
++                aimingMode = AimingMode.IMMOBILE;
++            }
++        }
+ 
+         // Collect the modifiers for the attacker's condition/actions
+         if (ae != null) {
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -156,6 +156,14 @@
+      * @return the arm actuator hit modifier
+      */
+     public abstract int getArmActuatorHitMod(Entity attacker, int location);
++
++    /**
++     * Do targeting computer aim modifiers depend on the target and location? If false, the computer's modifiers always
++     * apply. Core pp.70, 185, 200
++     */
++    public boolean adjustsComputerAimByTarget() {
++        return false;
++    }
+ 
+     /**
+      * Do we reduce smoke?
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -154,6 +154,12 @@
+         return 0;
+     }
+ 
++    /** {@inheritDoc} */
++    @Override
++    public boolean adjustsComputerAimByTarget() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * BAP reduces smoke within its range. It is blocked by ECM (Handled prior to this call) Core p.197, 124
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/TargetingComputerAimTest.java
+@@ -0,0 +1,175 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.AimingMode;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++class TargetingComputerAimTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final Game game = new Game();
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.equals("Vedette Medium Tank"));
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(4, id == 1 ? 8 : 3));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        unit.setGameOptions();
++        unit.loadAllWeapons();
++        return unit;
++    }
++
++    private void setup(String rules, String shooter, boolean immobile, boolean tank) {
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(12, 12));
++        game.setCurrentRound(2);
++        attacker = place(shooter, 1);
++        target = place(tank ? "Vedette Medium Tank" : "Atlas AS7-D", 2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        attacker.getCrew().setGunnery(6, 0);
++        target.setShutDown(immobile);
++        target.setShutDownThisPhase(false);
++        assertEquals(immobile, target.isImmobile());
++    }
++
++    private ToHitData shot(WeaponMounted weapon, AimingMode mode, int location) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(weapon));
++        attack.setAimingMode(mode);
++        attack.setAimedLocation(location);
++        return attack.toHit(game);
++    }
++
++    private void checkAim(String rules, boolean tank, boolean immobile, boolean pulse, AimingMode mode,
++          int location, int expected) throws Exception {
++        setup(rules, "Sun Cobra", immobile, tank);
++        String type = pulse ? "ISMediumPulseLaser" : "ISERMediumLaser";
++        WeaponMounted laser = (WeaponMounted) attacker.addEquipment(EquipmentType.get(type), Mek.LOC_RIGHT_TORSO);
++        assertTrue(attacker.hasTargComp());
++        if (mode.isTargetingComputer()) {
++            attacker.getMisc().stream().filter(m -> m.getType().hasFlag(MiscType.F_TARGETING_COMPUTER))
++                  .findFirst().orElseThrow().setModeImmediately("Aimed shot");
++            assertTrue(attacker.hasAimModeTargComp());
++        }
++        // Gunnery 6 at five hexes. ER laser +2 for range. Pulse +4 for range and -2 for the weapon.
++        ToHitData result = shot(laser, mode, location);
++        assertEquals(expected, result.getValue(), result.getDesc());
++    }
++
++    @Test
++    void immobileTorsoGetsBothBonuses() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, true, false, AimingMode.TARGETING_COMPUTER, Mek.LOC_LEFT_TORSO, 3);
++    }
++
++    @Test
++    void mobileTorsoUsesPlusThree() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, false, false, AimingMode.TARGETING_COMPUTER,
++              Mek.LOC_LEFT_TORSO, 11);
++    }
++
++    @Test
++    void manualHeadAimLosesComputerBonus() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, true, false, AimingMode.IMMOBILE, Mek.LOC_HEAD, 11);
++    }
++
++    @Test
++    void manualPulseAimKeepsOnlyWeaponBonus() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, true, true, AimingMode.IMMOBILE, Mek.LOC_LEFT_TORSO, 4);
++    }
++
++    @Test
++    void ordinaryPulseShotKeepsComputerBonus() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, false, true, AimingMode.NONE, Entity.LOC_NONE, 7);
++    }
++
++    @Test
++    void computerCannotAimForHead() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, true, false, AimingMode.TARGETING_COMPUTER,
++              Mek.LOC_HEAD, TargetRoll.IMPOSSIBLE);
++    }
++
++    @Test
++    void computerCannotAimPulseLaser() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, false, false, true, AimingMode.TARGETING_COMPUTER,
++              Mek.LOC_LEFT_TORSO, TargetRoll.IMPOSSIBLE);
++    }
++
++    @Test
++    void totalWarfareKeepsComputerAimModifier() throws Exception {
++        checkAim(OptionsConstants.RULES_TW, false, true, false, AimingMode.TARGETING_COMPUTER, Mek.LOC_LEFT_TORSO, 7);
++    }
++
++    @Test
++    void vehicleTargetKeepsComputerAimModifier() throws Exception {
++        checkAim(OptionsConstants.RULES_CORE, true, true, false, AimingMode.TARGETING_COMPUTER, Tank.LOC_FRONT, 7);
++    }
++}

@@ -1,0 +1,284 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -456,6 +456,10 @@
+ 
+             // do not count attacker partial cover in indirect fire
+             los.setAttackerCover(LosEffects.COVER_NONE);
++            // other units keep the target's partial cover from the spotter's side
++            if ((ae instanceof Mek) && Game.rulesManager.getRulesTarget().indirectFireIgnoresPartialCover()) {
++                los.setTargetCover(LosEffects.COVER_NONE);
++            }
+ 
+             if (!narcSpotter && spotter.hasActiveEiCockpit()) {
+                 if (los.getLightWoods() > 0) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -90,6 +90,12 @@
+         return 1;
+     }
+ 
++    /** {@inheritDoc} Core p.66 */
++    @Override
++    public boolean indirectFireIgnoresPartialCover() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Can shoot with one arm while prone. Core p.67
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -87,6 +87,12 @@
+     public abstract int getSecondaryArcModifier();
+ 
+     /**
++     * Does indirect fire ignore the target's partial cover on the spotter's line of sight, other than water or a
++     * building? If false, that cover adds its modifier and changes the hit locations. Core p.67
++     */
++    public abstract boolean indirectFireIgnoresPartialCover();
++
++    /**
+      * Can you shoot with one arm while prone.
+      *
+      * @param toProneFire true if checking prone fire capability
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesTarget.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesTarget.java
+@@ -94,6 +94,12 @@
+         return 2;
+     }
+ 
++    /** {@inheritDoc} */
++    @Override
++    public boolean indirectFireIgnoresPartialCover() {
++        return false;
++    }
++
+     /**
+      * Can you shoot with one arm while prone
+      * Only with TacOps Prone firing enabled
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/IndirectFirePartialCoverTest.java
+@@ -0,0 +1,223 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.LosEffects;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.66: indirect fire ignores partial cover. A level 4 hill hides the target from the firing Archer; a level 1
++ * rise gives it partial cover from the spotter to the north.
++ */
++class IndirectFirePartialCoverTest {
++
++    private static final int ATTACKER_ID = 1;
++    private static final int SPOTTER_ID = 2;
++    private static final int TARGET_ID = 3;
++    private static final int NORTH = 0;
++    private static final int SOUTH = 3;
++    private static final int COLUMN = 2;
++    private static final int HEIGHT = 14;
++    private static final int ATTACKER_ROW = 0;
++    private static final int HILL_ROW = 3;
++    private static final int TARGET_ROW = 7;
++    private static final int COVER_ROW = 8;
++    private static final int SPOTTER_ROW = 11;
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity spotter;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Coords hex(int row) {
++        return new Coords(COLUMN, HEIGHT - 1 - row);
++    }
++
++    private void placeUnits(String rules, boolean withCover) {
++        placeUnits(rules, withCover, "Archer ARC-2R");
++    }
++
++    private void placeUnits(String rules, boolean withCover, String attackerName) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.getOptions().getOption(OptionsConstants.BASE_INDIRECT_FIRE).setValue(true);
++        StringBuilder board = new StringBuilder("size 5 " + HEIGHT + "\n");
++        for (int y = 1; y <= HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                int row = HEIGHT - y;
++                int level = 0;
++                if (x == COLUMN + 1) {
++                    level = (row == HILL_ROW) ? 4 : ((row == COVER_ROW) && withCover) ? 1 : 0;
++                }
++                board.append(String.format("hex %02d%02d %d \"\" \"\"\n", x, y, level));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++
++        Player owner = new Player(0, "Attacker");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "Defender");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        attacker = addUnit(attackerName, ATTACKER_ID, owner, ATTACKER_ROW, NORTH);
++        if (attacker instanceof Tank) {
++            try {
++                attacker.addEquipment(EquipmentType.get("ISLRM10"), Tank.LOC_TURRET);
++                attacker.addEquipment(EquipmentType.get("IS Ammo LRM-10"), Tank.LOC_BODY);
++            } catch (LocationFullException e) {
++                throw new IllegalStateException(e);
++            }
++            attacker.loadAllWeapons();
++            attacker.setGameOptions(); // the weapon's modes, Indirect among them
++        }
++        spotter = addUnit("Archer ARC-2R", SPOTTER_ID, owner, SPOTTER_ROW, SOUTH);
++        target = addUnit("Atlas AS7-D", TARGET_ID, enemy, TARGET_ROW, NORTH);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        spotter.setSpotting(true);
++        spotter.setSpotTarget(target.getTargetType(), target.getId());
++    }
++
++    private Entity addUnit(String name, int id, Player owner, int row, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setGameOptions();
++        unit.setPosition(hex(row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static WeaponMounted lrm(Entity unit) {
++        for (WeaponMounted weapon : unit.getWeaponList()) {
++            if (weapon.getType().getName().startsWith("LRM")) {
++                return weapon;
++            }
++        }
++        throw new IllegalStateException("No LRM on " + unit.getShortName());
++    }
++
++    private ToHitData indirectToHit() {
++        WeaponMounted launcher = lrm(attacker);
++        launcher.setMode("Indirect");
++        assertTrue(launcher.curMode().isIndirect(), "The launcher must be in indirect mode");
++        ToHitData toHit = WeaponAttackAction.toHit(game, ATTACKER_ID, target, attacker.getEquipmentNum(launcher), false);
++        assertTrue(toHit.getValue() <= 12, "The indirect attack must be possible: " + toHit.getDesc());
++        return toHit;
++    }
++
++    private ToHitData spottersDirectToHit() {
++        WeaponMounted launcher = lrm(spotter);
++        return WeaponAttackAction.toHit(game, SPOTTER_ID, target, spotter.getEquipmentNum(launcher), false);
++    }
++
++    @Test
++    void coreIndirectFireIgnoresTheTargetsPartialCover() {
++        placeUnits(OptionsConstants.RULES_CORE, false);
++        int inTheOpen = indirectToHit().getValue();
++
++        placeUnits(OptionsConstants.RULES_CORE, true);
++        assertNotEquals(LosEffects.COVER_NONE, spottersDirectToHit().getCover(),
++              "From the spotter's side the target must have partial cover, or the test shows nothing");
++        ToHitData behindCover = indirectToHit();
++
++        assertEquals(inTheOpen, behindCover.getValue(), "Partial cover adds nothing to an indirect attack: "
++              + behindCover.getDesc());
++        assertEquals(LosEffects.COVER_NONE, behindCover.getCover(), "The hit locations are not those of partial cover");
++    }
++
++    /** A Vedette tank keeps the partial cover modifier. */
++    @Test
++    void coreVehicleKeepsItsBehaviour() {
++        placeUnits(OptionsConstants.RULES_CORE, false, "Vedette Medium Tank");
++        int inTheOpen = indirectToHit().getValue();
++
++        placeUnits(OptionsConstants.RULES_CORE, true, "Vedette Medium Tank");
++
++        assertEquals(inTheOpen + 1, indirectToHit().getValue(), "a non-'Mek attacker takes the partial cover modifier");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeUnits(OptionsConstants.RULES_TW, false);
++        int inTheOpen = indirectToHit().getValue();
++
++        placeUnits(OptionsConstants.RULES_TW, true);
++
++        assertEquals(inTheOpen + 1, indirectToHit().getValue(), "Only the Core rule set is changed");
++    }
++}

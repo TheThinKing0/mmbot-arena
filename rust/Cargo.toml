@@ -1,0 +1,14 @@
+[package]
+name="bot-turn"
+edition="2021"
+publish=false
+version="0.1.0"
+license="GPL-3.0-or-later"
+[dependencies]
+move-planner={path="move-planner",features=["proposer","evaluator"]}
+bot-sim={path="sim"}
+position-eval={path="position-eval",features=["volley"]}
+[features]
+check_hits=[]
+[profile.release]
+codegen-units=1

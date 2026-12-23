@@ -1,7 +1,7 @@
 # Bot results · MMBot Arena 0.1
 
 The three bots of this release played each other in MegaMek itself, with the Core patch: PrincessFixed, Queen v0.1 and
-Council v0.1. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](PRINCESS_FIXES.md).
+Council v0.1. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](princess-fixes/PRINCESS_FIXES.md).
 
 Each cell is the score of the bot in that row against the bot in that column. A draw counts as half a win.
 

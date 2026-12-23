@@ -1,0 +1,49 @@
+--- a/megamek/unittests/megamek/server/totalWarfare/FlammableAtmosphereFireTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/FlammableAtmosphereFireTest.java
+@@ -58,12 +58,14 @@
+ import megamek.common.planetaryConditions.AtmosphericTaint;
+ import megamek.common.planetaryConditions.TaintedAtmosphereRules;
+ import megamek.common.rolls.Roll;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.Crew;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
+ import megamek.common.units.Terrains;
+ import megamek.common.weapons.handlers.AttackHandler;
+ import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+@@ -115,15 +117,19 @@
+     private Game game;
+     private Board board;
+     private TaintedAtmosphereHandler handler;
++    private RulesManager previousRulesManager;
+ 
+     @BeforeEach
+     void beforeEach() {
++        previousRulesManager = Game.rulesManager;
+         gameManager = Mockito.spy(new TWGameManager());
+         Mockito.doNothing().when(gameManager).send(any(Packet.class));
+         Mockito.doNothing().when(gameManager).sendServerChat(anyString());
+         Mockito.doNothing().when(gameManager).sendChangedHex(any(Coords.class), anyInt());
+ 
+         game = gameManager.getGame();
++        // Core p.123: under Core only a deliberate attempt starts a fire
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
+         game.addPlayer(0, new Player(0, "Test"));
+         game.setPhase(GamePhase.FIRING);
+         game.getOptions().getOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE).setValue(true);
+@@ -131,6 +137,11 @@
+         game.setBoard(board);
+ 
+         handler = new TaintedAtmosphereHandler(gameManager);
++    }
++
++    @AfterEach
++    void afterEach() {
++        Game.rulesManager = previousRulesManager;
+     }
+ 
+     private Roll rollOf(int value) {

@@ -1,0 +1,49 @@
+No spotting without a friend who can fire indirectly
+
+MegaMek's bot gave up its own fire to spot although no friendly unit could still use it. It now
+spots only when a friendly unit has yet to act and has a working indirect-fire weapon with
+ammunition.
+
+Test. No unit test. In 120 firing turns for each kind of friend, the bot spots as before for one
+that can still fire indirectly, and not for one that has fired, is out of ammunition or is absent.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -3563,6 +3563,24 @@
+         return false;
+     }
+ 
++    /** Whether a friendly unit that has yet to act this phase can fire indirectly. */
++    private static boolean hasFriendToSpotFor(Entity spotter) {
++        for (Entity friend : spotter.getGame().getEntitiesVector()) {
++            if (friend.equals(spotter) || friend.isEnemyOf(spotter) || !friend.isSelectableThisTurn()) {
++                continue;
++            }
++            for (WeaponMounted weapon : friend.getWeaponList()) {
++                WeaponType type = weapon.getType();
++                if (type.hasIndirectFire() && weapon.canFire()
++                      && ((type.getAmmoType() == AmmoType.AmmoTypeEnum.NA)
++                      || friend.getAmmo().stream().anyMatch(ammo -> AmmoType.isAmmoValid(ammo, type)))) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
+     /**
+      * Determines if the given entity (potentially employing a given firing plan) can/should spot. If yes, then return a
+      * spot action.
+@@ -3594,6 +3612,11 @@
+             LOGGER.debug("[Spot] {}: not spotting - firing for {} damage (>= {}) with no command console to offset "
+                         + "the spotting penalty", spotter.getDisplayName(), plan.getExpectedDamage(),
+                   MIN_USEFUL_FIRING_DAMAGE);
++            return null;
++        }
++
++        if (!hasFriendToSpotFor(spotter)) {
++            LOGGER.debug("[Spot] {}: not spotting - no friend can still fire indirectly", spotter.getDisplayName());
+             return null;
+         }
+ 

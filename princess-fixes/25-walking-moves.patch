@@ -1,0 +1,68 @@
+Walking and standing still are always among a Mek's choices
+
+Running costs accuracy and heat (Core Rulebook, pp. 44, 69). MegaMek's search kept only the longest
+path to each end hex and facing, so a running detour hid the walk to the same place, and a circle
+hid standing still. Both are now listed for Meks. Other units are searched as before.
+
+Test. MegaMek's PathEnumeratorTest. In 320 positions standing still is offered whenever the unit has
+a shot in reach.
+
+diff --git a/megamek/src/megamek/client/bot/princess/PathEnumerator.java b/megamek/src/megamek/client/bot/princess/PathEnumerator.java
+--- a/megamek/src/megamek/client/bot/princess/PathEnumerator.java
++++ b/megamek/src/megamek/client/bot/princess/PathEnumerator.java
+@@ -56,6 +56,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
++import megamek.common.moves.Key;
+ import megamek.common.moves.MovePath;
+ import megamek.common.pathfinder.*;
+ import megamek.common.pathfinder.AeroGroundPathFinder.AeroGroundOffBoardFilter;
+@@ -382,6 +383,10 @@
+                     paths.addAll(takeoffPaths);
+                 }
+ 
++                if (mover.isMek()) {
++                    addWalkingMoves(mover, wayPoint, includeDeploymentStep, maxBackwardsMove, paths);
++                }
++
+                 // calling .debug is expensive even if we don't actually log anything
+                 // so let's not do this unless we're debugging
+                 /*
+@@ -425,6 +430,36 @@
+         } catch (Exception exception) {
+             logger.error(exception, "recalculateMovesForWorker");
+             return false;
++        }
++    }
++
++    /**
++     * Adds walking moves and standing still, which the search at Running MP hides: it keeps only the longest path to
++     * each end hex and facing. They go last, so ties keep their order.
++     */
++    private void addWalkingMoves(final Entity mover, final Coords waypoint, final boolean includeDeploymentStep,
++          final int walkMP, final List<MovePath> paths) {
++        final Set<Key> listed = new HashSet<>();
++        boolean standsStill = includeDeploymentStep;
++        for (MovePath path : paths) {
++            standsStill |= (path.length() == 0);
++            if (!path.isJumping() && (path.getMpUsed() <= walkMP) && !path.contains(MoveStepType.BACKWARDS)) {
++                listed.add(path.getKey());
++            }
++        }
++
++        LongestPathFinder walkFinder = LongestPathFinder.newInstanceOfLongestPath(walkMP, MoveStepType.FORWARDS,
++              getGame());
++        walkFinder.setComparator(new MovePathMinefieldAvoidanceMinMPMaxDistanceComparator());
++        walkFinder.run(createDeploymentAwarePath(mover, waypoint, includeDeploymentStep, false));
++        for (MovePath path : walkFinder.getLongestComputedPaths()) {
++            standsStill |= (path.length() == 0);
++            if (!listed.contains(path.getKey())) {
++                paths.add(path);
++            }
++        }
++        if (!standsStill) {
++            paths.add(new MovePath(game, mover, waypoint));
+         }
+     }
+ 

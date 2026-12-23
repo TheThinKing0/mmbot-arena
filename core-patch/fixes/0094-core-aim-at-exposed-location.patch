@@ -1,0 +1,292 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -759,6 +759,27 @@
+               underWater,
+               allECMInfo);
+ 
++        // Core p.70
++        if ((aimingAt != Entity.LOC_NONE) && (target instanceof Mek covered)
++              && ((covered.isImmobile() && aimingMode.isImmobile())
++                    || ((ae instanceof Mek) && ae.hasTargComp() && aimingMode.isTargetingComputer()))
++              && !isIndirect && !underWater && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
++              && (toHit.getHitTable() == ToHitData.HIT_PARTIAL_COVER)
++              && Game.rulesManager.getRulesTarget().aimAvoidsHorizontalCover()
++              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)
++              && Compute.allowAimedShotWith(weapon, aimingMode)) {
++            if (covered.locationIsLeg(aimingAt)) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Aim location behind cover");
++            }
++            for (String key : List.of("WeaponAttackAction.AeTargetHasPartialCover",
++                  "WeaponAttackAction.AeTargetHasPartialCoverWater")) {
++                String label = java.util.regex.Pattern.quote(Messages.getString(key));
++                if (toHit.removeModifier("^" + label + "$") != null) {
++                    break;
++                }
++            }
++        }
++
+         // If this is a swarm LRM secondary attack, remove old target movement and
+         // terrain mods, then
+         // add those for new target.
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -71,6 +71,14 @@
+      * @return the large target modifier
+      */
+     public int largeTargetModifier(boolean markedLarge) {return largeTargetModifier(0, markedLarge);}
++
++    /**
++     * Does an aimed shot ignore the cover modifier and reroll covered locations? If false, partial cover applies to it
++     * as usual. Core p.70
++     */
++    public boolean aimAvoidsHorizontalCover() {
++        return false;
++    }
+ 
+     /**
+      * Do we hit the aimed location?
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -68,6 +68,12 @@
+         return 0;
+     }
+ 
++    /** {@inheritDoc} */
++    @Override
++    public boolean aimAvoidsHorizontalCover() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Aimed shots hit on d6 4+. Core p.70
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2755,6 +2755,16 @@
+     public HitData rollHitLocation(int table, int side, int aimedLocation, AimingMode aimingMode,
+           int cover) {
+         HitData originalHit = innerRollHitLocation(table, side, aimedLocation, aimingMode, cover);
++        if ((aimedLocation != LOC_NONE) && (table == ToHitData.HIT_PARTIAL_COVER)
++              && (cover == LosEffects.COVER_HORIZONTAL) && !locationIsLeg(aimedLocation)
++              && ((aimingMode.isImmobile() && isImmobile()) || aimingMode.isTargetingComputer())
++              && Game.rulesManager.getRulesTarget().aimAvoidsHorizontalCover()
++              && !gameOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)) {
++            // Core p.70: a failed aim gets an ordinary location roll, never another aim die
++            while (locationIsLeg(originalHit.getLocation())) {
++                originalHit = innerRollHitLocation(table, side, LOC_NONE, AimingMode.NONE, cover);
++            }
++        }
+         return applyEdgeToHitLocation(originalHit, table, side, aimedLocation, aimingMode, cover);
+     }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/ExposedAimTest.java
+@@ -0,0 +1,208 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Hex;
++import megamek.common.HitData;
++import megamek.common.LosEffects;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.AimingMode;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++class ExposedAimTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final Game game = new Game();
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.equals("Vedette Medium Tank"));
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(4, id == 1 ? 8 : 3));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        unit.setGameOptions();
++        unit.loadAllWeapons();
++        return unit;
++    }
++
++    private void setup(String rules, String shooter, boolean immobile, boolean tank) {
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(12, 12));
++        game.setCurrentRound(2);
++        attacker = place(shooter, 1);
++        target = place(tank ? "Vedette Medium Tank" : "Atlas AS7-D", 2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        attacker.getCrew().setGunnery(6, 0);
++        target.setShutDown(immobile);
++        target.setShutDownThisPhase(false);
++        assertEquals(immobile, target.isImmobile());
++    }
++
++    private ToHitData shot(WeaponMounted weapon, AimingMode mode, int location) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(weapon));
++        attack.setAimingMode(mode);
++        attack.setAimedLocation(location);
++        return attack.toHit(game);
++    }
++
++    private WeaponMounted laser() {
++        return attacker.getWeaponList().stream()
++              .filter(w -> !w.isRearMounted() && w.getType().getName().equals("Medium Laser"))
++              .findFirst().orElseThrow();
++    }
++
++    private void addCover(boolean water) {
++        Coords position = water ? target.getPosition() : new Coords(4, 4);
++        game.getBoard().setHex(position, new Hex(water ? 0 : 1, water ? "water:1" : "", null, position));
++        if (water) {
++            target.setElevation(-1);
++        }
++    }
++
++    private void checkCover(boolean water) {
++        setup(OptionsConstants.RULES_CORE, "Archer ARC-2R", true, false);
++        addCover(water);
++        ToHitData ordinary = shot(laser(), AimingMode.NONE, Entity.LOC_NONE);
++        assertEquals(5, ordinary.getValue(), ordinary.getDesc());
++        ToHitData torso = shot(laser(), AimingMode.IMMOBILE, Mek.LOC_LEFT_TORSO);
++        assertEquals(ToHitData.HIT_PARTIAL_COVER, torso.getHitTable());
++        assertEquals(LosEffects.COVER_HORIZONTAL, torso.getCover());
++        assertEquals(4, torso.getValue(), torso.getDesc());
++    }
++
++    @Test
++    void riseProtectsOnlyAgainstOrdinaryShot() {
++        checkCover(false);
++    }
++
++    @Test
++    void waterProtectsOnlyAgainstOrdinaryShot() {
++        checkCover(true);
++    }
++
++    @Test
++    void legCannotBeChosenBehindCover() {
++        setup(OptionsConstants.RULES_CORE, "Archer ARC-2R", true, false);
++        addCover(false);
++        assertEquals(TargetRoll.IMPOSSIBLE, shot(laser(), AimingMode.IMMOBILE, Mek.LOC_LEFT_LEG).getValue());
++    }
++
++    @Test
++    void totalWarfareKeepsCoverModifier() {
++        setup(OptionsConstants.RULES_TW, "Archer ARC-2R", true, false);
++        addCover(false);
++        ToHitData torso = shot(laser(), AimingMode.IMMOBILE, Mek.LOC_LEFT_TORSO);
++        assertEquals(5, torso.getValue(), torso.getDesc());
++    }
++
++    @Test
++    void vehicleUsesOrdinaryImmobileModifier() {
++        setup(OptionsConstants.RULES_CORE, "Archer ARC-2R", true, true);
++        ToHitData front = shot(laser(), AimingMode.IMMOBILE, Tank.LOC_FRONT);
++        assertEquals(4, front.getValue(), front.getDesc());
++    }
++
++    private void roll(int location, int... faces) {
++        class Script extends MMRandom {
++            private int index;
++
++            @Override
++            public int randomInt(int maxValue) {
++                assertTrue(index < faces.length, "Unexpected extra die");
++                return faces[index++] - 1;
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        }
++        Script script = new Script();
++        Compute.setRNG(script);
++        HitData hit = target.rollHitLocation(ToHitData.HIT_PARTIAL_COVER, ToHitData.SIDE_FRONT, Mek.LOC_LEFT_TORSO,
++              AimingMode.IMMOBILE, LosEffects.COVER_HORIZONTAL);
++        assertEquals(location, hit.getLocation());
++        assertEquals(faces.length, script.index);
++    }
++
++    @Test
++    void coveredHitsRerollWithoutAnotherAim() {
++        setup(OptionsConstants.RULES_CORE, "Archer ARC-2R", true, false);
++        // Miss the aim on 3, roll two legs (5 and 9), then a right torso (6).
++        roll(Mek.LOC_RIGHT_TORSO, 3, 2, 3, 4, 5, 3, 3);
++    }
++
++    @Test
++    void successfulAimNeedsNoLocationRoll() {
++        setup(OptionsConstants.RULES_CORE, "Archer ARC-2R", true, false);
++        roll(Mek.LOC_LEFT_TORSO, 4);
++    }
++}

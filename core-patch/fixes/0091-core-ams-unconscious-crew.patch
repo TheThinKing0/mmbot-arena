@@ -1,0 +1,199 @@
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -77,6 +77,14 @@
+      * @return true if AMS can reduce to 0
+      */
+     public abstract boolean getAMSReduction(boolean toAdvancedAMS);
++
++    /**
++     * Must a defending crew be conscious when its conventional AMS engages? If false, the assignment is enough. Core
++     * pp.72, 206
++     */
++    public boolean requiresConsciousAMSCrew(Entity defender) {
++        return false;
++    }
+ 
+     /**
+      * Does AMS shoot down a single missile/pod.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -95,6 +95,12 @@
+      */
+     @Override
+     public boolean getAMSReduction(boolean toAdvancedAMS) { return true; }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean requiresConsciousAMSCrew(Entity defender) {
++        return defender instanceof Mek;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -564,6 +564,14 @@
+                     continue;
+                 }
+ 
++                // Core pp.72, 206
++                if (isAMS && !isAPDS && !isAMSBay && (pdEnt == entityTarget)
++                      && (counter.getType().getAmmoType() == AmmoTypeEnum.AMS)
++                      && Game.rulesManager.getRulesEquipment().requiresConsciousAMSCrew(pdEnt)
++                      && (pdEnt.getCrew() != null) && pdEnt.getCrew().isUnconscious()) {
++                    continue;
++                }
++
+                 // If we're an AMSBay, heat and ammo must be calculated differently
+                 if (isAMSBay) {
+                     for (WeaponMounted bayW : counter.getBayWeapons()) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/ConsciousAMSCrewTest.java
+@@ -0,0 +1,147 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.weapons.handlers;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.Vector;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.equipment.WeaponType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Tank;
++import megamek.server.totalWarfare.TWGameManager;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++class ConsciousAMSCrewTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = new TWGameManager();
++    private final Game game = manager.getGame();
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.equals("Vedette Medium Tank"));
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 2 - id));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        unit.loadAllWeapons();
++        return unit;
++    }
++
++    private Entity archer;
++    private Entity defender;
++    private WeaponMounted ams;
++
++    private void prepare(String rules, boolean tank) throws Exception {
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        archer = place("Archer ARC-2R", 1);
++        defender = place(tank ? "Vedette Medium Tank" : "Atlas AS7-K-DC", 2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        if (tank) {
++            defender.addEquipment(EquipmentType.get("ISAMS"), Tank.LOC_TURRET);
++            defender.addEquipment(EquipmentType.get("ISAMS Ammo"), Tank.LOC_BODY);
++            defender.loadAllWeapons();
++        }
++        ams = defender.getWeaponList().stream().filter(w -> w.getType().hasFlag(WeaponType.F_AMS))
++              .findFirst().orElseThrow();
++        assertNotNull(ams.getLinkedAmmo());
++        ams.getLinkedAmmo().setShotsLeft(1);
++    }
++
++    private MissileWeaponHandler assign(int launcher) throws Exception {
++        WeaponMounted lrm = archer.getWeaponList().stream().filter(w -> w.getType().hasFlag(WeaponType.F_MISSILE))
++              .skip(launcher).findFirst().orElseThrow();
++        WeaponAttackAction attack = new WeaponAttackAction(archer.getId(), defender.getId(),
++              archer.getEquipmentNum(lrm));
++        attack.addCounterEquipment(ams);
++        return new MissileWeaponHandler(new ToHitData(2, "hit"), attack, game, manager);
++    }
++
++    private void engage(String rules, boolean tank, boolean unconscious, boolean fires) throws Exception {
++        prepare(rules, tank);
++        MissileWeaponHandler attack = assign(0);
++        defender.getCrew().setUnconscious(unconscious);
++        assertEquals(unconscious, defender.getCrew().isUnconscious());
++        assertEquals(fires ? -4 : 0, attack.getAMSHitsMod(new Vector<>()));
++        assertEquals(fires ? 1 : 0, defender.heatBuildup);
++        assertEquals(fires ? 0 : 1, ams.getLinkedAmmo().getUsableShotsLeft());
++    }
++
++    @Test
++    void crewKnockedOutAfterAssignment() throws Exception {
++        engage(OptionsConstants.RULES_CORE, false, true, false);
++    }
++
++    @Test
++    void consciousCrewEngages() throws Exception {
++        engage(OptionsConstants.RULES_CORE, false, false, true);
++    }
++
++    @Test
++    void totalWarfareRetainsAssignedDefense() throws Exception {
++        engage(OptionsConstants.RULES_TW, false, true, true);
++    }
++
++    @Test
++    void vehicleRetainsAssignedDefense() throws Exception {
++        engage(OptionsConstants.RULES_CORE, true, true, true);
++    }
++}

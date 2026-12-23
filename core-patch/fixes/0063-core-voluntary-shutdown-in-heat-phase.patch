@@ -1,0 +1,428 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2287,6 +2287,16 @@
+         }
+         if (type == MoveStepType.STARTUP) {
+             movementType = EntityMovementType.MOVE_NONE;
++        }
++        // the step only declares the change and does not affect the turn's movement; a restart needs a voluntarily
++        // shut-down unit, a shutdown a running one
++        if (((type == MoveStepType.SHUTDOWN) || (type == MoveStepType.STARTUP))
++              && Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(entity)) {
++            if ((type == MoveStepType.STARTUP) ? !entity.isManualShutdown() : entity.isShutDown()) {
++                movementType = EntityMovementType.MOVE_ILLEGAL;
++                return;
++            }
++            movementType = (prev == null) ? EntityMovementType.MOVE_NONE : prev.movementType;
+         }
+         if (type == MoveStepType.SELF_DESTRUCT) {
+             movementType = EntityMovementType.MOVE_NONE;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -40,8 +40,16 @@
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.rules.RulesHeat;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ 
+ public class CoreRulesHeat extends RulesHeat {
++
++    /** {@inheritDoc} Core pp.40, 104, 105 (errata) */
++    @Override
++    public boolean isVoluntaryPowerChangeInHeatPhase(Entity entity) {
++        return entity instanceof Mek;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -37,8 +37,17 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
++import megamek.common.units.Entity;
+ 
+ public abstract class RulesHeat {
++    /**
++     * Is a voluntary shutdown or restart declared by a SHUTDOWN or STARTUP step carried out in the Heat Phase, instead
++     * of at once? If false, the step acts at once. Core pp.40, 104, 105 (errata)
++     */
++    public boolean isVoluntaryPowerChangeInHeatPhase(Entity entity) {
++        return false;
++    }
++
+ 
+     /**
+      * Does standing generate heat.
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -396,6 +396,8 @@
+ 
+     // Variable for manually shutdown Meks.
+     protected boolean manualShutdown = false;
++    /** True for a shutdown, false for a restart, null if none is declared. */
++    private Boolean heatPhasePowerChange = null;
+     protected boolean startupThisPhase = false;
+ 
+     protected boolean shutDown = false;
+@@ -1961,6 +1963,20 @@
+         setManualShutdown(true);
+     }
+ 
++    /**
++     * Declares a voluntary shutdown or restart for this turn's Heat Phase.
++     *
++     * @param shutdown {@code true} to shut down, {@code false} to restart, {@code null} for none
++     */
++    public void setHeatPhasePowerChange(@Nullable Boolean shutdown) {
++        heatPhasePowerChange = shutdown;
++    }
++
++    /** @return {@code true} for a declared shutdown, {@code false} for a restart, {@code null} for none */
++    public @Nullable Boolean getHeatPhasePowerChange() {
++        return heatPhasePowerChange;
++    }
++
+     public void performManualStartup() {
+         if (!isManualShutdown()) {
+             return;
+@@ -14011,6 +14027,8 @@
+         removeMisc(EquipmentTypeLookup.GIRDER_CLUB);
+         removeMisc(EquipmentTypeLookup.TREE_CLUB);
+ 
++        heatPhasePowerChange = null;
++
+         // Deployment, position and movement on the last game's map
+         setDeployed(false);
+         setDeployRound(0);
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -573,19 +573,33 @@
+                 autoShutDownHeat = 30;
+                 mtHeat = false;
+             }
++            // Core p.105: a declared restart is an ordinary heat restart below; the shutdown stays voluntary unless it
++            // succeeds
++            Boolean powerChange = entity.getHeatPhasePowerChange();
++            entity.setHeatPhasePowerChange(null);
++            boolean restartDeclared = false;
++            if ((powerChange != null) && Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(entity)) {
++                if (powerChange && !entity.isShutDown()) {
++                    entity.performManualShutdown();
++                    gameManager.sendServerChat(entity.getDisplayName() + " has shut down.");
++                } else if (!powerChange && entity.isManualShutdown()) {
++                    restartDeclared = true;
++                }
++            }
+             // heat effects: start up
+             if ((entity.heat < autoShutDownHeat) && entity.isShutDown() && !entity.isStalled()) {
+                 if ((entity.getTaserShutdownRounds() == 0) &&
+                       (entity.getTsempEffect() != MMConstants.TSEMP_EFFECT_SHUTDOWN) &&
+                       (entity.getEMPShutdownRounds() == 0)) {
+-                    if ((entity.heat < 14) && !(entity.isManualShutdown())) {
++                    if ((entity.heat < 14) && (restartDeclared || !(entity.isManualShutdown()))) {
+                         // automatically starts up again
+                         entity.setShutDown(false);
++                        entity.setManualShutdown(false);
+                         report = new Report(5045);
+                         report.subject = entity.getId();
+                         report.addDesc(entity);
+                         addReport(report);
+-                    } else if (!(entity.isManualShutdown())) {
++                    } else if (restartDeclared || !(entity.isManualShutdown())) {
+                         // If the pilot is KO, and we need to roll, auto-fail.
+                         if (!entity.getCrew().isActive()) {
+                             report = new Report(5049);
+@@ -605,6 +619,7 @@
+                             if (diceRoll.getIntValue() >= startup) {
+                                 // start 'er back up
+                                 entity.setShutDown(false);
++                                entity.setManualShutdown(false);
+                                 report.choose(true);
+                             } else {
+                                 report.choose(false);
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3472,14 +3472,23 @@
+                       entity.getLocationName(step.getBraceLocation()), curPos, entity.isHullDown());
+             }
+ 
++            boolean powerChangeInHeatPhase = Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(entity);
+             if (step.getType() == MoveStepType.SHUTDOWN) {
+-                entity.performManualShutdown();
+-                gameManager.sendServerChat(entity.getDisplayName() + " has shutdown.");
++                if (powerChangeInHeatPhase) {
++                    entity.setHeatPhasePowerChange(true); // reported in the Heat Phase
++                } else {
++                    entity.performManualShutdown();
++                    gameManager.sendServerChat(entity.getDisplayName() + " has shutdown.");
++                }
+             }
+ 
+             if (step.getType() == MoveStepType.STARTUP) {
+-                entity.performManualStartup();
+-                gameManager.sendServerChat(entity.getDisplayName() + " has started up.");
++                if (powerChangeInHeatPhase) {
++                    entity.setHeatPhasePowerChange(false); // reported in the Heat Phase
++                } else {
++                    entity.performManualStartup();
++                    gameManager.sendServerChat(entity.getDisplayName() + " has started up.");
++                }
+             }
+ 
+             if (step.getType() == MoveStepType.SELF_DESTRUCT) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/VoluntaryShutdownInHeatPhaseTest.java
+@@ -0,0 +1,250 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.40, 104, 105 (errata): a voluntary shutdown or restart is declared in the move path and carried out in the
++ * Heat Phase.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class VoluntaryShutdownInHeatPhaseTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        public void sendServerChat(String message) {
++        }
++    }
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return face - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, boolean manuallyShutDown) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard(board()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        if (manuallyShutDown) {
++            mek.performManualShutdown();
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private static String board() {
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        return board.append("end").toString();
++    }
++
++    private void move(MoveStepType step) {
++        MovePath path = new MovePath(game, mek);
++        path.addStep(step);
++        assertTrue(path.isMoveLegal(), step + " is a legal move");
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++    }
++
++    private void heatPhase() {
++        game.setPhase(GamePhase.END);
++        new HeatResolver(gameManager).resolveHeat();
++    }
++
++    @Test
++    void coreShutdownHappensInTheHeatPhase() {
++        place(OptionsConstants.RULES_CORE, false);
++        move(MoveStepType.SHUTDOWN);
++        assertFalse(mek.isShutDown(), "p.104: the 'Mek is still running after its move and can fire");
++        heatPhase();
++        assertTrue(mek.isShutDown(), "p.104: it shuts down in the Heat Phase");
++        assertTrue(mek.isManualShutdown());
++    }
++
++    @Test
++    void coreRestartHappensInTheHeatPhase() {
++        place(OptionsConstants.RULES_CORE, true);
++        move(MoveStepType.STARTUP);
++        assertTrue(mek.isShutDown(), "p.104: no restart in the Movement Phase");
++        heatPhase();
++        assertFalse(mek.isShutDown(), "p.105: below 14 heat the restart needs no roll");
++    }
++
++    @Test
++    void coreShutDownMekStaysOffWithoutADeclaration() {
++        place(OptionsConstants.RULES_CORE, true);
++        heatPhase();
++        assertTrue(mek.isShutDown(), "Control: a voluntary shutdown lasts until the player restarts");
++    }
++
++    @Test
++    void coreShutdownAfterARunKeepsTheRun() {
++        // Core pp.63, 102: the declaration does not change the turn's movement
++        place(OptionsConstants.RULES_CORE, false);
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < 6; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        path.addStep(MoveStepType.SHUTDOWN);
++        assertTrue(path.isMoveLegal());
++        assertEquals(EntityMovementType.MOVE_RUN, path.getLastStepMovementType());
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertEquals(EntityMovementType.MOVE_RUN, mek.moved, "the 'Mek ran this turn");
++        assertFalse(mek.isShutDown());
++    }
++
++    @Test
++    void coreRestartOfARunningMekIsRefused() {
++        place(OptionsConstants.RULES_CORE, false);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.STARTUP);
++        assertFalse(path.isMoveLegal());
++    }
++
++    @Test
++    void coreFailedRestartStaysVoluntary() {
++        // Core p.104: the Mek does not restart later by itself
++        place(OptionsConstants.RULES_CORE, true);
++        mek.heat = 15 + mek.getHeatCapacity();
++        move(MoveStepType.STARTUP);
++        Compute.setRNG(new FixedDice(1));
++        heatPhase();
++        assertEquals(15, mek.heat, "heat after dissipation");
++        assertTrue(mek.isShutDown(), "p.105: 15 heat needs the Shutdown Avoid roll; 2 fails");
++        assertTrue(mek.isManualShutdown(), "still a voluntary shutdown");
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        heatPhase();
++        assertTrue(mek.isShutDown(), "nothing declared, no automatic restart below 14");
++    }
++
++    @Test
++    void totalWarfareShutsDownAtOnce() {
++        place(OptionsConstants.RULES_TW, false);
++        move(MoveStepType.SHUTDOWN);
++        assertTrue(mek.isShutDown(), "Total Warfare control: at once");
++    }
++}

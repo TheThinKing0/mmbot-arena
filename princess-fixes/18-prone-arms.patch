@@ -1,0 +1,110 @@
+A prone Mek fires the weapons of one arm
+
+A prone Mek props itself up on one arm and cannot fire that arm's weapons (Core Rulebook, p. 67).
+MegaMek planned both arms and lost the second arm's shots. Each choice of propping arm is now
+weighed.
+
+Test. No unit test. In 2,360 positions of a prone Mek the server refuses no planned shot; before,
+250 volleys of the single-target planner had one.
+
+Needs: patch 15.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -3064,11 +3064,44 @@
+             return alphaStrike; // No need to worry about heat if the unit doesn't track it.
+         }
+ 
+-        // Get all the best plans that generate less heat than an alpha strike.
+-        final FiringPlan[] allPlans = calcFiringPlansUnderHeat(shooter, alphaStrike);
+-
+-        // Determine the best plan taking into account our heat tolerance.
+-        return getBestFiringPlanUnderHeat(target, shooter, allPlans);
++        // Get all the best plans that generate less heat than an alpha strike, for each arm it may prop itself up on.
++        FiringPlan bestPlan = null;
++        for (final FiringPlan volley : propFireVolleys(shooter, null, alphaStrike)) {
++            final FiringPlan plan = getBestFiringPlanUnderHeat(target, shooter,
++                  calcFiringPlansUnderHeat(shooter, volley));
++            if ((bestPlan == null) || (plan.getUtility() > bestPlan.getUtility())) {
++                bestPlan = plan;
++            }
++        }
++        return bestPlan;
++    }
++
++    /** The arms a prone Mek may prop itself up on (Core Rulebook, p. 67); empty for any other unit. */
++    static List<Integer> proppingArms(final Entity shooter, final boolean prone) {
++        if (!prone || !(shooter instanceof BipedMek)) {
++            return List.of();
++        }
++        final List<Integer> arms = new ArrayList<>(List.of(Mek.LOC_LEFT_ARM, Mek.LOC_RIGHT_ARM));
++        arms.removeIf(shooter::isLocationBad);
++        return arms;
++    }
++
++    /** Whether the weapon is in the arm, wholly or split. */
++    static boolean isInArm(final WeaponMounted weapon, final int arm) {
++        return (weapon.getLocation() == arm) || (weapon.getSecondLocation() == arm);
++    }
++
++    /** The volley without the weapons of each arm the unit could prop itself up on, or the volley itself. */
++    private List<FiringPlan> propFireVolleys(final Entity shooter, @Nullable final EntityState shooterState,
++          final FiringPlan volley) {
++        final List<FiringPlan> volleys = new ArrayList<>();
++        for (final int arm : proppingArms(shooter,
++              (shooterState == null) ? shooter.isProne() : shooterState.isProne())) {
++            final FiringPlan propped = new FiringPlan(volley.getTarget(), volley.getFlipArms());
++            volley.stream().filter(shot -> !isInArm(shot.getWeapon(), arm)).forEach(propped::add);
++            volleys.add(propped);
++        }
++        return volleys.isEmpty() ? List.of(volley) : volleys;
+     }
+ 
+     /**
+@@ -3110,6 +3143,22 @@
+ 
+             shooter.setArmsFlipped(false, false);
+         }
++
++        FiringPlan proppedPlan = null;
++        for (final FiringPlan volley : propFireVolleys(shooter, shooterState, alphaStrike)) {
++            if (volley != alphaStrike) {
++                calculateUtility(volley, projectedHeatTolerance(shooter, shooterState), shooter.isAero());
++            }
++            final FiringPlan plan = guessBestVolleyUnderHeat(shooter, shooterState, target, volley, maxHeat);
++            if ((proppedPlan == null) || (plan.getUtility() > proppedPlan.getUtility())) {
++                proppedPlan = plan;
++            }
++        }
++        return proppedPlan;
++    }
++
++    private FiringPlan guessBestVolleyUnderHeat(final Entity shooter, @Nullable final EntityState shooterState,
++          final Targetable target, final FiringPlan alphaStrike, final int maxHeat) {
+ 
+         // Infantry and BA may have alternative options, so we need to consider
+         // different firing options.
+diff --git a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+--- a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
++++ b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+@@ -258,6 +258,19 @@
+     }
+ 
+     protected FiringPlan calculateFiringPlan(Entity shooter, List<WeaponMounted> weaponList) {
++        // Core p. 67
++        FiringPlan bestPlan = null;
++        for (int arm : proppingArms(shooter, shooter.isProne())) {
++            FiringPlan plan = calculateFiringPlanBody(shooter,
++                  weaponList.stream().filter(weapon -> !isInArm(weapon, arm)).toList());
++            if ((bestPlan == null) || (plan.getUtility() > bestPlan.getUtility())) {
++                bestPlan = plan;
++            }
++        }
++        return (bestPlan == null) ? calculateFiringPlanBody(shooter, weaponList) : bestPlan;
++    }
++
++    private FiringPlan calculateFiringPlanBody(Entity shooter, List<WeaponMounted> weaponList) {
+         FiringPlan retVal;
+ 
+         List<WeaponFireInfo> shotList = new ArrayList<>();

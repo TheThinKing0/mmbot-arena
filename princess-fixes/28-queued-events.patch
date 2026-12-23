@@ -1,0 +1,57 @@
+Queued game events are read before planning
+
+An event that arrived just before a move could stay unread until after it, so the move was planned
+on the previous phase. Waiting events are now read first.
+
+Test. MegaMek's PrecognitionTest. In 24 cases with a phase change just before the move, the lists
+are current each time; before, never.
+
+diff --git a/megamek/src/megamek/client/bot/princess/Precognition.java b/megamek/src/megamek/client/bot/princess/Precognition.java
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -407,6 +407,10 @@
+     void ensureUpToDate() {
+         try {
+             pause();
++            // The idle thread may not have woken for an event that was just queued.
++            if (!getEventsToProcess().isEmpty()) {
++                processEventsAndEcm();
++            }
+             for (Entity entity : getGame().getEntitiesVector()) {
+                 // If PreCog is done, just exit
+                 if (getDone().get()) {
+@@ -467,19 +471,23 @@
+         }
+     }
+ 
++    private void processEventsAndEcm() {
++        processGameEvents();
++        // The packet handler changes the entity list under GAME_LOCK; reading it without the lock can throw.
++        // Copy the list under the lock and run the (expensive) ECM computation after releasing it.
++        List<Entity> entities;
++        GAME_LOCK.lock();
++        try {
++            entities = new ArrayList<>(getGame().getEntitiesVector());
++        } finally {
++            GAME_LOCK.unlock();
++        }
++        ecmInfo = ComputeECM.computeAllEntitiesECMInfo(entities);
++    }
++
+     private void runOnePass() {
+         if (!getEventsToProcess().isEmpty()) {
+-            processGameEvents();
+-            // The packet handler changes the entity list under GAME_LOCK; reading it without the lock can throw.
+-            // Copy the list under the lock and run the (expensive) ECM computation after releasing it.
+-            List<Entity> entities;
+-            GAME_LOCK.lock();
+-            try {
+-                entities = new ArrayList<>(getGame().getEntitiesVector());
+-            } finally {
+-                GAME_LOCK.unlock();
+-            }
+-            ecmInfo = ComputeECM.computeAllEntitiesECMInfo(entities);
++            processEventsAndEcm();
+         } else if (!getDirtyUnits().isEmpty()) {
+             Integer entityId = getDirtyUnits().pollFirst();
+             if (entityId != null) {

@@ -1,0 +1,230 @@
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -81,6 +81,14 @@
+     public abstract int getELRMMinimumRackSize(int rackSize);
+ 
+     /**
++     * Does an ordinary Streak lock opposed by AMS use row seven without rolling? If false, 2D6 are rolled as for other
++     * cluster weapons. Core pp.187, 206
++     */
++    public boolean usesFixedStreakAMSRow() {
++        return false;
++    }
++
++    /**
+      * What is the modifier on MRMs.
+      *
+      * @param modifier the base modifier
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -117,6 +117,12 @@
+         return rackSize;
+     }
+ 
++    /** {@inheritDoc} */
++    @Override
++    public boolean usesFixedStreakAMSRow() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * MRMs have no additional modifier Core p.186
+--- a/megamek/src/megamek/common/weapons/handlers/StreakHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/StreakHandler.java
+@@ -53,6 +53,7 @@
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.logging.MMLogger;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -124,8 +125,16 @@
+         if (amsMod == 0 && allShotsHit()) {
+             missilesHit = weaponType.getRackSize();
+         } else {
+-            missilesHit = Compute.missilesHit(weaponType.getRackSize(), amsMod + nMissilesModifier,
+-                  weapon.isHotLoaded(), allShotsHit(), isAdvancedAMS());
++            if (amsEngaged && !apdsEngaged && (amsMod == -4) && (nMissilesModifier == 0)
++                  && !isAngelECMAffected && allShotsHit()
++                  && (attackingEntity instanceof Mek) && (target instanceof Mek)
++                  && Game.rulesManager.getRulesWeapons().usesFixedStreakAMSRow()) {
++                // Core pp.187, 206
++                missilesHit = Compute.calculateClusterHitTableAmount(7, weaponType.getRackSize());
++            } else {
++                missilesHit = Compute.missilesHit(weaponType.getRackSize(), amsMod + nMissilesModifier,
++                      weapon.isHotLoaded(), allShotsHit(), isAdvancedAMS());
++            }
+             if (amsMod != 0) {
+                 Report r;
+                 if (amsMod > 0) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/StreakAMSRowTest.java
+@@ -0,0 +1,166 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.weapons.handlers;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.Vector;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.equipment.WeaponType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Tank;
++import megamek.server.totalWarfare.TWGameManager;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++class StreakAMSRowTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = new TWGameManager();
++    private final Game game = manager.getGame();
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.equals("Vedette Medium Tank"));
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 2 - id));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        unit.loadAllWeapons();
++        return unit;
++    }
++
++    private Entity archer;
++    private Entity defender;
++    private WeaponMounted ams;
++
++    private void prepare(String rules, boolean tank) throws Exception {
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        archer = place("Archer ARC-2R", 1);
++        defender = place(tank ? "Vedette Medium Tank" : "Atlas AS7-K-DC", 2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        if (tank) {
++            defender.addEquipment(EquipmentType.get("ISAMS"), Tank.LOC_TURRET);
++            defender.addEquipment(EquipmentType.get("ISAMS Ammo"), Tank.LOC_BODY);
++            defender.loadAllWeapons();
++        }
++        ams = defender.getWeaponList().stream().filter(w -> w.getType().hasFlag(WeaponType.F_AMS))
++              .findFirst().orElseThrow();
++        assertNotNull(ams.getLinkedAmmo());
++        ams.getLinkedAmmo().setShotsLeft(1);
++    }
++
++    private static final class CountingDice extends MMRandom {
++        private int rolls;
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return maxValue - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private void fire(String rules, boolean tank, boolean defended, int expectedDice) throws Exception {
++        prepare(rules, tank);
++        WeaponMounted streak = (WeaponMounted) archer.addEquipment(EquipmentType.get("CLStreakSRM6"), Mek.LOC_LEFT_ARM);
++        archer.addEquipment(EquipmentType.get("CLStreakSRM6 Ammo"), Mek.LOC_RIGHT_ARM);
++        archer.loadAllWeapons();
++        assertNotNull(streak.getLinkedAmmo());
++        WeaponAttackAction attack = new WeaponAttackAction(archer.getId(), defender.getId(),
++              archer.getEquipmentNum(streak));
++        if (defended) {
++            attack.addCounterEquipment(ams);
++        }
++        StreakHandler handler = new StreakHandler(new ToHitData(2, "lock"), attack, game, manager);
++        CountingDice dice = new CountingDice();
++        Compute.setRNG(dice);
++        assertEquals(defended ? 4 : 6, handler.calcHits(new Vector<>()));
++        assertEquals(defended ? 0 : 1, ams.getLinkedAmmo().getUsableShotsLeft());
++        assertEquals(expectedDice, dice.rolls);
++    }
++
++    @Test
++    void interceptedStreakReadsRowSevenWithoutRolling() throws Exception {
++        fire(OptionsConstants.RULES_CORE, false, true, 0);
++    }
++
++    @Test
++    void unopposedLockHitsWithTheWholeRack() throws Exception {
++        fire(OptionsConstants.RULES_CORE, false, false, 0);
++    }
++
++    @Test
++    void totalWarfareKeepsItsClusterRoll() throws Exception {
++        fire(OptionsConstants.RULES_TW, false, true, 2);
++    }
++
++    @Test
++    void vehicleKeepsItsClusterRoll() throws Exception {
++        fire(OptionsConstants.RULES_CORE, true, true, 2);
++    }
++}

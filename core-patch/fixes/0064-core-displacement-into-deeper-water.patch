@@ -1,0 +1,383 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1024,9 +1024,17 @@
+             return game.getOptions().booleanOption(OptionsConstants.BASE_PUSH_OFF_BOARD);
+         }
+ 
++        // a Mek standing in Depth 1 does not reach above the surface of deeper water
++        final boolean testedOnArrival = (entity instanceof Mek) && (srcHex != null) && (destHex != null)
++              && !entity.getMovementMode().isBipedSwim() && !entity.getMovementMode().isQuadSwim()
++              && Game.rulesManager.getRulesMovement().isDisplacementTestedAtArrivalElevation();
++        final boolean prohibited = testedOnArrival
++              ? entity.isLocationProhibited(dest, entity.calcElevation(srcHex, destHex))
++              : entity.isLocationProhibited(dest);
++
+         // can't be displaced into prohibited terrain
+         // unless we're displacing a tracked or wheeled vee into water
+-        if (entity.isLocationProhibited(dest)
++        if (prohibited
+               && !((entity instanceof Tank)
+               && destHex.containsTerrain(Terrains.WATER)
+               && ((entity.getMovementMode() == EntityMovementMode.TRACKED)
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -66,6 +66,27 @@
+     @Override
+     public boolean skidEnabled() {
+         return false;
++    }
++
++    /** {@inheritDoc} Core p.113 */
++    @Override
++    public boolean isDisplacementTestedAtArrivalElevation() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core pp.51, 114 */
++    @Override
++    public boolean isFallFromWaterBottomIntoDeeperWater(Entity entity, megamek.common.Hex srcHex,
++          megamek.common.Hex destHex) {
++        if (!(entity instanceof Mek) || entity.getMovementMode().isBipedSwim() || entity.getMovementMode().isQuadSwim()
++              || (srcHex == null)
++              || (destHex == null) || srcHex.containsTerrain(megamek.common.units.Terrains.ICE)
++              || destHex.containsTerrain(megamek.common.units.Terrains.ICE)) {
++            return false;
++        }
++        int srcDepth = srcHex.terrainLevel(megamek.common.units.Terrains.WATER);
++        return (srcDepth > 0) && (destHex.terrainLevel(megamek.common.units.Terrains.WATER) > 0)
++              && (entity.getElevation() == -srcDepth) && ((srcHex.floor() - destHex.floor()) > 1);
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -220,6 +220,27 @@
+           final Entity violation);
+ 
+     /**
++     * Is a Mek's displacement checked for prohibited terrain at the elevation it would have in the destination hex? If
++     * false, its present elevation is used. Core p.113
++     */
++    public boolean isDisplacementTestedAtArrivalElevation() {
++        return false;
++    }
++
++    /**
++     * Does a unit on the bottom of a water hex fall when displaced into water whose floor is two or more levels lower?
++     * If false, it stands on the new bottom. Core pp.51, 114
++     *
++     * @param entity  the unit displaced
++     * @param srcHex  the hex it is displaced from
++     * @param destHex the hex it is displaced into
++     */
++    public boolean isFallFromWaterBottomIntoDeeperWater(Entity entity, megamek.common.Hex srcHex,
++          megamek.common.Hex destHex) {
++        return false;
++    }
++
++    /**
+      * This returns if a domino displacement should cost MP
+      * @return true if there is a cost, false if no cost
+      */
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9950,6 +9950,11 @@
+         final Hex srcHex = game.getBoard(entity).getHex(src);
+         final Hex destHex = game.getBoard(entity).getHex(dest);
+         final int direction = src.direction(dest);
++        if (Game.rulesManager.getRulesMovement().isFallFromWaterBottomIntoDeeperWater(entity, srcHex, destHex)) {
++            // doEntityFallsInto measures the fall from floor to floor
++            return doEntityFallsInto(entity, entity.getElevation(), src, dest,
++                  (roll == null) ? entity.getBasePilotingRoll() : roll, true);
++        }
+ 
+         // Handle null hexes.
+         if ((srcHex == null) || (destHex == null)) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/compute/DisplacementIntoDeeperWaterTest.java
+@@ -0,0 +1,123 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.113: a Mek standing in Depth 1 can be displaced into deeper water. The 1 x 3 board, north to south: Depth 2
++ * water, Depth 1 water, clear ground.
++ */
++class DisplacementIntoDeeperWaterTest {
++
++    private static final Coords DEEP = new Coords(0, 0);
++    private static final Coords SHALLOW = new Coords(0, 1);
++    private static final Coords DRY = new Coords(0, 2);
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRules() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRules() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, Coords position, int elevation) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 0 \"water:2\" \"\"\nhex 0102 0 \"water:1\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        mek.setGame(game);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setElevation(elevation);
++        mek.setDeployed(true);
++    }
++
++    @Test
++    void coreMekInDepthOneCanBeDisplacedIntoDeeperWater() {
++        place(OptionsConstants.RULES_CORE, SHALLOW, -1);
++        assertEquals(-2, mek.calcElevation(game.getBoard().getHex(SHALLOW), game.getBoard().getHex(DEEP)),
++              "on arrival the 'Mek stands on the bottom of the Depth 2 hex");
++        assertTrue(Compute.isValidDisplacement(game, mek.getId(), SHALLOW, DEEP),
++              "p.113: only a hex three or more levels higher (or prohibited terrain) refuses a displacement");
++    }
++
++    @Test
++    void coreMekOnDryGroundCanBeDisplacedIntoDepthOne() {
++        // the same water entered from dry ground
++        place(OptionsConstants.RULES_CORE, DRY, 0);
++        assertTrue(Compute.isValidDisplacement(game, mek.getId(), DRY, SHALLOW));
++    }
++
++    @Test
++    void totalWarfareKeepsStockRefusal() {
++        place(OptionsConstants.RULES_TW, SHALLOW, -1);
++        assertFalse(Compute.isValidDisplacement(game, mek.getId(), SHALLOW, DEEP),
++              "Total Warfare keeps MegaMek's behaviour");
++    }
++}
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DisplacementFromWaterBottomFallTest.java
+@@ -0,0 +1,159 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.51, 114: a displacement from Depth 1 to Depth 3 is a fall of two levels. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DisplacementFromWaterBottomFallTest {
++
++    /** Every Piloting Skill Roll succeeds. */
++    private static final class SixDice extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(5, maxValue - 1);
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final Coords FROM = new Coords(0, 0);
++    private static final Coords INTO = new Coords(0, 1);
++
++    private RulesManager previousRulesManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void displace(String rules, int intoDepth) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:1\" \"\"\nhex 0102 0 \"water:"
++              + intoDepth + "\" \"\"\nend"));
++        Player red = new Player(1, "Red");
++        game.addPlayer(1, red);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(red);
++        game.addEntity(mek);
++        mek.setPosition(FROM);
++        mek.setElevation(-1);
++        mek.setDeployed(true);
++        Compute.setRNG(new SixDice());
++        gameManager.doEntityDisplacement(mek, FROM, INTO, null);
++    }
++
++    @Test
++    void coreDepthOneIntoDepthThreeFalls() {
++        displace(OptionsConstants.RULES_CORE, 3);
++        assertEquals(INTO, mek.getPosition());
++        assertTrue(mek.isProne(), "p.114: two levels lower (p.51: Depth 1 to Depth 3), an automatic fall");
++        assertEquals(-3, mek.getElevation(), "on the bottom");
++        assertTrue(mek.damageThisPhase > 0, "falling damage");
++    }
++
++    @Test
++    void coreDepthOneIntoDepthTwoDoesNotFall() {
++        displace(OptionsConstants.RULES_CORE, 2);
++        assertEquals(INTO, mek.getPosition());
++        assertFalse(mek.isProne(), "one level lower: no automatic fall");
++        assertEquals(-2, mek.getElevation(), "standing on the bottom");
++    }
++
++    @Test
++    void totalWarfareDepthOneIntoDepthThreeAsStock() {
++        displace(OptionsConstants.RULES_TW, 3);
++        assertFalse(mek.isProne(), "Total Warfare: MegaMek's displacement, no automatic fall");
++    }
++}

@@ -1,0 +1,422 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -133,6 +133,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.80 */
++    @Override
++    public boolean isDfaWithGoneTargetLandedBeforePhysicalPhase() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Retractable blades can be extended for punches. Core p.194
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -84,6 +84,15 @@
+     public abstract boolean phaseChangeShield();
+ 
+     /**
++     * Does a death from above attacker whose target was destroyed before the Physical Attack Phase land before that
++     * phase as from a normal jump, free to declare another attack? If false, it lands during the phase and makes no
++     * other attack. Core p.80
++     */
++    public boolean isDfaWithGoneTargetLandedBeforePhysicalPhase() {
++        return false;
++    }
++
++    /**
+      * What is the to-hit modifier for attacking when there is a shield on the arm.
+      *
+      * @param toHit    the to-hit data to modify
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17884,6 +17884,74 @@
+     }
+ 
+     /**
++     * Core p.80: the attacker lands with only the rolls of a normal jump. A prone attacker, whose fall from a failed
++     * roll was deferred (p.79), then falls in the landing hex.
++     */
++    void landDfaAttackersOnGoneTargetsBeforePhysicalPhase() {
++        if (!Game.rulesManager.getRulesPhysical().isDfaWithGoneTargetLandedBeforePhysicalPhase()) {
++            return;
++        }
++        for (AttackAction pending : new ArrayList<>(game.getChargesVector())) {
++            if (!(pending instanceof DfaAttackAction dfaAttack)) {
++                continue;
++            }
++            Entity attacker = game.getEntity(dfaAttack.getEntityId());
++            if ((attacker == null) || !(attacker instanceof Mek) || attacker.isDoomed() || attacker.isDestroyed()) {
++                continue;
++            }
++            Targetable target = game.getTarget(dfaAttack.getTargetType(), dfaAttack.getTargetId());
++            boolean targetGone = (target == null)
++                  || ((target instanceof Entity targetEntity)
++                  && (targetEntity.isDestroyed() || targetEntity.isDoomed() || targetEntity.getCrew().isDead()));
++            if (!targetGone) {
++                continue;
++            }
++            Report report = new Report(4245);
++            report.subject = attacker.getId();
++            report.indent();
++            addReport(report);
++            boolean deferredFall = attacker.isProne();
++            attacker.setProne(false);
++            Board board = game.getBoard(attacker);
++            Coords landing = dfaAttack.getTargetPos();
++            Hex landingHex = board.getHex(landing);
++            int waterDepth = landingHex.containsTerrain(Terrains.ICE) ? 0 : landingHex.terrainLevel(Terrains.WATER);
++            attacker.setElevation((waterDepth > 0) ? -waterDepth
++                  : attacker.calcElevation(board.getHex(attacker.getPosition()), landingHex, 0, false));
++            attacker.setDisplacementAttack(null);
++            game.removeDisplacementAttack(dfaAttack);
++            if (waterDepth > 0) {
++                // Core p.50: the roll of a jump into water is made below
++                attacker.setPosition(landing);
++                addReport(doSetLocationsExposure(attacker, landingHex, false, attacker.getElevation()));
++            } else {
++                // displaced from the landing hex to itself, so that the levels jumped down are no fall (p.50)
++                addReport(doEntityDisplacement(attacker, landing, landing, null));
++            }
++            // Core p.111
++            for (PilotingRollData landingRoll : attacker.checkLandingWithDamage(EntityMovementType.MOVE_JUMP)) {
++                if (!doSkillCheckInPlace(attacker, landingRoll)) {
++                    break;
++                }
++            }
++            if (waterDepth > 0) {
++                // Core p.50
++                PilotingRollData waterRoll = attacker.checkWaterMove(waterDepth, EntityMovementType.MOVE_JUMP);
++                int landedElevation = attacker.getElevation();
++                attacker.setElevation(0);
++                if (doSkillCheckInPlace(attacker, waterRoll)) {
++                    attacker.setElevation(landedElevation);
++                }
++            }
++            if (deferredFall && !attacker.isProne()) {
++                // the deferred fall, from where it stands (0 levels, p.114)
++                addReport(doEntityFall(attacker, attacker.getBasePilotingRoll()));
++            }
++            entityUpdate(attacker.getId());
++        }
++    }
++
++    /**
+      * Get the Kick or Push PSR, modified by weight class
+      *
+      * @param psrEntity The <code>Entity</code> that should make a PSR
+--- a/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
+@@ -202,6 +202,9 @@
+                 // Update visibility indications if using double-blind.
+                 if (gameManager.doBlind()) {
+                     gameManager.updateVisibilityIndicator(null);
++                }
++                if (phase.isPhysical()) {
++                    gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
+                 }
+                 gameManager.resetEntityPhase(phase);
+                 gameManager.checkForObservers();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DfaWithGoneTargetLandsBeforePhysicalPhaseTest.java
+@@ -0,0 +1,297 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Hex;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.80: a death from above whose target was destroyed before the Physical Attack Phase lands as a normal jump.
++ * A 1 x 3 board, north to south: the attacking Wolverine, its target, and a third, enemy Wolverine. The variants cover
++ * a landing two levels down and in water (p.50), a gyro hit (p.111) and a deferred fall (pp.79, 114).
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DfaWithGoneTargetLandsBeforePhysicalPhaseTest {
++
++    /** Every die shows the same face; the dice drawn are counted. */
++    private static final class CountingDice extends MMRandom {
++        private final int face;
++        private int drawn;
++
++        CountingDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return face - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final Coords FROM = new Coords(0, 0);
++    private static final Coords TARGET_HEX = new Coords(0, 1);
++    private static final Coords BEYOND = new Coords(0, 2);
++
++    private CountingDice dice;
++    private RulesManager previousRulesManager;
++    private Mek attacker;
++    private Mek third;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Mek addMek(Game game, Player player, int id, Coords position) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    /**
++     * @param fromHex   the attacker's hex, as a board file's level and terrain ("0 \"\"")
++     * @param targetHex the target's hex, the same way
++     * @param removed   whether the target has been removed, or is doomed and still on the board
++     */
++    private void enterPhysicalPhase(String rules, String fromHex, String targetHex, boolean removed, boolean gyroHit,
++          int face) {
++        prepare(rules, fromHex, targetHex, removed, gyroHit, face).changePhase(GamePhase.PHYSICAL);
++    }
++
++    private OfflineGameManager prepare(String rules, String fromHex, String targetHex, boolean removed, boolean gyroHit,
++          int face) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.createVictoryConditions();
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 " + fromHex + " \"\"\nhex 0102 " + targetHex
++              + " \"\"\nhex 0103 0 \"\" \"\"\nend"));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        attacker = addMek(game, red, 1, FROM);
++        Mek target = addMek(game, blue, 2, TARGET_HEX);
++        third = addMek(game, blue, 3, BEYOND);
++        Hex water = game.getBoard().getHex(TARGET_HEX);
++        if (water.containsTerrain(Terrains.WATER)) {
++            target.setElevation(-water.terrainLevel(Terrains.WATER));
++        }
++        attacker.moved = EntityMovementType.MOVE_JUMP;
++        attacker.setFacing(3);
++        attacker.setSecondaryFacing(3);
++        if (gyroHit) {
++            for (int slot = 0; slot < attacker.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO); slot++) {
++                CriticalSlot critical = attacker.getCritical(Mek.LOC_CENTER_TORSO, slot);
++                if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                      && (critical.getIndex() == Mek.SYSTEM_GYRO)) {
++                    critical.setHit(true);
++                    critical.setDestroyed(true);
++                    break;
++                }
++            }
++        }
++        DfaAttackAction dfa = new DfaAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), TARGET_HEX);
++        attacker.setDisplacementAttack(dfa);
++        game.addDisplacementAttack(dfa);
++        if (removed) {
++            game.removeEntity(target.getId(), IEntityRemovalConditions.REMOVE_SALVAGEABLE);
++        } else {
++            target.setDoomed(true);
++        }
++        dice = new CountingDice(face);
++        Compute.setRNG(dice);
++        return gameManager;
++    }
++
++    private void assertLandedStanding(int elevation) {
++        assertEquals(TARGET_HEX, attacker.getPosition(), "p.80: landed in the former target's hex");
++        assertNull(attacker.getDisplacementAttack(), "p.80: the DFA is cancelled");
++        assertFalse(attacker.isProne());
++        assertEquals(elevation, attacker.getElevation());
++        assertEquals(BEYOND, third.getPosition(), "no domino effect");
++        assertTrue(attacker.isEligibleFor(GamePhase.PHYSICAL), "p.80: it can declare some other physical attack");
++    }
++
++    @Test
++    void coreAttackerLandsBeforeThePhaseWithoutARoll() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", true, false, 1);
++        assertLandedStanding(0);
++        assertEquals(0, dice.drawn, "p.80: as if the DFA were a normal jump, no Piloting Skill Roll");
++    }
++
++    @Test
++    void coreAttackerLandsBesideTheDoomedTargetStillOnTheBoard() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", false, false, 1);
++        assertLandedStanding(0);
++        assertEquals(0, dice.drawn);
++    }
++
++    @Test
++    void coreAttackerLandsTwoLevelsDownStandingWithoutARoll() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "2 \"\"", "0 \"\"", false, false, 1);
++        assertLandedStanding(0);
++        assertEquals(0, dice.drawn, "p.50: a jump may go down any number of levels; no fall");
++    }
++
++    @Test
++    void coreAttackerLandingInDepthOneWaterRollsAndStandsOnTheBottom() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"water:1\"", false, false, 6);
++        assertLandedStanding(-1);
++        assertFalse(attacker.isUnderwater(), "standing in Depth 1: not submerged");
++        assertEquals(2, dice.drawn, "p.50: one Piloting Skill Roll for jumping into water");
++    }
++
++    @Test
++    void coreAttackerFailingTheWaterRollFalls() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"water:1\"", false, false, 1);
++        assertEquals(TARGET_HEX, attacker.getPosition());
++        assertTrue(attacker.isProne(), "p.50: a failed roll falls to the bottom");
++        assertEquals(-1, attacker.getElevation());
++    }
++
++    @Test
++    void coreAttackerWithAGyroHitRollsOnLanding() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", false, true, 6);
++        assertLandedStanding(0);
++        assertEquals(2, dice.drawn, "p.111: landing from a jump with a gyro hit needs a roll (made)");
++    }
++
++    private int structurePoints() {
++        int points = 0;
++        for (int location = 0; location < attacker.locations(); location++) {
++            points += Math.max(0, attacker.getArmor(location)) + Math.max(0, attacker.getInternal(location));
++        }
++        return points;
++    }
++
++    @Test
++    void coreAttackerThatFailedARollLandsThenFallsZeroLevels() {
++        OfflineGameManager gameManager = prepare(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", true, false, 6);
++        attacker.setProne(true); // its failed roll in the Ranged Attack Phase, the fall deferred (p.79)
++        int before = structurePoints();
++        gameManager.changePhase(GamePhase.PHYSICAL);
++        assertEquals(TARGET_HEX, attacker.getPosition(), "landed in the former target's hex as from a normal jump");
++        assertNull(attacker.getDisplacementAttack(), "p.80: the DFA is cancelled");
++        assertTrue(attacker.isProne(), "the failed roll's fall happened there");
++        assertEquals(0, attacker.getElevation());
++        assertEquals(6, before - structurePoints(), "p.114: a 55-ton 'Mech falling 0 levels takes 6, not 18 (2 levels)");
++    }
++
++    @Test
++    void totalWarfareKeepsTheProneAttackersDfaUntilThePhaseResolves() {
++        OfflineGameManager gameManager = prepare(OptionsConstants.RULES_TW, "0 \"\"", "0 \"\"", true, false, 6);
++        attacker.setProne(true);
++        gameManager.changePhase(GamePhase.PHYSICAL);
++        assertEquals(FROM, attacker.getPosition(), "Total Warfare unchanged: resolved in the phase");
++    }
++
++    @Test
++    void totalWarfareKeepsTheDfaUntilThePhaseResolves() {
++        enterPhysicalPhase(OptionsConstants.RULES_TW, "0 \"\"", "0 \"\"", true, false, 1);
++        assertTrue((attacker.getDisplacementAttack() != null) || (dice.drawn > 0),
++              "Total Warfare keeps MegaMek's behaviour: no landing without a roll before the phase");
++    }
++}

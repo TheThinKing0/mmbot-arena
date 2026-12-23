@@ -1,0 +1,207 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -451,6 +451,12 @@
+         return 1;
+     }
+ 
++    /** {@inheritDoc} Core p.79 */
++    @Override
++    public boolean isGirderClubFoundInRubbleWithoutRoll() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Mule kicks only require the leg kicking to not fire weapons, not both legs.
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -364,6 +364,14 @@
+     public abstract int getClubFindInRubble();
+ 
+     /**
++     * Does a Mek that may search rubble (see {@link #getClubFindInRubble()}) find a girder without a roll? If false, it
++     * makes a search roll. Core p.79
++     */
++    public boolean isGirderClubFoundInRubbleWithoutRoll() {
++        return false;
++    }
++
++    /**
+      * Check if you can mule kick if you fired weapons from the non-kicking leg.
+      *
+      * @return true if it must check both legs, false if only the kicking leg must not have fired weapons
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -12512,6 +12512,16 @@
+             addReport(r);
+         }
+ 
++        // Core p.79
++        else if (Game.rulesManager.getRulesPhysical().isGirderClubFoundInRubbleWithoutRoll()
++              && (curHex.terrainLevel(Terrains.RUBBLE) >= Game.rulesManager.getRulesPhysical().getClubFindInRubble())) {
++            clubType = EquipmentType.get(EquipmentTypeLookup.GIRDER_CLUB);
++            r = new Report(3045);
++            r.subject = entity.getId();
++            r.addDesc(entity);
++            addReport(r);
++        }
++
+         // Is there the rubble of a medium, heavy,
+         // or hardened building in the hex?
+         else if (BuildingType.LIGHT.getTypeValue() < curHex.terrainLevel(Terrains.RUBBLE)) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/GirderFromRubbleWithoutRollTest.java
+@@ -0,0 +1,153 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.FindClubAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.EquipmentTypeLookup;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.79: a girder is salvaged from any rubble hex without a roll. Every die rolls 1, so a search roll would fail.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class GirderFromRubbleWithoutRollTest {
++
++    private static final class Ones extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return 0;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The club the Wolverine holds after searching a hex of the given rubble level, or "none". */
++    private String search(String rules, int rubble) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"rubble:" + rubble + "\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(new Ones());
++        assertTrue(FindClubAction.canMekFindClub(game, mek.getId()), "the search is offered");
++        game.addAction(new FindClubAction(mek.getId()));
++        gameManager.resolveAllButWeaponAttacks();
++        return mek.getClubs().isEmpty() ? "none" : mek.getClubs().get(0).getType().getInternalName();
++    }
++
++    @Test
++    void coreLevelOneRubbleGivesAGirder() {
++        assertEquals(EquipmentTypeLookup.GIRDER_CLUB, search(OptionsConstants.RULES_CORE, 1), "p.79: any rubble hex");
++    }
++
++    @Test
++    void coreHeavyRubbleGivesAGirderWithNoRoll() {
++        assertEquals(EquipmentTypeLookup.GIRDER_CLUB, search(OptionsConstants.RULES_CORE, 3), "p.79: no search roll");
++    }
++
++    @Test
++    void totalWarfareHeavyRubbleKeepsTheSearchRoll() {
++        assertEquals("none", search(OptionsConstants.RULES_TW, 3), "Total Warfare unchanged: 2 fails the roll of 6");
++    }
++}

@@ -1,0 +1,245 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -164,4 +164,10 @@
+ 
+         return returnSlot;
+     }
++
++    /** {@inheritDoc} Core p.107 */
++    @Override
++    public boolean isHeatAmmoRollOnlyWithLiveAmmo() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -94,5 +94,13 @@
+     @Nullable
+     public abstract CriticalSlot explodeAmmo(ArrayList<CriticalSlot> ammoCriticals);
+ 
++    /**
++     * Is the heat ammunition explosion roll made only if the unit carries live explosive ammunition? If false, every
++     * unit at 19 heat rolls. Core p.107
++     */
++    public boolean isHeatAmmoRollOnlyWithLiveAmmo() {
++        return false;
++    }
++
+     public record LifeSupportHeat(int heatLevel, int damageAmount) {}
+ }
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -752,8 +752,10 @@
+             // LAMs in fighter mode need to check for random movement due to heat
+             gameManager.checkRandomAeroMovement(entity, hotDogMod);
+ 
+-            // heat effects: ammo explosion!
+-            if (entity.heat >= 19) {
++            // heat effects: ammo explosion! A LAM in fighter mode, an aerospace unit, always rolls
++            if ((entity.heat >= 19) && (!Game.rulesManager.getRulesHeat().isHeatAmmoRollOnlyWithLiveAmmo()
++                  || entity.isAero() || entity.getAmmo().stream().anyMatch(bin -> !bin.isHit() && (bin.getHittableShotsLeft() > 0)
++                  && bin.getType().isExplosive(bin)))) {
+                 int boom = (4 + (entity.heat >= 23 ? 2 : 0) + (entity.heat >= 28 ? 2 : 0)) - hotDogMod;
+                 if (mtHeat) {
+                     boom += (entity.heat >= 35 ? 2 : 0) + (entity.heat >= 40 ? 2 : 0) + (entity.heat >= 45 ? 2 : 0);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/HeatAmmoRollWithoutAmmoTest.java
+@@ -0,0 +1,198 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.LandAirMek;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.107: a Mek at 19 heat rolls for an ammunition explosion only with live explosive ammunition. The dice are
++ * counted.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class HeatAmmoRollWithoutAmmoTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++    private Player player;
++    private Game game;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.END);
++        Compute.setRNG(dice);
++    }
++
++    /** Builds 31 heat, 19 after the 12 sinks, and returns the dice the Heat Phase draws. */
++    private int heatToNineteen() {
++        mek.getAmmo().forEach(bin -> bin.setShotsLeft(0));
++        mek.heatBuildup = 31;
++        dice.next(6, 6, 6, 6, 6, 6);
++        gameManager.heatResolver.resolveHeat();
++        assertEquals(19, mek.heat);
++        return dice.drawn;
++    }
++
++    @Test
++    void noAmmunitionRollWithoutLiveAmmunition() {
++        place(OptionsConstants.RULES_CORE);
++        int core = heatToNineteen();
++        place(OptionsConstants.RULES_TW);
++        int totalWarfare = heatToNineteen();
++        assertEquals(totalWarfare - 2, core,
++              "p.107: with every bin empty, no ammunition explosion roll (Total Warfare unchanged rolls it)");
++    }
++
++    /** A LAM in fighter mode is an aerospace unit and keeps the roll. */
++    @Test
++    void lamInFighterModeKeepsTheRoll() {
++        int[] drawn = new int[2];
++        String[] rules = { OptionsConstants.RULES_CORE, OptionsConstants.RULES_TW };
++        for (int i = 0; i < 2; i++) {
++            place(rules[i]);
++            game.removeEntity(mek.getId(), IEntityRemovalConditions.REMOVE_SALVAGEABLE);
++            LandAirMek lam = (LandAirMek) MMTestUtilities.getEntityForUnitTesting("Shadow Hawk LAM SHD-X2", false);
++            assertNotNull(lam);
++            lam.setId(2);
++            lam.setOwner(player);
++            game.addEntity(lam);
++            lam.setPosition(new Coords(0, 0));
++            lam.setDeployed(true);
++            lam.setConversionMode(LandAirMek.CONV_MODE_FIGHTER);
++            assertTrue(lam.isAero());
++            lam.getAmmo().forEach(bin -> bin.setShotsLeft(0));
++            lam.heatBuildup = 60;
++            dice.next(6, 6, 6, 6, 6, 6);
++            gameManager.heatResolver.resolveHeat();
++            assertTrue(lam.heat >= 19);
++            drawn[i] = dice.drawn;
++        }
++        assertEquals(drawn[1], drawn[0], "a LAM in fighter mode draws the same dice under both rule sets");
++    }
++}

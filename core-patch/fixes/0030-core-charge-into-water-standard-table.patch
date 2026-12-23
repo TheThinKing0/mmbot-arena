@@ -1,0 +1,218 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -322,7 +322,9 @@
+ 
+         // water partial cover?
+         if ((te.height() > 0) && (te.getElevation() == -1)
+-              && (targHex.terrainLevel(Terrains.WATER) == te.height())) {
++              && (targHex.terrainLevel(Terrains.WATER) == te.height())
++              && !((attackingEntity instanceof Mek)
++                    && Game.rulesManager.getRulesPhysical().isChargeIntoWaterOnStandardTable())) {
+             toHit.addModifier(1, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
+         }
+ 
+@@ -379,7 +381,9 @@
+                 toHit.setHitTable(ToHitData.HIT_KICK);
+             }
+         } else if ((targHex.terrainLevel(Terrains.WATER) == te.height())
+-              && (te.getElevation() == -1) && (te.height() > 0)) {
++              && (te.getElevation() == -1) && (te.height() > 0)
++              && !((attackingEntity instanceof Mek)
++                    && Game.rulesManager.getRulesPhysical().isChargeIntoWaterOnStandardTable())) {
+             toHit.setHitTable(ToHitData.HIT_PUNCH);
+         } else if (attackingEntity.getHeight() < target.getHeight()) {
+             toHit.setHitTable(ToHitData.HIT_KICK);
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -326,6 +326,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.66, 77, 78 */
++    @Override
++    public boolean isChargeIntoWaterOnStandardTable() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Falls from above if the target is prone changes table. Core p.116
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -223,6 +223,14 @@
+     public abstract boolean canChargeCancel();
+ 
+     /**
++     * Does a Mek's charge against a Mek in partial-cover water take no +1 and roll the standard hit location table? If
++     * false, it takes +1 and rolls on the Punch Location Table. Core pp.66, 77, 78
++     */
++    public boolean isChargeIntoWaterOnStandardTable() {
++        return false;
++    }
++
++    /**
+      * Get the right table for falls from above.
+      *
+      * @param affaTarget the entity that is the target of a fall from above
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/ChargeIntoWaterTest.java
+@@ -0,0 +1,159 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core pp.66, 77, 78: a charge against a Mek in Depth 1 water ignores partial cover and rolls the standard table. The
++ * Atlas stands in water; the attacker is on dry ground or in Depth 1. A Vedette keeps the +1 and the Punch Location
++ * Table.
++ */
++class ChargeIntoWaterTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, boolean attackerInWater) {
++        place(rules, attackerInWater, "Wolverine WVR-6R");
++    }
++
++    private void place(String rules, boolean attackerInWater, String attackerName) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:1\" \"\"\nhex 0102 0 \""
++              + (attackerInWater ? "water:1" : "") + "\" \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        attacker = unit(attackerName, 1, owner, new Coords(0, 1), 0, attackerInWater ? -1 : 0);
++        target = unit("Atlas AS7-D", 2, enemy, new Coords(0, 0), 3, -1);
++        target.setDone(true); // a charge needs a target that has finished its movement (p.78)
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private ToHitData charge() {
++        return new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), target.getPosition())
++              .toHit(game);
++    }
++
++    @ParameterizedTest(name = "attacker in water {0}")
++    @CsvSource({ "false", "true" })
++    void coreChargeIntoDepthOneRollsTheStandardTable(boolean attackerInWater) {
++        place(OptionsConstants.RULES_CORE, attackerInWater);
++        ToHitData toHit = charge();
++        assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), toHit.getDesc());
++        assertEquals(ToHitData.HIT_NORMAL, toHit.getHitTable(), "p.77: the charge keeps its own table: " + toHit.getDesc());
++        assertFalse(toHit.getDesc().toLowerCase().contains("partial cover"),
++              "pp.66, 78: charges ignore partial cover, no +1: " + toHit.getDesc());
++    }
++
++    @ParameterizedTest(name = "attacker in water {0}")
++    @CsvSource({ "false", "true" })
++    void totalWarfareChargeIntoDepthOneRollsThePunchTable(boolean attackerInWater) {
++        place(OptionsConstants.RULES_TW, attackerInWater);
++        ToHitData toHit = charge();
++        assertEquals(ToHitData.HIT_PUNCH, toHit.getHitTable(), "Total Warfare unchanged");
++        assertTrue(toHit.getDesc().toLowerCase().contains("partial cover"),
++              "Total Warfare unchanged: +1 " + toHit.getDesc());
++    }
++
++    @Test
++    void coreVehicleChargeKeepsTotalWarfareHandling() {
++        place(OptionsConstants.RULES_CORE, false, "Vedette Medium Tank");
++        ToHitData toHit = charge();
++        assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), toHit.getDesc());
++        assertEquals(ToHitData.HIT_PUNCH, toHit.getHitTable(), "non-'Mek: Punch Location Table: " + toHit.getDesc());
++        assertTrue(toHit.getDesc().toLowerCase().contains("partial cover"),
++              "a non-'Mek attacker takes +1 for partial cover: " + toHit.getDesc());
++    }
++}

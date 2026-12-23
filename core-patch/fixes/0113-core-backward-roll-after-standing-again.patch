@@ -1,0 +1,267 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4898,7 +4898,7 @@
+                 boolean intoLowerHex = byStandingHeight
+                       ? ((curHex.getLevel() + step.getElevation()) < (backedFromHex.getLevel() + lastElevation))
+                       : (curHex.getLevel() < backedFromHex.getLevel());
+-                if ((entity instanceof Mek) && intoLowerHex && !entity.hasFallen()) {
++                if ((entity instanceof Mek) && intoLowerHex && !entity.isProne()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity,
+@@ -4907,11 +4907,11 @@
+                                                         curPos,
+                                                         rollTarget,
+                                                         true);
+-                } else if ((entity instanceof Mek) && !entity.hasFallen()) {
++                } else if ((entity instanceof Mek) && !entity.isProne()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
+-                    if (byStandingHeight && entity.hasFallen()) {
++                    if (byStandingHeight && entity.isProne()) {
+                         distance = distanceBeforeStep;
+                     }
+                 }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/BackwardLevelChangeAfterFallTest.java
+@@ -0,0 +1,239 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/**
++ * Core pp.46, 115: every backward level change requires a roll, also after a fall earlier in the turn. A Locust (Walking
++ * 8) on level 1 faces north and backs into the hex to its south.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class BackwardLevelChangeAfterFallTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final Coords START = new Coords(0, 1);
++    private static final Coords SOUTH_HEX = new Coords(0, 2);
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, int southLevel, String southTerrain, boolean prone) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.getOptions().getOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_TAC_OPS_WALK_BACKWARDS).setValue(true);
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 4\nhex 0101 1 \"\" \"\"\nhex 0102 1 \"\" \"\"\n"
++              + "hex 0103 " + southLevel + " \"" + southTerrain + "\" \"\"\nhex 0104 1 \"\" \"\"\nend"));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Locust LCT-1V", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(START);
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        mek.setProne(prone);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId()), new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private void move(int[] scripted, MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        assertTrue(path.isMoveLegal(), "the move is legal");
++        dice.next(scripted);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++    }
++
++    private void failToStand() {
++        move(new int[] { 1, 1 }, MoveStepType.GET_UP);
++        assertTrue(mek.isProne(), "the attempt to stand fails");
++        assertFalse(mek.isDone(), "the rest of the move is offered");
++        // Total Warfare turns a fallen unit by a die roll
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++    }
++
++    private long backwardRolls() {
++        return gameManager.getMainPhaseReport().stream()
++              .filter(r -> ((r.messageId == 2195) || (r.messageId == 2200))
++                    && r.text().contains("moving backwards over an elevation change")).count();
++    }
++
++    @ParameterizedTest(name = "to level {0}")
++    @ValueSource(ints = { 0, 2 })
++    void aMekThatStoodUpAgainRolls(int southLevel) {
++        place(OptionsConstants.RULES_CORE, southLevel, "", true);
++        failToStand();
++        move(new int[] { 6, 6, 6, 6 }, MoveStepType.GET_UP, MoveStepType.BACKWARDS);
++        assertEquals(1, backwardRolls(), "pp.46, 115: one roll for the level change");
++        assertFalse(mek.isProne(), "the roll succeeds");
++        assertEquals(SOUTH_HEX, mek.getPosition());
++        assertEquals(1, mek.delta_distance, "one hex entered");
++    }
++
++    @ParameterizedTest(name = "to level {0}")
++    @ValueSource(ints = { 0, 2 })
++    void aMekThatStoodUpAgainCanFall(int southLevel) {
++        place(OptionsConstants.RULES_CORE, southLevel, "", true);
++        failToStand();
++        move(new int[] { 6, 6, 1, 1 }, MoveStepType.GET_UP, MoveStepType.BACKWARDS);
++        assertEquals(1, backwardRolls(), "one roll for the level change");
++        assertTrue(mek.isProne(), "the roll fails");
++        assertEquals((southLevel == 0) ? SOUTH_HEX : START, mek.getPosition(), "p.115: it falls in the lower hex");
++    }
++
++    @ParameterizedTest(name = "to level {0}")
++    @ValueSource(ints = { 0, 2 })
++    void aMekThatFellInTheSameStepDoesNotRollAgain(int southLevel) {
++        place(OptionsConstants.RULES_CORE, southLevel, "rubble:1", false);
++        move(new int[] { 1, 1 }, MoveStepType.BACKWARDS);
++        assertTrue(mek.isProne(), "it falls on entering the rubble");
++        assertEquals(0, backwardRolls(), "it is already down");
++    }
++
++    @ParameterizedTest(name = "to level {0}")
++    @ValueSource(ints = { 0, 2 })
++    void withoutAnEarlierFallThereIsOneRoll(int southLevel) {
++        place(OptionsConstants.RULES_CORE, southLevel, "", false);
++        move(new int[] { 6, 6 }, MoveStepType.BACKWARDS);
++        assertEquals(1, backwardRolls());
++        assertEquals(SOUTH_HEX, mek.getPosition());
++    }
++
++    @Test
++    void totalWarfareWithTheOptionRolls() {
++        place(OptionsConstants.RULES_TW, 0, "", true);
++        failToStand();
++        move(new int[] { 6, 6, 6, 6 }, MoveStepType.GET_UP, MoveStepType.BACKWARDS);
++        assertEquals(1, backwardRolls());
++    }
++}

@@ -1,0 +1,14 @@
+[package]
+name = "position-eval"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2021"
+publish = false
+
+[features]
+volley = []
+
+[dependencies]
+move-planner = { path = "../move-planner", features = ["proposer", "evaluator"] }
+bot-sim = { path = "../sim" }
+

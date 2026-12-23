@@ -1,0 +1,70 @@
+Physical attacks test armor with their real damage
+
+MegaMek multiplied the damage by the chance to hit before asking whether it breaks through the
+armor, so likely breaches were missed. It also gave both punches of a pair the damage of one arm and
+read the right leg's armor for the left leg. All three are corrected.
+
+Test. No unit test. Checked: a punch for 8 is seen to break through up to 7 points of armor, and
+each punch of a pair counts its own arm's damage.
+
+diff --git a/megamek/src/megamek/client/bot/PhysicalCalculator.java b/megamek/src/megamek/client/bot/PhysicalCalculator.java
+--- a/megamek/src/megamek/client/bot/PhysicalCalculator.java
++++ b/megamek/src/megamek/client/bot/PhysicalCalculator.java
+@@ -373,7 +373,7 @@
+             bestDmg = (Compute.oddsAbove(odds.getValue(), fromAptPiloting) / 100.0) * damage;
+             // Adjust damage for targets armor
+             bestType = PhysicalOption.PUNCH_LEFT;
+-            bestDmg *= punchThroughMod(to, location_table, target_arc, bestDmg, bestDmg);
++            bestDmg *= punchThroughMod(to, location_table, target_arc, damage, damage);
+         }
+ 
+         odds = PunchAttackAction.toHit(game, from.getId(), target, PunchAttackAction.RIGHT, false);
+@@ -381,7 +381,7 @@
+             damage = PunchAttackAction.getDamageFor(from, PunchAttackAction.RIGHT, targetConvInfantry, false);
+             dmg = (Compute.oddsAbove(odds.getValue(), fromAptPiloting) / 100.0) * damage;
+             // Adjust damage for targets armor
+-            dmg *= punchThroughMod(to, location_table, target_arc, dmg, dmg);
++            dmg *= punchThroughMod(to, location_table, target_arc, damage, damage);
+             if (dmg > bestDmg) {
+                 bestType = PhysicalOption.PUNCH_RIGHT;
+                 bestDmg = dmg;
+@@ -394,9 +394,10 @@
+         if ((odds.getValue() != TargetRoll.IMPOSSIBLE) && (odds_a.getValue() != TargetRoll.IMPOSSIBLE)) {
+             damage = PunchAttackAction.getDamageFor(from, PunchAttackAction.LEFT, targetConvInfantry, false);
+             dmg = (Compute.oddsAbove(odds.getValue(), fromAptPiloting) / 100.0) * damage;
+-            double dmg_a = (Compute.oddsAbove(odds_a.getValue(), fromAptPiloting) / 100.0) * damage;
++            int damage_a = PunchAttackAction.getDamageFor(from, PunchAttackAction.RIGHT, targetConvInfantry, false);
++            double dmg_a = (Compute.oddsAbove(odds_a.getValue(), fromAptPiloting) / 100.0) * damage_a;
+             dmg += dmg_a;
+-            dmg *= punchThroughMod(to, location_table, target_arc, dmg, dmg / 2.0);
++            dmg *= punchThroughMod(to, location_table, target_arc, damage + damage_a, (damage + damage_a) / 2.0);
+             if (dmg > bestDmg) {
+                 bestType = PhysicalOption.PUNCH_BOTH;
+                 bestDmg = dmg;
+@@ -447,7 +448,7 @@
+                 damage = ClubAttackAction.getDamageFor(from, club, targetConvInfantry, false);
+                 dmg = (Compute.oddsAbove(odds.getValue(), fromAptPiloting) / 100.0) * damage;
+                 // Adjust damage for targets armor
+-                dmg *= punchThroughMod(to, location_table, target_arc, dmg, dmg);
++                dmg *= punchThroughMod(to, location_table, target_arc, damage, damage);
+                 // Some types of clubs, such as the mace, require a piloting
+                 // check on a missed attack
+                 // Calculate self damage in the same manner as a missed kick
+@@ -597,7 +598,7 @@
+         damage = KickAttackAction.getDamageFor(from, action, targetConvInfantry);
+         dmg = (Compute.oddsAbove(odds.getValue(), fromAptPiloting) / 100.0) * damage;
+         // Adjust damage for targets armor
+-        dmg *= punchThroughMod(to, locTable, arc, dmg, dmg);
++        dmg *= punchThroughMod(to, locTable, arc, damage, damage);
+         // Calculate self damage, due to possible fall from missing a kick
+         self_damage = calculateFallingDamage(1.0 - (Compute.oddsAbove(odds.getValue(), fromAptPiloting) / 100.0), from);
+         if (from.getWalkMP() > 0) {
+@@ -659,7 +660,7 @@
+                 armor_values[4] = target.getArmor(Mek.LOC_RIGHT_ARM, false);
+                 armor_values[5] = target.getArmor(Mek.LOC_LEFT_ARM, false);
+                 armor_values[6] = target.getArmor(Mek.LOC_RIGHT_LEG, false);
+-                armor_values[7] = target.getArmor(Mek.LOC_RIGHT_LEG, false);
++                armor_values[7] = target.getArmor(Mek.LOC_LEFT_LEG, false);
+             }
+             if (hitTable == ToHitData.HIT_PUNCH) {
+                 armor_values[0] = target.getArmor(Mek.LOC_HEAD, false);

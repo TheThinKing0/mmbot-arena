@@ -1,0 +1,315 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2767,7 +2767,11 @@
+             !((entity instanceof LandAirMek) && (entity.getConversionMode() == LandAirMek.CONV_MODE_FIGHTER))) {
+             // A prone `Mek with a destroyed gyro can only change a single hex side, or eject
+             if (entity.isProne()) {
+-                if (((stepType != MoveStepType.TURN_LEFT && stepType != MoveStepType.TURN_RIGHT) || getMpUsed() > 1) &&
++                // Core pp.46, 98: MP spent before this path do not use up the one hexside
++                int mpSpentBefore = Game.rulesManager.getRulesMovement().isDestroyedGyroTurnCountedAlone()
++                      ? entity.mpUsed : 0;
++                if (((stepType != MoveStepType.TURN_LEFT && stepType != MoveStepType.TURN_RIGHT)
++                      || ((getMpUsed() - mpSpentBefore) > 1)) &&
+                     stepType != MoveStepType.EJECT) {
+                     if (isClimbing) {
+                         LOGGER.debug("[CLIMB-TRACE] gyro destroyed (prone): set MOVE_ILLEGAL, stepType={}",
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -374,4 +374,12 @@
+     public boolean isJumpInPlaceAllowed(Entity entity) {
+         return false;
+     }
++
++    /**
++     * Is the one hexside a Mek with a destroyed gyro may turn counted without the MP spent before the turn? If false,
++     * all MP spent this turn count. Core pp.46, 98
++     */
++    public boolean isDestroyedGyroTurnCountedAlone() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -430,4 +430,10 @@
+     public boolean isJumpInPlaceAllowed(Entity entity) {
+         return entity instanceof Mek;
+     }
++
++    /** {@inheritDoc} Core pp.46, 98 */
++    @Override
++    public boolean isDestroyedGyroTurnCountedAlone() {
++        return true;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DestroyedGyroTurnTest.java
+@@ -0,0 +1,269 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.46, 98: a prone Mek with a destroyed gyro may turn one hexside if it has at least 1 MP left. A Wolverine
++ * (walks 5, runs 8) lies prone on clear ground, some of its MP already spent.
++ */
++class DestroyedGyroTurnTest {
++
++    private static final int WALK_MP = 5;
++    private static final int RUN_MP = 8;
++    private static final int FAILED_STAND = 2;
++    private static final Coords POSITION = new Coords(2, 2);
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void sendServerChat(int connId, String message) {
++        }
++
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void setUp(String rules, int gyroHits, int mpSpent, EntityMovementType mode) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 5\n");
++        for (int y = 1; y <= 5; y++) {
++            for (int x = 1; x <= 5; x++) {
++                board.append(String.format("hex %02d%02d 0 \"\" \"\"\n", x, y));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = addUnit(1, player, POSITION);
++        mek.setProne(true);
++        // has the second turn, which keeps the phase open after the move
++        addUnit(2, player, new Coords(0, 0));
++        int hits = 0;
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO); slot++) {
++            CriticalSlot critical = mek.getCritical(Mek.LOC_CENTER_TORSO, slot);
++            if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                  && (critical.getIndex() == Mek.SYSTEM_GYRO) && (hits < gyroHits)) {
++                critical.setHit(true);
++                hits++;
++            }
++        }
++        assertEquals(gyroHits > 1, mek.isGyroDestroyed());
++        assertEquals(WALK_MP, mek.getWalkMP());
++        assertEquals(RUN_MP, mek.getRunMP());
++        mek.mpUsed = mpSpent;
++        if (mpSpent > 0) {
++            mek.moved = mode;
++        }
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId()), new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private Entity addUnit(int id, Player player, Coords position) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(unit, "The Wolverine could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(0);
++        unit.setSecondaryFacing(0);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void setUpCore(int mpSpent) {
++        setUp(OptionsConstants.RULES_CORE, 2, mpSpent, EntityMovementType.MOVE_RUN);
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private boolean isLegal(MoveStepType... steps) {
++        return path(steps).isMoveLegal();
++    }
++
++    @Test
++    void coreTurnsOneHexsideWithNothingSpent() {
++        setUpCore(0);
++
++        assertTrue(isLegal(MoveStepType.TURN_LEFT));
++        assertTrue(isLegal(MoveStepType.TURN_RIGHT));
++    }
++
++    @Test
++    void coreTurnsOneHexsideAfterAFailedStand() {
++        setUpCore(FAILED_STAND);
++
++        assertTrue(isLegal(MoveStepType.TURN_LEFT), "MP spent on the attempt to stand are not a facing change");
++        assertTrue(isLegal(MoveStepType.TURN_RIGHT));
++        assertEquals(FAILED_STAND + 1, path(MoveStepType.TURN_LEFT).getMpUsed(), "The turn costs 1 MP");
++    }
++
++    @Test
++    void coreServerCarriesOutTheTurnAfterAFailedStand() {
++        setUpCore(FAILED_STAND);
++
++        gameManager.handlePacket(0, new Packet(PacketCommand.ENTITY_MOVE, mek.getId(), path(MoveStepType.TURN_LEFT)));
++
++        assertEquals(5, mek.getFacing());
++        assertEquals(FAILED_STAND + 1, mek.mpUsed);
++        assertEquals(POSITION, mek.getPosition());
++        assertTrue(mek.isProne());
++        assertEquals(GamePhase.MOVEMENT, game.getPhase());
++        assertTrue(mek.isDone(), "The move is over: there is no second facing change");
++        assertEquals(2, game.getTurnsList().size(), "The unit gets no continued turn");
++        assertFalse(game.getTurn().isValidEntity(mek, game), "The next turn is not this unit's");
++    }
++
++    @Test
++    void coreNeedsOneMovementPointForTheTurn() {
++        setUpCore(RUN_MP - 1);
++        assertTrue(isLegal(MoveStepType.TURN_LEFT), "The last MP pays for the turn");
++
++        setUpCore(RUN_MP);
++        assertFalse(isLegal(MoveStepType.TURN_LEFT), "No MP is left");
++    }
++
++    @Test
++    void coreNeedsOneWalkingMovementPointInAWalk() {
++        setUp(OptionsConstants.RULES_CORE, 2, WALK_MP - 1, EntityMovementType.MOVE_WALK);
++        assertTrue(isLegal(MoveStepType.TURN_LEFT), "The last Walking MP pays for the turn");
++
++        setUp(OptionsConstants.RULES_CORE, 2, WALK_MP, EntityMovementType.MOVE_WALK);
++        assertFalse(isLegal(MoveStepType.TURN_LEFT), "A walk has no MP left");
++    }
++
++    @Test
++    void coreRefusesASecondHexside() {
++        for (int mpSpent : new int[] { 0, FAILED_STAND }) {
++            setUpCore(mpSpent);
++
++            assertFalse(isLegal(MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT), mpSpent + " MP spent");
++            assertFalse(isLegal(MoveStepType.TURN_LEFT, MoveStepType.TURN_RIGHT), mpSpent + " MP spent");
++        }
++    }
++
++    @Test
++    void coreStillRefusesStandingAndLeavingTheHex() {
++        for (int mpSpent : new int[] { 0, FAILED_STAND }) {
++            setUpCore(mpSpent);
++
++            assertFalse(isLegal(MoveStepType.GET_UP), mpSpent + " MP spent");
++            assertFalse(isLegal(MoveStepType.FORWARDS), mpSpent + " MP spent");
++        }
++    }
++
++    @Test
++    void coreWorkingGyroHasNoSuchLimit() {
++        setUp(OptionsConstants.RULES_CORE, 1, FAILED_STAND, EntityMovementType.MOVE_RUN);
++
++        assertTrue(isLegal(MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT));
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        setUp(OptionsConstants.RULES_TW, 2, 0, EntityMovementType.MOVE_RUN);
++        assertTrue(isLegal(MoveStepType.TURN_LEFT));
++
++        setUp(OptionsConstants.RULES_TW, 2, FAILED_STAND, EntityMovementType.MOVE_RUN);
++        assertFalse(isLegal(MoveStepType.TURN_LEFT), "Only the Core rule set is changed");
++    }
++}

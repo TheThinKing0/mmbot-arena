@@ -1,0 +1,10 @@
+[package]
+name = "bot-sim"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2021"
+
+[lib]
+name = "bot_sim"
+crate-type = ["rlib"]
+

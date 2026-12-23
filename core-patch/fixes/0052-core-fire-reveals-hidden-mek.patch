@@ -1,0 +1,223 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -349,6 +349,7 @@
+ 3006=Inferno fire started in hex <data>.
+ 3007=You cannot start a fire in a <data>.
+ 3008=Current game options do not allow fires.
++3009=Hidden unit <data> (<data>) is revealed: its hex <data> is on fire.
+ 3010=<newline><data> (<data>) triggers an Anti-Personnel Pod:
+ 3011=<newline><data> (<data>) triggers an Anti-Battle Armor Pod:
+ 3015=<newline><data> (<data>) gets lucky and takes no damage.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -76,6 +76,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.123, 230 */
++    @Override
++    public boolean isHiddenUnitRevealedByFire() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Road to road elevation change is -1 MP
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -87,6 +87,11 @@
+         return false;
+     }
+ 
++    /** Is a unit hidden in a hex revealed when that hex is set on fire? If false, it stays hidden. Core pp.123, 230 */
++    public boolean isHiddenUnitRevealedByFire() {
++        return false;
++    }
++
+     /**
+      * Do we change the road elevation cost.
+      *
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -26103,6 +26103,27 @@
+         }
+         hex.addTerrain(new Terrain(Terrains.FIRE, fireLevel));
+         sendChangedHex(hexCoords, boardId);
++        revealHiddenMeksInBurningHex(hexCoords, boardId, reports);
++    }
++
++    /** Core pp.123, 230 */
++    private void revealHiddenMeksInBurningHex(Coords hexCoords, int boardId, @Nullable Vector<Report> reports) {
++        if (!Game.rulesManager.getRulesTerrain().isHiddenUnitRevealedByFire()) {
++            return;
++        }
++        for (Entity entity : game.getEntitiesVector(hexCoords, boardId, true)) {
++            if (entity.isHidden() && (entity instanceof Mek)) {
++                entity.setHidden(false);
++                entityUpdate(entity.getId());
++                if (reports != null) {
++                    Report report = new Report(3009, Report.PUBLIC);
++                    report.indent(2);
++                    report.addDesc(entity);
++                    report.add(hexCoords.getBoardNum());
++                    reports.add(report);
++                }
++            }
++        }
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/HiddenUnitRevealedByFireTest.java
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++
++import megamek.common.Player;
++import megamek.common.Report;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.123, 230: a hidden Mek is revealed when its hex is set on fire. One unit is hidden in the burning north hex,
++ * another in the south hex.
++ */
++class HiddenUnitRevealedByFireTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++    }
++
++    private static final Coords NORTH = new Coords(0, 0);
++    private static final Coords SOUTH = new Coords(0, 2);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity hiddenInFire;
++    private Entity hiddenElsewhere;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String unitInFire) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.getOptions().getOption(OptionsConstants.ADVANCED_HIDDEN_UNITS).setValue(true);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 0 \"woods:1\" \"\"\nhex 0102 0 \"woods:1\" \"\"\n"
++              + "hex 0103 0 \"woods:1\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        hiddenInFire = unit(unitInFire, 1, player, NORTH);
++        hiddenElsewhere = unit("Wolverine WVR-6R", 2, player, SOUTH);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setDeployed(true);
++        unit.setHidden(true);
++        return unit;
++    }
++
++    private void setNorthOnFire() {
++        gameManager.igniteByGameMaster(NORTH, Terrains.FIRE_LVL_NORMAL, new Vector<Report>());
++        assertTrue(game.getBoard().getHex(NORTH).containsTerrain(Terrains.FIRE), "the hex burns");
++    }
++
++    @Test
++    void aHiddenMekInAHexSetOnFireIsRevealed() {
++        place(OptionsConstants.RULES_CORE, "Wolverine WVR-6R");
++        setNorthOnFire();
++        assertFalse(hiddenInFire.isHidden(), "p.230: revealed");
++        assertTrue(hiddenElsewhere.isHidden(), "a unit hidden in another hex stays hidden");
++    }
++
++    @Test
++    void totalWarfareFireRevealsNobody() {
++        place(OptionsConstants.RULES_TW, "Wolverine WVR-6R");
++        setNorthOnFire();
++        assertTrue(hiddenInFire.isHidden(), "Total Warfare: still hidden");
++    }
++
++    @Test
++    void aHiddenVehicleKeepsMegaMeksRule() {
++        place(OptionsConstants.RULES_CORE, "Vedette Medium Tank");
++        setNorthOnFire();
++        assertTrue(hiddenInFire.isHidden(), "vehicle: still hidden");
++    }
++}

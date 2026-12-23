@@ -1,0 +1,240 @@
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -219,6 +219,38 @@
+      */
+     public static ToHitData toHit(Game game, int attackerId, Targetable target, int arm, boolean zweihandering) {
+         final Entity ae = game.getEntity(attackerId);
++        return toHit(game, attackerId, target, arm, zweihandering, (ae == null) ? 0 : ae.getSecondaryFacing());
++    }
++
++    /**
++     * Can the attacker punch the target after a torso twist it may still make this turn? The attacker is not changed.
++     * Core p.61
++     */
++    public static boolean canPunchAfterTorsoTwist(Game game, int attackerId, Targetable target) {
++        final Entity ae = game.getEntity(attackerId);
++        if ((ae == null) || (target == null) || !game.getPhase().isPhysical()
++              || !Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase()
++              || ae.getArmsFlipped() || !ae.canChangeSecondaryFacing()) {
++            return false;
++        }
++        for (int twist : new int[] { 1, 5 }) {
++            int torsoFacing = (ae.getFacing() + twist) % 6;
++            if (!ae.isValidSecondaryFacing(torsoFacing)) {
++                continue;
++            }
++            for (int arm : new int[] { LEFT, RIGHT }) {
++                if (toHit(game, attackerId, target, arm, false, torsoFacing).getValue() != TargetRoll.IMPOSSIBLE) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
++    /** To-hit number to punch with the torso turned to the given facing */
++    private static ToHitData toHit(Game game, int attackerId, Targetable target, int arm, boolean zweihandering,
++          int torsoFacing) {
++        final Entity ae = game.getEntity(attackerId);
+         if (ae == null) {
+             logger.error("Attacker not valid");
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Attacker not valid");
+@@ -276,7 +308,7 @@
+         }
+ 
+         // Check facing if the Mek is not prone.
+-        else if (!ComputeArc.isInArc(ae.getPosition(), ae.getSecondaryFacing(),
++        else if (!ComputeArc.isInArc(ae.getPosition(), torsoFacing,
+               target, armArc)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target not in arc");
+         }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -6322,6 +6322,10 @@
+             return true;
+         }
+ 
++        if (PunchAttackAction.canPunchAfterTorsoTwist(game, entityId, target)) {
++            return true;
++        }
++
+         if (KickAttackAction.toHit(game, entityId, target,
+               KickAttackAction.LEFT).getValue() != TargetRoll.IMPOSSIBLE) {
+             return true;
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/PunchAfterTorsoTwistTest.java
+@@ -0,0 +1,174 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.61, 62, 82: a Mek whose only legal punch needs its unused torso twist is eligible for a physical attack. */
++class PunchAfterTorsoTwistTest {
++
++    private static final int ATTACKER_ID = 1;
++    private static final int TARGET_ID = 2;
++    private static final int NORTH = 0;
++    private static final int NORTH_EAST = 1;
++    private static final int SOUTH = 3;
++    private static final int SOUTH_WEST = 4;
++    private static final Coords ATTACKER_POSITION = new Coords(4, 4);
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void placeUnits(RulesManager rulesManager, int directionOfTarget) {
++        Game.rulesManager = rulesManager;
++        game = new Game();
++        game.setBoard(Board.createEmptyBoard(10, 10));
++        game.getOptions().getOption(OptionsConstants.BASE_SKIP_INELIGIBLE_PHYSICAL).setValue(true);
++        attacker = addUnit("Archer ARC-2R", ATTACKER_ID, ATTACKER_POSITION, NORTH);
++        target = addUnit("Atlas AS7-D", TARGET_ID, ATTACKER_POSITION.translated(directionOfTarget), SOUTH);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private Entity addUnit(String name, int id, Coords position, int facing) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private boolean punchIsPossible(int arm) {
++        return PunchAttackAction.toHit(game, ATTACKER_ID, target, arm, false).getValue() <= 12;
++    }
++
++    @Test
++    void coreTargetBehindCanBePunchedAfterTheTwist() {
++        placeUnits(new CoreRulesManager(), SOUTH);
++        game.setPhase(GamePhase.PHYSICAL);
++        assertFalse(punchIsPossible(PunchAttackAction.LEFT) || punchIsPossible(PunchAttackAction.RIGHT),
++              "Before the twist neither arm reaches a target directly behind");
++
++        assertTrue(Compute.canPhysicalTarget(game, ATTACKER_ID, target),
++              "A punch that needs the unused torso twist is a physical attack the Mek can declare");
++        assertTrue(attacker.isEligibleForPhysical(), "The Mek must be offered its physical attack turn");
++    }
++
++    @Test
++    void lookingAheadDoesNotTwistTheTorso() {
++        placeUnits(new CoreRulesManager(), SOUTH);
++        game.setPhase(GamePhase.PHYSICAL);
++
++        Compute.canPhysicalTarget(game, ATTACKER_ID, target);
++        attacker.isEligibleForPhysical();
++
++        assertEquals(NORTH, attacker.getSecondaryFacing(), "The torso has not been turned");
++        assertTrue(attacker.canChangeSecondaryFacing(), "The twist has not been used up");
++        assertFalse(punchIsPossible(PunchAttackAction.RIGHT), "The punch itself still needs the twist to be declared");
++    }
++
++    @Test
++    void coreSpentTwistGivesNoSecondOne() {
++        placeUnits(new CoreRulesManager(), SOUTH_WEST);
++        // The target on the left rear is now behind the torso
++        attacker.setSecondaryFacing(NORTH_EAST);
++        game.setPhase(GamePhase.PHYSICAL);
++
++        assertFalse(Compute.canPhysicalTarget(game, ATTACKER_ID, target),
++              "A Mek twists only once per turn, and the arc it chose does not reach the target");
++        assertFalse(attacker.isEligibleForPhysical());
++    }
++
++    @Test
++    void coreProneMekCannotTwist() {
++        placeUnits(new CoreRulesManager(), SOUTH);
++        attacker.setProne(true);
++        game.setPhase(GamePhase.PHYSICAL);
++
++        assertFalse(Compute.canPhysicalTarget(game, ATTACKER_ID, target));
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeUnits(new TWRulesManager(), SOUTH);
++        game.setPhase(GamePhase.PHYSICAL);
++
++        assertFalse(Compute.canPhysicalTarget(game, ATTACKER_ID, target), "Only the Core rule set is changed");
++        assertFalse(attacker.isEligibleForPhysical(), "Only the Core rule set is changed");
++    }
++}

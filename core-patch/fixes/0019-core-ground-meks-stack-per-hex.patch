@@ -1,0 +1,343 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -673,10 +673,18 @@
+                     highStackingLevel += inHex.height();
+                 }
+ 
++                // a prone Mek has height 0, and a lander's levels are computed from the hex it leaves, so comparing
++                // levels can miss a shared hex
++                Hex stackHex = board.getHex(coords);
++                boolean groundMeks = isMek && (entering instanceof Mek) && (inHex instanceof Mek)
++                      && Game.rulesManager.getRulesMovement().doGroundMeksStackPerHex()
++                      && (stackHex != null) && !stackHex.containsTerrain(Terrains.BUILDING)
++                      && !stackHex.containsTerrain(Terrains.BRIDGE);
++
+                 // Only do all this jazz if they're close enough together on lvl
+                 // to interfere.
+-                if ((thisLowStackingLevel <= highStackingLevel)
+-                      && (thisHighStackingLevel >= lowStackingLevel)) {
++                if (groundMeks || ((thisLowStackingLevel <= highStackingLevel)
++                      && (thisHighStackingLevel >= lowStackingLevel))) {
+                     // Don't compare the entering entity to itself.
+                     if (inHex.equals(entering)) {
+                         continue;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -159,6 +159,12 @@
+         return CoreRulesUnits.hasHipOrLegLevelRestriction(mek);
+     }
+ 
++    /** {@inheritDoc} Core p.49 */
++    @Override
++    public boolean doGroundMeksStackPerHex() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Moving into water only triggers danger when running and you can run in water. Core p.45
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -158,6 +158,14 @@
+     public abstract boolean reduceMaxElevation(Mek mek);
+ 
+     /**
++     * Do two Meks in a hex without a building or a bridge always violate stacking, whatever their elevations? If false,
++     * the levels the units occupy are compared. Core p.49
++     */
++    public boolean doGroundMeksStackPerHex() {
++        return false;
++    }
++
++    /**
+      * Is running into water considered dangerous.
+      *
+      * @param movementType the type of movement
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/JumpOntoProneMekTest.java
+@@ -0,0 +1,285 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.48, 49: a Mek may not end its move in another Mek's hex. A Wolverine jumps north onto the hex of a prone
++ * Atlas.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class JumpOntoProneMekTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity jumper;
++    private Entity occupant;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(boolean inWater, boolean enemy, boolean prone) {
++        place(inWater, enemy, prone, 0);
++    }
++
++    private void place(boolean inWater, boolean enemy, boolean prone, int facing) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        StringBuilder board = new StringBuilder("size 3 5\n");
++        for (int y = 1; y <= 5; y++) {
++            for (int x = 1; x <= 3; x++) {
++                boolean start = (x == 2) && (y == 5);
++                board.append(String.format("hex %02d%02d 0 \"%s\" \"\"\n", x, y, (start && inWater) ? "water:1" : ""));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        Player other = new Player(1, "Other");
++        other.setTeam(enemy ? 2 : 1);
++        game.addPlayer(1, other);
++        jumper = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        occupant = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(jumper);
++        assertNotNull(occupant);
++        jumper.setId(1);
++        jumper.setOwner(player);
++        occupant.setId(2);
++        occupant.setOwner(other);
++        game.addEntity(jumper);
++        game.addEntity(occupant);
++        jumper.setPosition(new Coords(1, 4));
++        jumper.setFacing(facing);
++        jumper.setSecondaryFacing(facing);
++        jumper.setDeployed(true);
++        if (inWater) {
++            jumper.setElevation(-1);
++        }
++        occupant.setPosition(new Coords(1, 2));
++        occupant.setDeployed(true);
++        occupant.setProne(prone);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath jumpTwoNorth() {
++        MovePath path = new MovePath(game, jumper);
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        return path;
++    }
++
++    /** The occupant's elevation is below the lander's. */
++    @ParameterizedTest(name = "occupant elevation {0}, prone {1}")
++    @CsvSource({ "-1, true", "-1, false" })
++    void anOccupantBelowTheLanderStillBlocksTheHex(int elevation, boolean prone) {
++        place(false, true, prone);
++        occupant.setElevation(elevation);
++        MovePath path = jumpTwoNorth();
++        boolean legal = path.isMoveLegal();
++        new MovePathHandler(gameManager, jumper, path, null).processMovement();
++        assertFalse(legal, "p.49: no 'Mek may end its movement in another 'Mek's hex (MovePath)");
++        assertFalse(new Coords(1, 2).equals(jumper.getPosition()) && new Coords(1, 2).equals(occupant.getPosition()),
++              "p.49: the server must not leave two 'Meks in one hex");
++    }
++
++    @ParameterizedTest(name = "enemy {0}")
++    @CsvSource({ "false", "true" })
++    void anOrdinaryProneOccupantBlocksTheHex(boolean enemy) {
++        place(false, enemy, true);
++        assertFalse(jumpTwoNorth().isMoveLegal(), "Control, p.49");
++    }
++
++    /** The lander starts in Depth 1 water at elevation -1. */
++    @ParameterizedTest(name = "enemy {0}, woods {1}")
++    @CsvSource({ "true, false", "false, false", "true, true" })
++    void oneHexJumpOutOfDepthOneOntoAProneMek(boolean enemy, boolean woods) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"" + (woods ? "woods:1" : "") + "\" \"\"\n"
++              + "hex 0102 0 \"water:1\" \"\"\nend"));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        Player other = new Player(1, "Other");
++        other.setTeam(enemy ? 2 : 1);
++        game.addPlayer(1, other);
++        jumper = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        occupant = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        jumper.setId(1);
++        jumper.setOwner(player);
++        occupant.setId(2);
++        occupant.setOwner(other);
++        game.addEntity(jumper);
++        game.addEntity(occupant);
++        jumper.setPosition(new Coords(0, 1));
++        jumper.setElevation(-1);
++        jumper.setFacing(0);
++        jumper.setSecondaryFacing(0);
++        jumper.setDeployed(true);
++        occupant.setPosition(new Coords(0, 0));
++        occupant.setDeployed(true);
++        occupant.setProne(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        MovePath path = new MovePath(game, jumper);
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal(), "p.48: never end a move in another 'Mek's hex");
++        new MovePathHandler(gameManager, jumper, path, null).processMovement();
++        assertFalse(new Coords(0, 0).equals(jumper.getPosition()), "the server must not stack the two 'Meks");
++    }
++
++    private MovePath walkTwoNorth() {
++        MovePath path = new MovePath(game, jumper);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        return path;
++    }
++
++    /** Core p.48 */
++    @ParameterizedTest(name = "enemy {0}, prone {1}")
++    @CsvSource({ "false, false, true", "false, true, true", "true, false, false" })
++    void walkingThroughAnotherMeksHex(boolean enemy, boolean prone, boolean legal) {
++        place(false, enemy, prone);
++        occupant.setPosition(new Coords(1, 3));
++        assertEquals(legal, walkTwoNorth().isMoveLegal(), "p.48: through a friend legal, through a mobile enemy not");
++    }
++
++    /** Core p.48 */
++    @ParameterizedTest(name = "enemy {0}, prone {1}")
++    @CsvSource({ "false, false", "false, true", "true, false", "true, true" })
++    void walkingIntoAnotherMeksHexIsIllegal(boolean enemy, boolean prone) {
++        place(false, enemy, prone);
++        assertFalse(walkTwoNorth().isMoveLegal(), "p.48: never end a move in another 'Mek's hex");
++    }
++
++    /** Core p.114: the resident is moved on by the domino effect. */
++    @Test
++    void pushedOutOfDepthOneOntoAProneMekMovesTheResidentOn() {
++        place(true, true, true);
++        occupant.setPosition(new Coords(1, 3));
++        game.setPhase(GamePhase.PHYSICAL);
++        gameManager.doEntityDisplacement(jumper, new Coords(1, 4), new Coords(1, 3),
++              new PilotingRollData(jumper.getId(), 0, "pushed"));
++        assertEquals(new Coords(1, 3), jumper.getPosition(), "the pushed 'Mek enters the hex");
++        assertFalse(jumper.getPosition().equals(occupant.getPosition()), "p.49: the resident is moved on, not shared");
++    }
++
++    @Test
++    void jumpingOverAMekIsStillLegal() {
++        place(false, true, true);
++        occupant.setPosition(new Coords(1, 3));
++        MovePath path = jumpTwoNorth();
++        assertTrue(path.isMoveLegal(), "Control: passing over a 'Mek's hex in a jump ends elsewhere");
++    }
++
++    @Test
++    void walkingThroughAFriendlyMekIsStillLegal() {
++        place(false, false, false);
++        occupant.setPosition(new Coords(1, 3));
++        MovePath path = new MovePath(game, jumper);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal(), "Control: a 'Mek may move through a friendly 'Mek's hex (p.48)");
++    }
++}

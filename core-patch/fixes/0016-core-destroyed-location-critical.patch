@@ -1,0 +1,249 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -267,4 +267,10 @@
+     public boolean explosionsAreReduced() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.87, 88, 91 */
++    @Override
++    public boolean isLocationLossCheckOnlyWithExplosiveSlots() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -116,4 +116,12 @@
+      * @return whether internal explosion damage is capped
+      */
+     public abstract boolean explosionsAreReduced();
++
++    /**
++     * Is a location destroyed by damage checked for critical hits only if it still has an explosive slot that can be
++     * hit? If false, every destroyed location is checked. Core pp.87, 88, 91
++     */
++    public boolean isLocationLossCheckOnlyWithExplosiveSlots() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -1047,7 +1047,11 @@
+                         }
+                     } else if (damage > 0) {
+                         // Triggers a critical hit on Vehicles and Meks.
+-                        mods.crits++;
++                        if (!Game.rulesManager.getRulesExplosions().isLocationLossCheckOnlyWithExplosiveSlots()
++                              || ammoExplosion || damageIS || hit.getSpecCrit()
++                              || hasHittableExplosiveSlot(mek, hit.getLocation())) {
++                            mods.crits++;
++                        }
+                         // damage transfers, maybe
+                         int absorbed = Math.max(mek.getInternal(hit), 0);
+ 
+@@ -3917,4 +3921,16 @@
+             locationCrits = 0;
+         }
+     }
++
++    private static boolean hasHittableExplosiveSlot(Mek mek, int location) {
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(location); slot++) {
++            CriticalSlot criticalSlot = mek.getCritical(location, slot);
++            if ((criticalSlot != null) && criticalSlot.isHittable()
++                  && (((criticalSlot.getMount() != null) && criticalSlot.getMount().wouldExplodeWhenHit())
++                  || ((criticalSlot.getMount2() != null) && criticalSlot.getMount2().wouldExplodeWhenHit()))) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DestroyedLocationCriticalTest.java
+@@ -0,0 +1,186 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.HitData;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.87, 91: a destroyed location is checked for critical hits only if it holds an explosive slot. The Wolverine's
++ * left arm holds none, its right arm holds AC/5 ammunition. Each arm has 1 structure left and takes 5 points.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DestroyedLocationCriticalTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(dice);
++    }
++
++    /** Bares the arm down to 1 structure, deals 5 points to it and returns the dice drawn. */
++    private int destroyArm(int arm, int... scripted) {
++        mek.setArmor(0, arm);
++        mek.setInternal(1, arm);
++        dice.next(scripted);
++        gameManager.damageEntity(mek, new HitData(arm), 5);
++        assertTrue(mek.getInternal(arm) <= 0, "The arm must be destroyed");
++        return dice.drawn;
++    }
++
++    @Test
++    void coreNonExplosiveLocationLossIsNotChecked() {
++        place(OptionsConstants.RULES_CORE);
++        int torsoArmor = mek.getArmor(Mek.LOC_LEFT_TORSO);
++        assertEquals(0, destroyArm(Mek.LOC_LEFT_ARM, 6, 6), "p.91: no critical hit check for the lost left arm");
++        assertEquals(torsoArmor - 4, mek.getArmor(Mek.LOC_LEFT_TORSO), "4 points transfer to the torso's armor");
++    }
++
++    @Test
++    void coreNonExplosiveLimbIsNotBlownOff() {
++        place(OptionsConstants.RULES_CORE);
++        destroyArm(Mek.LOC_LEFT_ARM, 6, 6);
++        assertTrue(!mek.isLocationBlownOff(Mek.LOC_LEFT_ARM),
++              "p.91: no roll, so no 12: the arm is destroyed, not blown off (no usable club)");
++    }
++
++    @Test
++    void coreExplosiveLocationLossIsChecked() {
++        place(OptionsConstants.RULES_CORE);
++        assertEquals(2, destroyArm(Mek.LOC_RIGHT_ARM, 1, 1), "Control, p.91: the right arm holds ammunition: 2D6");
++    }
++
++    @Test
++    void totalWarfareChecksEveryLocationLoss() {
++        place(OptionsConstants.RULES_TW);
++        assertEquals(2, destroyArm(Mek.LOC_LEFT_ARM, 1, 1), "Total Warfare unchanged");
++    }
++}

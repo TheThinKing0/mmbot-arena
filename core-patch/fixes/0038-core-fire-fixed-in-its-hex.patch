@@ -1,0 +1,276 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -43,6 +43,12 @@
+     /** {@inheritDoc} Core p.123 */
+     @Override
+     public boolean isHexIgnitedByPhaseHeatTotal() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core pp.123, 124 */
++    @Override
++    public boolean isFireFixedInItsHex() {
+         return true;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -42,6 +42,14 @@
+      * and without a roll? If false, the optional ignition rolls apply. Core p.123
+      */
+     public boolean isHexIgnitedByPhaseHeatTotal() {
++        return false;
++    }
++
++    /**
++     * Do fires stay in their hex, without spreading, burning woods down or blowing smoke downwind? If false, the
++     * optional spread, burn-down and drifting smoke apply. Core pp.123, 124
++     */
++    public boolean isFireFixedInItsHex() {
+         return false;
+     }
+ 
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -100,6 +100,9 @@
+         int height = board.getHeight();
+         WindDirection windDirection = game.getPlanetaryConditions().getWindDirection();
+         Wind windStrength = game.getPlanetaryConditions().getWind();
++
++        // Core p.123
++        boolean fixedFire = Game.rulesManager.getRulesTerrain().isFireFixedInItsHex();
+ 
+         // Get the position map of all entities in the game.
+         Map<BoardLocation, List<Entity>> positionMap = game.getPositionMapMulti();
+@@ -162,8 +165,11 @@
+                 if (currentHex.containsTerrain(Terrains.FIRE)) {
+                     // If the woods have been cleared, or the building
+                     // has collapsed put non-inferno fires out.
++                    // Core pp.123, 135: a fire fixed in its hex burns on in any hex; only a destroyed building's fire
++                    // goes out
+                     if ((currentHex.terrainLevel(Terrains.FIRE) == Terrains.FIRE_LVL_NORMAL)
+-                          && !currentHex.isIgnitable()) {
++                          && !currentHex.isIgnitable()
++                          && (!fixedFire || currentHex.containsTerrain(Terrains.RUBBLE))) {
+                         gameManager.removeFire(boardId, currentCoords, "lack of fuel");
+                         continue;
+                     }
+@@ -172,7 +178,7 @@
+                     if (currentHex.getFireTurn() > 0) {
+                         // optional rule, woods burn down
+                         Vector<Report> burnReports = null;
+-                        if ((currentHex.containsTerrain(Terrains.WOODS)
++                        if (!fixedFire && (currentHex.containsTerrain(Terrains.WOODS)
+                               || currentHex.containsTerrain(Terrains.JUNGLE))
+                               && game.getOptions().booleanOption(OptionsConstants.ADVANCED_WOODS_BURN_DOWN)) {
+                             burnReports = burnDownWoods(currentCoords, board);
+@@ -186,7 +192,9 @@
+                         if (burnReports != null) {
+                             vPhaseReport.addAll(burnReports);
+                         }
+-                        spreadFire(board, currentXCoord, currentYCoord, windDirection, windStrength);
++                        if (!fixedFire) {
++                            spreadFire(board, currentXCoord, currentYCoord, windDirection, windStrength);
++                        }
+                     }
+                 }
+             }
+@@ -221,7 +229,7 @@
+                           || currentHex.containsTerrain(Terrains.JUNGLE));
+                     boolean bInferno = currentHex.terrainLevel(Terrains.FIRE) == 2;
+                     PlanetaryConditions conditions = game.getPlanetaryConditions();
+-                    if (conditions.getWind().isWeakerThan(Wind.TORNADO_F1_TO_F3)
++                    if (!fixedFire && conditions.getWind().isWeakerThan(Wind.TORNADO_F1_TO_F3)
+                           && !(game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_FOREST_FIRES_NO_SMOKE)
+                           && containsForest
+                           && (bldg == null))) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/FireFixedInItsHexTest.java
+@@ -0,0 +1,187 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++
++import megamek.common.Hex;
++import megamek.common.MMRandom;
++import megamek.common.Report;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.Wind;
++import megamek.common.planetaryConditions.WindDirection;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Terrains;
++import megamek.server.totalWarfare.TWGameManager;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.123, 124: a fire stays in its hex and burns for the rest of the game. One End Phase on a 3 by 3 board of
++ * light woods with the centre burning, a moderate gale from the south, burn-down and Tactical Operations fire switched
++ * on, and every die a 6.
++ */
++class FireFixedInItsHexTest {
++
++    private static final class Sixes extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return maxValue - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++    }
++
++    private static final Coords CENTRE = new Coords(1, 1);
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Board board;
++    private int woodsFactor;
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void burnOneEndPhase(String rules) {
++        burnOneEndPhase(rules, "woods:1;fire:1");
++    }
++
++    private void burnOneEndPhase(String rules, String centreTerrain) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder data = new StringBuilder("size 3 3\n");
++        for (int y = 1; y <= 3; y++) {
++            for (int x = 1; x <= 3; x++) {
++                data.append(String.format("hex %02d%02d 0 \"%s\" \"\"\n", x, y,
++                      (x == 2 && y == 2) ? centreTerrain : "woods:1"));
++            }
++        }
++        board = BoardLoader.initializeBoard(data.append("end").toString());
++        game.setBoard(board);
++        game.getOptions().getOption(OptionsConstants.ADVANCED_WOODS_BURN_DOWN).setValue(true);
++        game.getOptions().getOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE).setValue(true);
++        game.getPlanetaryConditions().setWind(Wind.MOD_GALE);
++        game.getPlanetaryConditions().setWindDirection(WindDirection.NORTH);
++        game.setCurrentRound(3);
++        game.setPhase(GamePhase.END);
++        Hex centre = board.getHex(CENTRE);
++        centre.incrementFireTurn();
++        woodsFactor = centre.containsTerrain(Terrains.WOODS) ? centre.getTerrain(Terrains.WOODS).getTerrainFactor() : 0;
++        Compute.setRNG(new Sixes());
++        new FireProcessor(gameManager).doEndPhaseChanges(new Vector<Report>());
++    }
++
++    private int hexesWith(int terrain) {
++        int count = 0;
++        for (int x = 0; x < 3; x++) {
++            for (int y = 0; y < 3; y++) {
++                if (!new Coords(x, y).equals(CENTRE) && board.getHex(x, y).containsTerrain(terrain)) {
++                    count++;
++                }
++            }
++        }
++        return count;
++    }
++
++    @Test
++    void coreFireDoesNotSpread() {
++        burnOneEndPhase(OptionsConstants.RULES_CORE);
++        assertEquals(0, hexesWith(Terrains.FIRE), "p.123: fire is not tracked from hex to hex");
++        assertTrue(board.getHex(CENTRE).containsTerrain(Terrains.FIRE), "p.123: it burns for the rest of the game");
++    }
++
++    @Test
++    void coreFireMakesNoSmokeDownwind() {
++        burnOneEndPhase(OptionsConstants.RULES_CORE);
++        assertEquals(0, hexesWith(Terrains.SMOKE), "p.123: smoke does not spread from hex to hex");
++        assertTrue(game.getSmokeCloudList().isEmpty(), "no drifting smoke cloud is made");
++    }
++
++    @Test
++    void coreBurningWoodsDoNotBurnDown() {
++        burnOneEndPhase(OptionsConstants.RULES_CORE);
++        Hex centre = board.getHex(CENTRE);
++        assertTrue(centre.containsTerrain(Terrains.WOODS), "p.123: the woods stay");
++        assertEquals(woodsFactor, centre.getTerrain(Terrains.WOODS).getTerrainFactor(), "no burn-down damage");
++    }
++
++    /** Core p.123: a fire burns on in a hex without fuel. */
++    @Test
++    void coreFireInAClearHexKeepsBurning() {
++        burnOneEndPhase(OptionsConstants.RULES_CORE, "fire:1");
++        assertTrue(board.getHex(CENTRE).containsTerrain(Terrains.FIRE), "p.123: it burns for the rest of the game");
++    }
++
++    @Test
++    void totalWarfareFireStillMakesSmokeAndBurnsDown() {
++        burnOneEndPhase(OptionsConstants.RULES_TW);
++        assertFalse(game.getSmokeCloudList().isEmpty(), "Total Warfare: smoke downwind");
++        Hex centre = board.getHex(CENTRE);
++        assertFalse(centre.containsTerrain(Terrains.WOODS)
++              && (centre.getTerrain(Terrains.WOODS).getTerrainFactor() == woodsFactor), "Total Warfare: burn-down");
++    }
++}

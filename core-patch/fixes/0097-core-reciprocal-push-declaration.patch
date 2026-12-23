@@ -1,0 +1,223 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -150,6 +150,14 @@
+     public abstract boolean retractableBladeArmCheck(boolean toRetractableBlade);
+ 
+     /**
++     * Is a Mek making a displacement attack immune to a push? If false, only the usual push restrictions apply. Core
++     * p.83 (errata)
++     */
++    public boolean isPushAgainstDisplacingMekBarred() {
++        return false;
++    }
++
++    /**
+      * Does a retractable blade break when used during the punch attack.
+      *
+      * @return true if the retractable blade breaks
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -177,6 +177,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.83 (errata) */
++    @Override
++    public boolean isPushAgainstDisplacingMekBarred() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Retractable blade breaks if it is used in a punch. Core p.195
+      */
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -216,6 +216,10 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target not at same elevation");
+         }
+ 
++        if (te.isPushing() && Game.rulesManager.getRulesPhysical().isPushAgainstDisplacingMekBarred()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is performing a push");
++        }
++
+         // can't push mek making non-pushing displacement attack
+         if (te.hasDisplacementAttack() && !te.isPushing()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is making a charge/DFA attack");
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10816,6 +10816,14 @@
+         if (entityActions == null) {
+             entityActions = new Vector<>(0);
+         }
++        // a counter-push from a stale client is dropped before it is registered or broadcast
++        if (entity instanceof Mek && game.getPhase().isPhysical()
++              && Game.rulesManager.getRulesPhysical().isPushAgainstDisplacingMekBarred()
++              && entityActions.stream().anyMatch(PushAttackAction.class::isInstance)) {
++            entityActions = new ArrayList<>(entityActions);
++            entityActions.removeIf(action -> action instanceof PushAttackAction push
++                  && push.getTarget(game) instanceof Mek defender && defender.hasDisplacementAttack());
++        }
+         boolean withHeader = true;
+         // Not **all** actions take up the entity's turn.
+         boolean setDone = !((game.getTurn() instanceof TriggerAPPodTurn) ||
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ReciprocalPushDeclarationTest.java
+@@ -0,0 +1,158 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.lang.reflect.Method;
++import java.util.Collections;
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.actions.PushAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++class ReciprocalPushDeclarationTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords at, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static void declare(String rules, boolean reverse, boolean expectCounter) throws Exception {
++        OfflineGameManager manager = new OfflineGameManager();
++        Game game = manager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        Entity south = unit(game, "Wolverine WVR-6R", 1, one, new Coords(0, 1), 0, 0);
++        Entity north = unit(game, "Atlas AS7-D", 2, two, new Coords(0, 0), 3, 0);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        Entity first = reverse ? north : south;
++        Entity second = reverse ? south : north;
++        Method submit = TWGameManager.class.getDeclaredMethod("processAttack", Entity.class, List.class);
++        submit.setAccessible(true);
++        PushAttackAction push = new PushAttackAction(first.getId(), second.getId(), second.getPosition());
++        assertNotEquals(TargetRoll.IMPOSSIBLE, push.toHit(game).getValue());
++        submit.invoke(manager, first, List.of(push));
++        PushAttackAction counter = new PushAttackAction(second.getId(), first.getId(), first.getPosition());
++        int targetNumber = counter.toHit(game).getValue();
++        // A stale client can submit the second attack even if the local calculation rejects it.
++        submit.invoke(manager, second, List.of(counter));
++        assertEquals(expectCounter ? List.of(push, counter) : List.of(push),
++              Collections.list(game.getDisplacementAttacks()));
++        assertEquals(expectCounter, second.isPushing());
++        assertEquals(expectCounter, targetNumber != TargetRoll.IMPOSSIBLE);
++    }
++
++    @Test
++    void firstPushStands() throws Exception {
++        declare(OptionsConstants.RULES_CORE, false, false);
++    }
++
++    @Test
++    void reversedOrderKeepsTheOtherPush() throws Exception {
++        declare(OptionsConstants.RULES_CORE, true, false);
++    }
++
++    @Test
++    void totalWarfareAllowsCounterPush() throws Exception {
++        declare(OptionsConstants.RULES_TW, false, true);
++    }
++}

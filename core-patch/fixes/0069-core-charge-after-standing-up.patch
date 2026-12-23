@@ -1,0 +1,177 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2962,7 +2962,10 @@
+         }
+ 
+         // initially prone meks can't charge
+-        if (((stepType == MoveStepType.CHARGE) || (stepType == MoveStepType.DFA)) && entity.isProne()) {
++        // (where the rules say so, a Mek that stood up earlier in this move may charge)
++        if (((stepType == MoveStepType.CHARGE) || (stepType == MoveStepType.DFA)) && entity.isProne()
++              && !((stepType == MoveStepType.CHARGE) && (entity instanceof Mek) && !isProne()
++              && Game.rulesManager.getRulesPhysical().isChargeAfterStandingAllowed())) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -163,6 +163,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core pp.51, 78 */
++    @Override
++    public boolean isChargeAfterStandingAllowed() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Lance does internal damage on 9+ Core p.194
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -125,6 +125,14 @@
+     public abstract boolean getMaceMissedPSR();
+ 
+     /**
++     * May a Mek that stood up earlier in its move charge? If false, a Mek that began its move prone cannot charge. Core
++     * pp.51, 78
++     */
++    public boolean isChargeAfterStandingAllowed() {
++        return false;
++    }
++
++    /**
+      * What is the target number for a lance to do internal damage.
+      *
+      * @return the target number
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/ChargeAfterStandingUpTest.java
+@@ -0,0 +1,128 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.51, 78: a Mek may stand up and charge in one move. A prone Wolverine (Walking 5, Running 8) stands (2 MP),
++ * walks one hex (1 MP) and charges the Atlas to the north (1 MP).
++ */
++class ChargeAfterStandingUpTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private boolean standAndCharge(String rules) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        Entity target = unit("Atlas AS7-D", 2, enemy, new Coords(0, 0), 3);
++        target.setDone(true);
++        mek = unit("Wolverine WVR-6R", 1, owner, new Coords(0, 2), 0);
++        mek.setProne(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.GET_UP);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.CHARGE);
++        // MovePath.isMoveLegal judges a charge by the step before it; the CHARGE step itself carries the refusal
++        return path.isMoveLegal() && path.getLastStep().isLegal(path);
++    }
++
++    @Test
++    void coreMekMayStandAndCharge() {
++        assertTrue(standAndCharge(OptionsConstants.RULES_CORE),
++              "p.78: only a prone target or a jump prevents a charge; p.51: a standing 'Mek spends its MP as normal");
++    }
++
++    @Test
++    void totalWarfareKeepsStockRefusal() {
++        assertFalse(standAndCharge(OptionsConstants.RULES_TW), "Total Warfare keeps MegaMek's behaviour");
++    }
++}

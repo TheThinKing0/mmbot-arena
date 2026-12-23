@@ -1,0 +1,512 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -299,6 +299,8 @@
+ 
+         // target terrain
+         toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        // Core p.124: an active probe ignores the smoke of the target's hex
++        toHit.append(Compute.getProbeTargetSmokeModifier(game, attackingEntity, te, false));
+ 
+         if ((attackingEntity instanceof Mek) && attackingEntity.isSuperHeavy()) {
+             toHit.addModifier(+1, "attacker is superheavy mek");
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -191,6 +191,8 @@
+               && !semiGuidedIndirectVsTaggedTarget
+               && !indirectMortarWithoutSpotter) {
+             toHit.append(terrainModifier);
++            // Core p.124: an active probe ignores the smoke of the target's hex
++            toHit.append(Compute.getProbeTargetSmokeModifier(game, attacker, target, underWater));
+         }
+ 
+         // Semi-guided direct fire at a TAGged target ignores partial cover "unless provided by being in water or
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -201,6 +201,9 @@
+         if (ae.hasActiveEiCockpit()) {
+             toHit.addModifier(-1, Messages.getString("Compute.EnhancedImaging"));
+         }
++
++        // Core p.124: an active probe ignores the smoke of the target's hex
++        toHit.append(Compute.getProbeTargetSmokeModifier(game, ae, target, false));
+ 
+         // attacker movement
+         toHit.append(Compute.getAttackerMovementModifier(game, attackerId));
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -309,6 +309,8 @@
+ 
+         // target terrain
+         toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        // Core p.124: an active probe ignores the smoke of the target's hex
++        toHit.append(Compute.getProbeTargetSmokeModifier(game, ae, te, false));
+ 
+         // damaged or missing actuators
+         if (!ae.hasWorkingSystem(Mek.ACTUATOR_SHOULDER, Mek.LOC_RIGHT_ARM)) {
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3353,65 +3353,133 @@
+     }
+ 
+     /**
+-     * Modifier to attacks due to target terrain TODO:um....should VTOLs get modifiers for smoke, etc.
+-     */
+-    public static ToHitData getTargetTerrainModifier(Game game, Targetable target) {
+-        return Compute.getTargetTerrainModifier(game, target, 0);
+-    }
+-
+-    public static ToHitData getTargetTerrainModifier(Game game, Targetable target, int eiStatus) {
+-        return Compute.getTargetTerrainModifier(game, target, eiStatus, false);
+-    }
+-
+-    public static ToHitData getTargetTerrainModifier(Game game, Targetable target, int eiStatus,
+-          boolean attackerInSameBuilding) {
+-        return Compute.getTargetTerrainModifier(game, target, eiStatus, attackerInSameBuilding, false);
+-    }
+-
+-    public static ToHitData getTargetTerrainModifier(Game game, Targetable targetable, int eiStatus,
+-          boolean attackerInSameBuilding, boolean underwaterWeapon) {
+-        ToHitData toHit = new ToHitData();
+-
+-        // no terrain mods for bombs, artillery strikes
+-        if (targetable.getTargetType() == Targetable.TYPE_HEX_AERO_BOMB ||
+-              targetable.getTargetType() == Targetable.TYPE_HEX_ARTILLERY) {
+-            return toHit;
+-        }
+-
+-        Entity entityTarget = null;
+-        Hex hex = game.getHexOf(targetable);
+-
+-        if (targetable.getTargetType() == Targetable.TYPE_ENTITY && targetable instanceof Entity) {
+-            entityTarget = (Entity) targetable;
+-            if (hex == null) {
+-                Entity gameEntity = game.getEntity(entityTarget.getId());
+-
+-                if (gameEntity != null) {
+-                    entityTarget.setPosition(gameEntity.getPosition());
+-                    hex = game.getHexOf(gameEntity);
+-                }
+-            }
+-        }
+-
+-        // if the hex doesn't targetable exist, it's unlikely to have terrain modifiers
+-        if (hex == null) {
+-            return toHit;
+-        }
+-
+-        boolean hasWoods = hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE);
+-        // Standard meks (standing) report their height as 1, tanks as 0
+-        // Standard meks should not benefit from 1 level high woods
+-
+-        boolean isAboveWoods = (entityTarget == null)
+-              || (entityTarget.relHeight() + 1 > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
+-              || entityTarget.isAirborne()
+-              || !hasWoods;
++     * The smoke part of the target terrain modifier (0, 1 or 2), after the cap it shares with woods. Core p.124
++     *
++     * @param entityTarget     the target unit, {@code null} for a hex or building target
++     * @param underwaterWeapon whether the attack is made underwater
++     */
++    private static int targetSmokeModifier(Game game, Hex hex, @Nullable Entity entityTarget,
++          boolean underwaterWeapon) {
+         boolean isAboveSmoke = (entityTarget == null)
+               || (entityTarget.relHeight() + 1 > 2)
+               || (smokeLevelForSight(hex) == Terrain.LEVEL_NONE);
+         boolean isUnderwater = (entityTarget != null)
+               && hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
+               && (entityTarget.getElevation() < hex.getLevel());
++        if (isAboveSmoke || isUnderwater || underwaterWeapon) {
++            return 0;
++        }
++        boolean hasWoods = hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE);
++        boolean isAboveWoods = (entityTarget.relHeight() + 1 > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
++              || entityTarget.isAirborne()
++              || !hasWoods;
++        int woodsLevel = Math.max(hex.terrainLevel(Terrains.WOODS), hex.terrainLevel(Terrains.JUNGLE));
++        // Core p.124: smoke adds only what is left of 2 after the woods
++        int smokeRoom = 2;
++        if (Game.rulesManager.getRulesTarget().isSmokeCappedWithWoods()
++              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_WOODS_COVER) && !isAboveWoods) {
++            smokeRoom = Math.max(0, 2 - Math.min(2, Math.max(0, woodsLevel)));
++        }
++        if (smokeRoom == 0) {
++            return 0;
++        }
++        int smoke = smokeLevelForSight(hex);
++        switch (((smokeRoom == 1) && (smoke == SmokeCloud.SMOKE_HEAVY)) ? SmokeCloud.SMOKE_LIGHT : smoke) {
++            case SmokeCloud.SMOKE_LIGHT:
++            case SmokeCloud.SMOKE_LI_LIGHT:
++            case SmokeCloud.SMOKE_LI_HEAVY:
++            case SmokeCloud.SMOKE_CHAFF_LIGHT:
++            case SmokeCloud.SMOKE_GREEN:
++                return 1;
++            case SmokeCloud.SMOKE_HEAVY:
++                return 2;
++            default:
++                return 0;
++        }
++    }
++
++    /**
++     * The modifier by which an active probe cancels the smoke of the target's own hex: negative, or none. Core p.124
++     *
++     * @param underwaterWeapon whether the attack is made underwater
++     * @return the modifier to add to the attack, empty if none
++     */
++    public static ToHitData getProbeTargetSmokeModifier(Game game, @Nullable Entity attacker, Targetable target,
++          boolean underwaterWeapon) {
++        ToHitData toHit = new ToHitData();
++        if (!Game.rulesManager.getRulesTarget().isProbeIgnoringTargetHexSmoke() || !(attacker instanceof Mek)
++              || (attacker.getPosition() == null) || (target.getPosition() == null)
++              || (target.getTargetType() == Targetable.TYPE_HEX_AERO_BOMB)
++              || (target.getTargetType() == Targetable.TYPE_HEX_ARTILLERY)
++              || !attacker.hasBAP(true) || (attacker.getPosition().distance(target.getPosition()) > attacker.getBAPRange())) {
++            return toHit;
++        }
++        Hex hex = game.getHexOf(target);
++        if (hex == null) {
++            return toHit;
++        }
++        int smokeModifier = targetSmokeModifier(game, hex, (target instanceof Entity entity) ? entity : null,
++              underwaterWeapon);
++        if (smokeModifier > 0) {
++            toHit.addModifier(-smokeModifier, "active probe ignores the smoke in the target's hex");
++        }
++        return toHit;
++    }
++
++    /**
++     * Modifier to attacks due to target terrain TODO:um....should VTOLs get modifiers for smoke, etc.
++     */
++    public static ToHitData getTargetTerrainModifier(Game game, Targetable target) {
++        return Compute.getTargetTerrainModifier(game, target, 0);
++    }
++
++    public static ToHitData getTargetTerrainModifier(Game game, Targetable target, int eiStatus) {
++        return Compute.getTargetTerrainModifier(game, target, eiStatus, false);
++    }
++
++    public static ToHitData getTargetTerrainModifier(Game game, Targetable target, int eiStatus,
++          boolean attackerInSameBuilding) {
++        return Compute.getTargetTerrainModifier(game, target, eiStatus, attackerInSameBuilding, false);
++    }
++
++    public static ToHitData getTargetTerrainModifier(Game game, Targetable targetable, int eiStatus,
++          boolean attackerInSameBuilding, boolean underwaterWeapon) {
++        ToHitData toHit = new ToHitData();
++
++        // no terrain mods for bombs, artillery strikes
++        if (targetable.getTargetType() == Targetable.TYPE_HEX_AERO_BOMB ||
++              targetable.getTargetType() == Targetable.TYPE_HEX_ARTILLERY) {
++            return toHit;
++        }
++
++        Entity entityTarget = null;
++        Hex hex = game.getHexOf(targetable);
++
++        if (targetable.getTargetType() == Targetable.TYPE_ENTITY && targetable instanceof Entity) {
++            entityTarget = (Entity) targetable;
++            if (hex == null) {
++                Entity gameEntity = game.getEntity(entityTarget.getId());
++
++                if (gameEntity != null) {
++                    entityTarget.setPosition(gameEntity.getPosition());
++                    hex = game.getHexOf(gameEntity);
++                }
++            }
++        }
++
++        // if the hex doesn't targetable exist, it's unlikely to have terrain modifiers
++        if (hex == null) {
++            return toHit;
++        }
++
++        boolean hasWoods = hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE);
++        // Standard meks (standing) report their height as 1, tanks as 0
++        // Standard meks should not benefit from 1 level high woods
++
++        boolean isAboveWoods = (entityTarget == null)
++              || (entityTarget.relHeight() + 1 > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
++              || entityTarget.isAirborne()
++              || !hasWoods;
+         boolean isAboveStructures = (entityTarget != null) &&
+               ((entityTarget.relHeight() > hex.ceiling()) ||
+                     entityTarget.isAirborne());
+@@ -3458,33 +3526,18 @@
+                 }
+             }
+         }
+-        // Core p.124: smoke adds only what is left of 2 after the woods
+-        int smokeRoom = 2;
+-        if (Game.rulesManager.getRulesTarget().isSmokeCappedWithWoods()
+-              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_WOODS_COVER) && !isAboveWoods) {
+-            smokeRoom = Math.max(0, 2 - Math.min(2, Math.max(0, woodsLevel)));
+-        }
+-        if (!isAboveSmoke && !isUnderwater && !underwaterWeapon && (smokeRoom > 0)) {
+-            int smoke = smokeLevelForSight(hex);
+-            switch (((smokeRoom == 1) && (smoke == SmokeCloud.SMOKE_HEAVY)) ? SmokeCloud.SMOKE_LIGHT : smoke) {
+-                case SmokeCloud.SMOKE_LIGHT:
+-                case SmokeCloud.SMOKE_LI_LIGHT:
+-                case SmokeCloud.SMOKE_LI_HEAVY:
+-                case SmokeCloud.SMOKE_CHAFF_LIGHT:
+-                case SmokeCloud.SMOKE_GREEN:
+-                    // EI reduces modifier by 1 per hex, minimum +1 per hex (IO p.69)
+-                    // Light smoke is already +1, so EI provides no benefit
+-                    toHit.addModifier(1, "target in light smoke");
+-                    break;
+-                case SmokeCloud.SMOKE_HEAVY:
+-                    // Always add full heavy smoke modifier
+-                    toHit.addModifier(2, "target in heavy smoke");
+-                    if (eiStatus > 0) {
+-                        // EI reduces modifier by 1 per hex (IO p.69)
+-                        // Track in ToHitData for combined EI modifier at the end
+-                        toHit.addEiReduction(1);
+-                    }
+-                    break;
++        int smokeModifier = targetSmokeModifier(game, hex, entityTarget, underwaterWeapon);
++        if (smokeModifier == 1) {
++            // EI reduces modifier by 1 per hex, minimum +1 per hex (IO p.69)
++            // Light smoke is already +1, so EI provides no benefit
++            toHit.addModifier(1, "target in light smoke");
++        } else if (smokeModifier == 2) {
++            // Always add full heavy smoke modifier
++            toHit.addModifier(2, "target in heavy smoke");
++            if (eiStatus > 0) {
++                // EI reduces modifier by 1 per hex (IO p.69)
++                // Track in ToHitData for combined EI modifier at the end
++                toHit.addEiReduction(1);
+             }
+         }
+         if (hex.terrainLevel(Terrains.GEYSER) == Terrains.GEYSER_LVL_ACTIVE) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -93,6 +93,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.124 */
++    @Override
++    public boolean isProbeIgnoringTargetHexSmoke() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Secondary arcs are +1. Core p.64
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -96,6 +96,14 @@
+     }
+ 
+     /**
++     * Does a Mek's active probe also cancel the smoke modifier of a target hex within its range? If false, only smoke
++     * in the hexes between is reduced. Core p.124
++     */
++    public boolean isProbeIgnoringTargetHexSmoke() {
++        return false;
++    }
++
++    /**
+      * What is the secondary arc modifier.
+      *
+      * @return the secondary arc modifier
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/ProbeIgnoresTargetHexSmokeTest.java
+@@ -0,0 +1,197 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.actions.KickAttackAction;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core p.124: an active probe ignores smoke in the target's hex within its range. A Wolverine with a Beagle probe
++ * (range 4) fires at an Atlas; the modifier is the difference from the same shot at a clear hex.
++ */
++class ProbeIgnoresTargetHexSmokeTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private String rules = OptionsConstants.RULES_CORE;
++    private String attackerName = "Wolverine WVR-6R";
++    private boolean probe = true;
++    private boolean hostileEcm = false;
++    private boolean kick = false;
++
++    /** The Atlas stands {@code distance} hexes from the attacker; its hex has {@code terrain}, every other hex none. */
++    private int targetNumber(String terrain, int distance) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 " + (distance + 1) + "\nhex 0101 0 \"" + terrain + "\" \"\"\n");
++        for (int row = 2; row <= distance + 1; row++) {
++            board.append("hex 010").append(row).append(" 0 \"\" \"\"\n");
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        boolean isTank = attackerName.endsWith("Tank");
++        Entity attacker = unit(game, attackerName, isTank, 1, owner, new Coords(0, distance), 0);
++        Entity target = unit(game, "Atlas AS7-D", false, 2, enemy, new Coords(0, 0), 3);
++        if (probe) {
++            mount(attacker, "BeagleActiveProbe");
++        }
++        if (hostileEcm) {
++            mount(target, "ISGuardianECMSuite");
++        }
++        game.setupTeams();
++        if (kick) {
++            game.setPhase(GamePhase.PHYSICAL);
++            return KickAttackAction.toHit(game, 1, target, KickAttackAction.RIGHT).getValue();
++        }
++        game.setPhase(GamePhase.FIRING);
++        WeaponMounted weapon = attacker.getWeaponList().get(0);
++        return new WeaponAttackAction(1, 2, attacker.getEquipmentNum(weapon)).toHit(game).getValue();
++    }
++
++    private static void mount(Entity unit, String equipment) {
++        for (int location = 0; location < unit.locations(); location++) {
++            try {
++                unit.addEquipment(EquipmentType.get(equipment), location);
++                return;
++            } catch (LocationFullException e) {
++                // try the next location
++            }
++        }
++        throw new IllegalStateException("no room for " + equipment + " on " + unit.getDisplayName());
++    }
++
++    private Entity unit(Game game, String name, boolean isBlk, int id, Player owner, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, isBlk);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private int modifier(String terrain, int distance) {
++        int smoky = targetNumber(terrain, distance);
++        int clear = targetNumber("", distance);
++        assertTrue(smoky < 12 && clear < 12, "a possible attack: " + smoky + ", " + clear);
++        return smoky - clear;
++    }
++
++    @ParameterizedTest(name = "{0} at {1} hexes: +{2}")
++    @CsvSource({ "smoke:1, 1, 0", "smoke:2, 1, 0", "fire:1, 1, 0", "smoke:2, 4, 0", "woods:1;smoke:1, 1, 1",
++                 "woods:1;fire:1, 2, 1" })
++    void theProbeIgnoresSmokeInTheTargetHexWithinItsRange(String terrain, int distance, int expected) {
++        assertEquals(expected, modifier(terrain, distance), "p.124: " + terrain);
++    }
++
++    @Test
++    void smokeBeyondTheProbesRangeCounts() {
++        assertEquals(1, modifier("smoke:1", 5), "p.124: the target hex is 5 hexes away, the Beagle reaches 4");
++    }
++
++    @Test
++    void withoutAProbeTheSmokeCounts() {
++        probe = false;
++        assertEquals(2, modifier("smoke:2", 1), "heavy smoke, no probe: +2");
++    }
++
++    @Test
++    void aProbeWithinHostileEcmDoesNotHelp() {
++        hostileEcm = true;
++        assertEquals(1, modifier("smoke:1", 1), "p.124: the probe is within the radius of the Atlas's ECM");
++    }
++
++    @Test
++    void aKickIgnoresTheSmokeToo() {
++        kick = true;
++        assertEquals(0, modifier("smoke:1", 1), "p.124 with p.76: a physical attack takes smoke as a terrain modifier");
++    }
++
++    /** The probe reduces only the smoke between. */
++    @Test
++    void totalWarfareKeepsTheTargetHexSmoke() {
++        rules = OptionsConstants.RULES_TW;
++        assertEquals(1, modifier("smoke:1", 1), "Total Warfare: light smoke +1");
++    }
++
++    @Test
++    void aVehicleWithAProbeKeepsTheTargetHexSmoke() {
++        attackerName = "Vedette Medium Tank";
++        assertEquals(1, modifier("smoke:1", 1), "vehicle: light smoke +1");
++    }
++}

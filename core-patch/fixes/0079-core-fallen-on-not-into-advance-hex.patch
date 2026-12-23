@@ -1,0 +1,424 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1113,6 +1113,14 @@
+               getDisplacementRange(game, src), fallerMissed);
+     }
+ 
++    /** The same, for a unit fallen on while a charging or pushing unit advances into {@code advanceHex}. */
++    @Nullable
++    public static Coords getAccidentalFallDisplacement(Game game, int entityId, Coords src, int direction,
++          boolean fallerMissed, @Nullable Coords advanceHex) {
++        return Game.rulesManager.getRulesMovement().getAccidentalFallDisplacement(game, entityId, src, direction,
++              getDisplacementRange(game, src), fallerMissed, advanceHex);
++    }
++
+     /**
+      * How far a unit is displaced out of the given hex: two hexes out of the central hex of a grounded DropShip,
+      * otherwise one.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -254,6 +254,25 @@
+         return step.isMoveLegal() && (((entity.getFacing() + 3) % 6) != towardsIntruder) && !ran;
+     }
+ 
++    /** {@inheritDoc} Core pp.76-78, 116: the attacker's advance hex is drawn only if no other legal hex is left. */
++    @Nullable
++    @Override
++    public Coords getAccidentalFallDisplacement(Game game, int entityId, Coords src, int direction, int range,
++          boolean fallerMissed, @Nullable Coords advanceHex) {
++        if (fallerMissed || (advanceHex == null)) {
++            return getAccidentalFallDisplacement(game, entityId, src, direction, range, fallerMissed);
++        }
++        List<Coords> others = new ArrayList<>();
++        for (int checkDirection = 0; checkDirection < 6; checkDirection++) {
++            Coords dest = src.translated(checkDirection, range);
++            if (!dest.equals(advanceHex) && Compute.isValidDisplacement(game, entityId, src, dest)) {
++                others.add(dest);
++            }
++        }
++        return others.isEmpty() ? getAccidentalFallDisplacement(game, entityId, src, direction, range, false)
++              : others.get(Compute.randomInt(others.size()));
++    }
++
+     /**
+      * {@inheritDoc}
+      * No MP cost for domino displacement. Core p.114
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -265,6 +265,19 @@
+           boolean forwards);
+ 
+     /**
++     * The same as {@link #getAccidentalFallDisplacement(Game, int, Coords, int, int, boolean)}, for a unit fallen on
++     * while a charging or pushing unit is about to advance. Core pp.76-78, 116
++     *
++     * @param advanceHex the hex the attacker advances into, or null
++     * @return the hex, or null if no valid displacement could be found
++     */
++    @Nullable
++    public Coords getAccidentalFallDisplacement(Game game, int entityId, Coords src, int direction, int range,
++          boolean fallerMissed, @Nullable Coords advanceHex) {
++        return getAccidentalFallDisplacement(game, entityId, src, direction, range, fallerMissed);
++    }
++
++    /**
+      * Do we change the accidental fall elevation?
+      *
+      * @param fallElevation height of the fall
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9696,6 +9696,9 @@
+         return true;
+     }
+ 
++    /** The hex a charger or pusher advances into once its target has been displaced, else null. Core p.116 */
++    private Coords attackerAdvanceHex;
++
+     /**
+      * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
+      * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
+@@ -9716,7 +9719,7 @@
+                 displacementRoll = null;
+             }
+             Coords displacedTo = Compute.getAccidentalFallDisplacement(game, violation.getId(), fallPosition,
+-                  direction, violation == faller);
++                  direction, violation == faller, (violation == faller) ? null : attackerAdvanceHex);
+             if (displacedTo != null) {
+                 reports.addAll(doEntityDisplacement(violation, fallPosition, displacedTo, displacementRoll));
+                 // Update the violating entity's position on the
+@@ -15559,7 +15562,13 @@
+             }
+             addReport(r);
+ 
+-            addReport(doEntityDisplacement(te, src, dest, pushPRD));
++            // the pusher follows into src unless it has been moved
++            attackerAdvanceHex = isMovedSincePhysicalAttacksBegan(ae) ? null : src;
++            try {
++                addReport(doEntityDisplacement(te, src, dest, pushPRD));
++            } finally {
++                attackerAdvanceHex = null;
++            }
+ 
+             // if push actually moved the target, attacker follows through
+             if (!te.getPosition().equals(src) && isMovedSincePhysicalAttacksBegan(ae)) {
+@@ -17040,7 +17049,13 @@
+             } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
+                   || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+                 addNewLines();
+-                addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
++                // a Mek charger advances into src
++                attackerAdvanceHex = (attackerAdvances && (ae instanceof Mek)) ? src : null;
++                try {
++                    addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
++                } finally {
++                    attackerAdvanceHex = null;
++                }
+                 if (attackerAdvances) {
+                     addReport(doEntityDisplacement(ae, ae.getPosition(), src, chargePSR));
+                 }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FallenOnNotIntoAdvanceHexTest.java
+@@ -0,0 +1,303 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.PushAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.RulesMovement;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.76-78, 116: a unit fallen on is not displaced into the hex the attacker advances into.
++ * A 1 x 4 strip, north to south: 0101 Level 0 (empty), 0102 Level 0 (O), 0103 Level 2 (T), 0104 Level 2 (P); P pushes T
++ * north. Every two-way draw takes the second choice, for O the advance hex 0103.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FallenOnNotIntoAdvanceHexTest {
++
++    /**
++     * Every two-way draw takes the second choice; other draws cycle through 4, 5, 6, 3, because fixed faces would loop
++     * for ever in the random critical slot search.
++     */
++    private static final class SecondChoice extends MMRandom {
++        private static final int[] FACES = { 4, 5, 6, 3 };
++        private int next;
++
++        @Override
++        public int randomInt(int maxValue) {
++            if (maxValue == 2) {
++                return 1;
++            }
++            int face = FACES[next++ % FACES.length];
++            return (Math.min(maxValue, face) - 1) % maxValue;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final Coords EMPTY_HEX = new Coords(0, 0);
++    private static final Coords FALLEN_ON_HEX = new Coords(0, 1);
++    private static final Coords TARGET_HEX = new Coords(0, 2);
++    private static final Coords PUSHER_HEX = new Coords(0, 3);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Mek addMek(Player owner, int id, Coords position) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(owner);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setFacing(NORTH);
++        mek.setSecondaryFacing(NORTH);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    /** @return {P, T, O} after P's push on T */
++    private Mek[] pushOntoAMekBelow(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.getOptions().getOption(OptionsConstants.BASE_PUSH_OFF_BOARD).setValue(false);
++        game.setBoard(BoardLoader.initializeBoard("""
++              size 1 4
++              hex 0101 0 "" ""
++              hex 0102 0 "" ""
++              hex 0103 2 "" ""
++              hex 0104 2 "" ""
++              end"""));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        game.setPhase(GamePhase.PHYSICAL);
++        Mek pusher = addMek(red, 1, PUSHER_HEX);
++        Mek target = addMek(blue, 2, TARGET_HEX);
++        Mek fallenOn = addMek(blue, 3, FALLEN_ON_HEX);
++        game.addAction(new PushAttackAction(pusher.getId(), target.getId(), target.getPosition()));
++        game.setupTeams();
++        Compute.setRNG(new SecondChoice());
++        gameManager.resolvePhysicalAttacks();
++        return new Mek[] { pusher, target, fallenOn };
++    }
++
++    @Test
++    void coreFallenOnMekIsNotDisplacedIntoThePushersAdvanceHex() {
++        Mek[] units = pushOntoAMekBelow(OptionsConstants.RULES_CORE);
++        assertEquals(FALLEN_ON_HEX, units[1].getPosition(), "Control: the pushed 'Mek fell onto O's hex");
++        assertEquals(TARGET_HEX, units[0].getPosition(), "Control: the pusher advanced into the target's hex");
++        assertEquals(EMPTY_HEX, units[2].getPosition(),
++              "p.116: the 'Mek fallen on draws among the hexes other than the pusher's advance hex");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        Mek[] units = pushOntoAMekBelow(OptionsConstants.RULES_TW);
++        assertEquals(FALLEN_ON_HEX, units[1].getPosition(), "Total Warfare control: the pushed 'Mek fell onto O");
++        assertEquals(EMPTY_HEX, units[2].getPosition(), "Total Warfare control: displaced in the fall's direction");
++    }
++
++    private static final class FirstChoice extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return 0;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.0f;
++        }
++    }
++
++    /**
++     * Core p.116: a faller that missed lands as close as possible to the hex it fell from, but not in it. A faller from
++     * 0101 missed in 0102 of a 1 x 3 strip; the hexes beside it are 0101 (north, drawn first) and 0103.
++     */
++    private Coords missedFallerDisplacement(String rules, boolean withAdvanceHexOverload) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("""
++              size 1 3
++              hex 0101 0 "" ""
++              hex 0102 0 "" ""
++              hex 0103 0 "" ""
++              end"""));
++        Player red = new Player(1, "Red");
++        game.addPlayer(1, red);
++        Mek faller = addMek(red, 1, new Coords(0, 1));
++        game.setupTeams();
++        Compute.setRNG(new FirstChoice());
++        RulesMovement movement = Game.rulesManager.getRulesMovement();
++        int south = 3;
++        return withAdvanceHexOverload
++              ? movement.getAccidentalFallDisplacement(game, faller.getId(), faller.getPosition(), south, 1, true, null)
++              : movement.getAccidentalFallDisplacement(game, faller.getId(), faller.getPosition(), south, 1, true);
++    }
++
++    @Test
++    void coreMissedFallerThroughTheAdvanceHexOverloadKeepsItsRule() {
++        assertEquals(new Coords(0, 2), missedFallerDisplacement(OptionsConstants.RULES_CORE, false),
++              "Control: the faller's own rule leaves out the hex it fell from");
++        assertEquals(new Coords(0, 2), missedFallerDisplacement(OptionsConstants.RULES_CORE, true),
++              "p.116: the overload passes the faller's flag on");
++    }
++
++    @Test
++    void totalWarfareMissedFallerThroughTheAdvanceHexOverloadUnchanged() {
++        assertEquals(missedFallerDisplacement(OptionsConstants.RULES_TW, false),
++              missedFallerDisplacement(OptionsConstants.RULES_TW, true), "Total Warfare control: the same hex");
++    }
++
++    /**
++     * A 3 x 5 board: column 0102-0105 as in the strip above (O, T, P, all north to south from 0102), walls of Level 9
++     * around O; Q, south-west of P, pushes P to the north-east first, so P does not follow T. O's legal hexes are north
++     * and T's former hex; the second is drawn.
++     *
++     * @return {P, T, O}
++     */
++    private Mek[] pushedPusherOntoAMekBelow(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.getOptions().getOption(OptionsConstants.BASE_PUSH_OFF_BOARD).setValue(false);
++        Coords empty = new Coords(1, 0);
++        Coords fallenOnHex = new Coords(1, 1);
++        Coords targetHex = new Coords(1, 2);
++        Coords pusherHex = new Coords(1, 3);
++        Coords pushedTo = pusherHex.translated(1);
++        Coords secondPusherHex = pusherHex.translated(4);
++        StringBuilder board = new StringBuilder("size 3 5\n");
++        for (int y = 0; y < 5; y++) {
++            for (int x = 0; x < 3; x++) {
++                Coords hex = new Coords(x, y);
++                int level = (hex.equals(empty) || hex.equals(fallenOnHex)) ? 0
++                      : (hex.equals(targetHex) || hex.equals(pusherHex) || hex.equals(pushedTo)
++                      || hex.equals(secondPusherHex) || (x == 1)) ? 2 : 9;
++                board.append(String.format("hex %02d%02d %d \"\" \"\"\n", x + 1, y + 1, level));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        game.setPhase(GamePhase.PHYSICAL);
++        Mek pusher = addMek(red, 1, pusherHex);
++        Mek target = addMek(blue, 2, targetHex);
++        Mek fallenOn = addMek(blue, 3, fallenOnHex);
++        Mek secondPusher = addMek(blue, 4, secondPusherHex);
++        secondPusher.setFacing(1);
++        secondPusher.setSecondaryFacing(1);
++        game.addAction(new PushAttackAction(secondPusher.getId(), pusher.getId(), pusher.getPosition()));
++        game.addAction(new PushAttackAction(pusher.getId(), target.getId(), target.getPosition()));
++        game.setupTeams();
++        Compute.setRNG(new SecondChoice());
++        gameManager.resolvePhysicalAttacks();
++        return new Mek[] { pusher, target, fallenOn };
++    }
++
++    @Test
++    void coreFallenOnMekMayTakeTheTargetsHexWhenThePusherDoesNotFollow() {
++        Mek[] units = pushedPusherOntoAMekBelow(OptionsConstants.RULES_CORE);
++        assertEquals(new Coords(1, 3).translated(1), units[0].getPosition(), "Control: P was pushed away first");
++        assertEquals(new Coords(1, 1), units[1].getPosition(), "Control: the pushed 'Mek fell onto O's hex");
++        assertEquals(new Coords(1, 2), units[2].getPosition(),
++              "P does not follow, so T's former hex is in O's draw (second choice)");
++    }
++}

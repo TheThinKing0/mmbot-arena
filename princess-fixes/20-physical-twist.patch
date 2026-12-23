@@ -1,0 +1,87 @@
+An unused torso twist can be spent on a physical attack
+
+A Mek that has not twisted this turn may do so when it declares its physical attack (Core Rulebook,
+pp. 61-62, 76). MegaMek's bot never did. It now twists when that allows a better attack than any
+without it.
+
+Test. No unit test. In 3,240 physical attack phases a twist is declared only when it is unspent and
+the attack can hit.
+
+Needs: fix 0001 of the Core patch.
+
+diff --git a/megamek/src/megamek/client/bot/PhysicalCalculator.java b/megamek/src/megamek/client/bot/PhysicalCalculator.java
+--- a/megamek/src/megamek/client/bot/PhysicalCalculator.java
++++ b/megamek/src/megamek/client/bot/PhysicalCalculator.java
+@@ -307,9 +307,42 @@
+                     best = one;
+                 }
+             }
++
++            PhysicalOption twisted = getBestAttackAfterTorsoTwist(entity, target, game);
++            if ((twisted != null) && ((best == null) || (twisted.expectedDmg > best.expectedDmg))) {
++                best = twisted;
++            }
+         }
+         if (best == null) {
+             best = new PhysicalOption(entity);
++        }
++        return best;
++    }
++
++    /** The best attack with a torso twist that the unit has not used yet this turn (Core Rulebook, pp. 61-62). */
++    private static PhysicalOption getBestAttackAfterTorsoTwist(Entity from, Entity to, Game game) {
++        if (!(from instanceof Mek) || !Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase()
++              || from.getArmsFlipped() || !from.canChangeSecondaryFacing()) {
++            return null;
++        }
++        PhysicalOption best = null;
++        int torsoFacing = from.getSecondaryFacing();
++        for (int twist = 1; twist < 6; twist++) {
++            int facing = (from.getFacing() + twist) % 6;
++            if (!from.isValidSecondaryFacing(facing)) {
++                continue;
++            }
++            PhysicalOption option;
++            try {
++                from.setSecondaryFacing(facing, false);
++                option = getBestPhysicalAttack(from, to, game);
++            } finally {
++                from.setSecondaryFacing(torsoFacing, false);
++            }
++            if ((option != null) && ((best == null) || (option.expectedDmg > best.expectedDmg))) {
++                option.torsoFacing = facing;
++                best = option;
++            }
+         }
+         return best;
+     }
+diff --git a/megamek/src/megamek/client/bot/PhysicalOption.java b/megamek/src/megamek/client/bot/PhysicalOption.java
+--- a/megamek/src/megamek/client/bot/PhysicalOption.java
++++ b/megamek/src/megamek/client/bot/PhysicalOption.java
+@@ -46,6 +46,7 @@
+ import megamek.common.actions.KickAttackAction;
+ import megamek.common.actions.PunchAttackAction;
+ import megamek.common.actions.PushAttackAction;
++import megamek.common.actions.TorsoTwistAction;
+ import megamek.common.equipment.MiscMounted;
+ 
+ /**
+@@ -79,6 +80,8 @@
+     double expectedDmg;
+     int type;
+     MiscMounted club;
++    /** The facing to twist the torso to before the attack, or -1 for no twist. */
++    int torsoFacing = -1;
+ 
+     public PhysicalOption(Entity attacker) {
+         this.attacker = attacker;
+@@ -162,6 +165,9 @@
+         AbstractAttackAction aaa = toAction();
+         Vector<EntityAction> v = new Vector<>();
+         if (aaa != null) {
++            if (torsoFacing >= 0) {
++                v.addElement(new TorsoTwistAction(attacker.getId(), torsoFacing));
++            }
+             v.addElement(aaa);
+         }
+         return v;

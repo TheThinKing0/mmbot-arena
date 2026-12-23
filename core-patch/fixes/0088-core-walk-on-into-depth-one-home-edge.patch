@@ -1,0 +1,283 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -551,6 +551,18 @@
+     }
+ 
+     /**
++     * The hex this ground step's elevation is measured from. A Mek walking onto the board comes from a bare hex at the
++     * entry hex's level, so it stands on the bottom of a water hex. Core p.224
++     */
++    private Hex elevationOrigin(Game game, Entity entity, MoveStep prev) {
++        if ((getType() == MoveStepType.DEPLOY) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard()) {
++            return new Hex(game.getBoard(boardId).getHex(getPosition()).getLevel());
++        }
++        return game.getBoard(boardId).getHex(prev.getPosition());
++    }
++
++    /**
+      * Helper for compile(), to deal with steps that move to a new hex.
+      *
+      * @param game              The current {@link Game}
+@@ -729,7 +741,7 @@
+                     // the waterline (the dest hex's own water/no-water state is what matters).
+                     setElevation(ClimbingHelper.getClimbDestinationElevation(hex));
+                 } else {
+-                    setElevation(entity.calcElevation(game.getBoard(boardId).getHex(prev.getPosition()),
++                    setElevation(entity.calcElevation(elevationOrigin(game, entity, prev),
+                                                       game.getBoard(boardId).getHex(getPosition()),
+                                                       elevation,
+                                                       climbMode()));
+@@ -740,7 +752,7 @@
+                 Hex curHex = game.getBoard(boardId).getHex(getPosition());
+                 setElevation(ClimbingHelper.getClimbDestinationElevation(curHex));
+             } else {
+-                setElevation(entity.calcElevation(game.getBoard(boardId).getHex(prev.getPosition()),
++                setElevation(entity.calcElevation(elevationOrigin(game, entity, prev),
+                                                   game.getBoard(boardId).getHex(getPosition()),
+                                                   elevation,
+                                                   climbMode()));
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -66,5 +66,11 @@
+     @Override
+     public boolean skidEnabled() {
+         return false;
++    }
++
++    /** {@inheritDoc} Core p.224 */
++    @Override
++    public boolean isWalkOnEnteredFromOffTheBoard() {
++        return true;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -62,6 +62,12 @@
+     public abstract boolean skidEnabled();
+ 
+     /**
++     * Does a Mek that walks onto the board enter its first hex as from a bare hex of the same level just off the board?
++     * If false, the elevation is measured from the entry hex itself, so it stays on the surface of water. Core p.224
++     */
++    public abstract boolean isWalkOnEnteredFromOffTheBoard();
++
++    /**
+      * Can a unit use run / flank MP in water.
+      *
+      * @param movementMode the movement mode of the unit
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -56,6 +56,12 @@
+     @Override
+     public boolean skidEnabled() {
+         return true;
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isWalkOnEnteredFromOffTheBoard() {
++        return false;
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/WalkOnIntoDepthOneHomeEdgeTest.java
+@@ -0,0 +1,197 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.224: a Mek may walk onto the board into a Depth 1 hex of its home edge. A Wolverine waits at the south edge of
++ * a small board whose middle edge hex is Depth 1 water.
++ */
++class WalkOnIntoDepthOneHomeEdgeTest {
++
++    private static final int NORTH = 0;
++    private static final int SOUTH = 3;
++    private static final Coords WATER = new Coords(1, 3);
++    private static final Coords DRY = new Coords(0, 3);
++    private static final Coords NORTH_OF_THE_WATER = new Coords(1, 2);
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** Hex 0204, on the south edge, is Depth 1 water. */
++    private void setUp(String rules) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 3 4\n");
++        for (int y = 1; y <= 4; y++) {
++            for (int x = 1; x <= 3; x++) {
++                board.append(String.format("hex %02d%02d 0 \"%s\" \"\"\n", x, y,
++                      ((x == WATER.getX() + 1) && (y == WATER.getY() + 1)) ? "water:1" : ""));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = addUnit("Wolverine WVR-6R", false, 1, player);
++    }
++
++    private Entity addUnit(String name, boolean isBlk, int id, Player player) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, isBlk);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        return unit;
++    }
++
++    /** The unit waits to walk on into the given edge hex, facing north. */
++    private static MovePath walkOn(Entity unit, Coords entry, MoveStepType... steps) {
++        unit.setPosition(entry);
++        unit.setFacing(NORTH);
++        unit.setSecondaryFacing(NORTH);
++        unit.setElevation(0);
++        unit.setDeployed(false);
++        MovePath path = new MovePath(unit.getGame(), unit);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    @Test
++    void coreWalkOnIntoDepthOneStandsOnTheBottom() {
++        setUp(OptionsConstants.RULES_CORE);
++
++        MovePath path = walkOn(mek, WATER, MoveStepType.DEPLOY);
++
++        assertTrue(path.isMoveLegal(), "A walking 'Mek may enter any hex along its home edge");
++        assertEquals(-1, path.getLastStep().getElevation(), "It stands on the bottom of the Depth 1 hex");
++    }
++
++    @Test
++    void coreWalkOnIntoDepthOneCostsWhatWalkingInCosts() {
++        setUp(OptionsConstants.RULES_CORE);
++        int walkOnCost = walkOn(mek, WATER, MoveStepType.DEPLOY).getMpUsed();
++
++        // the same Mek walks into the water hex from the land beside it
++        mek.setPosition(NORTH_OF_THE_WATER);
++        mek.setFacing(SOUTH);
++        mek.setElevation(0);
++        mek.setDeployed(true);
++        MovePath walkIn = new MovePath(game, mek);
++        walkIn.addStep(MoveStepType.FORWARDS);
++        assertEquals(WATER, walkIn.getFinalCoords());
++
++        assertEquals(walkIn.getMpUsed(), walkOnCost, "MP expenditure begins with the first full hex (Core p.224)");
++    }
++
++    @Test
++    void coreWalkOnThroughDepthOneMovesOn() {
++        setUp(OptionsConstants.RULES_CORE);
++
++        MovePath path = walkOn(mek, WATER, MoveStepType.DEPLOY, MoveStepType.FORWARDS);
++
++        assertTrue(path.isMoveLegal(), "The walk-on may go on through the water hex");
++        assertEquals(NORTH_OF_THE_WATER, path.getFinalCoords());
++    }
++
++    @Test
++    void coreWalkOnOntoDryGroundAndJumpOnAreUnchanged() {
++        setUp(OptionsConstants.RULES_CORE);
++
++        MovePath dry = walkOn(mek, DRY, MoveStepType.DEPLOY);
++        assertTrue(dry.isMoveLegal());
++        assertEquals(0, dry.getLastStep().getElevation());
++        assertEquals(1, dry.getMpUsed());
++
++        MovePath jump = walkOn(mek, WATER, MoveStepType.START_JUMP, MoveStepType.DEPLOY);
++        assertTrue(jump.isMoveLegal(), "a jump-on into the water hex is legal");
++        assertEquals(-1, jump.getLastStep().getElevation());
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        setUp(OptionsConstants.RULES_TW);
++
++        assertFalse(walkOn(mek, WATER, MoveStepType.DEPLOY).isMoveLegal(), "Only the Core rule set is changed");
++    }
++
++    @Test
++    void coreProtoMekWalkOnIsUnchanged() {
++        setUp(OptionsConstants.RULES_TW);
++        Entity proto = addUnit("Minotaur", true, 2, game.getPlayer(0));
++        boolean totalWarfare = walkOn(proto, WATER, MoveStepType.DEPLOY).isMoveLegal();
++        int totalWarfareElevation = walkOn(proto, WATER, MoveStepType.DEPLOY).getLastStep().getElevation();
++
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++
++        assertEquals(totalWarfare, walkOn(proto, WATER, MoveStepType.DEPLOY).isMoveLegal(),
++              "Units other than 'Meks keep MegaMek's walk-on");
++        assertEquals(totalWarfareElevation, walkOn(proto, WATER, MoveStepType.DEPLOY).getLastStep().getElevation());
++    }
++}

@@ -1,0 +1,185 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -73,6 +73,12 @@
+         return maxElevationChange;
+     }
+ 
++    /** {@inheritDoc} Core p.122 */
++    @Override
++    public boolean isEveryRubbleOrdinary() {
++        return true;
++    }
++
+     /** Core pp.53, 122: pavement includes roads. */
+     private static boolean isPaved(Hex hex) {
+         return hex.containsTerrain(Terrains.ROAD) || hex.containsTerrain(Terrains.PAVEMENT);
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -83,4 +83,12 @@
+     public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange, Entity entity) {
+         return getMaxElevationChangeAllowed(srcHex, destHex, maxElevationChange);
+     }
++
++    /**
++     * Does rubble of every level cost and roll as ordinary rubble? If false, ultra rubble costs more MP and has a
++     * harder roll. Core p.122
++     */
++    public boolean isEveryRubbleOrdinary() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9572,7 +9572,8 @@
+             (step.getElevation() == 0) &&
+             canFall()) {
+             adjustDifficultTerrainPSRModifier(roll);
+-            if (curHex.terrainLevel(Terrains.RUBBLE) > 5) {
++            if ((curHex.terrainLevel(Terrains.RUBBLE) > 5)
++                  && !Game.rulesManager.getRulesTerrain().isEveryRubbleOrdinary()) {
+                 // Ultra-rubble (destroyed Castle Brian / fortress) is exceptionally hard to navigate (TacOps:AR p.37).
+                 roll.addModifier(1, "ultra-rubble");
+             }
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -357,7 +357,7 @@
+                     break;
+                 }
+             case RUBBLE:
+-                if (level == 6) {
++                if ((level == 6) && !megamek.common.game.Game.rulesManager.getRulesTerrain().isEveryRubbleOrdinary()) {
+                     if (enteringRubble) {
+                         roll.addModifier(1, "entering Ultra Rubble");
+                     } else {
+@@ -365,7 +365,7 @@
+ 
+                     }
+                 }
+-                if (level < 6) {
++                if ((level < 6) || megamek.common.game.Game.rulesManager.getRulesTerrain().isEveryRubbleOrdinary()) {
+                     if (enteringRubble) {
+                         roll.addModifier(0, "entering Rubble");
+                     } else {
+@@ -418,7 +418,7 @@
+                 boolean allowRubbleHoverTracked = ((moveMode == EntityMovementMode.HOVER) || (moveMode
+                       == EntityMovementMode.TRACKED)) && (level == 6);
+ 
+-                if (level == 6) {
++                if ((level == 6) && !megamek.common.game.Game.rulesManager.getRulesTerrain().isEveryRubbleOrdinary()) {
+                     mp = 2;
+                 } else {
+                     mp = 1;
+--- /dev/null
++++ b/megamek/unittests/megamek/common/rules/core/UltraRubbleTest.java
+@@ -0,0 +1,111 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ */
++package megamek.common.rules.core;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.moves.MoveStep;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.122: ultra rubble costs +1 MP and rolls at +0 like any rubble. A Wolverine (Piloting 5) walks north into a
++ * {@code rubble:6} hex.
++ */
++class UltraRubbleTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    private void place(String rules) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"rubble:6\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 1));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.MOVEMENT);
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private int[] mpAndRollModifier() {
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        MoveStep step = path.getLastStep();
++        PilotingRollData roll = mek.checkRubbleMove(step, path.getLastStepMovementType(),
++              game.getBoard().getHex(step.getPosition()), new Coords(0, 1), step.getPosition(), true, false);
++        assertTrue(roll.getValue() != TargetRoll.CHECK_FALSE, "a roll to enter rubble");
++        return new int[] { path.getMpUsed(), roll.getValue() - mek.getBasePilotingRoll().getValue() };
++    }
++
++    @Test
++    void coreUltraRubbleIsOrdinaryRubble() {
++        place(OptionsConstants.RULES_CORE);
++        int[] result = mpAndRollModifier();
++        assertEquals(2, result[0], "p.122: 1 MP + 1 for rubble");
++        assertEquals(0, result[1], "p.122: the roll at +0");
++    }
++
++    @Test
++    void totalWarfareUltraRubbleUnchanged() {
++        place(OptionsConstants.RULES_TW);
++        int[] result = mpAndRollModifier();
++        assertEquals(3, result[0], "Total Warfare unchanged: ultra rubble costs 2 extra MP");
++        assertTrue(result[1] > 0, "and rolls with a modifier");
++    }
++}

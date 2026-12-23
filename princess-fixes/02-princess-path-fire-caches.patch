@@ -1,0 +1,440 @@
+Speed: work out sight lines, piloting rolls and target values once per ranking pass
+
+While ranking the paths of one move, MegaMek repeats the same line-of-sight, piloting-roll and
+target-value calculations. They are now kept for the length of the pass. No decision changes.
+
+Test. MegaMek's FireControlTest and BasicPathRankerTest. Ranks and scores compared bit for bit with
+and without it: equal.
+
+diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+@@ -568,6 +568,19 @@
+         return fallMod;
+     }
+ 
++    private LosEffects resolveLosEffects(Entity fireControlEntity, Game game, Entity shooter,
++          Targetable target, Coords shooterPosition, Coords targetPosition) {
++        final FireControl fireControl = getFireControl(fireControlEntity);
++        if (fireControl != null) {
++            final LosEffects losEffects = fireControl.getLosEffects(game, shooter, target,
++                  shooterPosition, targetPosition, false);
++            if (losEffects != null) {
++                return losEffects;
++            }
++        }
++        return LosEffects.calculateLOS(game, shooter, target, shooterPosition, targetPosition, false);
++    }
++
+     double calculateDamagePotential(Entity enemy, EntityState shooterState, MovePath path, EntityState targetState,
+           int distance, Game game) {
+ 
+@@ -579,12 +592,8 @@
+ 
+         // If they don't have LoS, they can't do damage - unless they carry artillery, which can fire in the
+         // firing phase without it. The firing plan below then drops every weapon that does need line of sight.
+-        final LosEffects losEffects = LosEffects.calculateLOS(game,
+-              enemy,
+-              path.getEntity(),
+-              shooterState.getPosition(),
+-              targetState.getPosition(),
+-              false);
++        final LosEffects losEffects = resolveLosEffects(path.getEntity(), game, enemy, path.getEntity(),
++              shooterState.getPosition(), targetState.getPosition());
+ 
+         if (!losEffects.canSee() && !DirectArtilleryToHitGuess.canFireWithoutLineOfSight(enemy)) {
+             return 0;
+@@ -678,12 +687,8 @@
+         }
+ 
+         // If I don't have LoS, I can't do damage. ToDo: Account for indirect fire.
+-        LosEffects losEffects = LosEffects.calculateLOS(game,
+-              me,
+-              enemy,
+-              path.getFinalCoords(),
+-              enemy.getPosition(),
+-              false);
++        LosEffects losEffects = resolveLosEffects(path.getEntity(), game, me, enemy,
++              path.getFinalCoords(), enemy.getPosition());
+         if (!losEffects.canSee()) {
+             return 0;
+         }
+@@ -1904,7 +1909,7 @@
+               (double) getOwner().getUnitBehaviorTracker().getBehaviorType(movingUnit, getOwner()).ordinal());
+ 
+         // Worry about how badly we can damage ourselves on this path!
+-        double expectedDamageTaken = calculateMovePathPSRDamage(movingUnit, pathCopy);
++        double expectedDamageTaken = calculateMovePathPSRDamage(movingUnit, path, pathCopy);
+         expectedDamageTaken += checkPathForHazards(pathCopy, movingUnit, game);
+         expectedDamageTaken += MinefieldUtil.checkPathForMinefieldHazards(pathCopy);
+         scores.put("damageExpectedPath", expectedDamageTaken);
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -757,11 +757,42 @@
+      *
+      * @return The resulting {@link LosEffects}.
+      */
++    record LosCacheKey(int shooterId, int targetType, int targetId,
++          int targetElevation, int targetHeight,
++          Coords shooterPos, Coords targetPos, boolean spotting) {}
++
++    private @Nullable Map<LosCacheKey, LosEffects> rankingPassLosCache = null;
++
++    @Nullable
++    Map<LosCacheKey, LosEffects> beginRankingPass() {
++        Map<LosCacheKey, LosEffects> previous = rankingPassLosCache;
++        rankingPassLosCache = new HashMap<>();
++        return previous;
++    }
++
++    void endRankingPass(@Nullable Map<LosCacheKey, LosEffects> previous) {
++        rankingPassLosCache = previous;
++    }
++
+     @StaticWrapper
+     LosEffects getLosEffects(final Game game, final @Nullable Entity shooter,
+           final @Nullable Targetable target,
+           final @Nullable Coords shooterPosition,
+           final @Nullable Coords targetPosition, final boolean spotting) {
++        final Map<LosCacheKey, LosEffects> cache = rankingPassLosCache;
++        if ((cache != null) && (shooter != null) && (target != null)
++              && (shooterPosition != null) && (targetPosition != null)) {
++            LosCacheKey key = new LosCacheKey(shooter.getId(), target.getTargetType(), target.getId(),
++                  target.getElevation(), target.getHeight(), shooterPosition, targetPosition, spotting);
++            LosEffects cached = cache.get(key);
++            if (cached != null) {
++                return cached;
++            }
++            LosEffects computed = LosEffects.calculateLOS(game, shooter, target, shooterPosition,
++                  targetPosition, spotting);
++            cache.put(key, computed);
++            return computed;
++        }
+         return LosEffects.calculateLOS(game, shooter, target, shooterPosition, targetPosition, spotting);
+     }
+ 
+@@ -1039,15 +1070,22 @@
+         if (target instanceof Entity) {
+             targetEntity = (Entity) target;
+         }
+-        if (targetEntity != null) {
+-            int targetRelativeHeight = targetState.getElevation() + targetEntity.height();
+-            if (PartialCover.isInPartialWater(targetEntity, targetHex, targetRelativeHeight)) {
+-                losEffects.setTargetCover(losEffects.getTargetCover() | LosEffects.COVER_HORIZONTAL);
+-            }
+-        }
+-
+-        // Can we still hit after taking into account LoS?
+-        toHit.append(losEffects.losModifiers(game));
++        final int savedCover = losEffects.getTargetCover();
++        try {
++            if (targetEntity != null) {
++                int targetRelativeHeight = targetState.getElevation() + targetEntity.height();
++                if (PartialCover.isInPartialWater(targetEntity, targetHex, targetRelativeHeight)) {
++                    losEffects.setTargetCover(savedCover | LosEffects.COVER_HORIZONTAL);
++                }
++            }
++
++            // Can we still hit after taking into account LoS?
++            toHit.append(losEffects.losModifiers(game));
++        } finally {
++            if (losEffects.getTargetCover() != savedCover) {
++                losEffects.setTargetCover(savedCover);
++            }
++        }
+         if ((TargetRoll.IMPOSSIBLE == toHit.getValue()) || (TargetRoll.AUTOMATIC_FAIL == toHit.getValue())) {
+             return toHit; // you can't hit what you can't see
+         }
+@@ -1592,9 +1630,94 @@
+      * @param overheatTolerance How much overheat we're willing to forgive.
+      * @param shooterIsAero     Set TRUE if the shooter is an Aero unit. Overheating Aero's take stiffer penalties.
+      */
++    private static final class TargetUtilityContext {
++        final Targetable target;
++        final double commandUtility;
++        final boolean strategicBuilding;
++        final double priorityUnitUtility;
++        final double threatMultiplier;
++        final double civilianDisutility;
++        final boolean priorityTarget;
++        final boolean ejectedCrew;
++        boolean damageAllocReady = false;
++        double existingDamage;
++        int targetHP;
++        boolean infantry;
++
++        TargetUtilityContext(Targetable target, double commandUtility, boolean strategicBuilding,
++              double priorityUnitUtility, double threatMultiplier, double civilianDisutility,
++              boolean priorityTarget, boolean ejectedCrew) {
++            this.target = target;
++            this.commandUtility = commandUtility;
++            this.strategicBuilding = strategicBuilding;
++            this.priorityUnitUtility = priorityUnitUtility;
++            this.threatMultiplier = threatMultiplier;
++            this.civilianDisutility = civilianDisutility;
++            this.priorityTarget = priorityTarget;
++            this.ejectedCrew = ejectedCrew;
++        }
++    }
++
++    private @Nullable Targetable scopedUtilityTarget = null;
++    private @Nullable TargetUtilityContext activeTargetUtilityContext = null;
++
++    private TargetUtilityContext getOrBuildTargetUtilityContext(Targetable target) {
++        if ((activeTargetUtilityContext != null) && (activeTargetUtilityContext.target == target)) {
++            return activeTargetUtilityContext;
++        }
++        boolean strategicBuilding = false;
++        if (target instanceof BuildingTarget) {
++            strategicBuilding = calcStrategicBuildingTargetUtility(target, 0) != 0;
++        }
++        TargetUtilityContext ctx = new TargetUtilityContext(target,
++              calcCommandUtility(target),
++              strategicBuilding,
++              calcPriorityUnitTargetUtility(target),
++              calcThreatMultiplier(target),
++              calcCivilianTargetDisutility(target),
++              isPriorityUnitTarget(target),
++              target instanceof EjectedCrew);
++        activeTargetUtilityContext = ctx;
++        return ctx;
++    }
++
+     void calculateUtility(final FiringPlan firingPlan,
+           final int overheatTolerance,
+           final boolean shooterIsAero) {
++        final Targetable target = firingPlan.getTarget();
++        if ((scopedUtilityTarget != null) && (scopedUtilityTarget == target)) {
++            final TargetUtilityContext ctx = getOrBuildTargetUtilityContext(target);
++            int overheat = 0;
++            if (firingPlan.getHeat() > overheatTolerance) {
++                overheat = firingPlan.getHeat() - overheatTolerance;
++            }
++
++            double modifier = 1;
++            modifier += ctx.commandUtility;
++            modifier += ctx.strategicBuilding
++                  ? (STRATEGIC_TARGET_UTILITY + firingPlan.getExpectedBuildingDamage())
++                  : 0;
++            modifier += ctx.priorityUnitUtility;
++
++            double expectedDamage = firingPlan.getExpectedDamage();
++            double utility = 0;
++            utility += DAMAGE_UTILITY * expectedDamage;
++            utility += CRITICAL_UTILITY * firingPlan.getExpectedCriticals();
++            utility += KILL_UTILITY * firingPlan.getKillProbability();
++            utility *= ctx.threatMultiplier;
++            double overkillFraction = calcDamageAllocationUtility(target, expectedDamage);
++            if (ctx.priorityTarget && (overkillFraction < ALREADY_DESTROYED_OVERKILL)) {
++                overkillFraction = 0;
++            }
++            utility += TARGET_HP_FRACTION_DEALT_UTILITY * overkillFraction;
++            utility -= firingPlan.getExpectedFriendlyDamage();
++            utility -= ctx.civilianDisutility;
++            utility *= modifier;
++            utility -= (shooterIsAero ? OVERHEAT_DISUTILITY_AERO : OVERHEAT_DISUTILITY) * overheat;
++            utility -= ctx.ejectedCrew ? EJECTED_PILOT_DISUTILITY : 0;
++            firingPlan.setUtility(utility);
++            return;
++        }
+         int overheat = 0;
+         if (firingPlan.getHeat() > overheatTolerance) {
+             overheat = firingPlan.getHeat() - overheatTolerance;
+@@ -1790,8 +1913,22 @@
+     double calcDamageAllocationUtility(final Targetable target,
+           final double expectedDamage) {
+ 
+-        final double existingDamage = owner.getDamageAlreadyAssigned(target);
+-        final int targetHP = Compute.getTargetTotalHP(owner.getGame(), target);
++        final double existingDamage;
++        final int targetHP;
++        final TargetUtilityContext ctx = activeTargetUtilityContext;
++        if ((ctx != null) && (ctx.target == target)) {
++            if (!ctx.damageAllocReady) {
++                ctx.existingDamage = owner.getDamageAlreadyAssigned(target);
++                ctx.targetHP = Compute.getTargetTotalHP(owner.getGame(), target);
++                ctx.infantry = owner.getGame().getEntity(target.getId()) instanceof Infantry;
++                ctx.damageAllocReady = true;
++            }
++            existingDamage = ctx.existingDamage;
++            targetHP = ctx.targetHP;
++        } else {
++            existingDamage = owner.getDamageAlreadyAssigned(target);
++            targetHP = Compute.getTargetTotalHP(owner.getGame(), target);
++        }
+         final double damageFraction = (existingDamage + expectedDamage) / ((double) targetHP);
+         final double previousDamageFraction = existingDamage / ((double) targetHP);
+ 
+@@ -1811,7 +1948,10 @@
+         ) {
+             return 0;
+         }
+-        if ((owner.getGame().getEntity(target.getId()) instanceof Infantry)) {
++        boolean isInfantry = ((ctx != null) && (ctx.target == target))
++              ? ctx.infantry
++              : (owner.getGame().getEntity(target.getId()) instanceof Infantry);
++        if (isInfantry) {
+             // Don't disincentivize possible overkill attacks against Infantry too much.
+             return Math.min(4.0, damageFraction);
+         }
+@@ -2649,6 +2789,19 @@
+      * @return An array of all the resulting firing plans.
+      */
+     FiringPlan[] calcFiringPlansUnderHeat(final Entity shooter, final FiringPlan alphaStrike) {
++        final Targetable previousTarget = scopedUtilityTarget;
++        final TargetUtilityContext previousContext = activeTargetUtilityContext;
++        scopedUtilityTarget = alphaStrike.getTarget();
++        activeTargetUtilityContext = null;
++        try {
++            return calcFiringPlansUnderHeatBody(shooter, alphaStrike);
++        } finally {
++            scopedUtilityTarget = previousTarget;
++            activeTargetUtilityContext = previousContext;
++        }
++    }
++
++    private FiringPlan[] calcFiringPlansUnderHeatBody(final Entity shooter, final FiringPlan alphaStrike) {
+ 
+         // can't be lower than zero heat
+         int maxHeat = alphaStrike.getHeat();
+@@ -2879,6 +3032,21 @@
+     }
+ 
+     private FiringPlan getBestFiringPlanUnderHeat(final Targetable target,
++          final Entity shooter,
++          final FiringPlan[] allPlans) {
++        final Targetable previousTarget = scopedUtilityTarget;
++        final TargetUtilityContext previousContext = activeTargetUtilityContext;
++        scopedUtilityTarget = target;
++        activeTargetUtilityContext = null;
++        try {
++            return getBestFiringPlanUnderHeatBody(target, shooter, allPlans);
++        } finally {
++            scopedUtilityTarget = previousTarget;
++            activeTargetUtilityContext = previousContext;
++        }
++    }
++
++    private FiringPlan getBestFiringPlanUnderHeatBody(final Targetable target,
+           final Entity shooter,
+           final FiringPlan[] allPlans) {
+ 
+diff --git a/megamek/src/megamek/client/bot/princess/PathRanker.java b/megamek/src/megamek/client/bot/princess/PathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/PathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/PathRanker.java
+@@ -43,6 +43,7 @@
+ import java.util.Collection;
+ import java.util.Collections;
+ import java.util.HashMap;
++import java.util.IdentityHashMap;
+ import java.util.List;
+ import java.util.ListIterator;
+ import java.util.Map;
+@@ -158,9 +159,16 @@
+     }
+ 
+     private final Princess owner;
++    private final Map<MovePath, List<TargetRoll>> cachedPsrLists = new IdentityHashMap<>();
++    private boolean psrCacheActive = false;
+ 
+     public PathRanker(Princess princess) {
+         owner = princess;
++    }
++
++    /** The piloting rolls of this very path object in the current ranking pass, or {@code null}. */
++    protected @Nullable List<TargetRoll> cachedPsrList(MovePath path) {
++        return psrCacheActive ? cachedPsrLists.get(path) : null;
+     }
+ 
+     protected abstract RankedPath rankPath(MovePath path, Game game, int maxRange,
+@@ -179,6 +187,35 @@
+         // the cached path probability data is really only relevant for one iteration
+         // through this method
+         getPathRankerState().getPathSuccessProbabilities().clear();
++
++        boolean previousPsrActive = psrCacheActive;
++        cachedPsrLists.clear();
++        psrCacheActive = true;
++        FireControl.FireControlType[] fcTypes = FireControl.FireControlType.values();
++        @SuppressWarnings("unchecked")
++        Map<FireControl.LosCacheKey, megamek.common.LosEffects>[] prevLosCaches = new Map[fcTypes.length];
++        for (int idx = 0; idx < fcTypes.length; idx++) {
++            FireControl fc = owner.getFireControl(fcTypes[idx]);
++            if (fc != null) {
++                prevLosCaches[idx] = fc.beginRankingPass();
++            }
++        }
++        try {
++            return rankPathsBody(movePaths, game, maxRange, fallTolerance, enemies, friends);
++        } finally {
++            for (int idx = 0; idx < fcTypes.length; idx++) {
++                FireControl fc = owner.getFireControl(fcTypes[idx]);
++                if (fc != null) {
++                    fc.endRankingPass(prevLosCaches[idx]);
++                }
++            }
++            cachedPsrLists.clear();
++            psrCacheActive = previousPsrActive;
++        }
++    }
++
++    private TreeSet<RankedPath> rankPathsBody(List<MovePath> movePaths, Game game, int maxRange,
++          double fallTolerance, List<Entity> enemies, List<Entity> friends) {
+ 
+         // Let's try to whittle down this list.
+         List<MovePath> validPaths = validatePaths(movePaths, game, maxRange, fallTolerance);
+@@ -542,6 +579,9 @@
+ 
+         MovePath pathCopy = movePath.clone();
+         List<TargetRoll> pilotingRolls = getPSRList(pathCopy);
++        if (psrCacheActive) {
++            cachedPsrLists.put(movePath, pilotingRolls);
++        }
+         double successProbability = 1.0;
+         logger.trace("Calculating Move Path Success for {}", pathCopy);
+ 
+@@ -640,9 +680,16 @@
+      * handled below via {@link #predictGravityOverspeedDamage}).
+      */
+     protected double calculateMovePathPSRDamage(Entity movingEntity, MovePath path) {
++        return calculateMovePathPSRDamage(movingEntity, path, path);
++    }
++
++    protected double calculateMovePathPSRDamage(Entity movingEntity, MovePath originalPath, MovePath pathCopy) {
+         double damage = 0.0;
+ 
+-        List<TargetRoll> pilotingRolls = getPSRList(path);
++        List<TargetRoll> pilotingRolls = cachedPsrList(originalPath);
++        if (pilotingRolls == null) {
++            pilotingRolls = getPSRList(pathCopy);
++        }
+         for (TargetRoll roll : pilotingRolls) {
+             // Have to use if/else as switch/case won't allow runtime loading of strings without SDK 17 LTS support
+             String description = roll.getLastPlainDesc().toLowerCase();
+@@ -658,7 +705,7 @@
+                   description.contains(PSR_DESC_GRAVITY_TOO_FAST)
+                         || description.contains(PSR_DESC_GRAVITY_HIGH_JUMP)
+             ) {
+-                damage += predictGravityOverspeedDamage(movingEntity, path, roll);
++                damage += predictGravityOverspeedDamage(movingEntity, pathCopy, roll);
+             }
+         }
+ 
+diff --git a/megamek/src/megamek/client/bot/princess/UtilityPathRanker.java b/megamek/src/megamek/client/bot/princess/UtilityPathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/UtilityPathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/UtilityPathRanker.java
+@@ -94,11 +94,11 @@
+         MovePath pathCopy = path.clone();
+ 
+         // Worry about failed piloting rolls (weighted by Fall Shame).
+-        double successProbability = getMovePathSuccessProbability(pathCopy);
++        double successProbability = getMovePathSuccessProbability(path);
+ 
+ 
+         // Worry about how badly we can damage ourselves on this path!
+-        double expectedDamageTaken = calculateMovePathPSRDamage(movingUnit, pathCopy);
++        double expectedDamageTaken = calculateMovePathPSRDamage(movingUnit, path, pathCopy);
+         expectedDamageTaken += checkPathForHazards(pathCopy, movingUnit, game);
+         expectedDamageTaken += MinefieldUtil.checkPathForMinefieldHazards(pathCopy);
+ 

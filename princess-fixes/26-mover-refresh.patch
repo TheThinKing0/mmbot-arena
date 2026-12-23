@@ -1,0 +1,36 @@
+The list of moves is fresh when a unit moves
+
+MegaMek renewed the list only when a unit changed hex or facing. After a failed attempt to stand it
+offered moves the unit could no longer make, and it missed hexes that another unit had just left.
+The list is now renewed before each move.
+
+Test. No unit test. After a failed stand (160 positions) and after a neighbor has left its hex
+(159), the bot chooses the same move as with a list made from scratch.
+
+diff --git a/megamek/src/megamek/client/bot/princess/Princess.java b/megamek/src/megamek/client/bot/princess/Princess.java
+--- a/megamek/src/megamek/client/bot/princess/Princess.java
++++ b/megamek/src/megamek/client/bot/princess/Princess.java
+@@ -3876,6 +3876,15 @@
+         return (type == MoveStepType.START_JUMP) || (type == MoveStepType.JUMP_MEK_MECHANICAL_BOOSTER);
+     }
+ 
++    /** Lists the unit's moves afresh. Call while Precognition is paused. */
++    private void refreshMovesOf(final Entity entity) {
++        final PathEnumerator pathEnumerator = getPrecognition().getPathEnumerator();
++        final Entity mover = pathEnumerator.getGame().getEntity(entity.getId());
++        if ((mover != null) && mover.isDeployed() && (mover.getPosition() != null)) {
++            pathEnumerator.recalculateMovesFor(mover);
++        }
++    }
++
+     @Override
+     protected MovePath continueMovementFor(final Entity entity) {
+         Objects.requireNonNull(entity, "Entity is null.");
+@@ -3937,6 +3946,7 @@
+             // moves this entity during movement phase
+             LOGGER.debug("Moving {} (ID {})", entity.getDisplayName(), entity.getId());
+             getPrecognition().ensureUpToDate();
++            refreshMovesOf(entity);
+ 
+             if (getUnitBehaviorTracker().isFollowingOrdersOverWithdrawal(entity, this)) {
+                 // A crippled unit the player has sent somewhere goes there instead of withdrawing (issue #9038). It

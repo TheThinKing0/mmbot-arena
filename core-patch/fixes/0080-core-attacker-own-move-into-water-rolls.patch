@@ -1,0 +1,470 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -151,6 +151,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.50 */
++    @Override
++    public boolean isDfaAttackerWaterFallFromSurface() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Retractable blades can be extended for punches. Core p.194
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -109,6 +109,14 @@
+     }
+ 
+     /**
++     * Does a death from above attacker that fails its roll for jumping into water fall at once, from the surface to the
++     * bottom? If false, it falls from the bottom, and the damage is held for the attack. Core p.50
++     */
++    public boolean isDfaAttackerWaterFallFromSurface() {
++        return false;
++    }
++
++    /**
+      * What is the to-hit modifier for attacking when there is a shield on the arm.
+      *
+      * @param toHit    the to-hit data to modify
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9700,6 +9700,45 @@
+     private Coords attackerAdvanceHex;
+ 
+     /**
++     * The charger that advances or steps aside, or the death from above attacker that lands, else null. Its own
++     * movement keeps the roll for entering water. Core pp.45, 50
++     */
++    private Entity attackerOnItsOwnMove;
++
++    /**
++     * As {@link #doEntityDisplacement(Entity, Coords, Coords, PilotingRollData)}, but as the attacker's own movement,
++     * which keeps the water-entry roll.
++     */
++    private Vector<Report> doAttackerOwnMove(Entity attacker, Coords src, Coords dest, PilotingRollData roll) {
++        Entity outer = attackerOnItsOwnMove;
++        attackerOnItsOwnMove = attacker;
++        try {
++            return doEntityDisplacement(attacker, src, dest, roll);
++        } finally {
++            attackerOnItsOwnMove = outer;
++        }
++    }
++
++    /**
++     * The roll of a death from above attacker for jumping into water, made after it was placed on the bottom. A failed
++     * roll is a fall from the surface, resolved at once. Core p.50
++     */
++    private void doDfaAttackerWaterRollFromSurface(Entity attacker, PilotingRollData waterRoll,
++          Vector<Report> report) {
++        int landedElevation = attacker.getElevation();
++        DisplacementAttackAction attack = attacker.getDisplacementAttack();
++        attacker.setDisplacementAttack(null);
++        attacker.setElevation(0);
++        try {
++            if (doSkillCheckInPlace(attacker, waterRoll, report)) {
++                attacker.setElevation(landedElevation);
++            }
++        } finally {
++            attacker.setDisplacementAttack(attack);
++        }
++    }
++
++    /**
+      * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
+      * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
+      *
+@@ -10169,10 +10208,16 @@
+               (entity.getMovementMode() != EntityMovementMode.INF_UMU)) {
+             displacementReport.addAll(destroyEntity(entity, "a watery grave", false));
+         } else if ((waterDepth > 0) && !(entity.getMovementMode() == EntityMovementMode.HOVER)
+-              && !Game.rulesManager.getRulesMovement().isDisplacementIntoWaterWithoutRoll()) {
++              && ((entity == attackerOnItsOwnMove)
++              || !Game.rulesManager.getRulesMovement().isDisplacementIntoWaterWithoutRoll())) {
+             PilotingRollData waterRoll = entity.checkWaterMove(waterDepth, entity.moved);
+             if (waterRoll.getValue() != TargetRoll.CHECK_FALSE) {
+-                doSkillCheckInPlace(entity, waterRoll, displacementReport);
++                if ((entity == attackerOnItsOwnMove) && entity.isMakingDfa()
++                      && Game.rulesManager.getRulesPhysical().isDfaAttackerWaterFallFromSurface()) {
++                    doDfaAttackerWaterRollFromSurface(entity, waterRoll, displacementReport);
++                } else {
++                    doSkillCheckInPlace(entity, waterRoll, displacementReport);
++                }
+             }
+         }
+ 
+@@ -16145,7 +16190,7 @@
+             r = new Report(4215);
+             r.subject = ae.getId();
+             addReport(r);
+-            addReport(doEntityDisplacement(ae, ae.getPosition(), caa.getTargetPos(), null));
++            addReport(doAttackerOwnMove(ae, ae.getPosition(), caa.getTargetPos(), null));
+             // entity isn't charging anymore
+             ae.setDisplacementAttack(null);
+             return;
+@@ -16195,8 +16240,9 @@
+             r = new Report(4035);
+             r.subject = ae.getId();
+             addReport(r);
+-            // move attacker to side hex
+-            addReport(doEntityDisplacement(ae, src, dest, null));
++            // move attacker to side hex; one that stays in its hex makes no roll for entering it
++            addReport(dest.equals(src) ? doEntityDisplacement(ae, src, dest, null)
++                  : doAttackerOwnMove(ae, src, dest, null));
+         } else if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) { // Targeting
+             // a building.
+@@ -17044,7 +17090,7 @@
+             if ((te instanceof Mek) && (te.isDoomed() || te.isDestroyed()) && coreLeftInPlace) {
+                 addNewLines();
+                 if (attackerAdvances) {
+-                    addReport(doEntityDisplacement(ae, ae.getPosition(), src, chargePSR));
++                    addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
+                 }
+             } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
+                   || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+@@ -17057,7 +17103,7 @@
+                     attackerAdvanceHex = null;
+                 }
+                 if (attackerAdvances) {
+-                    addReport(doEntityDisplacement(ae, ae.getPosition(), src, chargePSR));
++                    addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
+                 }
+             } else {
+                 PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", false);
+@@ -17621,7 +17667,7 @@
+     private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest) {
+         ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+         // HACK: to avoid automatic falls, displace from dest to dest
+-        addReport(doEntityDisplacement(ae,
++        addReport(doAttackerOwnMove(ae,
+               dest,
+               dest,
+               new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+@@ -17992,7 +18038,7 @@
+         if (!landsBeforeItsDamage) {
+             ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+             // HACK: to avoid automatic falls, displace from dest to dest
+-            addReport(doEntityDisplacement(ae,
++            addReport(doAttackerOwnMove(ae,
+                   dest,
+                   dest,
+                   new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+@@ -18034,7 +18080,7 @@
+         } else {
+             // same effect as successful DFA
+             attacker.setElevation(attacker.calcElevation(attackerHex, targetHex, 0, false));
+-            addReport(doEntityDisplacement(attacker,
++            addReport(doAttackerOwnMove(attacker,
+                   attacker.getPosition(),
+                   dfaAttack.getTargetPos(),
+                   new PilotingRollData(attacker.getId(),
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/AttackerOwnMoveIntoWaterTest.java
+@@ -0,0 +1,302 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.Report;
++import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.45, 50, 78, 113: a charger's advance and a death from above attacker's landing are their own movement and
++ * keep their water-entry rolls; a displaced unit makes none. A Wolverine attacks a Wolverine in the Depth 1 hex to its
++ * south; the hex beyond is dry. Every die rolls 6 unless a case says otherwise.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class AttackerOwnMoveIntoWaterTest {
++
++    private static final class Sixes extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, 6) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    /** Every Piloting Skill Roll and the attack roll are a 2. */
++    private static final class Ones extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return 0;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.0f;
++        }
++    }
++
++    /** Every Piloting Skill Roll is a 2; every other die rolls 6, so the death from above hits. */
++    private static final class PilotingRollsFail extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            boolean piloting = StackWalker.getInstance()
++                  .walk(frames -> frames.anyMatch(frame -> frame.getMethodName().equals("rollPilotingSkill")));
++            return piloting ? 0 : (Math.min(maxValue, 6) - 1);
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final Coords LAUNCH = new Coords(0, 0);
++    private static final Coords TARGET_HEX = new Coords(0, 1);
++    private static final Coords BEYOND = new Coords(0, 2);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek attacker;
++    private Mek target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Mek addMek(Game game, Player player, int id, Coords position) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private void place(String rules, EntityMovementType moved) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"water:1\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nend"));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        attacker = addMek(game, red, 1, LAUNCH);
++        target = addMek(game, blue, 2, TARGET_HEX);
++        target.setElevation(-1);
++        target.setLocationStatus(Mek.LOC_RIGHT_LEG, ILocationExposureStatus.WET);
++        target.setLocationStatus(Mek.LOC_LEFT_LEG, ILocationExposureStatus.WET);
++        game.setupTeams();
++        attacker.moved = moved;
++        attacker.delta_distance = 3;
++        attacker.setFacing(3);
++        attacker.setSecondaryFacing(3);
++        game.setPhase(GamePhase.PHYSICAL);
++        Compute.setRNG(new Sixes());
++    }
++
++    private void charge(String rules, EntityMovementType moved) {
++        place(rules, moved);
++        ToHitData toHit = new ToHitData(4, "test");
++        toHit.setHitTable(ToHitData.HIT_NORMAL);
++        gameManager.resolveChargeDamage(attacker, target, toHit, 3);
++        assertEquals(TARGET_HEX, attacker.getPosition(), "the charger advanced into the water hex");
++    }
++
++    private void deathFromAbove(String rules) {
++        deathFromAbove(rules, new Sixes());
++    }
++
++    private void deathFromAbove(String rules, MMRandom dice) {
++        place(rules, EntityMovementType.MOVE_JUMP);
++        Compute.setRNG(dice);
++        DfaAttackAction dfa = new DfaAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), TARGET_HEX);
++        attacker.setDisplacementAttack(dfa);
++        gameManager.getGame().addDisplacementAttack(dfa);
++        gameManager.resolvePhysicalAttacks();
++        assertEquals(TARGET_HEX, attacker.getPosition(), "the attack hit and the attacker landed");
++    }
++
++    private boolean reported(Mek mek, int messageId, String text) {
++        for (Report report : gameManager.getMainPhaseReport()) {
++            if ((report.subject == mek.getId()) && (report.messageId == messageId) && report.text().contains(text)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private boolean rolled(Mek mek, String reason) {
++        for (Report report : gameManager.getMainPhaseReport()) {
++            if ((report.subject == mek.getId()) && (report.messageId == 2180) && report.text().contains(reason)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    @Test
++    void coreChargerThatRanRollsForEnteringTheWater() {
++        charge(OptionsConstants.RULES_CORE, EntityMovementType.MOVE_RUN);
++        assertTrue(rolled(attacker, "entering Depth 1 Water"), "p.45: the charger's advance is its own movement");
++        assertFalse(rolled(target, "Water"), "p.113: the displaced target makes no water roll");
++    }
++
++    @Test
++    void coreChargerThatWalkedMakesNoWaterRoll() {
++        charge(OptionsConstants.RULES_CORE, EntityMovementType.MOVE_WALK);
++        assertFalse(rolled(attacker, "Water"), "p.45: walking into water asks no roll");
++    }
++
++    @Test
++    void coreDeathFromAboveAttackerRollsForJumpingIntoTheWater() {
++        deathFromAbove(OptionsConstants.RULES_CORE);
++        assertTrue(rolled(attacker, "jumping into depth 1 water"), "p.50: the attacker's landing is its own jump");
++    }
++
++    @Test
++    void totalWarfareChargerThatRanRollsForEnteringTheWater() {
++        charge(OptionsConstants.RULES_TW, EntityMovementType.MOVE_RUN);
++        assertTrue(rolled(attacker, "entering Depth 1 Water"), "Total Warfare unchanged");
++    }
++
++    @Test
++    void coreMissedChargerInTheWaterMakesNoSecondWaterRoll() {
++        place(OptionsConstants.RULES_CORE, EntityMovementType.MOVE_RUN);
++        // the charger ran into the Depth 1 hex and charges the target in the dry hex beyond
++        target.setPosition(BEYOND);
++        target.setElevation(0);
++        target.setLocationStatus(Mek.LOC_RIGHT_LEG, ILocationExposureStatus.NORMAL);
++        target.setLocationStatus(Mek.LOC_LEFT_LEG, ILocationExposureStatus.NORMAL);
++        attacker.setPosition(TARGET_HEX);
++        attacker.setElevation(-1);
++        attacker.setLocationStatus(Mek.LOC_RIGHT_LEG, ILocationExposureStatus.WET);
++        attacker.setLocationStatus(Mek.LOC_LEFT_LEG, ILocationExposureStatus.WET);
++        Compute.setRNG(new Ones());
++        ChargeAttackAction charge = new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              BEYOND);
++        attacker.setDisplacementAttack(charge);
++        gameManager.getGame().addDisplacementAttack(charge);
++        gameManager.resolvePhysicalAttacks();
++        assertTrue(reported(attacker, 4035, ""), "the charge missed");
++        assertEquals(TARGET_HEX, attacker.getPosition(), "p.78: a charger that misses stays in its hex");
++        assertFalse(rolled(attacker, "Water"), "p.78: it did not move, so it makes no water-entry roll");
++        assertFalse(attacker.isProne(), "no roll, so no fall");
++    }
++
++    @Test
++    void coreDeathFromAboveAttackerFailingTheWaterRollFallsTheDepth() {
++        deathFromAbove(OptionsConstants.RULES_CORE, new PilotingRollsFail());
++        assertTrue(rolled(attacker, "jumping into depth 1 water"), "p.50: the attacker's landing is its own jump");
++        assertTrue(attacker.isProne(), "the roll failed: the attacker fell");
++        assertFalse(reported(attacker, 2305, ""), "the landing ends the attack: the fall is not held for it");
++        assertTrue(reported(attacker, 2310, "suffering 6 damage"),
++              "p.50: a 1-level fall to the bottom of Depth 1, halved (6 for a 55-ton 'Mek), dealt at once");
++        assertEquals(-1, attacker.getElevation(), "on the bottom of the water hex");
++    }
++
++    @Test
++    void totalWarfareDeathFromAboveAttackerFailingTheWaterRollUnchanged() {
++        deathFromAbove(OptionsConstants.RULES_TW, new PilotingRollsFail());
++        assertTrue(attacker.isProne(), "the roll failed: the attacker fell");
++        assertTrue(reported(attacker, 2305, ""), "Total Warfare unchanged: the fall is held for the attack");
++        assertFalse(reported(attacker, 2310, "suffering"), "Total Warfare: the fall does no damage at once");
++    }
++}

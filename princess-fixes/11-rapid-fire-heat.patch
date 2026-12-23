@@ -1,0 +1,167 @@
+Ultra and Rotary autocannons: heat for every shell
+
+Rapid fire makes heat for every shell (Core Rulebook, p. 182), and Core Ultras do not jam (pp.
+182-183). MegaMek planned the heat of one shell and fired Ultras singly at high to-hit numbers. The
+plan now has the full heat, fires Ultras at the full rate where they cannot jam, and can choose a
+single shell to save heat.
+
+Test. No unit test. In volleys from 4,680 positions the planned heat equals the heat the server
+charges, and the rate of fire is the one planned.
+
+Needs: patch 10.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -2855,6 +2855,10 @@
+                 bestPlans[0].add(weaponFireInfo);
+             } else {
+                 nonZeroHeatOptions.add(weaponFireInfo);
++                final WeaponFireInfo singleShot = weaponFireInfo.atSingleShot();
++                if ((singleShot != null) && (singleShot.getHeat() > 0)) {
++                    nonZeroHeatOptions.add(singleShot);
++                }
+             }
+         }
+         calculateUtility(bestPlans[0], heatTolerance, isAero);
+diff --git a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+--- a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
++++ b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+@@ -461,6 +461,9 @@
+ 
+         double[][] damageBackpack = new double[shotList.size() + 1][actualHeatCapacity];
+ 
++        // null unless the shot is rapid fire
++        List<WeaponFireInfo> singleShots = shotList.stream().map(WeaponFireInfo::atSingleShot).toList();
++
+         // like the above method, we solve the backpack problem here:
+         // WeaponFireInfo are the items
+         // expected damage is the "value", heat is the "weight", backpack capacity is
+@@ -497,13 +500,28 @@
+                     damageBackpack[shotIndex][heatIndex] = damageBackpack[shotIndex - 1][heatIndex];
+                     shotBackpack.get(shotIndex).put(heatIndex, shotBackpack.get(shotIndex - 1).get(heatIndex));
+                 }
++
++                WeaponFireInfo singleShot = (shotIndex == 0) ? null : singleShots.get(shotIndex - 1);
++                if ((singleShot != null) && (heatIndex > 0) && (singleShot.getHeat() <= heatIndex)) {
++                    int previousHeatIndex = heatIndex - singleShot.getHeat();
++                    double singleShotDamage = singleShot.getExpectedDamage()
++                          + damageBackpack[shotIndex - 1][previousHeatIndex];
++                    if (singleShotDamage > damageBackpack[shotIndex][heatIndex]) {
++                        damageBackpack[shotIndex][heatIndex] = singleShotDamage;
++                        List<Integer> appendedShotList = new ArrayList<>(
++                              shotBackpack.get(shotIndex - 1).get(previousHeatIndex));
++                        // negative: the single shot
++                        appendedShotList.add(-shotIndex);
++                        shotBackpack.get(shotIndex).put(heatIndex, appendedShotList);
++                    }
++                }
+             }
+         }
+ 
+         // now, we look at the bottom right cell, which contains our optimal firing
+         // solution
+         for (int shotIndex : shotBackpack.get(shotBackpack.size() - 1).get(actualHeatCapacity - 1)) {
+-            retVal.add(shotList.get(shotIndex));
++            retVal.add((shotIndex < 0) ? singleShots.get(-shotIndex - 1) : shotList.get(shotIndex));
+         }
+ 
+         return retVal;
+diff --git a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+--- a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
++++ b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+@@ -138,6 +138,8 @@
+     private EntityState shooterState = null;
+     private EntityState targetState = null;
+     private Integer updatedFiringMode = null;
++    private boolean singleShotOnly = false;
++    private boolean isRapidFire = false;
+     private final Princess owner;
+ 
+     /**
+@@ -258,6 +260,26 @@
+         setAmmo(ammo);
+         setGame(game);
+         initDamage(shooterPath, assumeUnderFlightPath, guess, bombPayloads);
++    }
++
++    /** The same shot at one shell a turn. */
++    private WeaponFireInfo(final WeaponFireInfo rapidShot) {
++        this.owner = rapidShot.owner;
++        setShooter(rapidShot.getShooter());
++        setShooterState(rapidShot.getShooterState());
++        setTarget(rapidShot.getTarget());
++        setTargetState(rapidShot.getTargetState());
++        setWeapon(rapidShot.getWeapon());
++        setAmmo(rapidShot.getAmmo());
++        setGame(rapidShot.getGame());
++        setToHit(rapidShot.getToHit());
++        singleShotOnly = true;
++        initDamage(null, false, true, null);
++    }
++
++    /** This shot at one shell a turn if it is planned as rapid fire, otherwise {@code null}. */
++    @Nullable WeaponFireInfo atSingleShot() {
++        return isRapidFire ? new WeaponFireInfo(this) : null;
+     }
+ 
+     protected WeaponAttackAction getAction() {
+@@ -1202,8 +1224,7 @@
+ 
+     /**
+      * Compute the heat output by firing a given weapon. Contains special logic for bay weapons when using individual
+-     * bay heat.
+-     * TODO: Make some kind of assumption about variable-heat weapons?
++     * bay heat. Rapid fire makes heat for every shell (Core Rulebook, p. 182).
+      *
+      * @param weapon The weapon to check.
+      *
+@@ -1223,7 +1244,7 @@
+ 
+             return bayHeat;
+         } else {
+-            return weapon.getType().getHeat();
++            return weapon.getHeatByBay();
+         }
+     }
+ 
+@@ -1452,7 +1473,9 @@
+ 
+         // As calcRealToHit engages the actual to-hit calculation code, we need to do
+         // bot-related postprocessing on its results rather than inside of the WAA code.
+-        if (!guess) {
++        if (singleShotOnly) {
++            // already set
++        } else if (!guess) {
+             setToHit(postProcessToHit(calcRealToHit(getWeaponAttackAction())));
+         } else if (shooterPath != null) {
+             setToHit(calcToHit(shooterPath, assumeUnderFlightPath));
+@@ -1636,11 +1659,18 @@
+             // standard autocannons, optional rule
+             return Compute.spinUpCannon(getGame(), getAction(), owner.getSpinUpThreshold());
+         }
++        final boolean isRotary = getWeapon().getType() instanceof RACWeapon;
+         final int margin = owner.getSpinUpThreshold() - toHitNumber;
+         final String mode;
+-        if (margin < 0) {
++        // The threshold limits the risk of a jam, which Core Ultras do not have (pp. 182-183).
++        final boolean isUltraFreeOfJams = !isRotary && !Game.rulesManager.getRulesWeapons().canUACsJam();
++        final AmmoMounted ammo = (preferredAmmo != null) ? preferredAmmo : getWeapon().getLinkedAmmo();
++        final boolean staysSingle = isUltraFreeOfJams
++              ? ((ammo == null) || (ammo.getUsableShotsLeft() < 2))
++              : (margin < 0);
++        if (singleShotOnly || staysSingle) {
+             mode = Weapon.MODE_AC_SINGLE;
+-        } else if (!(getWeapon().getType() instanceof RACWeapon)) {
++        } else if (!isRotary) {
+             mode = Weapon.MODE_UAC_ULTRA;
+         } else {
+             mode = switch (margin) {
+@@ -1650,6 +1680,7 @@
+                 default -> Weapon.MODE_RAC_SIX_SHOT;
+             };
+         }
++        isRapidFire = !mode.equals(Weapon.MODE_AC_SINGLE);
+         return getWeapon().setMode(mode);
+     }
+ 

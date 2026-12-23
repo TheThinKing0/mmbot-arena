@@ -1,0 +1,318 @@
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -44,6 +44,15 @@
+ import megamek.common.units.Targetable;
+ 
+ public abstract class RulesTarget {
++
++    /**
++     * Does a split sight line between these units use one consistent route for cover and hit side? If false, cover and
++     * hit side are worked out separately. Core pp.56, 73
++     */
++    public boolean usesConsistentSplitLine(Entity attacker, Entity target) {
++        return false;
++    }
++
+     /**
+      * Check if the target is large and if there is a modifier.
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -44,6 +44,7 @@
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.rules.RulesTarget;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Dropship;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityWeightClass;
+@@ -54,6 +55,13 @@
+ import megamek.common.weapons.bayWeapons.ArtilleryBayWeapon;
+ 
+ public class CoreRulesTarget extends RulesTarget {
++
++    /** {@inheritDoc} Core pp.56, 73 */
++    @Override
++    public boolean usesConsistentSplitLine(Entity attacker, Entity target) {
++        return (attacker instanceof BipedMek) && (target instanceof BipedMek);
++    }
++
+     /**
+      * {@inheritDoc}
+      * Large targets get a -1 modifier to hit them. Superheavy meks are large targets Core rules page 64, 240
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1451,6 +1451,26 @@
+         int lVal = totalLeftLos.losModifiers(game).getValue();
+         int rVal = totalRightLos.losModifiers(game).getValue();
+         boolean useLeftPath = (lVal > rVal) || ((lVal == rVal) && totalLeftLos.isAttackerCover());
++        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude && !ai.underWaterCombat) {
++            Entity shooter = game.getEntity(ai.attackerId);
++            Entity defender = game.getEntity(ai.targetId);
++            if ((shooter != null) && (defender != null)
++                  && Game.rulesManager.getRulesTarget().usesConsistentSplitLine(shooter, defender)
++                  && ai.attackPos.equals(shooter.getPosition()) && ai.targetPos.equals(defender.getPosition())
++                  && (ai.boardId == shooter.getBoardId()) && (ai.boardId == defender.getBoardId())) {
++                // left and right swap when the direction of fire reverses
++                long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
++                long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
++                useLeftPath = (left > right) || ((left == right) && (ai.attackerId < ai.targetId));
++                for (int i = 1; i < in.size() - 2; i += 3) {
++                    if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
++                        useLeftPath = false;
++                    } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
++                        useLeftPath = true;
++                    }
++                }
++            }
++        }
+         if (useLeftPath) {
+             los.add(totalLeftLos);
+         } else {
+--- a/megamek/src/megamek/common/compute/ComputeSideTable.java
++++ b/megamek/src/megamek/common/compute/ComputeSideTable.java
+@@ -34,6 +34,7 @@
+ package megamek.common.compute;
+ 
+ import megamek.common.CalledShot;
++import megamek.common.LosEffects;
+ import megamek.common.ToHitData;
+ import megamek.common.board.Coords;
+ import megamek.common.board.CrossBoardAttackHelper;
+@@ -128,6 +129,18 @@
+             }
+         }
+ 
++        // Core pp.56, 73: the shot enters the target from the last hex of the selected route
++        if ((calledShotType == CalledShot.CALLED_NONE) && !usePrior
++              && (attackPos != null) && (effectiveTargetPosition != null)
++              && ((attackPos.degree(effectiveTargetPosition) % 60) == 30)
++              && Game.rulesManager.getRulesTarget().usesConsistentSplitLine(attacker, target)
++              && game.onTheSameBoard(attacker, target)) {
++            var selected = LosEffects.calculateLOS(game, attacker, target).getSelectedSplitHexes();
++            if (!selected.isEmpty()) {
++                attackPos = selected.getLast();
++            }
++        }
++
+         if (calledShotType == CalledShot.CALLED_LEFT) {
+             return target.sideTable(attackPos, usePrior, (target.getFacing() + 5) % 6, effectiveTargetPosition);
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/common/compute/AutomaticSplitSightTest.java
+@@ -0,0 +1,215 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.CalledShot;
++import megamek.common.Hex;
++import megamek.common.LosEffects;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++class AutomaticSplitSightTest {
++    private final RulesManager previous = Game.rulesManager;
++    private final Game game = new Game();
++    private Entity shooter;
++    private Entity defender;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    private Entity unit(int id, int x, int y, int facing, boolean vehicle) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity entity = MMTestUtilities.getEntityForUnitTesting(
++              vehicle ? "Vedette Medium Tank" : "Wolverine WVR-6R", vehicle);
++        assertNotNull(entity);
++        entity.setId(id);
++        entity.setOwner(player);
++        game.addEntity(entity);
++        entity.setPosition(new Coords(x, y));
++        entity.setFacing(facing);
++        entity.setSecondaryFacing(facing);
++        entity.setDeployed(true);
++        entity.setGameOptions();
++        return entity;
++    }
++
++    private void board(String rules) {
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(16, 17));
++        game.setCurrentRound(1);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private void pair(int x, int y, int endX, int endY) {
++        board(OptionsConstants.RULES_CORE);
++        shooter = unit(1, x, y, 3, false);
++        defender = unit(2, endX, endY, 0, false);
++        game.setupTeams();
++    }
++
++    private List<Coords> route(Entity a, Entity b) {
++        return LosEffects.calculateLOS(game, a, b).getSelectedSplitHexes();
++    }
++
++    /** Five directed pairs on a clear board, including both directions of a horizontal shot. */
++    @ParameterizedTest
++    @CsvSource({
++          "102,11,6,3,204,7,6,0,RIGHT,0",
++          "102,11,6,3,204,7,6,0,RIGHT,1",
++          "204,7,6,0,106,3,6,3,LEFT,-1",
++          "102,9,7,3,202,11,10,4,RIGHT,-1",
++          "102,9,7,3,202,11,10,4,RIGHT,0",
++          "104,7,10,3,203,3,10,0,RIGHT,1",
++          "202,11,10,4,104,7,10,3,LEFT,-1",
++          "202,11,10,4,104,7,10,3,LEFT,0",
++          "202,11,10,4,104,7,10,3,LEFT,1"
++    })
++    void attackEntersFromLastSelectedHex(int id, int x, int y, int facing, int targetId, int tx, int ty,
++          int targetFacing, String expected, int twist) {
++        board(OptionsConstants.RULES_CORE);
++        shooter = unit(id, x, y, facing, false);
++        defender = unit(targetId, tx, ty, targetFacing, false);
++        game.setupTeams();
++        shooter.setSecondaryFacing((facing + twist + 6) % 6);
++        assertEquals(30, shooter.getPosition().degree(defender.getPosition()) % 60);
++        int side = "RIGHT".equals(expected) ? ToHitData.SIDE_RIGHT : ToHitData.SIDE_LEFT;
++        assertEquals(side, ComputeSideTable.sideTable(shooter, defender));
++        assertEquals(side, defender.sideTable(route(shooter, defender).getLast()));
++    }
++
++    @Test
++    void reverseFireUsesTheSamePhysicalRouteOnATie() {
++        pair(11, 6, 7, 6);
++        List<Coords> line = Coords.intervening(shooter.getPosition(), defender.getPosition(), true);
++        assertEquals(List.of(line.get(1), line.get(4)), route(shooter, defender));
++        assertEquals(route(shooter, defender).reversed(), route(defender, shooter));
++    }
++
++    @Test
++    void attackerCoverBalancesTheOtherRoutesTargetCover() {
++        pair(11, 6, 7, 6);
++        List<Coords> line = Coords.intervening(shooter.getPosition(), defender.getPosition(), true);
++        for (Coords hex : List.of(line.get(1), line.get(5))) {
++            game.getBoard().setHex(hex, new Hex(1, "", null, hex));
++        }
++        LosEffects forward = LosEffects.calculateLOS(game, shooter, defender);
++        assertTrue(forward.isAttackerCover());
++        assertFalse(forward.isTargetCover());
++        assertEquals(List.of(line.get(1), line.get(4)), forward.getSelectedSplitHexes());
++        LosEffects reverse = LosEffects.calculateLOS(game, defender, shooter);
++        assertTrue(reverse.isTargetCover());
++        assertEquals(forward.getSelectedSplitHexes().reversed(), reverse.getSelectedSplitHexes());
++    }
++
++    @Test
++    void worseRouteOverridesTheLowerId() {
++        pair(11, 6, 7, 6);
++        List<Coords> line = Coords.intervening(shooter.getPosition(), defender.getPosition(), true);
++        Coords hill = line.get(5);
++        game.getBoard().setHex(hill, new Hex(1, "", null, hill));
++        LosEffects forward = LosEffects.calculateLOS(game, shooter, defender);
++        assertTrue(forward.isTargetCover());
++        assertEquals(List.of(line.get(2), line.get(5)), forward.getSelectedSplitHexes());
++        assertEquals(forward.getSelectedSplitHexes().reversed(), route(defender, shooter));
++    }
++
++    @ParameterizedTest
++    @CsvSource({"2,0,6", "7,16,3"})
++    void routeNeverLeavesTheBoard(int x, int y, int endX) {
++        pair(x, y, endX, y);
++        List<Coords> line = Coords.intervening(shooter.getPosition(), defender.getPosition(), true);
++        assertTrue(line.stream().anyMatch(cell -> !game.getBoard().contains(cell)));
++        List<Coords> chosen = route(shooter, defender);
++        assertEquals(2, chosen.size());
++        assertTrue(chosen.stream().allMatch(game.getBoard()::contains));
++        assertEquals(chosen.reversed(), route(defender, shooter));
++    }
++
++    @ParameterizedTest
++    @CsvSource({"11,5,7,6", "9,6,11,10", "8,10,3,10"})
++    void offBorderUsesAttackerPosition(int x, int y, int endX, int endY) {
++        pair(x, y, endX, endY);
++        assertTrue(route(shooter, defender).isEmpty());
++        assertEquals(defender.sideTable(shooter.getPosition()), ComputeSideTable.sideTable(shooter, defender));
++    }
++
++    @Test
++    void calledShotKeepsTheAttackerDirection() {
++        pair(11, 6, 7, 6);
++        assertEquals(defender.sideTable(shooter.getPosition(), false, 5, defender.getPosition()),
++              ComputeSideTable.sideTable(shooter, defender, CalledShot.CALLED_LEFT));
++    }
++
++    @Test
++    void totalWarfareKeepsFrontAndRightRouteOnATie() {
++        board(OptionsConstants.RULES_TW);
++        shooter = unit(1, 11, 6, 3, false);
++        defender = unit(2, 7, 6, 0, false);
++        game.setupTeams();
++        List<Coords> line = Coords.intervening(shooter.getPosition(), defender.getPosition(), true);
++        assertEquals(List.of(line.get(2), line.get(5)), route(shooter, defender));
++        assertEquals(ToHitData.SIDE_FRONT, ComputeSideTable.sideTable(shooter, defender));
++    }
++
++    @Test
++    void vehicleKeepsTheAttackerDirection() {
++        board(OptionsConstants.RULES_CORE);
++        shooter = unit(1, 11, 6, 3, true);
++        defender = unit(2, 7, 6, 0, false);
++        game.setupTeams();
++        assertEquals(defender.sideTable(shooter.getPosition()), ComputeSideTable.sideTable(shooter, defender));
++    }
++}

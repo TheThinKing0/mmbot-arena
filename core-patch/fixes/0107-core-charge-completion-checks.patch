@@ -1,0 +1,400 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -44,6 +44,14 @@
+ public abstract class RulesPhysical {
+ 
+     /**
++     * Does a charge complete the charger's movement at impact? If false, the running rolls are made before the charge.
++     * Core pp.78, 110-111
++     */
++    public boolean chargeCompletesMovement() {
++        return false;
++    }
++
++    /**
+      * Does a unit spotting for indirect fire take +1 on its physical attacks? If false, only its ranged attacks take
+      * the modifier. Core p.70
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -54,6 +54,12 @@
+ 
+ public class CoreRulesPhysical extends RulesPhysical {
+ 
++    /** {@inheritDoc} Core pp.78, 110-111 */
++    @Override
++    public boolean chargeCompletesMovement() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core p.70: the modifier belongs to the Ranged Attack Phase. */
+     @Override
+     public boolean isSpottingModifierOnPhysicalAttacks() {
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1365,7 +1365,8 @@
+         }
+ 
+         // if we ran with destroyed hip or gyro, we need a psr; with several, a failed one ends the sequence
+-        if (entity.canFall()) {
++        if (entity.canFall() && !((entity instanceof Mek) && entity.isCharging()
++              && Game.rulesManager.getRulesPhysical().chargeCompletesMovement())) {
+             for (PilotingRollData runningRoll : entity.checkRunningWithDamage(overallMoveType, md.getHexesMoved())) {
+                 if (!gameManager.doSkillCheckInPlace(entity, runningRoll)) {
+                     break;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -16200,6 +16200,16 @@
+         addNewLines();
+     }
+ 
++    /** Counts damage suffered since the movement. Core p.78 */
++    private void completeChargeRun(Entity charger) {
++        if (!charger.isDoomed() && !charger.isDestroyed() && !charger.isProne()) {
++            for (var ignored : charger.checkRunningWithDamage(charger.moved, charger.delta_distance)) {
++                // the phase resolver adds pilot, terrain and existing damage once for the whole group
++                game.addPSR(new PilotingRollData(charger.getId(), 0, "completed charge run with damage"));
++            }
++        }
++    }
++
+     /**
+      * Handle a charge attack
+      */
+@@ -17285,7 +17295,8 @@
+                 addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
+             }
+         } else {
+-            PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", false);
++            boolean cumulative = (te instanceof Mek) && Game.rulesManager.getRulesPhysical().chargeCompletesMovement();
++            PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", cumulative);
+             game.addPSR(psr);
+             game.addPSR(chargePSR);
+         }
+@@ -31047,7 +31058,16 @@
+                 cen = aaa.getEntityId();
+             }
+             case ChargeAttackAction ignored -> {
++                Entity charger = game.getEntity(aaa.getEntityId());
++                int pending = (physicalAttackMoves == null) ? 0 : physicalAttackMoves.size();
+                 resolveChargeAttack(pr, cen);
++                if ((charger instanceof Mek) && Game.rulesManager.getRulesPhysical().chargeCompletesMovement()) {
++                    if ((physicalAttackMoves != null) && (physicalAttackMoves.size() > pending)) {
++                        queuePhysicalAttackMove(charger.getId(), () -> completeChargeRun(charger));
++                    } else {
++                        completeChargeRun(charger);
++                    }
++                }
+                 cen = aaa.getEntityId();
+             }
+             case AirMekRamAttackAction ignored -> {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ChargeCompletionChecksTest.java
+@@ -0,0 +1,307 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class ChargeCompletionChecksTest {
++
++    /** Rolls the scripted faces first, then 3s. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 3 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        boolean doSkillCheckInPlace(Entity entity, PilotingRollData roll) {
++            if (roll.getValue() > 0) {
++                throw new AssertionError("premature check: " + roll);
++            }
++            return true;
++        }
++
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int COLUMN = 2;
++    private static final int HEIGHT = 8;
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player red;
++    private Player blue;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The hex in the middle column, {@code row} hexes from the south edge of the board. */
++    private static Coords hex(int row) {
++        return new Coords(COLUMN, HEIGHT - 1 - row);
++    }
++
++    /** @param middleColumn from south to north, one level per hex; other hexes are clear at level 0 */
++    private void board(String rules, String... middleColumn) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 " + HEIGHT + "\n");
++        for (int y = 1; y <= HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                int row = HEIGHT - y;
++                String level = ((x == COLUMN + 1) && (row < middleColumn.length)) ? middleColumn[row] : "0";
++                board.append(String.format("hex %02d%02d %s \"\" \"\"\n", x, y, level));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        red = new Player(1, "Red");
++        blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        game.setCurrentRound(2);
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Entity add(String name, boolean vehicle, Player owner, int id, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, vehicle);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(0);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private Entity wolverine(int id, Coords position, int facing) {
++        return add("Wolverine WVR-6R", false, red, id, position, facing);
++    }
++
++    private Entity atlas(int id, Coords position) {
++        Entity target = add("Atlas AS7-D", false, blue, id, position, NORTH);
++        target.setDone(true);
++        return target;
++    }
++
++    private void charge(Entity attacker, Entity target) {
++        attacker.moved = EntityMovementType.MOVE_RUN;
++        attacker.delta_distance = 3;
++        ChargeAttackAction charge = new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              target.getPosition());
++        attacker.setDisplacementAttack(charge);
++        game.addDisplacementAttack(charge);
++    }
++
++    private void resolve(int... toHitDice) {
++        game.setupTeams();
++        dice.next(toHitDice);
++        Compute.setRNG(dice);
++        gameManager.resolvePhysicalAttacks();
++    }
++
++    private void damage(Entity mek, int location, int system) {
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(location); slot++) {
++            CriticalSlot critical = mek.getCritical(location, slot);
++            if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                  && (critical.getIndex() == system)) {
++                critical.setHit(true);
++                critical.setDestroyed(true);
++                return;
++            }
++        }
++        throw new AssertionError("Missing system " + system);
++    }
++
++    private Entity attack(String rules, boolean gyro, boolean miss) {
++        board(rules);
++        Entity attacker = wolverine(1, hex(1), NORTH);
++        Entity target = atlas(2, hex(2));
++        charge(attacker, target);
++        if (gyro) {
++            damage(attacker, Mek.LOC_CENTER_TORSO, Mek.SYSTEM_GYRO);
++        }
++        resolve(miss ? 1 : 6, miss ? 1 : 6);
++        return attacker;
++    }
++
++    @Test
++    void lateGyroHitAddsARollAtImpact() {
++        Entity attacker = attack(OptionsConstants.RULES_CORE, true, false);
++        assertEquals(hex(2), attacker.getPosition());
++        assertEquals(2, game.getPSRsForEntity(attacker).size());
++    }
++
++    @Test
++    void missedChargeStillCompletesTheRun() {
++        Entity attacker = attack(OptionsConstants.RULES_CORE, true, true);
++        assertEquals(hex(1), attacker.getPosition());
++        assertEquals(1, game.getPSRsForEntity(attacker).size());
++    }
++
++    @Test
++    void undamagedChargerHasOnlyTheChargeRoll() {
++        Entity attacker = attack(OptionsConstants.RULES_CORE, false, false);
++        assertEquals(1, game.getPSRsForEntity(attacker).size());
++    }
++
++    @Test
++    void totalWarfareHasNoExtraRunCheckAtImpact() {
++        Entity attacker = attack(OptionsConstants.RULES_TW, true, false);
++        assertEquals(1, game.getPSRsForEntity(attacker).size());
++    }
++
++    @Test
++    void blockedDefenderAddsTheChargeToItsDamageCheck() {
++        board(OptionsConstants.RULES_CORE, "0", "0", "0", "3");
++        Entity attacker = wolverine(1, hex(1), NORTH);
++        Entity target = atlas(2, hex(2));
++        charge(attacker, target);
++        attacker.delta_distance = 5;
++        resolve(6, 6);
++        assertEquals(hex(2), target.getPosition());
++        assertTrue(target.damageThisPhase >= 20);
++        gameManager.checkForPSRFromDamage();
++        List<PilotingRollData> rolls = game.getPSRsForEntity(target);
++        assertEquals(2, rolls.size());
++        PilotingRollData combined = new PilotingRollData(target.getId(), 5, "piloting");
++        rolls.forEach(roll -> combined.append(roll, false));
++        assertEquals(8, combined.getValue());
++    }
++
++    @Test
++    void gyroHitDoesNotForceACheckOnTheApproach() {
++        board(OptionsConstants.RULES_CORE);
++        Entity attacker = wolverine(1, hex(0), NORTH);
++        Entity target = atlas(2, hex(6));
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(red.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        damage(attacker, Mek.LOC_CENTER_TORSO, Mek.SYSTEM_GYRO);
++        MovePath path = new MovePath(game, attacker);
++        for (int i = 0; i < 5; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        path.addStep(MoveStepType.CHARGE, target);
++        assertTrue(path.isMoveLegal());
++        new MovePathHandler(gameManager, attacker, path, null).processMovement();
++        assertTrue(attacker.isCharging());
++        assertEquals(EntityMovementType.MOVE_RUN, attacker.moved);
++    }
++}

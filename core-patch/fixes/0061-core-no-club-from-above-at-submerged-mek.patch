@@ -1,0 +1,190 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -482,6 +482,13 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Attacker is prone");
+         }
+ 
++        // Core p.77
++        if ((target instanceof Mek submerged) && submerged.isUnderwater()
++              && (ae.getLocationStatus(club.getLocation()) != ILocationExposureStatus.WET)
++              && Game.rulesManager.getRulesPhysical().isClubAgainstSubmergedMekFromAboveBarred()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++        }
++
+         // Can we club the prone mek?
+         if ((target instanceof Entity) && ((Entity) target).isProne()) {
+             if (Game.rulesManager.getRulesPhysical().cannotClubProne(targetElevation, attackerElevation)) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -119,6 +119,12 @@
+         return 0;
+     }
+ 
++    /** {@inheritDoc} Core pp.77, 127 */
++    @Override
++    public boolean isClubAgainstSubmergedMekFromAboveBarred() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Shields reset their state at the end of the phase
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -69,6 +69,14 @@
+     public abstract int getClawToHitModifier();
+ 
+     /**
++     * Is a club attack against a fully submerged Mek impossible unless the attacking limb is under water too? If false,
++     * depth does not matter. Core pp.77, 127
++     */
++    public boolean isClubAgainstSubmergedMekFromAboveBarred() {
++        return false;
++    }
++
++    /**
+      * Should the shield reset with phase change.
+      *
+      * @return true if the shield resets with phase change
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/HatchetAgainstSubmergedMekTest.java
+@@ -0,0 +1,139 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.77, 127: a fully submerged Mek cannot be clubbed from above the water. An Archer with a hatchet stands in
++ * Depth 1, its arms above the surface, beside an Atlas in the water.
++ */
++class HatchetAgainstSubmergedMekTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords at, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static ToHitData hatchet(String rules, int depth, int targetElevation, boolean targetProne)
++          throws Exception {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:" + depth + "\" \"\"\n"
++              + "hex 0102 0 \"water:1\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        Entity archer = unit(game, "Archer ARC-2R", 1, one, new Coords(0, 1), 0, -1);
++        Mounted<?> hatchet = archer.addEquipment(EquipmentType.get("Hatchet"), Mek.LOC_RIGHT_ARM);
++        Entity atlas = unit(game, "Atlas AS7-D", 2, two, new Coords(0, 0), 3, targetElevation);
++        atlas.setProne(targetProne);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        return ClubAttackAction.toHit(game, archer.getId(), atlas, hatchet, ToHitData.HIT_NORMAL, false);
++    }
++
++    @Test
++    void coreRefusesAHatchetFromAboveAtAMekStandingInDepthTwo() throws Exception {
++        assertEquals(TargetRoll.IMPOSSIBLE, hatchet(OptionsConstants.RULES_CORE, 2, -2, false).getValue(),
++              "p.77: the target is fully submerged");
++    }
++
++    @Test
++    void coreRefusesAHatchetFromAboveAtAMekProneInDepthOne() throws Exception {
++        assertEquals(TargetRoll.IMPOSSIBLE, hatchet(OptionsConstants.RULES_CORE, 1, -1, true).getValue(),
++              "p.127: prone in Depth 1 is fully submerged");
++    }
++
++    @Test
++    void coreAllowsAHatchetAtAMekStandingInDepthOne() throws Exception {
++        ToHitData toHit = hatchet(OptionsConstants.RULES_CORE, 1, -1, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), "Control: " + toHit.getDesc());
++    }
++
++    @Test
++    void totalWarfareIsUnchanged() throws Exception {
++        ToHitData toHit = hatchet(OptionsConstants.RULES_TW, 2, -2, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), "Total Warfare control: " + toHit.getDesc());
++    }
++}

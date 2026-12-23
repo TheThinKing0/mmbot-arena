@@ -1,0 +1,22 @@
+Speed: find the stored odds of a path
+
+BasicPathRanker looks up the odds of a path with a copy of it. MegaMek stores them by end hex,
+facing and type of move, so the copy finds them. Once they are stored per route, as in the fix of
+piloting-roll odds, the copy does not. The path itself is now used, which saves working out its
+rolls twice. Without that fix this change has no effect. No decision changes.
+
+Test. MegaMek's BasicPathRankerTest. In 240 movement decisions the choices are the same and the
+lists of piloting rolls worked out fall from 120,549 to 62,327.
+
+diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+@@ -1893,7 +1893,7 @@
+         MovePath pathCopy = path.clone();
+ 
+         // Worry about failed piloting rolls (weighted by Fall Shame).
+-        double successProbability = getMovePathSuccessProbability(pathCopy);
++        double successProbability = getMovePathSuccessProbability(path);
+         double fallMod = calculateFallMod(successProbability);
+         scores.put("fallMod", fallMod);
+         scores.put("successProbability", successProbability);

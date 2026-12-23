@@ -1,0 +1,57 @@
+Units without a shot head for where the enemy is
+
+A unit that sees enemies but has no shot moves toward contact. MegaMek sent it to the hexes where
+enemies had stood on earlier turns. It now heads for the present positions of visible enemies.
+
+Test. PathEnumeratorTest, updated: its mock Princess now has a FireControlState. In 58 positions
+without a shot, after the enemy had moved away, 52 units end nearer to it and 3 farther.
+
+diff --git a/megamek/src/megamek/client/bot/princess/PathEnumerator.java b/megamek/src/megamek/client/bot/princess/PathEnumerator.java
+--- a/megamek/src/megamek/client/bot/princess/PathEnumerator.java
++++ b/megamek/src/megamek/client/bot/princess/PathEnumerator.java
+@@ -533,6 +533,18 @@
+                 }
+                 break;
+             case MoveToContact:
++                // The heat map can hold hexes that visible enemies have left.
++                for (Targetable target : FireControl.getAllTargetableEnemyEntities(getOwner().getLocalPlayer(),
++                      getGame(), getOwner().getFireControlState())) {
++                    if ((target instanceof Entity enemy) && !enemy.isCrippled()) {
++                        destinations.add(enemy.getPosition());
++                        destinations.addAll(enemy.getPosition().allAdjacent());
++                    }
++                }
++                if (!destinations.isEmpty()) {
++                    getOwner().getUnitBehaviorTracker().getWaypointForEntity(mover).ifPresent(destinations::add);
++                    break;
++                }
+ 
+                 // If there are no active or sensor contacts, check the heat maps for best
+                 // location
+diff --git a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java b/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
+--- a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
+@@ -137,6 +137,7 @@
+         when(princess.getUnitBehaviorTracker()).thenReturn(behaviorTracker);
+         when(princess.getClusterTracker()).thenReturn(new BoardClusterTracker());
+         when(princess.getEnemyHotSpots()).thenReturn(List.of());
++        when(princess.getFireControlState()).thenReturn(new FireControlState());
+         when(behaviorTracker.getBehaviorType(mek, princess)).thenReturn(BehaviorType.MoveToContact);
+         when(behaviorTracker.getWaypointForEntity(mek)).thenReturn(Optional.empty());
+ 
+@@ -213,6 +214,7 @@
+         when(princess.getUnitBehaviorTracker()).thenReturn(behaviorTracker);
+         when(princess.getClusterTracker()).thenReturn(new BoardClusterTracker());
+         when(princess.getEnemyHotSpots()).thenReturn(List.of());
++        when(princess.getFireControlState()).thenReturn(new FireControlState());
+         when(behaviorTracker.getBehaviorType(mek, princess)).thenReturn(BehaviorType.MoveToContact);
+         when(behaviorTracker.getWaypointForEntity(mek)).thenReturn(Optional.empty());
+ 
+@@ -300,6 +302,7 @@
+         when(princess.getUnitBehaviorTracker()).thenReturn(behaviorTracker);
+         when(princess.getClusterTracker()).thenReturn(new BoardClusterTracker());
+         when(princess.getEnemyHotSpots()).thenReturn(List.of());
++        when(princess.getFireControlState()).thenReturn(new FireControlState());
+         when(behaviorTracker.getBehaviorType(mek, princess)).thenReturn(BehaviorType.MoveToContact);
+         when(behaviorTracker.getWaypointForEntity(mek)).thenReturn(Optional.empty());
+ 

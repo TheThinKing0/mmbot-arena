@@ -1,0 +1,308 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -275,4 +275,10 @@
+         return loc >= 0 && mek.getInternal(next) > 0 && mek.hasCompositeStructure(loc)
+               && (ammoExplosion || mek.getArmor(next) <= 0);
+     }
++
++    /** {@inheritDoc} Core p.99 */
++    @Override
++    public boolean isDisarmedImmobileMekDestroyed() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -109,4 +109,9 @@
+ 
+     /** Whether the second pip of a point of composite structure damage transfers to the next location. */
+     public abstract boolean transfersCompositePip(Mek mek, HitData hit, boolean ammoExplosion);
++
++    /**
++     * Is a Mek destroyed when it has no working ranged weapon and is immobile? If false, it stays in play. Core p.99
++     */
++    public abstract boolean isDisarmedImmobileMekDestroyed();
+ }
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesUnits.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesUnits.java
+@@ -157,4 +157,9 @@
+     public boolean transfersCompositePip(Mek mek, HitData hit, boolean ammoExplosion) {
+         return false;
+     }
++
++    @Override
++    public boolean isDisarmedImmobileMekDestroyed() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -1528,6 +1528,34 @@
+     }
+ 
+     /**
++     * Immobile as Core p.49 lists it, with no working ranged weapon; anti-missile systems do not count. A leg lost in
++     * the ending phase is only doomed at this point.
++     */
++    private static boolean isDisarmedAndImmobile(Entity entity) {
++        return (entity instanceof Mek) && entity.isDeployed() && (entity.getPosition() != null) && !entity.isDoomed()
++              && !entity.isDestroyed() && (entity.isImmobile() || allLegsLost(entity)
++              || ((entity.getWalkMP(MPCalculationSetting.PERM_IMMOBILIZED) == 0)
++              && (entity.getRunMP(MPCalculationSetting.PERM_IMMOBILIZED) == 0)
++              && (entity.getJumpMP(MPCalculationSetting.PERM_IMMOBILIZED) == 0)))
++              && entity.getWeaponList().stream().allMatch(weapon -> weapon.isDestroyed() || weapon.isHit()
++              || weapon.isMissing() || weapon.getType().hasFlag(WeaponType.F_AMS));
++    }
++
++    /** True if every leg of the unit is destroyed or doomed. */
++    private static boolean allLegsLost(Entity entity) {
++        boolean anyLeg = false;
++        for (int location = 0; location < entity.locations(); location++) {
++            if (entity.locationIsLeg(location)) {
++                anyLeg = true;
++                if (!entity.isLocationBad(location) && !entity.isLocationDoomed(location)) {
++                    return false;
++                }
++            }
++        }
++        return anyLeg;
++    }
++
++    /**
+      * Called at the beginning of each phase. Sets and resets any entity parameters that need to be reset.
+      */
+     void resetEntityPhase(GamePhase phase) {
+@@ -1540,6 +1568,9 @@
+ 
+         for (Entity entity : game.getEntitiesVector()) {
+             entity.newPhase(phase);
++            if (Game.rulesManager.getRulesUnits().isDisarmedImmobileMekDestroyed() && isDisarmedAndImmobile(entity)) {
++                addReport(destroyEntity(entity, "all ranged weapons destroyed and immobile"));
++            }
+             if (entity.isDoomed()) {
+                 entity.setDestroyed(true);
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DisarmedImmobileMekTest.java
+@@ -0,0 +1,221 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.49, 99: a Mek with no working ranged weapon that is immobile is destroyed at the end of the phase. */
++class DisarmedImmobileMekTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Entity atlas;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void placeAtlas(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 3 3\n"
++              + "hex 0101 0 \"\" \"\"\nhex 0201 0 \"\" \"\"\nhex 0301 0 \"\" \"\"\n"
++              + "hex 0102 0 \"\" \"\"\nhex 0202 0 \"\" \"\"\nhex 0302 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nhex 0203 0 \"\" \"\"\nhex 0303 0 \"\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        atlas = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(atlas, "Atlas AS7-D could not be loaded");
++        atlas.setId(1);
++        atlas.setOwner(player);
++        game.addEntity(atlas);
++        atlas.setPosition(new Coords(1, 1));
++        atlas.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private void loseBothLegs() {
++        atlas.destroyLocation(Mek.LOC_LEFT_LEG);
++        atlas.destroyLocation(Mek.LOC_RIGHT_LEG);
++        atlas.applyDamage();
++        atlas.setProne(true);
++    }
++
++    private void loseWeaponsExcept(int keep) {
++        for (WeaponMounted weapon : atlas.getWeaponList()) {
++            if (keep-- <= 0) {
++                weapon.setHit(true);
++            }
++        }
++    }
++
++    private boolean destroyedAtTheNextPhase() {
++        gameManager.resetEntityPhase(GamePhase.PHYSICAL);
++        return atlas.isDestroyed() || atlas.isDoomed();
++    }
++
++    @Test
++    void coreLeglessAndDisarmedMekIsDestroyed() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        loseBothLegs();
++        loseWeaponsExcept(0);
++
++        assertTrue(destroyedAtTheNextPhase(), "0 MP and no ranged weapon: the Atlas is destroyed and removed");
++    }
++
++    @Test
++    void coreLegsLostInThisPhaseCountAtItsEnd() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        atlas.destroyLocation(Mek.LOC_LEFT_LEG);
++        atlas.destroyLocation(Mek.LOC_RIGHT_LEG);
++        loseWeaponsExcept(0);
++        gameManager.resetEntityPhase(GamePhase.PHYSICAL);
++        assertTrue(gameManager.getGame().getEntity(atlas.getId()) == null,
++              "p.99: legs and weapons lost in the phase: removed at the end of that phase, not one phase later");
++    }
++
++    @Test
++    void coreOneWeaponLeftKeepsItInPlay() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        loseBothLegs();
++        loseWeaponsExcept(1);
++
++        assertFalse(destroyedAtTheNextPhase(), "It can still fire one weapon");
++    }
++
++    @Test
++    void coreShutDownAndDisarmedMekIsDestroyed() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        loseWeaponsExcept(0);
++        atlas.setShutDown(true);
++
++        assertTrue(destroyedAtTheNextPhase(), "Literal text: a shut-down 'Mek is immobile (p.49), so disarmed it is destroyed");
++    }
++
++    @Test
++    void coreDisarmedMekThatCanMoveStaysInPlay() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        loseWeaponsExcept(0);
++
++        assertFalse(destroyedAtTheNextPhase(), "Control: disarmed but mobile");
++    }
++
++    private void hitEveryLegActuator() {
++        for (int leg : new int[] { Mek.LOC_LEFT_LEG, Mek.LOC_RIGHT_LEG }) {
++            for (int slot = 0; slot < 4; slot++) {
++                CriticalSlot cs = atlas.getCritical(leg, slot);
++                gameManager.applyCriticalHit(atlas, leg, cs, true, 0, false);
++            }
++        }
++    }
++
++    @Test
++    void coreActuatorHitsInTheEndingPhaseLeaveOneMpAndKeepItInPlay() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        loseWeaponsExcept(0);
++        hitEveryLegActuator();
++
++        assertFalse(destroyedAtTheNextPhase(), "Control: hit in the phase that ends, not immobile");
++        atlas.applyDamage();
++        assertEquals(1, atlas.getWalkMP(), "pp.44, 99: leg actuator damage cannot take a Mek below 1 Walking MP");
++        assertFalse(destroyedAtTheNextPhase(), "Once the hits are applied it still has 1 MP and stays");
++    }
++
++    @Test
++    void coreDestroyedGyroIsNotImmobile() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        loseWeaponsExcept(0);
++        for (int slot = 0; slot < atlas.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO); slot++) {
++            CriticalSlot cs = atlas.getCritical(Mek.LOC_CENTER_TORSO, slot);
++            if ((cs != null) && (cs.getType() == CriticalSlot.TYPE_SYSTEM) && (cs.getIndex() == Mek.SYSTEM_GYRO)) {
++                cs.setHit(true);
++            }
++        }
++        atlas.setProne(true);
++
++        assertFalse(destroyedAtTheNextPhase(), "p.49: a Mek with a destroyed gyro is not immobile");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeAtlas(OptionsConstants.RULES_TW);
++        loseBothLegs();
++        loseWeaponsExcept(0);
++
++        assertFalse(destroyedAtTheNextPhase(), "Only the Core rule set is changed");
++    }
++}

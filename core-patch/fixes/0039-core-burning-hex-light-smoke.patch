@@ -1,0 +1,254 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3334,6 +3334,25 @@
+     }
+ 
+     /**
++     * The smoke level of a hex for line of sight and attack modifiers, with a fire counted as light smoke where the
++     * rules say so. Core p.124
++     *
++     * @return the smoke level, {@link Terrain#LEVEL_NONE} if none
++     */
++    public static int smokeLevelForSight(Hex hex) {
++        int smoke = hex.terrainLevel(Terrains.SMOKE);
++        if (hex.containsTerrain(Terrains.FIRE) && !hex.containsTerrain(Terrains.BUILDING)
++              && Game.rulesManager.getRulesTarget().isBurningHexLightSmoke()) {
++            if (smoke == Terrain.LEVEL_NONE) {
++                return SmokeCloud.SMOKE_LIGHT;
++            } else if (smoke == SmokeCloud.SMOKE_LIGHT) {
++                return SmokeCloud.SMOKE_HEAVY; // two light smokes (p.124)
++            }
++        }
++        return smoke;
++    }
++
++    /**
+      * Modifier to attacks due to target terrain TODO:um....should VTOLs get modifiers for smoke, etc.
+      */
+     public static ToHitData getTargetTerrainModifier(Game game, Targetable target) {
+@@ -3389,7 +3408,7 @@
+               || !hasWoods;
+         boolean isAboveSmoke = (entityTarget == null)
+               || (entityTarget.relHeight() + 1 > 2)
+-              || !hex.containsTerrain(Terrains.SMOKE);
++              || (smokeLevelForSight(hex) == Terrain.LEVEL_NONE);
+         boolean isUnderwater = (entityTarget != null)
+               && hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
+               && (entityTarget.getElevation() < hex.getLevel());
+@@ -3446,7 +3465,7 @@
+             smokeRoom = Math.max(0, 2 - Math.min(2, Math.max(0, woodsLevel)));
+         }
+         if (!isAboveSmoke && !isUnderwater && !underwaterWeapon && (smokeRoom > 0)) {
+-            int smoke = hex.terrainLevel(Terrains.SMOKE);
++            int smoke = smokeLevelForSight(hex);
+             switch (((smokeRoom == 1) && (smoke == SmokeCloud.SMOKE_HEAVY)) ? SmokeCloud.SMOKE_LIGHT : smoke) {
+                 case SmokeCloud.SMOKE_LIGHT:
+                 case SmokeCloud.SMOKE_LI_LIGHT:
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1677,7 +1677,7 @@
+             int foliageElev = Terrains.getTerrainElevation(Terrains.FOLIAGE_ELEV,
+                   hex.terrainLevel(Terrains.FOLIAGE_ELEV),
+                   false);
+-            int smokeLevel = hex.terrainLevel(Terrains.SMOKE);
++            int smokeLevel = Compute.smokeLevelForSight(hex);
+             boolean hasFoliage = (woodsLevel != Terrain.LEVEL_NONE) || (jungleLevel != Terrain.LEVEL_NONE);
+ 
+             if (hasFoliage || smokeLevel != Terrain.LEVEL_NONE) {
+@@ -1742,8 +1742,8 @@
+                     int smokeRoom = smokeCap ? Math.max(0, 2 - woodsPointsHere) : 2;
+                     // smoke and woods stack for LOS so check them both
+                     switch (smokeRoom == 0 ? Terrain.LEVEL_NONE
+-                          : ((smokeRoom == 1) && (hex.terrainLevel(Terrains.SMOKE) == SmokeCloud.SMOKE_HEAVY))
+-                          ? SmokeCloud.SMOKE_LIGHT : hex.terrainLevel(Terrains.SMOKE)) {
++                          : ((smokeRoom == 1) && (smokeLevel == SmokeCloud.SMOKE_HEAVY))
++                          ? SmokeCloud.SMOKE_LIGHT : smokeLevel) {
+                         case SmokeCloud.SMOKE_LIGHT:
+                         case SmokeCloud.SMOKE_LI_LIGHT:
+                         case SmokeCloud.SMOKE_LI_HEAVY:
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -84,6 +84,12 @@
+     /** {@inheritDoc} Core p.124 */
+     @Override
+     public boolean isSmokeCappedWithWoods() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core p.124 */
++    @Override
++    public boolean isBurningHexLightSmoke() {
+         return true;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -88,6 +88,14 @@
+     }
+ 
+     /**
++     * Does a burning hex count as light smoke, two levels high, for line of sight and attack modifiers? If false, a
++     * fire adds no smoke to its own hex. Core p.124
++     */
++    public boolean isBurningHexLightSmoke() {
++        return false;
++    }
++
++    /**
+      * What is the secondary arc modifier.
+      *
+      * @return the secondary arc modifier
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/BurningHexLightSmokeTest.java
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core p.124: a burning hex counts as light smoke. A Wolverine fires at an adjacent Atlas; the modifier is the
++ * difference from a clear hex.
++ */
++class BurningHexLightSmokeTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private String rules = OptionsConstants.RULES_CORE;
++
++    private int targetNumber(String terrain) {
++        return targetNumber(terrain, null);
++    }
++
++    /** With {@code between} set, the Atlas stands two hexes away and the hex between has that terrain. */
++    private int targetNumber(String terrain, String between) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard((between == null)
++              ? "size 1 2\nhex 0101 0 \"" + terrain + "\" \"\"\nhex 0102 0 \"\" \"\"\nend"
++              : "size 1 3\nhex 0101 0 \"" + terrain + "\" \"\"\nhex 0102 0 \"" + between + "\" \"\"\n"
++                    + "hex 0103 0 \"\" \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        Entity attacker = unit(game, "Wolverine WVR-6R", 1, owner, new Coords(0, (between == null) ? 1 : 2), 0);
++        Entity target = unit(game, "Atlas AS7-D", 2, enemy, new Coords(0, 0), 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        WeaponMounted laser = attacker.getWeaponList().stream()
++              .filter(w -> w.getType().getName().equals("Medium Laser")).findFirst().orElseThrow();
++        return new WeaponAttackAction(1, 2, attacker.getEquipmentNum(laser)).toHit(game).getValue();
++    }
++
++    private Entity unit(Game game, String name, int id, Player owner, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    @ParameterizedTest(name = "{0}: +{1}")
++    @CsvSource({ "fire:1, 1", "woods:1;fire:1, 2", "woods:2;fire:1, 2", "woods:1;smoke:2;fire:1, 2" })
++    void aBurningHexIsLightSmoke(String terrain, int modifier) {
++        assertEquals(modifier, targetNumber(terrain) - targetNumber(""), "p.124: " + terrain);
++    }
++
++    @Test
++    void anInterveningBurningHexIsLightSmoke() {
++        assertEquals(1, targetNumber("", "fire:1") - targetNumber("", ""), "p.124: light smoke between: +1");
++    }
++
++    @Test
++    void anInterveningBurningLightWoodsHexCountsAsHeavyWoods() {
++        assertEquals(2, targetNumber("", "woods:1;fire:1") - targetNumber("", ""),
++              "p.124: light smoke and light woods between count as heavy woods (+2)");
++    }
++
++    /** Two light smokes give +2. */
++    @Test
++    void aBurningHexWithALightSmokeCloudIsTwoLightSmokes() {
++        assertEquals(2, targetNumber("smoke:1;fire:1") - targetNumber(""),
++              "p.124: two separate instances of light smoke give +2");
++    }
++
++    @Test
++    void totalWarfareBurningHexHasNoSmokeOfItsOwn() {
++        rules = OptionsConstants.RULES_TW;
++        assertEquals(1, targetNumber("woods:1;fire:1") - targetNumber(""), "Total Warfare: light woods only");
++    }
++}

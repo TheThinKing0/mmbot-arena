@@ -1,0 +1,316 @@
+Punches, kicks and physical weapons use the rules' numbers in the movement estimate
+
+Punches and kicks are at Piloting Skill -1, damage to either leg counts against every kick, and
+damaged actuators reduce damage (Core Rulebook, pp. 77, 81-82). MegaMek's estimate used 0 and -2,
+looked at one leg and ignored actuator damage. The modifiers and damage now come from the rules in
+play and the attacks themselves. A weapon held in an arm also gets that arm's side arc and reaches a
+target one level lower. A Mek with a missing leg cannot kick, a quad kicks with its front legs, and
+a tripod's third leg counts.
+
+Test. FireControlTest.testGuessToHitModifierPhysical and PhysicalInfoTest.testInitDamage, updated to
+the rules in play. 8,100 estimates compared with PunchAttackAction, KickAttackAction and
+ClubAttackAction: none differs.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -194,6 +194,7 @@
+           "Infantry too far away");
+     static final TargetRollModifier TH_PHY_K_HIP = new TargetRollModifier(TargetRoll.IMPOSSIBLE,
+           "can't kick with broken hip");
++    static final TargetRollModifier TH_PHY_K_NO_LEG = new TargetRollModifier(TargetRoll.IMPOSSIBLE, "leg missing");
+     static final TargetRollModifier TH_PHY_K_UPPER_LEG = new TargetRollModifier(2, "upper leg actuator destroyed");
+     static final TargetRollModifier TH_PHY_K_LOWER_LEG = new TargetRollModifier(2, "lower leg actuator destroyed");
+     static final TargetRollModifier TH_PHY_K_FOOT = new TargetRollModifier(1, "foot actuator destroyed");
+@@ -586,6 +587,10 @@
+             arc = Compute.ARC_LEFT_ARM;
+         } else if (PhysicalAttackType.RIGHT_PUNCH == attackType) {
+             arc = Compute.ARC_RIGHT_ARM;
++        } else if ((club != null) && (Mek.LOC_LEFT_ARM == club.getLocation())) {
++            arc = Compute.ARC_LEFT_ARM; // Core p. 82
++        } else if ((club != null) && (Mek.LOC_RIGHT_ARM == club.getLocation())) {
++            arc = Compute.ARC_RIGHT_ARM;
+         } else {
+             arc = Compute.ARC_FORWARD; // assume kick
+         }
+@@ -629,7 +634,8 @@
+             }
+ 
+             // Base to hit chance.
+-            toHitData.addModifier(shooter.getCrew().getPiloting(), TH_PHY_BASE);
++            toHitData.addModifier(shooter.getCrew().getPiloting()
++                  + Game.rulesManager.getRulesPhysical().getPunchModifier(), TH_PHY_BASE);
+             if (!shooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM, armLocation)) {
+                 toHitData.addModifier(TH_PHY_P_UPPER_ARM);
+             }
+@@ -643,8 +649,8 @@
+             if (club == null) {
+                 return new ToHitData(TH_PHY_NO_CLUB);
+             }
+-            // Reach approximated like a punch: the weapon is swung by the arms.
+-            if ((attackerHeight < targetElevation) || (attackerHeight > targetHeight)) {
++            // Any part of the target between the attacker's feet and arms, as in ClubAttackAction (Core p. 77).
++            if ((attackerHeight < targetElevation) || (attackerElevation > targetHeight)) {
+                 return new ToHitData(TH_PHY_TOO_MUCH_ELEVATION);
+             }
+             if (shooterState.isProne()) {
+@@ -674,18 +680,29 @@
+             if ((shooter).hasHipCrit()) {
+                 return new ToHitData(TH_PHY_K_HIP);
+             }
+-            final int legLocation = PhysicalAttackType.RIGHT_KICK == attackType ? Mek.LOC_RIGHT_LEG : Mek.LOC_LEFT_LEG;
+ 
+             // Base to hit chance.
+-            toHitData.addModifier(shooter.getCrew().getPiloting() - 2, TH_PHY_BASE);
+-            if (!shooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, legLocation)) {
+-                toHitData.addModifier(TH_PHY_K_UPPER_LEG);
+-            }
+-            if (!shooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, legLocation)) {
+-                toHitData.addModifier(TH_PHY_K_LOWER_LEG);
+-            }
+-            if (!shooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, legLocation)) {
+-                toHitData.addModifier(TH_PHY_K_FOOT);
++            toHitData.addModifier(shooter.getCrew().getPiloting()
++                  + Game.rulesManager.getRulesPhysical().getKickModifier(), TH_PHY_BASE);
++            // Damage to either leg counts against every kick (Core p. 81). A quad kicks with its front legs, its arms.
++            final List<Integer> legLocations = new ArrayList<>(shooter.entityIsQuad()
++                  ? List.of(Mek.LOC_RIGHT_ARM, Mek.LOC_LEFT_ARM) : List.of(Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_LEG));
++            if (shooter.isTripodMek()) {
++                legLocations.add(Mek.LOC_CENTER_LEG);
++            }
++            for (final int legLocation : legLocations) {
++                if (shooter.isLocationBad(legLocation)) {
++                    return new ToHitData(TH_PHY_K_NO_LEG);
++                }
++                if (!shooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, legLocation)) {
++                    toHitData.addModifier(TH_PHY_K_UPPER_LEG);
++                }
++                if (!shooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, legLocation)) {
++                    toHitData.addModifier(TH_PHY_K_LOWER_LEG);
++                }
++                if (!shooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, legLocation)) {
++                    toHitData.addModifier(TH_PHY_K_FOOT);
++                }
+             }
+             if (target instanceof Infantry) {
+                 if (0 == distance) {
+diff --git a/megamek/src/megamek/client/bot/princess/PhysicalInfo.java b/megamek/src/megamek/client/bot/princess/PhysicalInfo.java
+--- a/megamek/src/megamek/client/bot/princess/PhysicalInfo.java
++++ b/megamek/src/megamek/client/bot/princess/PhysicalInfo.java
+@@ -252,10 +252,15 @@
+             return;
+         }
+ 
++        boolean targetIsConventionalInfantry = (getTarget() instanceof Entity targetEntity)
++              && targetEntity.isConventionalInfantry();
++
+         // Calculate the max damage.
+         if (physicalAttackType.isPunch()) {
+             if ((getShooter() instanceof BipedMek) || (getShooter() instanceof TripodMek)) {
+-                setMaxDamage((int) Math.ceil(getShooter().getWeight() / 10.0));
++                int arm = (PhysicalAttackType.RIGHT_PUNCH == physicalAttackType)
++                      ? PunchAttackAction.RIGHT : PunchAttackAction.LEFT;
++                setMaxDamage(PunchAttackAction.getDamageFor(getShooter(), arm, targetIsConventionalInfantry, false));
+             } else {
+                 // Only bipeds & tripods can punch.
+                 logger.warn(msg.append("\n\tnon-biped/tripod trying to punch!").toString());
+@@ -278,19 +283,11 @@
+                 setExpectedDamageOnHit(0);
+                 return;
+             }
+-            boolean targetIsConventionalInfantry = (getTarget() instanceof Entity targetEntity)
+-                  && targetEntity.isConventionalInfantry();
+             setMaxDamage(ClubAttackAction.getDamageFor(getShooter(), club, targetIsConventionalInfantry, false));
+         } else { // assuming kick
+-            setMaxDamage((int) Math.floor(getShooter().getWeight() / 5.0));
+-        }
+-
+-        // Triple-Strength Myomer doubles physical damage when active (see KickAttackAction). Activation is
+-        // based on the Mek's current heat (this turn's heat is not applied until the heat phase, after
+-        // physicals resolve), so double the estimate whenever TSM is active now; a Mek runs hot over prior
+-        // turns to switch standard TSM on, and industrial/prototype TSM are always on.
+-        if ((getShooter() instanceof Mek mek) && mek.hasActiveTSM()) {
+-            setMaxDamage(getMaxDamage() * 2);
++            int leg = (PhysicalAttackType.RIGHT_KICK == physicalAttackType)
++                  ? KickAttackAction.RIGHT : KickAttackAction.LEFT;
++            setMaxDamage(KickAttackAction.getDamageFor(getShooter(), leg, targetIsConventionalInfantry));
+         }
+ 
+         if (shooterState.hasNaturalAptPiloting()) {
+diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
+--- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
+@@ -1705,6 +1705,8 @@
+ 
+     @Test
+     void testGuessToHitModifierPhysical() {
++        final int kickModifier = Game.rulesManager.getRulesPhysical().getKickModifier();
++        final int punchModifier = Game.rulesManager.getRulesPhysical().getPunchModifier();
+ 
+         // guessToHitModifierHelperForAnyAttack being tested elsewhere.
+         doReturn(new ToHitData()).when(testFireControl)
+@@ -1734,6 +1736,9 @@
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(true);
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(true);
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, Mek.LOC_LEFT_LEG)).thenReturn(true);
++        when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_RIGHT_LEG)).thenReturn(true);
++        when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, Mek.LOC_RIGHT_LEG)).thenReturn(true);
++        when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, Mek.LOC_RIGHT_LEG)).thenReturn(true);
+ 
+         final Hex mockTargetHex = mock(Hex.class);
+         when(mockTargetHex.getLevel()).thenReturn(0);
+@@ -1743,7 +1748,7 @@
+ 
+         // Test a regular kick.
+         ToHitData expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+                     mockShooterState,
+@@ -1755,7 +1760,7 @@
+         // Test a superheavy mek attempting a kick.
+         when(((Mek) mockShooter).getCockpitType()).thenReturn(Mek.COCKPIT_SUPERHEAVY);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_SUPER);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1770,7 +1775,7 @@
+         when(mockGameOptions.booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_TAC_OPS_PHYSICAL_ATTACK_PSR)).thenReturn(
+               true);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_LIGHT);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1781,7 +1786,7 @@
+                     mockGame));
+         when(mockShooter.getWeightClass()).thenReturn(EntityWeightClass.WEIGHT_MEDIUM);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_MEDIUM);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1792,7 +1797,7 @@
+                     mockGame));
+         when(mockShooter.getWeightClass()).thenReturn(EntityWeightClass.WEIGHT_HEAVY);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+                     mockShooterState,
+@@ -1818,7 +1823,7 @@
+                     mockGame));
+         when(mockTargetState.getPosition()).thenReturn(new Coords(0, 0)); // Move them into my hex.
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_K_INF);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1832,7 +1837,7 @@
+         // Test kicking with a busted foot.
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, Mek.LOC_LEFT_LEG)).thenReturn(false);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_K_FOOT);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1846,7 +1851,7 @@
+         // Test kicking with a bad lower leg actuator.
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(false);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_K_LOWER_LEG);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1860,7 +1865,7 @@
+         // Test kicking with a bad upper leg actuator.
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(false);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting() - 2, FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + kickModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_K_UPPER_LEG);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1869,7 +1874,7 @@
+                     mockTargetState,
+                     PhysicalAttackType.LEFT_KICK,
+                     mockGame));
+-        when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_RIGHT_LEG)).thenReturn(true);
++        when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(true);
+ 
+         // Test kicking with a busted hip.
+         when(mockShooter.hasHipCrit()).thenReturn(true);
+@@ -1897,7 +1902,7 @@
+ 
+         // Test a regular punch.
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting(), FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + punchModifier, FireControl.TH_PHY_BASE);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+                     mockShooterState,
+@@ -1909,7 +1914,7 @@
+         // Test having the 'easy to pilot' quirk.
+         when(mockShooter.hasQuirk(OptionsConstants.QUIRK_POS_EASY_PILOT)).thenReturn(true);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting(), FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + punchModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_EASY_PILOT);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1920,7 +1925,7 @@
+                     mockGame));
+         when(mockCrew.getPiloting()).thenReturn(2); // Pilot too good to use the quirk.
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting(), FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + punchModifier, FireControl.TH_PHY_BASE);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+                     mockShooterState,
+@@ -1934,7 +1939,7 @@
+         /// Test having a damaged/missing hand.
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_HAND, Mek.LOC_LEFT_ARM)).thenReturn(false);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting(), FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + punchModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_P_HAND);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1948,7 +1953,7 @@
+         /// Test having a damaged/missing upper arm.
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM, Mek.LOC_LEFT_ARM)).thenReturn(false);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting(), FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + punchModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_P_UPPER_ARM);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+@@ -1962,7 +1967,7 @@
+         /// Test having a damaged/missing lower arm.
+         when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_ARM, Mek.LOC_LEFT_ARM)).thenReturn(false);
+         expected = new ToHitData();
+-        expected.addModifier(mockCrew.getPiloting(), FireControl.TH_PHY_BASE);
++        expected.addModifier(mockCrew.getPiloting() + punchModifier, FireControl.TH_PHY_BASE);
+         expected.addModifier(FireControl.TH_PHY_P_LOWER_ARM);
+         assertToHitDataEquals(expected,
+               testFireControl.guessToHitModifierPhysical(mockShooter,
+diff --git a/megamek/unittests/megamek/client/bot/princess/PhysicalInfoTest.java b/megamek/unittests/megamek/client/bot/princess/PhysicalInfoTest.java
+--- a/megamek/unittests/megamek/client/bot/princess/PhysicalInfoTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/PhysicalInfoTest.java
+@@ -85,6 +85,7 @@
+         Entity mockShooter = mock(BipedMek.class);
+         when(mockShooter.getId()).thenReturn(1);
+         when(mockShooter.getWeight()).thenReturn(50.0);
++        when(mockShooter.hasWorkingSystem(anyInt(), anyInt())).thenReturn(true);
+ 
+         EntityState mockShooterState = mock(EntityState.class);
+ 

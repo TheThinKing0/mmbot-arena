@@ -1,0 +1,241 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4205,6 +4205,7 @@
+             // can't move a mek into a hex with an enemy mek
+             if ((entity instanceof Mek) &&
+                 Compute.isEnemyIn(game, entity, dest, true, true, getElevation(), true)
++                && blockedByMobileEnemy(game, entity, dest, true)
+             ) {
+                 return false;
+             }
+@@ -4212,6 +4213,7 @@
+             // Can't move out of a hex with an enemy unit unless we started
+             // there, BUT we're allowed to turn, unload/Disconnect, or go prone.
+             if (Compute.isEnemyIn(game, entity, src, false, entity instanceof Mek, srcEl, true) &&
++                blockedByMobileEnemy(game, entity, src, false) &&
+                 !src.equals(entity.getPosition()) &&
+                 (type != MoveStepType.TURN_LEFT) &&
+                 (type != MoveStepType.TURN_RIGHT) &&
+@@ -5025,4 +5027,24 @@
+     public boolean isClimbMode() {
+         return (type == MoveStepType.CLIMB_MODE_ON) || (type == MoveStepType.CLIMB_MODE_OFF);
+     }
++
++    /**
++     * True if an enemy other than an immobile Mek is in the hex, or if the rules do not allow moving through immobile
++     * enemy Meks. Core p.49
++     *
++     * @param onlyMeks consider enemy Meks only
++     */
++    private static boolean blockedByMobileEnemy(Game game, Entity entity, Coords coords, boolean onlyMeks) {
++        if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().canMoveThroughImmobileEnemyMek()) {
++            return true;
++        }
++        for (Entity other : game.getEntitiesVector(coords)) {
++            if (other.isEnemyOf(entity) && !other.isHidden() && !other.isMakingDfa()
++                  && (!onlyMeks || (other instanceof Mek)) && !(other instanceof Infantry)
++                  && !((other instanceof Mek) && other.isImmobile())) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -190,6 +190,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.49 */
++    @Override
++    public boolean canMoveThroughImmobileEnemyMek() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Core rules p.114
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -190,6 +190,14 @@
+     }
+ 
+     /**
++     * May a Mek move through, but not stop in, a hex that holds only immobile enemy Meks? If false, any enemy Mek
++     * blocks the hex. Core p.49
++     */
++    public boolean canMoveThroughImmobileEnemyMek() {
++        return false;
++    }
++
++    /**
+      * What are the criteria to allow for domino effect changes
+      *
+      * @param direction The direction the violation is coming from
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/MoveThroughImmobileEnemyTest.java
+@@ -0,0 +1,163 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core p.49: a Mek may move through the hex of an immobile enemy Mek but not stop there. The Atlas stands in the hex
++ * north of the Wolverine.
++ */
++class MoveThroughImmobileEnemyTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, boolean shutDown) {
++        place(rules, shutDown, 0, "");
++    }
++
++    /** The enemy's hex (0, 3) has the given level and terrain. */
++    private Entity place(String rules, boolean shutDown, int level, String terrain) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 5\n");
++        for (int y = 1; y <= 5; y++) {
++            board.append(String.format("hex 01%02d %d \"%s\" \"\"\n", y, (y == 4) ? level : 0,
++                  (y == 4) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        mek = unit("Wolverine WVR-6R", 1, owner, new Coords(0, 4));
++        Entity atlas = unit("Atlas AS7-D", 2, enemy, new Coords(0, 3));
++        atlas.setShutDown(shutDown);
++        if (terrain.startsWith("water:")) {
++            atlas.setElevation(-Integer.parseInt(terrain.substring(6)));
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        return atlas;
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(0);
++        unit.setSecondaryFacing(0);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private boolean legal(int steps) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < steps; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path.isMoveLegal();
++    }
++
++    @Test
++    void coreMovesThroughAnImmobileEnemy() {
++        place(OptionsConstants.RULES_CORE, true);
++        assertTrue(legal(2), "p.49: through the shut-down enemy's hex");
++        assertFalse(legal(1), "p.49: but not ending there");
++    }
++
++    @Test
++    void coreMobileEnemyStillBlocks() {
++        place(OptionsConstants.RULES_CORE, false);
++        assertFalse(legal(2), "Control: a mobile enemy 'Mek's hex cannot be entered");
++    }
++
++    @Test
++    void totalWarfareUnchanged() {
++        place(OptionsConstants.RULES_TW, true);
++        assertFalse(legal(2), "Total Warfare unchanged");
++    }
++
++    /** The Wolverine has 5 MP, enough to walk through each hex. */
++    @ParameterizedTest(name = "level {0}, terrain {1}")
++    @CsvSource({ "0, ''", "1, ''", "0, water:1", "0, water:2" })
++    void coreMovesThroughAnImmobileEnemyAtAnyLevel(int level, String terrain) {
++        place(OptionsConstants.RULES_CORE, true, level, terrain);
++        assertTrue(legal(2), "p.49: through the shut-down enemy's hex");
++        assertFalse(legal(1), "p.49: but not ending there");
++        place(OptionsConstants.RULES_CORE, false, level, terrain);
++        assertFalse(legal(2), "Control: a mobile enemy blocks at the same level");
++    }
++
++    @Test
++    void coreProneButMobileEnemyStillBlocks() {
++        place(OptionsConstants.RULES_CORE, false, 0, "").setProne(true);
++        assertFalse(legal(2), "p.49: a prone but mobile 'Mek is not immobile");
++    }
++
++    @Test
++    void coreLeglessEnemyIsImmobile() {
++        Entity atlas = place(OptionsConstants.RULES_CORE, false, 0, "");
++        atlas.destroyLocation(Mek.LOC_LEFT_LEG);
++        atlas.destroyLocation(Mek.LOC_RIGHT_LEG);
++        atlas.applyDamage();
++        atlas.setProne(true);
++        assertTrue(legal(2), "p.49: 0 MP from damage is immobile");
++    }
++}

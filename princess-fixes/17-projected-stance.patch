@@ -1,0 +1,331 @@
+Sight, cover, torso twist and arm flip use the stance and level of the planned move
+
+A prone Mek is one level high and cannot twist its torso (Core Rulebook, pp. 51, 56, 62, 66).
+MegaMek applied the unit's present stance and water depth to every path, so standing up was planned
+as if still prone. The state at the end of the path is used.
+
+Test. FireControlTest.testGuessToHitModifierForWeaponInWater, updated for the new getLosEffects. See
+also the comparison under 15.
+
+Needs: patches 02 and 08.
+
+diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
+@@ -569,16 +569,17 @@
+     }
+ 
+     private LosEffects resolveLosEffects(Entity fireControlEntity, Game game, Entity shooter,
+-          Targetable target, Coords shooterPosition, Coords targetPosition) {
++          EntityState shooterState, Targetable target, EntityState targetState) {
+         final FireControl fireControl = getFireControl(fireControlEntity);
+         if (fireControl != null) {
+-            final LosEffects losEffects = fireControl.getLosEffects(game, shooter, target,
+-                  shooterPosition, targetPosition, false);
++            final LosEffects losEffects = fireControl.getLosEffects(game, shooter, shooterState, target,
++                  targetState);
+             if (losEffects != null) {
+                 return losEffects;
+             }
+         }
+-        return LosEffects.calculateLOS(game, shooter, target, shooterPosition, targetPosition, false);
++        return LosEffects.calculateLOS(game, shooter, target, shooterState.getPosition(),
++              targetState.getPosition(), false);
+     }
+ 
+     double calculateDamagePotential(Entity enemy, EntityState shooterState, MovePath path, EntityState targetState,
+@@ -592,8 +593,8 @@
+ 
+         // If they don't have LoS, they can't do damage - unless they carry artillery, which can fire in the
+         // firing phase without it. The firing plan below then drops every weapon that does need line of sight.
+-        final LosEffects losEffects = resolveLosEffects(path.getEntity(), game, enemy, path.getEntity(),
+-              shooterState.getPosition(), targetState.getPosition());
++        final LosEffects losEffects = resolveLosEffects(path.getEntity(), game, enemy, shooterState,
++              path.getEntity(), targetState);
+ 
+         if (!losEffects.canSee() && !DirectArtilleryToHitGuess.canFireWithoutLineOfSight(enemy)) {
+             return 0;
+@@ -687,8 +688,8 @@
+         }
+ 
+         // If I don't have LoS, I can't do damage. ToDo: Account for indirect fire.
+-        LosEffects losEffects = resolveLosEffects(path.getEntity(), game, me, enemy,
+-              path.getFinalCoords(), enemy.getPosition());
++        LosEffects losEffects = resolveLosEffects(path.getEntity(), game, me, new EntityState(path), enemy,
++              new EntityState(enemy));
+         if (!losEffects.canSee()) {
+             return 0;
+         }
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -36,6 +36,7 @@
+ import java.text.DecimalFormat;
+ import java.text.NumberFormat;
+ import java.util.*;
++import java.util.stream.Stream;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.bot.princess.coverage.Builder;
+@@ -769,7 +770,7 @@
+      * @return The resulting {@link LosEffects}.
+      */
+     record LosCacheKey(int shooterId, int targetType, int targetId,
+-          int targetElevation, int targetHeight,
++          int shooterElevation, int shooterHeight, int targetElevation, int targetHeight,
+           Coords shooterPos, Coords targetPos, boolean spotting) {}
+ 
+     private @Nullable Map<LosCacheKey, LosEffects> rankingPassLosCache = null;
+@@ -783,6 +784,40 @@
+ 
+     void endRankingPass(@Nullable Map<LosCacheKey, LosEffects> previous) {
+         rankingPassLosCache = previous;
++    }
++
++    /** The height of the unit or object in its projected stance. */
++    private static int projectedHeight(final Targetable unit, final EntityState state) {
++        if (!(unit instanceof Entity entity) || (state.isProne() == (entity.isProne() || entity.isHullDown()))) {
++            return unit.getHeight();
++        }
++        return PhysicalHitTable.projectedHeight(entity, state.isProne());
++    }
++
++    /** Line of sight between two projected states: positions, elevations and stances. */
++    LosEffects getLosEffects(final Game game, final Entity shooter, final EntityState shooterState,
++          final Targetable target, final EntityState targetState) {
++        final int shooterHeight = projectedHeight(shooter, shooterState);
++        final int targetHeight = projectedHeight(target, targetState);
++        if ((shooterHeight == shooter.getHeight()) && (shooterState.getElevation() == shooter.getElevation())
++              && (targetHeight == target.getHeight()) && (targetState.getElevation() == target.getElevation())) {
++            return getLosEffects(game, shooter, target, shooterState.getPosition(), targetState.getPosition(), false);
++        }
++        final Map<LosCacheKey, LosEffects> cache = rankingPassLosCache;
++        final LosCacheKey key = new LosCacheKey(shooter.getId(), target.getTargetType(), target.getId(),
++              shooterState.getElevation(), shooterHeight, targetState.getElevation(), targetHeight,
++              shooterState.getPosition(), targetState.getPosition(), false);
++        final LosEffects cached = (cache == null) ? null : cache.get(key);
++        if (cached != null) {
++            return cached;
++        }
++        final LosEffects computed = LosEffects.calculateLOS(game, shooter, target, shooterState.getPosition(),
++              targetState.getPosition(), shooterHeight, shooterState.getElevation(), targetHeight,
++              targetState.getElevation() + targetHeight, target.getBoardId(), false);
++        if (cache != null) {
++            cache.put(key, computed);
++        }
++        return computed;
+     }
+ 
+     @StaticWrapper
+@@ -794,7 +829,8 @@
+         if ((cache != null) && (shooter != null) && (target != null)
+               && (shooterPosition != null) && (targetPosition != null)) {
+             LosCacheKey key = new LosCacheKey(shooter.getId(), target.getTargetType(), target.getId(),
+-                  target.getElevation(), target.getHeight(), shooterPosition, targetPosition, spotting);
++                  shooter.getElevation(), shooter.getHeight(), target.getElevation(), target.getHeight(),
++                  shooterPosition, targetPosition, spotting);
+             LosEffects cached = cache.get(key);
+             if (cached != null) {
+                 return cached;
+@@ -1022,7 +1058,7 @@
+             return DirectArtilleryToHitGuess.guess(game, shooter, target, weapon, (AmmoMounted) firingAmmo, distance,
+                   getAttackerMovementModifier(game, shooter.getId(), shooterState.getMovementType()),
+                   getDamageWeaponMods(shooter, weapon),
+-                  getLosEffects(game, shooter, target, shooterState.getPosition(), targetState.getPosition(), false));
++                  getLosEffects(game, shooter, shooterState, target, targetState));
+         }
+         final int[] weaponRanges = (waterFire.underwaterRanges() != null)
+               ? waterFire.underwaterRanges()
+@@ -1071,12 +1107,10 @@
+ 
+         // There is kindly already a class that will calculate line of sight for me
+         // todo take into account spotting for indirect fire.
+-        final LosEffects losEffects = getLosEffects(game, shooter, target, shooterState.getPosition(),
+-              targetState.getPosition(), false);
++        final LosEffects losEffects = getLosEffects(game, shooter, shooterState, target, targetState);
+ 
+         // Water is a separate los effect. Use the same predicate the server does, so the shot Princess rates is the
+-        // shot she gets. The elevation comes from the state being evaluated, so a target guessed onto a bridge is
+-        // scored there; the height comes from the entity, matching what the predicate itself measures against.
++        // shot she gets. Elevation and stance come from the state being evaluated.
+         Entity targetEntity = null;
+         if (target instanceof Entity) {
+             targetEntity = (Entity) target;
+@@ -1084,8 +1118,11 @@
+         final int savedCover = losEffects.getTargetCover();
+         try {
+             if (targetEntity != null) {
+-                int targetRelativeHeight = targetState.getElevation() + targetEntity.height();
+-                if (PartialCover.isInPartialWater(targetEntity, targetHex, targetRelativeHeight)) {
++                // PartialCover.isInPartialWater for the projected stance
++                int targetHeight = projectedHeight(targetEntity, targetState);
++                if (PartialCover.canReceive(targetEntity) && (targetHeight > 0)
++                      && (targetHex.terrainLevel(Terrains.WATER) == targetHeight)
++                      && (targetState.getElevation() + targetHeight == 0)) {
+                     losEffects.setTargetCover(savedCover | LosEffects.COVER_HORIZONTAL);
+                 }
+             }
+@@ -2957,7 +2994,34 @@
+     protected static boolean mayFlipArms(final Entity shooter, @Nullable final EntityState shooterState) {
+         final int facing = (shooterState == null) ? shooter.getFacing() : shooterState.getFacing();
+         final int torso = (shooterState == null) ? shooter.getSecondaryFacing() : shooterState.getSecondaryFacing();
+-        return shooter.canFlipArms() && (torso == facing);
++        return canFlipArms(shooter, shooterState) && (torso == facing);
++    }
++
++    /** {@link Entity#canFlipArms()} for the projected stance. */
++    private static boolean canFlipArms(final Entity shooter, @Nullable final EntityState shooterState) {
++        if (!changesStance(shooter, shooterState)) {
++            return shooter.canFlipArms();
++        }
++        return !shooterState.isProne() && (shooter instanceof MekWithArms)
++              && (shooter.hasQuirk(OptionsConstants.QUIRK_POS_HYPER_ACTUATOR)
++              || Stream.of(Mek.LOC_LEFT_ARM, Mek.LOC_RIGHT_ARM).noneMatch(arm ->
++              shooter.hasSystem(Mek.ACTUATOR_HAND, arm) || shooter.hasSystem(Mek.ACTUATOR_LOWER_ARM, arm)));
++    }
++
++    /** {@link Entity#canChangeSecondaryFacing()} for the projected stance. */
++    private static boolean canTwist(final Entity shooter, @Nullable final EntityState shooterState) {
++        if (!changesStance(shooter, shooterState)) {
++            return shooter.canChangeSecondaryFacing();
++        }
++        return !shooterState.isProne() && !shooter.getAlreadyTwisted()
++              && !shooter.hasQuirk(OptionsConstants.QUIRK_NEG_NO_TWIST)
++              && (!(shooter instanceof QuadMek) || shooter.hasQuirk(OptionsConstants.QUIRK_POS_EXT_TWIST));
++    }
++
++    /** Whether the projected state has a Mek stand up or go prone. */
++    private static boolean changesStance(final Entity shooter, @Nullable final EntityState shooterState) {
++        return (shooterState != null) && (shooter instanceof Mek)
++              && (shooterState.isProne() != (shooter.isProne() || shooter.isHullDown()));
+     }
+ 
+     /**
+@@ -3318,7 +3382,9 @@
+         noTwistPlan.setDirectionalMountFacings(noTwistMountFlips);
+ 
+         // If we can't change facing, we're done.
+-        if (!params.getShooter().canChangeSecondaryFacing()) {
++        final boolean guessing = params.getCalculationType()
++              == FiringPlanCalculationParameters.FiringPlanCalculationType.GUESS;
++        if (!canTwist(shooter, guessing ? shooterState : null)) {
+             if (orientMounts) {
+                 restoreDirectionalMountFacings(shooter, originalMountFacings);
+             }
+@@ -3328,7 +3394,8 @@
+         // Keep track of our original facing so we can go back to it.
+         final int originalFacing = shooter.getSecondaryFacing();
+ 
+-        final List<Integer> validFacingChanges = getValidFacingChanges(shooter);
++        // A Mek that has stood up again can twist.
++        final List<Integer> validFacingChanges = getValidFacingChanges(shooter, false);
+ 
+         // Now, we loop through all possible facings. If one facing produces a better
+         // plan
+@@ -4539,6 +4606,10 @@
+ 
+     // Helper method that figures out the valid facing changes for the given shooter
+     public static List<Integer> getValidFacingChanges(final Entity shooter) {
++        return getValidFacingChanges(shooter, shooter.isProne());
++    }
++
++    private static List<Integer> getValidFacingChanges(final Entity shooter, final boolean onTheGround) {
+         // figure out all valid twists or turret turns
+         // Meks can turn:
+         // one left, one right unless he has "no torso twist" quirk or is on the ground
+@@ -4547,7 +4618,7 @@
+         final List<Integer> validFacingChanges = new ArrayList<>();
+         if (((Entity.ETYPE_MEK & shooter.getEntityType()) > 0)
+               && !shooter.hasQuirk(OptionsConstants.QUIRK_NEG_NO_TWIST)
+-              && !shooter.hasFallen()) {
++              && !onTheGround) {
+             validFacingChanges.add(1);
+             validFacingChanges.add(-1);
+ 
+diff --git a/megamek/src/megamek/client/bot/princess/UnderwaterFire.java b/megamek/src/megamek/client/bot/princess/UnderwaterFire.java
+--- a/megamek/src/megamek/client/bot/princess/UnderwaterFire.java
++++ b/megamek/src/megamek/client/bot/princess/UnderwaterFire.java
+@@ -117,7 +117,7 @@
+ 
+         Entity targetEntity = (target instanceof Entity entity) ? entity : null;
+         int targetBottom = targetState.getElevation();
+-        int targetTop = targetBottom + ((targetEntity == null) ? 0 : targetEntity.height());
++        int targetTop = targetBottom + ((targetEntity == null) ? 0 : hypotheticalHeight(targetEntity, targetState));
+         boolean targetInPartialWater = false;
+         boolean targetUnderwater = false;
+         if ((targetEntity != null) && (targetHex != null)
+diff --git a/megamek/src/megamek/common/LosEffects.java b/megamek/src/megamek/common/LosEffects.java
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -689,6 +689,34 @@
+           int attackHeight,
+           int boardId,
+           final boolean spotting) {
++        return calculateLOS(game, attacker, target, attackerPosition, targetPosition, attackHeight,
++              (attacker == null) ? 0 : attacker.getElevation(), (target == null) ? 0 : target.getHeight(),
++              (target == null) ? 0 : target.relHeight(), boardId, spotting);
++    }
++
++    /**
++     * This calculates LOS effects between nominal stances as well as nominal positions.
++     *
++     * @param attackerPosition  The nominal position of the attacker on the board with the given board ID
++     * @param targetPosition    The nominal position of the target on the board with the given board ID
++     * @param attackHeight      The height from which the attack is being made
++     * @param attackElevation   The nominal elevation of the attacker above its hex
++     * @param nominalHeight     The nominal height of the target
++     * @param nominalRelHeight  The nominal elevation of the target's top above its hex
++     * @param boardId           The board on which the nominal positions are
++     *
++     * @return LOS effects between the given positions
++     */
++    public static LosEffects calculateLOS(final Game game, final @Nullable Entity attacker,
++          final @Nullable Targetable target,
++          final @Nullable Coords attackerPosition,
++          final @Nullable Coords targetPosition,
++          int attackHeight,
++          int attackElevation,
++          int nominalHeight,
++          int nominalRelHeight,
++          int boardId,
++          final boolean spotting) {
+ 
+         // LOS fails if one of the entities is not deployed.
+         if ((attacker == null) || (target == null) || (attackerPosition == null)
+@@ -742,17 +770,17 @@
+ 
+         ai.targetInfantry = target instanceof Infantry;
+         ai.attackHeight = (ai.attLowAlt) ? attacker.getAltitude() : attackHeight;
+-        ai.targetHeight = (ai.targetLowAlt) ? target.getAltitude() : target.getHeight() + targetHeightAdjustment;
++        ai.targetHeight = (ai.targetLowAlt) ? target.getAltitude() : nominalHeight + targetHeightAdjustment;
+ 
+         int attackerElevation = (ai.attLowAlt) ? attacker.getAltitude() :
+-              attackHeight + attacker.getElevation() + attackerHex.getLevel();
++              attackHeight + attackElevation + attackerHex.getLevel();
+         // for spotting, a mast mount raises our elevation by 1
+         if (spotting && attacker.hasWorkingMisc(MiscType.F_MAST_MOUNT)) {
+             attackerElevation += (ai.attLowAlt) ? 0 : 1;
+         }
+         final int targetElevation = (ai.targetLowAlt) ?
+               target.getAltitude() :
+-              target.relHeight() + targetHex.getLevel() + targetHeightAdjustment;
++              nominalRelHeight + targetHex.getLevel() + targetHeightAdjustment;
+ 
+         ai.attackAbsHeight = attackerElevation;
+         ai.targetAbsHeight = targetElevation;
+diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
+--- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
+@@ -2680,6 +2680,12 @@
+                     any(Coords.class),
+                     any(Coords.class),
+                     anyBoolean());
++        doReturn(spyLosEffects).when(testFireControl)
++              .getLosEffects(any(Game.class),
++                    any(Entity.class),
++                    any(EntityState.class),
++                    any(Targetable.class),
++                    any(EntityState.class));
+         doReturn(new ToHitData()).when(spyLosEffects).losModifiers(eq(mockGame));
+ 
+         final Hex mockTargetHex = mock(Hex.class);

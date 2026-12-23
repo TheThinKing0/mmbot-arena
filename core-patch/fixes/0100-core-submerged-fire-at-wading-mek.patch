@@ -1,0 +1,271 @@
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -62,6 +62,14 @@
+     public abstract boolean waterBlocksLOS();
+ 
+     /**
++     * Does submerged direct fire at a Mek standing in Depth 1 hit only the legs? If false, the partial cover table is
++     * used. Core pp.67, 127
++     */
++    public boolean isUnderwaterFireAtWadingMekLegOnly() {
++        return false;
++    }
++
++    /**
+      * Get the short range of the weapon in water
+      * @param weaponType
+      * @return short range
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -60,6 +60,12 @@
+     @Override
+     public boolean waterBlocksLOS() {
+         return false;
++    }
++
++    /** {@inheritDoc} Core pp.67, 127 */
++    @Override
++    public boolean isUnderwaterFireAtWadingMekLegOnly() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -269,9 +269,17 @@
+         // Change hit table for partial cover, accommodate for partial underwater (legs)
+         if (los.getTargetCover() != LosEffects.COVER_NONE && !semiguidedNoWater) {
+             if (underWater && (targetInWater && (targEl == 0) && (entityTarget != null && entityTarget.height() > 0))) {
+-                // weapon underwater, target in partial water
+-                toHit.setHitTable(HIT_PARTIAL_COVER);
+-                toHit.setCover(LosEffects.COVER_UPPER);
++                // weapon underwater, target in partial water. Core pp.67, 127
++                if (!isIndirect && attacker instanceof Mek && entityTarget instanceof Mek
++                      && targetInWaterPartialCover && !entityTarget.isProne() && entityTarget.getElevation() == -1
++                      && targetHex.terrainLevel(Terrains.WATER) == 1
++                      && Game.rulesManager.getRulesUnderwater().isUnderwaterFireAtWadingMekLegOnly()) {
++                    toHit.setHitTable(ToHitData.HIT_KICK);
++                    toHit.setCover(LosEffects.COVER_NONE);
++                } else {
++                    toHit.setHitTable(HIT_PARTIAL_COVER);
++                    toHit.setCover(LosEffects.COVER_UPPER);
++                }
+             } else {
+                 if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)) {
+                     toHit.setCover(los.getTargetCover());
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SubmergedFireAtWadingMekTest.java
+@@ -0,0 +1,213 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.LosEffects;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.actions.compute.ComputeTerrainMods;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++class SubmergedFireAtWadingMekTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords at, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    private void place(String rules, int depth, String defender) {
++        OfflineGameManager manager = new OfflineGameManager();
++        game = manager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:1\" \"\"\n"
++              + "hex 0102 0 \"water:" + depth + "\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        attacker = unit(game, "Archer ARC-2R", 1, one, new Coords(0, 1), 0, -depth);
++        target = unit(game, defender, 2, two, new Coords(0, 0), 3, -1);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        attacker.getCrew().setGunnery(4, 0);
++        manager.doSetLocationsExposure(attacker, game.getHexOf(attacker), false, -depth);
++        if (target instanceof Mek) {
++            manager.doSetLocationsExposure(target, game.getHexOf(target), false, -1);
++        }
++    }
++
++    private ToHitData laserShot() {
++        var weapon = attacker.getWeaponList().stream()
++              .filter(mount -> mount.getLocation() == Mek.LOC_LEFT_ARM).findFirst().orElseThrow();
++        int index = attacker.getEquipmentNum(weapon);
++        ToHitData hit = WeaponAttackAction.toHit(game, attacker.getId(), target, index, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, hit.getValue(), hit.getDesc());
++        return hit;
++    }
++
++    private ToHitData terrain(boolean indirect) {
++        return ComputeTerrainMods.compileTerrainAndLosToHitMods(game, attacker, target, Targetable.TYPE_ENTITY,
++              -2, -1, target.relHeight(), 1, new LosEffects(), new ToHitData(), new ToHitData(), 0,
++              null, null, -1, null, null, false, false, indirect, false, true);
++    }
++
++    @Test
++    void aSuccessfulUnderwaterShotHitsALegOnEveryDieFace() {
++        place(OptionsConstants.RULES_CORE, 2, "Wolverine WVR-6R");
++        ToHitData hit = laserShot();
++        assertEquals(6, hit.getValue(), hit.getDesc());
++        assertEquals(ToHitData.HIT_KICK, hit.getHitTable());
++        assertEquals(LosEffects.COVER_NONE, hit.getCover());
++        for (int face = 1; face <= 6; face++) {
++            final int die = face;
++            Compute.setRNG(new MMRandom() {
++                @Override
++                public int randomInt(int max) {
++                    return Math.min(die, max) - 1;
++                }
++
++                @Override
++                public float randomFloat() {
++                    return 0.5f;
++                }
++            });
++            int location = target.rollHitLocation(hit.getHitTable(), hit.getSideTable()).getLocation();
++            assertEquals(face <= 3 ? Mek.LOC_RIGHT_LEG : Mek.LOC_LEFT_LEG, location);
++        }
++    }
++
++    @Test
++    void aboveWaterShotStillHasHorizontalCover() {
++        place(OptionsConstants.RULES_CORE, 1, "Wolverine WVR-6R");
++        ToHitData hit = laserShot();
++        assertEquals(5, hit.getValue(), hit.getDesc());
++        assertEquals(ToHitData.HIT_PARTIAL_COVER, hit.getHitTable());
++        assertEquals(LosEffects.COVER_HORIZONTAL, hit.getCover());
++    }
++
++    @Test
++    void indirectFireKeepsItsTable() {
++        place(OptionsConstants.RULES_CORE, 2, "Wolverine WVR-6R");
++        ToHitData hit = terrain(true);
++        assertEquals(ToHitData.HIT_PARTIAL_COVER, hit.getHitTable());
++        assertEquals(LosEffects.COVER_UPPER, hit.getCover());
++    }
++
++    @Test
++    void submergedVehicleDoesNotReceiveTheMekTable() {
++        place(OptionsConstants.RULES_CORE, 2, "Vedette Medium Tank");
++        assertEquals(ToHitData.HIT_NORMAL, terrain(false).getHitTable());
++    }
++
++    @Test
++    void totalWarfareKeepsUpperCover() {
++        place(OptionsConstants.RULES_TW, 2, "Wolverine WVR-6R");
++        ToHitData hit = terrain(false);
++        assertEquals(ToHitData.HIT_PARTIAL_COVER, hit.getHitTable());
++        assertEquals(LosEffects.COVER_UPPER, hit.getCover());
++    }
++}

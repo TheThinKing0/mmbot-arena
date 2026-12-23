@@ -1,0 +1,301 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -373,4 +373,10 @@
+     public boolean canRemoveINarcPods() {
+         return false;
+     }
++
++    /** {@inheritDoc} Core p.61 */
++    @Override
++    public boolean canTorsoTwistInPhysicalPhase() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -262,4 +262,10 @@
+      *       destroyed
+      */
+     public abstract boolean canRemoveINarcPods();
++
++    /**
++     * Can a unit twist its torso as part of its physical attack declaration, once per turn? If false, the twist counts
++     * as its one physical action. Core p.61
++     */
++    public abstract boolean canTorsoTwistInPhysicalPhase();
+ }
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesPhysical.java
+@@ -426,4 +426,10 @@
+     public boolean canRemoveINarcPods() {
+         return true;
+     }
++
++    /** {@inheritDoc} The twist counts as the unit's one action of the phase. */
++    @Override
++    public boolean canTorsoTwistInPhysicalPhase() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -12317,6 +12317,10 @@
+             EntityAction action = i.nextElement();
+             if (action.getEntityId() != entityId) {
+                 toKeep.addElement(action);
++            } else if ((action instanceof TorsoTwistAction twist)
++                  && Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase()) {
++                // Core p.61: the twist precedes the attacks, which use the new arc
++                applyPhysicalPhaseTorsoTwist(en, twist);
+             } else if (allowed > 0) {
+                 toKeep.addElement(action);
+                 if (!(action instanceof SearchlightAttackAction)) {
+@@ -12332,6 +12336,16 @@
+         for (EntityAction entityAction : toKeep) {
+             game.addAction(entityAction);
+         }
++    }
++
++    /** Turns the torso unless the unit has already changed its firing arcs this turn. Core p.61 */
++    private void applyPhysicalPhaseTorsoTwist(@Nullable Entity entity, TorsoTwistAction twist) {
++        if ((entity == null) || entity.getArmsFlipped() || !entity.canChangeSecondaryFacing()
++              || !entity.isValidSecondaryFacing(twist.getFacing())) {
++            return;
++        }
++        entity.setSecondaryFacing(twist.getFacing());
++        entity.postProcessFacingChange();
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PhysicalPhaseTorsoTwistTest.java
+@@ -0,0 +1,229 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.actions.TorsoTwistAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.61, 62, 82: a torso twist declared with a physical attack moves the punch arcs. */
++class PhysicalPhaseTorsoTwistTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return face - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int ATTACKER_ID = 1;
++    private static final int TARGET_ID = 2;
++    private static final int PUNCH_DAMAGE = 7;
++    private static final int NORTH = 0;
++    private static final int NORTH_EAST = 1;
++    private static final int SOUTH_EAST = 2;
++    private static final int SOUTH = 3;
++    private static final int NORTH_WEST = 5;
++    private static final Coords ATTACKER_POSITION = new Coords(4, 4);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The dice roll 8 on 2D6, which hits with any legal punch here and never the head. */
++    private void placeUnits(RulesManager rulesManager, int directionOfTarget) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        // A new game manager loads the rule set named in its game options
++        Game.rulesManager = rulesManager;
++        game.setBoard(Board.createEmptyBoard(10, 10));
++        game.setCurrentRound(2);
++
++        attacker = addUnit("Archer ARC-2R", ATTACKER_ID, ATTACKER_POSITION, NORTH);
++        target = addUnit("Atlas AS7-D", TARGET_ID, ATTACKER_POSITION.translated(directionOfTarget), SOUTH);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(new FixedDice(4));
++    }
++
++    private Entity addUnit(String name, int id, Coords position, int facing) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        // Undeployed units are not active, and the server drops their attacks
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** @param twistTo the facing to twist to, negative for none */
++    private int damageFromPunchAfterTwist(int twistTo, int arm) {
++        // Entering the physical phase clears pending actions
++        game.setPhase(GamePhase.PHYSICAL);
++        if (twistTo >= 0) {
++            game.addAction(new TorsoTwistAction(ATTACKER_ID, twistTo));
++        }
++        game.addAction(new PunchAttackAction(ATTACKER_ID, TARGET_ID, arm));
++        int armorBefore = target.getTotalArmor();
++
++        gameManager.resolvePhysicalAttacks();
++
++        return armorBefore - target.getTotalArmor();
++    }
++
++    @Test
++    void coreTwistBringsBothArmsToBear() {
++        placeUnits(new CoreRulesManager(), SOUTH_EAST);
++        assertTrue(new PunchAttackAction(ATTACKER_ID, TARGET_ID, PunchAttackAction.LEFT).toHit(game).cannotSucceed(),
++              "Before the twist the target is outside the left arm's arc");
++
++        int damage = damageFromPunchAfterTwist(NORTH_EAST, PunchAttackAction.BOTH);
++
++        assertEquals(NORTH_EAST, attacker.getSecondaryFacing(), "The torso turns before the punches are resolved");
++        assertEquals(2 * PUNCH_DAMAGE, damage, "Both punches are made in the twisted arc");
++    }
++
++    @Test
++    void coreTwistAllowsPunchAtTargetBehind() {
++        placeUnits(new CoreRulesManager(), SOUTH);
++
++        int damage = damageFromPunchAfterTwist(NORTH_EAST, PunchAttackAction.RIGHT);
++
++        assertEquals(NORTH_EAST, attacker.getSecondaryFacing(), "The torso turns before the punch is resolved");
++        assertEquals(PUNCH_DAMAGE, damage, "The right arm reaches a target behind a Mek twisted to the right");
++    }
++
++    @Test
++    void corePunchWithoutTwistIsUnchanged() {
++        placeUnits(new CoreRulesManager(), SOUTH_EAST);
++
++        int damage = damageFromPunchAfterTwist(-1, PunchAttackAction.RIGHT);
++
++        assertEquals(NORTH, attacker.getSecondaryFacing(), "No twist was declared");
++        assertEquals(PUNCH_DAMAGE, damage, "The right arm reaches its own side arc without a twist");
++    }
++
++    @Test
++    void coreSecondTwistInOneTurnIsIgnored() {
++        placeUnits(new CoreRulesManager(), SOUTH_EAST);
++        game.addAction(new TorsoTwistAction(ATTACKER_ID, NORTH_WEST));
++        gameManager.resolveAllButWeaponAttacks();
++        assertEquals(NORTH_WEST, attacker.getSecondaryFacing(), "The firing-phase twist must be in effect");
++
++        int damage = damageFromPunchAfterTwist(NORTH_EAST, PunchAttackAction.RIGHT);
++
++        assertEquals(NORTH_WEST, attacker.getSecondaryFacing(), "A Mek twists only once per turn");
++        assertEquals(0, damage, "The punch stays outside the arc chosen in the Firing Phase");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeUnits(new TWRulesManager(), SOUTH_EAST);
++
++        int damage = damageFromPunchAfterTwist(NORTH_EAST, PunchAttackAction.BOTH);
++
++        assertEquals(NORTH, attacker.getSecondaryFacing(), "Only the Core rule set is changed");
++        assertEquals(0, damage, "Only the Core rule set is changed");
++    }
++}

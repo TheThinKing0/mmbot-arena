@@ -1,0 +1,310 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -94,5 +94,13 @@
+ 
+     /**
++     * Does a Mek cross ice at normal cost, with +1 to other piloting rolls? If false, ice costs extra MP and adds +4.
++     * Core pp.48, 124 (errata)
++     */
++    public boolean isIceOrdinaryGroundForMeks() {
++        return false;
++    }
++
++    /**
+      * Do we change the road elevation cost.
+      *
+      * @param srcHex the source hexagon
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -84,4 +84,10 @@
+ 
++    /** {@inheritDoc} Core pp.48, 124 (errata) */
++    @Override
++    public boolean isIceOrdinaryGroundForMeks() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Road to road elevation change is -1 MP
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -533,6 +533,10 @@
+                 return Math.max(0, mp);
+             case ICE:
+             case BLACK_ICE:
++                if ((type == ICE) && (e instanceof Mek)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isIceOrdinaryGroundForMeks()) {
++                    return 0;
++                }
+                 if ((moveMode == EntityMovementMode.HOVER) || (moveMode == EntityMovementMode.WIGE)) {
+                     return 0;
+                 }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3678,8 +3678,9 @@
+                         mp += Game.rulesManager.getRulesMovement().getUnderwaterMPCost();
+                     }
+                 }
+-                // if using non-careful movement on ice then reduce cost
+-                if (destHex.containsTerrain(Terrains.ICE) && !isCareful() && (nDestEl == destHex.getLevel())) {
++                // if using non-careful movement on ice then reduce cost, if the unit pays the surcharge
++                if (destHex.containsTerrain(Terrains.ICE) && !isCareful() && (nDestEl == destHex.getLevel())
++                      && !((entity instanceof Mek) && Game.rulesManager.getRulesTerrain().isIceOrdinaryGroundForMeks())) {
+                     mp--;
+                 }
+ 
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9316,7 +9316,8 @@
+         else if (conditions.isRecklessConditions() && !lastPos.equals(curPos) && moved) {
+             roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
+             // ice conditions
+-        } else if (curHex.containsTerrain(Terrains.ICE)) {
++        } else if (curHex.containsTerrain(Terrains.ICE)
++              && !((this instanceof Mek) && Game.rulesManager.getRulesTerrain().isIceOrdinaryGroundForMeks())) {
+             roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
+         } else if (curHex.containsTerrain(Terrains.BLACK_ICE)) {
+             roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
+@@ -13637,7 +13638,7 @@
+             return;
+         }
+ 
+-        hex.applyTerrainPilotingModifiers(getMovementMode(), roll, enteringRubble);
++        hex.applyTerrainPilotingModifiers(this, roll, enteringRubble);
+         if (hex.containsTerrain(Terrains.JUNGLE) && hasAbility(OptionsConstants.PILOT_TM_FOREST_RANGER)) {
+             roll.addModifier(-1, "Forest Ranger");
+         }
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -669,6 +669,22 @@
+     public void applyTerrainPilotingModifiers(EntityMovementMode moveMode, PilotingRollData roll,
+           boolean enteringRubble) {
+         terrains.values().forEach(t -> t.applyPilotingModifier(moveMode, roll, enteringRubble));
++    }
++
++    /** Applies the piloting modifiers of the hex's terrain for this unit. */
++    public void applyTerrainPilotingModifiers(Entity entity, PilotingRollData roll, boolean enteringRubble) {
++        if (containsTerrain(Terrains.ICE) && (entity instanceof megamek.common.units.Mek)
++              && megamek.common.game.Game.rulesManager.getRulesTerrain().isIceOrdinaryGroundForMeks()) {
++            for (Terrain terrain : terrains.values()) {
++                if (terrain.getType() == Terrains.ICE) {
++                    roll.addModifier(1, "Ice");
++                } else {
++                    terrain.applyPilotingModifier(entity.getMovementMode(), roll, enteringRubble);
++                }
++            }
++        } else {
++            applyTerrainPilotingModifiers(entity.getMovementMode(), roll, enteringRubble);
++        }
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/OrdinaryIceMovementTest.java
+@@ -0,0 +1,205 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.48, 124 (errata): ordinary ice. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class OrdinaryIceMovementTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final Coords START = new Coords(0, 2);
++    private static final Coords ICE = new Coords(0, 1);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, boolean tank) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 5\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nhex 0104 0 \"\" \"\"\nhex 0105 0 \"\" \"\"\nend"));
++        game.setCurrentRound(2);
++        game.getBoard(0).setHex(ICE, new Hex(0, "ice:1", null, ICE));
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = tank ? MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true)
++              : MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(START);
++        mek.setElevation(0);
++        mek.setFacing(NORTH);
++        mek.setSecondaryFacing(NORTH);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath step(boolean careful) {
++        MovePath path = new MovePath(game, mek);
++        path.setCareful(careful);
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        return path;
++    }
++
++    private int entryCheck(MovePath path) {
++        return mek.checkRecklessMove(path.getLastStep(), EntityMovementType.MOVE_WALK,
++              game.getBoard(0).getHex(ICE), START, ICE, game.getBoard(0).getHex(START)).getValue();
++    }
++
++    private int damageCheck() {
++        PilotingRollData roll = new PilotingRollData(mek.getId(), 6, "piloting 5 plus one for 20 damage");
++        mek.addPilotingModifierForTerrain(roll, ICE, 0);
++        return roll.getValue();
++    }
++
++    @Test
++    void carefulMovementCostsOnePoint() {
++        place(OptionsConstants.RULES_CORE, false);
++        assertEquals(1, step(true).getMpUsed());
++    }
++
++    @Test
++    void noNonCarefulDiscountOrRecklessCheck() {
++        place(OptionsConstants.RULES_CORE, false);
++        MovePath path = step(false);
++        assertEquals(1, path.getMpUsed());
++        assertEquals(TargetRoll.CHECK_FALSE, entryCheck(path));
++    }
++
++    @Test
++    void independentRollTakesPlusOne() {
++        place(OptionsConstants.RULES_CORE, false);
++        assertEquals(7, damageCheck());
++    }
++
++    @Test
++    void totalWarfareKeepsTheSurchargeAndRecklessCheck() {
++        place(OptionsConstants.RULES_TW, false);
++        assertEquals(2, step(true).getMpUsed());
++        MovePath reckless = step(false);
++        assertEquals(1, reckless.getMpUsed());
++        assertEquals(5, entryCheck(reckless));
++        assertEquals(10, damageCheck());
++    }
++
++    @Test
++    void trackedTankKeepsTheSurchargeAndPlusFour() {
++        place(OptionsConstants.RULES_CORE, true);
++        assertEquals(1, game.getBoard(0).getHex(ICE).movementCost(mek));
++        assertEquals(10, damageCheck());
++    }
++
++    @Test
++    void blackIceIsSeparate() {
++        place(OptionsConstants.RULES_CORE, false);
++        Hex hex = game.getBoard(0).getHex(ICE);
++        hex.removeTerrain(Terrains.ICE);
++        hex.addTerrain(new Terrain(Terrains.BLACK_ICE, 1));
++        assertEquals(1, hex.movementCost(mek));
++        assertEquals(10, damageCheck());
++    }
++}

@@ -1,0 +1,175 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -194,6 +194,13 @@
+     public abstract boolean isLanceCharging();
+ 
+     /**
++     * Is a prone Mek one level higher punched on the Punch Location Table? If false, the full table is used. Core p.77
++     */
++    public boolean isPunchTableUsedAgainstProneMekAbove() {
++        return false;
++    }
++
++    /**
+      * Does a shield do anything in a charge?
+      *
+      * @param attackingEntity the entity performing the charge
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -221,6 +221,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.77 */
++    @Override
++    public boolean isPunchTableUsedAgainstProneMekAbove() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Charge with shield allocated damage to shield. Core p.78, p.195
+      */
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -380,7 +380,9 @@
+         } else {
+             if ((attackerHeight == targetElevation) && !ae.isHullDown()) {
+                 if (target.getHeight() == 0) {
+-                    toHit.setHitTable(ToHitData.HIT_NORMAL);
++                    boolean proneMek = target instanceof Mek mek && mek.isProne()
++                          && Game.rulesManager.getRulesPhysical().isPunchTableUsedAgainstProneMekAbove();
++                    toHit.setHitTable(proneMek ? ToHitData.HIT_PUNCH : ToHitData.HIT_NORMAL);
+                 } else {
+                     toHit.setHitTable(ToHitData.HIT_KICK);
+                 }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/PunchProneMekAboveTest.java
+@@ -0,0 +1,128 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++class PunchProneMekAboveTest {
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords at, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static int punch(String rules, String target, boolean prone) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 1 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        Entity attacker = unit(game, "Wolverine WVR-6R", 1, one, new Coords(0, 1), 0, 0);
++        Entity defender = unit(game, target, 2, two, new Coords(0, 0), 3, 0);
++        defender.setProne(prone);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        ToHitData punch = PunchAttackAction.toHit(game, attacker.getId(), defender, PunchAttackAction.RIGHT, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, punch.getValue(), punch.getDesc());
++        return punch.getHitTable();
++    }
++
++    @Test
++    void proneMekAboveUsesPunchTable() {
++        assertEquals(ToHitData.HIT_PUNCH, punch(OptionsConstants.RULES_CORE, "Atlas AS7-D", true));
++    }
++
++    @Test
++    void standingMekAboveStillUsesKickTable() {
++        assertEquals(ToHitData.HIT_KICK, punch(OptionsConstants.RULES_CORE, "Atlas AS7-D", false));
++    }
++
++    @Test
++    void vehicleAboveStillUsesNormalTable() {
++        assertEquals(ToHitData.HIT_NORMAL, punch(OptionsConstants.RULES_CORE, "Vedette Medium Tank", false));
++    }
++
++    @Test
++    void totalWarfareStillUsesNormalTable() {
++        assertEquals(ToHitData.HIT_NORMAL, punch(OptionsConstants.RULES_TW, "Atlas AS7-D", true));
++    }
++}

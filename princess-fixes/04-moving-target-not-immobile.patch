@@ -1,0 +1,84 @@
+Moving targets are no longer planned as immobile
+
+MegaMek copied a target into the estimate as an immobile object, facing north and without its
+movement, when it reached the code as a Targetable. The estimate then used the immobile modifier. A
+unit now keeps its own state.
+
+Test. No unit test. Checked with a Mek that moved 4 hexes, passed as a Targetable: the state keeps
+its distance, movement type and facing and is not immobile.
+
+diff --git a/megamek/src/megamek/client/bot/princess/EntityState.java b/megamek/src/megamek/client/bot/princess/EntityState.java
+--- a/megamek/src/megamek/client/bot/princess/EntityState.java
++++ b/megamek/src/megamek/client/bot/princess/EntityState.java
+@@ -69,38 +69,42 @@
+      * Initialize an entity state from the state an entity is actually in (or something that isn't an entity)
+      */
+     EntityState(Targetable target) {
+-        position = target.getPosition();
+-        facing = 0;
+-        elevation = target.getElevation();
+-        altitude = target.getAltitude();
+-        hexesMoved = 0;
+-        heat = 0;
+-        prone = false;
+-        immobile = true;
+-        jumping = false;
+-        movementType = EntityMovementType.MOVE_NONE;
+-        setSecondaryFacing(0);
+-        building = (target instanceof BuildingTarget);
+-        aero = false;
+-        naturalAptPilot = false;
++        if (target instanceof Entity entity) {
++            position = entity.getPosition();
++            facing = entity.getFacing();
++            elevation = entity.getElevation();
++            altitude = entity.getAltitude();
++            hexesMoved = entity.delta_distance;
++            heat = entity.heat;
++            prone = entity.isProne() || entity.isHullDown();
++            immobile = entity.isImmobile();
++            jumping = (entity.moved == EntityMovementType.MOVE_JUMP);
++            movementType = entity.moved;
++            setSecondaryFacing(entity.getSecondaryFacing());
++            building = false;
++            aero = entity.isAero();
++            airborne = entity.isAirborne() || entity.isAirborneVTOLorWIGE();
++            naturalAptPilot = entity.isUseNaturalAptitudePiloting();
++        } else {
++            position = target.getPosition();
++            facing = 0;
++            elevation = target.getElevation();
++            altitude = target.getAltitude();
++            hexesMoved = 0;
++            heat = 0;
++            prone = false;
++            immobile = true;
++            jumping = false;
++            movementType = EntityMovementType.MOVE_NONE;
++            setSecondaryFacing(0);
++            building = (target instanceof BuildingTarget);
++            aero = false;
++            naturalAptPilot = false;
++        }
+     }
+ 
+     EntityState(Entity entity) {
+-        position = entity.getPosition();
+-        facing = entity.getFacing();
+-        elevation = entity.getElevation();
+-        altitude = entity.getAltitude();
+-        hexesMoved = entity.delta_distance;
+-        heat = entity.heat;
+-        prone = entity.isProne() || entity.isHullDown();
+-        immobile = entity.isImmobile();
+-        jumping = (entity.moved == EntityMovementType.MOVE_JUMP);
+-        movementType = entity.moved;
+-        setSecondaryFacing(entity.getSecondaryFacing());
+-        building = false;
+-        aero = entity.isAero();
+-        airborne = entity.isAirborne() || entity.isAirborneVTOLorWIGE();
+-        naturalAptPilot = entity.isUseNaturalAptitudePiloting();
++        this((Targetable) entity);
+     }
+ 
+     /**

@@ -1,0 +1,155 @@
+--- a/megamek/src/megamek/common/equipment/EquipmentType.java
++++ b/megamek/src/megamek/common/equipment/EquipmentType.java
+@@ -452,6 +452,13 @@
+             return explosive;
+         }
+ 
++        // Core p.127: a flooded component does not explode; ammunition does
++        if (!ignoreCharge && mounted.isBreached() && !(mounted.getType() instanceof AmmoType)
++              && (mounted.getEntity() instanceof megamek.common.units.Mek)
++              && Game.rulesManager.getRulesExplosions().isBreachedComponentInert()) {
++            return false;
++        }
++
+         // Special case: discharged M- and B-pods shouldn't explode.
+         if ((this instanceof MPodWeapon) || (this instanceof BPodWeapon)) {
+             boolean explosivePods =
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -285,4 +285,10 @@
+     public boolean isLocationLossCheckOnlyWithExplosiveSlots() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core p.127 */
++    @Override
++    public boolean isBreachedComponentInert() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -140,4 +140,12 @@
+     public boolean isLocationLossCheckOnlyWithExplosiveSlots() {
+         return false;
+     }
++
++    /**
++     * Does a component other than ammunition in a breached location of a Mek not explode on a critical hit? If false,
++     * it explodes even when flooded. Core p.127
++     */
++    public boolean isBreachedComponentInert() {
++        return false;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/equipment/BreachedComponentInertTest.java
+@@ -0,0 +1,108 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.equipment;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.127: a flooded Gauss rifle does not explode on a critical hit; flooded ammunition does. */
++class BreachedComponentInertTest {
++
++    private RulesManager previousRulesManager;
++    private Entity atlas;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void atlas(String rules) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        atlas = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-K-DC", false);
++        assertNotNull(atlas);
++        game.addEntity(atlas);
++    }
++
++    private Mounted<?> gauss() {
++        return atlas.getWeaponList().stream().filter(w -> w.getType().getName().equals("Gauss Rifle")).findFirst()
++              .orElseThrow();
++    }
++
++    private Mounted<?> lrmAmmo() {
++        return atlas.getAmmo().stream().filter(a -> a.getType().getName().contains("LRM")).findFirst().orElseThrow();
++    }
++
++    @Test
++    void aFloodedGaussRifleDoesNotExplode() {
++        atlas(OptionsConstants.RULES_CORE);
++        assertTrue(gauss().getType().isExplosive(gauss()), "dry: explosive");
++        gauss().setBreached(true);
++        assertFalse(gauss().getType().isExplosive(gauss()), "p.127: nonfunctional, no explosion");
++    }
++
++    @Test
++    void floodedAmmunitionStillExplodes() {
++        atlas(OptionsConstants.RULES_CORE);
++        lrmAmmo().setBreached(true);
++        assertTrue(lrmAmmo().getType().isExplosive(lrmAmmo()), "p.127: ammunition remains explosive");
++    }
++
++    @Test
++    void totalWarfareFloodedGaussStillExplodes() {
++        atlas(OptionsConstants.RULES_TW);
++        gauss().setBreached(true);
++        assertTrue(gauss().getType().isExplosive(gauss()), "Total Warfare: explosive");
++    }
++}

@@ -1,0 +1,55 @@
+Torso twist or arm flip, not both
+
+A Mek can twist its torso or reverse its arms in a turn, not both (Core Rulebook, p. 62). MegaMek's
+planner combined them. It now tries the arm flip only with the torso facing forward.
+
+Test. No unit test. Checked with 1,344 positions and three planners: no plan twists and flips, and
+plans that never combined the two are unchanged.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -2919,6 +2919,13 @@
+         return bestPlans;
+     }
+ 
++    /** A Mek can twist its torso or reverse its arms in a turn, not both (Core Rulebook, p. 62). */
++    protected static boolean mayFlipArms(final Entity shooter, @Nullable final EntityState shooterState) {
++        final int facing = (shooterState == null) ? shooter.getFacing() : shooterState.getFacing();
++        final int torso = (shooterState == null) ? shooter.getSecondaryFacing() : shooterState.getSecondaryFacing();
++        return shooter.canFlipArms() && (torso == facing);
++    }
++
+     /**
+      * Gets the 'best' firing plan, using heat as a disutility. No twisting is done
+      *
+@@ -2937,7 +2944,7 @@
+         FiringPlan alphaStrike = getFullFiringPlan(shooter, target,
+               ammoConservation, game);
+ 
+-        if (shooter.canFlipArms()) {
++        if (mayFlipArms(shooter, null)) {
+             shooter.setArmsFlipped(true, false);
+             FiringPlan betaStrike = getFullFiringPlan(shooter, target, ammoConservation, game);
+             betaStrike.setFlipArms(true);
+@@ -2994,7 +3001,7 @@
+         FiringPlan alphaStrike = guessFullFiringPlan(shooter, shooterState,
+               target, targetState, game);
+ 
+-        if (shooter.canFlipArms()) {
++        if (mayFlipArms(shooter, shooterState)) {
+             shooter.setArmsFlipped(true, false);
+             FiringPlan betaStrike = guessFullFiringPlan(shooter, shooterState,
+                   target, targetState, game);
+diff --git a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+--- a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
++++ b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+@@ -109,7 +109,7 @@
+             }
+ 
+             // check the plan where the shooter flips its arms
+-            if (shooter.canFlipArms()) {
++            if (mayFlipArms(shooter, null)) {
+                 shooter.setArmsFlipped(true);
+ 
+                 currentPlan = calculateFiringPlan(shooter, weaponList);

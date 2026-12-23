@@ -1,0 +1,215 @@
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -500,6 +500,14 @@
+     private void performIllegalCheck(MoveStep step,
+                                      Coords start,
+                                      Coords land) {
++        // a jump cannot follow MP spent on the ground or start prone
++        if ((step.getType() == MoveStepType.START_JUMP)
++              && Game.rulesManager.getRulesMovement().isJumpDeclaredBeforeMoving()
++              && (getEntity().isProne() || ((step.getMpUsed() - step.getMp()) > 0))) {
++            step.setMovementType(EntityMovementType.MOVE_ILLEGAL);
++            return;
++        }
++
+         // Ensure that the appropriate steps to flee from stuck or prone were taken
+         if (step.getType() == MoveStepType.FLEE) {
+             if (!(getEntity().canFleeInState())) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -109,6 +109,12 @@
+         return 2;
+     }
+ 
++    /** {@inheritDoc} Core pp.44, 45, 51 */
++    @Override
++    public boolean isJumpDeclaredBeforeMoving() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * A walking Mek can make a backward level change (Core p.46), unless hip damage or a destroyed leg prevents it
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -70,6 +70,12 @@
+     public abstract int getUnderwaterMPCost();
+ 
+     /**
++     * Must a jump be declared before any MP are spent, by a unit that is not prone? If false, a jump can follow a
++     * stand, a step or a turn. Core pp.44, 45, 51
++     */
++    public abstract boolean isJumpDeclaredBeforeMoving();
++
++    /**
+      * Can you move backwards up elevation?
+      *
+      * @param toBackwardsElevation true if moving backwards up elevation
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -90,6 +90,12 @@
+     @Override
+     public int getUnderwaterMPCost() {
+         return 3;
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isJumpDeclaredBeforeMoving() {
++        return false;
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/JumpDeclaredBeforeMovingTest.java
+@@ -0,0 +1,150 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.44, 45, 51: a jump cannot follow a stand, a step or a turn. */
++class JumpDeclaredBeforeMovingTest {
++
++    private static final int NORTH = 0;
++    private static final int BOARD_HEIGHT = 14;
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void placeWolverine(String rules, boolean prone) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 " + BOARD_HEIGHT + "\n");
++        for (int y = 1; y <= BOARD_HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                board.append(String.format("hex %02d%02d 0 \"\" \"\"\n", x, y));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek, "Wolverine WVR-6R could not be loaded");
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(2, BOARD_HEIGHT - 1));
++        mek.setFacing(NORTH);
++        mek.setSecondaryFacing(NORTH);
++        mek.setDeployed(true);
++        mek.setProne(prone);
++        assertEquals(5, mek.getJumpMP(), "The test needs Jumping 5");
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++    }
++
++    private boolean legal(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path.isMoveLegal();
++    }
++
++    @Test
++    void coreJumpFromTheStartIsLegal() {
++        placeWolverine(OptionsConstants.RULES_CORE, false);
++        assertTrue(legal(MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS));
++    }
++
++    @Test
++    void coreProneUnitCannotStandAndJump() {
++        placeWolverine(OptionsConstants.RULES_CORE, true);
++        assertFalse(legal(MoveStepType.GET_UP, MoveStepType.START_JUMP, MoveStepType.FORWARDS),
++              "A 'Mek that begins the Movement Phase prone cannot jump");
++    }
++
++    @Test
++    void coreNoJumpAfterAGroundStep() {
++        placeWolverine(OptionsConstants.RULES_CORE, false);
++        assertFalse(legal(MoveStepType.FORWARDS, MoveStepType.START_JUMP, MoveStepType.FORWARDS),
++              "One movement mode per turn: no jump after walking MP");
++    }
++
++    @Test
++    void coreNoJumpAfterAPaidTurn() {
++        placeWolverine(OptionsConstants.RULES_CORE, false);
++        assertFalse(legal(MoveStepType.TURN_LEFT, MoveStepType.START_JUMP, MoveStepType.FORWARDS),
++              "One movement mode per turn: no jump after a paid facing change");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeWolverine(OptionsConstants.RULES_TW, true);
++        assertTrue(legal(MoveStepType.GET_UP, MoveStepType.START_JUMP, MoveStepType.FORWARDS),
++              "Only the Core rule set is changed");
++    }
++}

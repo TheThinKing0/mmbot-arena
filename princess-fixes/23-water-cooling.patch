@@ -1,0 +1,69 @@
+Heat sinks under water
+
+Submerged heat sinks shed up to 6 more points a turn (Core Rulebook, p. 103). MegaMek's bot planned
+as if dry. It now counts the water the move ends in.
+
+Test. No unit test. See the comparison under 15, which has units in and out of water.
+
+Needs: patch 15.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -2674,13 +2674,44 @@
+ 
+     protected int calcHeatTolerance(final Entity entity,
+           @Nullable Boolean isAero) {
+-        return calcHeatTolerance(entity, isAero, 0);
++        return calcHeatTolerance(entity, isAero, -waterCooling(entity, null));
+     }
+ 
+     /** {@link #calcHeatTolerance(Entity, Boolean, int)} for a projected state, with the heat of its move. */
+     int projectedHeatTolerance(final Entity shooter, @Nullable final EntityState shooterState) {
+-        return calcHeatTolerance(shooter, null,
+-              (shooterState == null) ? 0 : shooterState.getHeat() - shooter.getHeat());
++        final int movementHeat = (shooterState == null) ? 0 : shooterState.getHeat() - shooter.getHeat();
++        return calcHeatTolerance(shooter, null, movementHeat - waterCooling(shooter, shooterState));
++    }
++
++    /** The extra heat that submerged heat sinks shed (Core Rulebook, p. 103). */
++    int waterCooling(final Entity shooter, @Nullable final EntityState shooterState) {
++        if (shooterState == null) {
++            return Math.max(0, shooter.getHeatCapacityWithWater() - shooter.getHeatCapacity());
++        }
++        if (!(shooter instanceof Mek mek) || (shooterState.getElevation() >= 0)
++              || (shooterState.getPosition() == null)) {
++            return 0;
++        }
++        final Hex hex = owner.getGame().getBoard(shooter).getHex(shooterState.getPosition());
++        final int depth = (hex == null) ? 0 : hex.terrainLevel(Terrains.WATER);
++        if (depth <= 0) {
++            return 0;
++        }
++        int submerged = 0;
++        if (shooterState.isProne() || (depth >= 2)) {
++            submerged = shooter.getHeatCapacity();
++        } else {
++            for (final MiscMounted sink : shooter.getMisc()) {
++                if (mek.locationIsLeg(sink.getLocation()) && !sink.isDestroyed() && !sink.isBreached()
++                      && !sink.isModeTurnedOff() && !shooter.isLocationBad(sink.getLocation())) {
++                    submerged += sink.getType().hasFlag(MiscType.F_HEAT_SINK) ? 1
++                          : (sink.getType().hasFlag(MiscType.F_DOUBLE_HEAT_SINK)
++                          || sink.getType().hasFlag(MiscType.F_IS_DOUBLE_HEAT_SINK_PROTOTYPE)
++                          || sink.getType().hasFlag(MiscType.F_LASER_HEAT_SINK)) ? 2 : 0;
++                }
++            }
++        }
++        return Math.min(submerged, 6);
+     }
+ 
+     /**
+@@ -2803,7 +2834,7 @@
+         }
+ 
+         int gains = predictUnavoidableHeat(shooter) + weaponHeat;
+-        return Math.max(0, gains - shooter.getHeatCapacity());
++        return Math.max(0, gains - shooter.getHeatCapacity() - waterCooling(shooter, null));
+     }
+ 
+     /**

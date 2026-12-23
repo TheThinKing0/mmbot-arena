@@ -1,0 +1,166 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2895,6 +2895,12 @@
+ 
+         // only standing meks may go prone
+         if ((stepType == MoveStepType.GO_PRONE) && (isProne() || !(entity instanceof Mek) || entity.isStuck())) {
++            movementType = EntityMovementType.MOVE_ILLEGAL;
++        }
++
++        // Core p.51
++        if ((stepType == MoveStepType.GO_PRONE) && isJumping()
++              && Game.rulesManager.getRulesMovement().isDroppingProneForbiddenAfterJumping()) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -85,6 +85,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.51 */
++    @Override
++    public boolean isDroppingProneForbiddenAfterJumping() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Even with a destroyed leg, we can run. Core p.90
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -63,6 +63,13 @@
+                                     boolean amphibious);
+ 
+     /**
++     * Is a unit that used jumping movement this turn forbidden to go prone? If false, a jump may end prone. Core p.51
++     */
++    public boolean isDroppingProneForbiddenAfterJumping() {
++        return false;
++    }
++
++    /**
+      * What is the MP cost of moving into a water hex that is fully submerged.
+      *
+      * @return the MP cost for underwater movement
+--- /dev/null
++++ b/megamek/unittests/megamek/common/moves/DropProneAfterJumpTest.java
+@@ -0,0 +1,117 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.moves;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.51: a Mek may drop to the ground only if it did not jump that turn. */
++class DropProneAfterJumpTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void place() {
++        previousRulesManager = Game.rulesManager;
++        game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 4\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nhex 0104 0 \"\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 3));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.MOVEMENT);
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    @Test
++    void noDropAfterAJump() {
++        assertFalse(path(MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS, MoveStepType.GO_PRONE)
++              .isMoveLegal(), "p.51: no drop to the ground after jumping movement");
++    }
++
++    @Test
++    void dropAfterWalkingIsAllowed() {
++        assertTrue(path(MoveStepType.FORWARDS, MoveStepType.FORWARDS, MoveStepType.GO_PRONE).isMoveLegal(), "Control");
++    }
++
++    @Test
++    void jumpWithoutDropIsAllowed() {
++        assertTrue(path(MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS).isMoveLegal(),
++              "Control");
++    }
++}

@@ -1,0 +1,275 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -305,7 +305,9 @@
+         }
+ 
+         // attacker is spotting
+-        if (attackingEntity.isSpotting() && !attackingEntity.getCrew().hasActiveCommandConsole()) {
++        if (attackingEntity.isSpotting() && !attackingEntity.getCrew().hasActiveCommandConsole()
++              && (!(attackingEntity instanceof Mek)
++              || Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks())) {
+             toHit.addModifier(+1, "attacker is spotting");
+         }
+         // piloting skill differential
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -360,7 +360,8 @@
+         }
+ 
+         // attacker is spotting (no penalty with second pilot in command console)
+-        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()) {
++        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
++              && Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks()) {
+             toHit.addModifier(+1, "attacker is spotting");
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -251,7 +251,8 @@
+ 
+         // if we're spotting for indirect fire, add +1
+         if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
+-              && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)) {
++              && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)
++              && Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks()) {
+             toHit.addModifier(+1, "attacker is spotting for indirect LRM fire");
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -319,7 +319,8 @@
+         }
+ 
+         // attacker is spotting
+-        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()) {
++        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
++              && Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks()) {
+             toHit.addModifier(+1, "attacker is spotting");
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -54,6 +54,12 @@
+ 
+ public class CoreRulesPhysical extends RulesPhysical {
+ 
++    /** {@inheritDoc} Core p.70: the modifier belongs to the Ranged Attack Phase. */
++    @Override
++    public boolean isSpottingModifierOnPhysicalAttacks() {
++        return false;
++    }
++
+     /**
+      * {@inheritDoc} Shield rules for damage while punching. Core p.82, p.195
+      */
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -44,6 +44,14 @@
+ public abstract class RulesPhysical {
+ 
+     /**
++     * Does a unit spotting for indirect fire take +1 on its physical attacks? If false, only its ranged attacks take
++     * the modifier. Core p.70
++     */
++    public boolean isSpottingModifierOnPhysicalAttacks() {
++        return true;
++    }
++
++    /**
+      * Do shields boost punch damage.
+      *
+      * @param entity the entity attacking
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/SpotterPhysicalAttackTest.java
+@@ -0,0 +1,191 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.function.Supplier;
++
++import megamek.common.Player;
++import megamek.common.TagInfo;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/**
++ * Core p.70: a spotter's physical attacks take no spotting modifier; its ranged attacks take +1 unless it spots by TAG.
++ * A Wolverine attacks the adjacent Atlas it spots.
++ */
++class SpotterPhysicalAttackTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity spotter;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, GamePhase phase) {
++        place(rules, phase, "Wolverine WVR-6R");
++    }
++
++    private void place(String rules, GamePhase phase, String spotterName) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        spotter = unit(spotterName, 1, owner, new Coords(0, 1), 0);
++        target = unit("Atlas AS7-D", 2, enemy, new Coords(0, 0), 3);
++        target.setDone(true);
++        game.setupTeams();
++        game.setPhase(phase);
++    }
++
++    private Entity unit(String name, int id, Player owner, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private ToHitData attack(String kind) {
++        return switch (kind) {
++            case "punch" -> PunchAttackAction.toHit(game, spotter.getId(), target, PunchAttackAction.RIGHT, false);
++            case "kick" -> KickAttackAction.toHit(game, spotter.getId(), target, KickAttackAction.RIGHT);
++            case "push" -> PushAttackAction.toHit(game, spotter.getId(), target);
++            case "charge" -> new ChargeAttackAction(spotter.getId(), Targetable.TYPE_ENTITY, target.getId(),
++                  target.getPosition()).toHit(game);
++            case "dfa" -> {
++                spotter.moved = EntityMovementType.MOVE_JUMP;
++                yield DfaAttackAction.toHit(game, spotter.getId(), target, spotter.getPosition());
++            }
++            default -> throw new IllegalArgumentException(kind);
++        };
++    }
++
++    /** The to-hit number while spotting the target, less the number without spotting. */
++    private int spottingModifier(Supplier<ToHitData> attack) {
++        spotter.setSpotting(false);
++        ToHitData plain = attack.get();
++        spotter.setSpotting(true);
++        spotter.setSpotTarget(Targetable.TYPE_ENTITY, target.getId());
++        ToHitData spotting = attack.get();
++        assertNotEquals(TargetRoll.IMPOSSIBLE, plain.getValue(), plain.getDesc());
++        assertNotEquals(TargetRoll.IMPOSSIBLE, spotting.getValue(), spotting.getDesc());
++        return spotting.getValue() - plain.getValue();
++    }
++
++    @ParameterizedTest(name = "{0}")
++    @ValueSource(strings = { "punch", "kick", "push", "charge", "dfa" })
++    void corePhysicalAttackTakesNoSpottingModifier(String kind) {
++        place(OptionsConstants.RULES_CORE, GamePhase.PHYSICAL);
++        assertEquals(0, spottingModifier(() -> attack(kind)), "Core p.70: no spotting +1 on a physical attack");
++    }
++
++    /** A spotting Vedette's charge takes +1. */
++    @Test
++    void coreVehicleChargeKeepsTheSpottingModifier() {
++        place(OptionsConstants.RULES_CORE, GamePhase.PHYSICAL, "Vedette Medium Tank");
++        assertEquals(1, spottingModifier(() -> attack("charge")), "a non-'Mek attacker takes +1 for spotting");
++    }
++
++    @ParameterizedTest(name = "{0}")
++    @ValueSource(strings = { "punch", "kick", "push", "charge", "dfa" })
++    void totalWarfareKeepsTheSpottingModifier(String kind) {
++        place(OptionsConstants.RULES_TW, GamePhase.PHYSICAL);
++        assertEquals(1, spottingModifier(() -> attack(kind)), "Total Warfare unchanged");
++    }
++
++    private ToHitData laserAtTheTarget() {
++        WeaponMounted laser = spotter.getWeaponList().stream()
++              .filter(w -> w.getType().getName().equals("Medium Laser") && (w.getLocation() != Mek.LOC_CENTER_TORSO))
++              .findFirst().orElseThrow();
++        return new WeaponAttackAction(spotter.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              spotter.getEquipmentNum(laser)).toHit(game);
++    }
++
++    @ParameterizedTest(name = "tagged {0}")
++    @ValueSource(booleans = { false, true })
++    void coreSpottersOwnRangedAttack(boolean tagged) {
++        place(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        if (tagged) {
++            game.addTagInfo(new TagInfo(spotter.getId(), Targetable.TYPE_ENTITY, target, false));
++        }
++        assertEquals(tagged ? 0 : 1, spottingModifier(this::laserAtTheTarget),
++              "p.70: +1 on the spotter's own attacks in the Ranged Attack Phase, none when it spots by TAG");
++    }
++}

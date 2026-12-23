@@ -199,8 +199,8 @@ smaller pieces of text and other documents in this repo will largely be AI-writt
 
 ## Source and license
 
-`MMBot-Arena-0.1-Source.zip` on the releases page holds the source of the bots and their simulator, the changes to
-MegaMek, the single Princess fixes and the build instructions.
+[SOURCE.md](SOURCE.md) explains how to build from source. `MMBot-Arena-0.1-Source.zip` on the releases page is available
+as a single file to download.
 
 The code is under the [GNU General Public License, version 3](LICENSE), like MegaMek's. MegaMek's text resources and
 game data are under Creative Commons BY-NC-SA 4.0; the game data is not included in any download here. Notices for the

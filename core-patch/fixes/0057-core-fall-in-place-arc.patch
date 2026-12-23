@@ -1,0 +1,278 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesCharts.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesCharts.java
+@@ -36,6 +36,7 @@
+ import megamek.common.ToHitData;
+ import megamek.common.compute.Compute;
+ import megamek.common.rules.RulesCharts;
++import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ 
+ public class CoreRulesCharts extends RulesCharts {
+@@ -50,6 +51,12 @@
+             return 3;
+         }
+         return 0;
++    }
++
++    /** {@inheritDoc} Core p.115 */
++    @Override
++    public int getFacingForFallInPlace(Entity entity) {
++        return (entity instanceof Mek) ? getFacingForFall() : super.getFacingForFallInPlace(entity);
+     }
+ 
+      /**
+--- a/megamek/src/megamek/common/rules/RulesCharts.java
++++ b/megamek/src/megamek/common/rules/RulesCharts.java
+@@ -36,6 +36,8 @@
+ 
+ import megamek.common.Messages;
+ import megamek.common.ToHitData;
++import megamek.common.compute.Compute;
++import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ 
+ public abstract class RulesCharts {
+@@ -68,6 +70,15 @@
+      * @return the facing direction for a fall
+      */
+     public abstract int getFacingForFall();
++
++    /**
++     * The side, relative to the unit, that takes the damage of a fall in the hex the unit stands in. Core p.115
++     *
++     * @return 0 for front, 3 for rear, other facings for a side
++     */
++    public int getFacingForFallInPlace(Entity entity) {
++        return Compute.d6() - 1;
++    }
+ 
+     /**
+      * Get location names.
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9719,7 +9719,7 @@
+ 
+         int direction;
+         if (src.equals(dest)) {
+-            direction = Compute.d6() - 1;
++            direction = Game.rulesManager.getRulesCharts().getFacingForFallInPlace(entity);
+         } else {
+             direction = src.direction(dest);
+         }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FallInPlaceArcTest.java
+@@ -0,0 +1,214 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.115: a fall in the hex being left uses the fall die, 1 rear and otherwise front.
++ * A Wolverine (6 points, in groups of 5 and 1) faces south on level 0 and backs north into a level 1 hex. The roll
++ * fails on snake eyes, the fall die is scripted, every later die is a 4.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FallInPlaceArcTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int SOUTH = 3;
++    private static final int[] TORSOS = { Mek.LOC_CENTER_TORSO, Mek.LOC_LEFT_TORSO, Mek.LOC_RIGHT_TORSO };
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private OfflineGameManager gameManager;
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 1 \"\" \"\"\nhex 0102 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nend"));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 1));
++        mek.setFacing(SOUTH);
++        mek.setSecondaryFacing(SOUTH);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private void backUpAndFall(String rules, int fallDie) {
++        place(rules);
++        Game game = gameManager.getGame();
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.BACKWARDS);
++        assertTrue(path.isMoveLegal(), "Backing up one level is legal");
++        dice.next(1, 1, fallDie);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++
++        assertTrue(mek.isProne(), "The Wolverine must have fallen");
++        assertEquals(new Coords(0, 1), mek.getPosition(), "p.115: it falls in the hex it was leaving");
++        assertEquals(SOUTH, mek.getFacing(), "p.115: same facing");
++    }
++
++    private int lost(boolean rear) {
++        int lost = 0;
++        for (int location : TORSOS) {
++            lost += mek.getOArmor(location, rear) - mek.getArmor(location, rear);
++        }
++        for (int location : new int[] { Mek.LOC_HEAD, Mek.LOC_LEFT_ARM, Mek.LOC_RIGHT_ARM, Mek.LOC_LEFT_LEG,
++                                        Mek.LOC_RIGHT_LEG }) {
++            lost += rear ? 0 : mek.getOArmor(location) - mek.getArmor(location);
++        }
++        return lost;
++    }
++
++    @Test
++    void coreFallDieOfOneHitsTheRear() {
++        backUpAndFall(OptionsConstants.RULES_CORE, 1);
++        assertEquals(6, lost(true), "p.115: on a 1 all damage to the rear");
++        assertEquals(0, lost(false));
++    }
++
++    @Test
++    void coreFallDieOfFourHitsTheFront() {
++        backUpAndFall(OptionsConstants.RULES_CORE, 4);
++        assertEquals(6, lost(false), "p.115: otherwise the front");
++        assertEquals(0, lost(true));
++    }
++
++    @Test
++    void totalWarfareFallDieOfOneHitsTheFront() {
++        // Total Warfare forbids the backward level change; its fall in place is called directly
++        place(OptionsConstants.RULES_TW);
++        dice.next(1);
++        gameManager.doEntityFallsInto(mek, mek.getPosition(), new PilotingRollData(mek.getId(), 5, "test"), false);
++        assertTrue(mek.isProne(), "The Wolverine must have fallen");
++        assertEquals(6, lost(false), "Total Warfare control: the die minus one is the facing, 0 the front");
++        assertEquals(0, lost(true));
++    }
++}

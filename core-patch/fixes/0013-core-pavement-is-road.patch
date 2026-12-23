@@ -1,0 +1,212 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3656,7 +3656,7 @@
+             }
+             int elevationCostReduction = Game.rulesManager.getRulesTerrain()
+                                                           .getRoadElevationCostDifference(srcHex, destHex,
+-                                                                                                   deltaElevation);
++                                                                                                   deltaElevation, entity);
+             if (entity.hasAbility(OptionsConstants.PILOT_TM_MOUNTAINEER)) {
+                 mp += Math.max(0, deltaElevation - 1 - elevationCostReduction);
+             } else {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -62,4 +62,19 @@
+         }
+         return maxElevationChange;
+     }
++
++    /** Core pp.53, 122: pavement includes roads. */
++    private static boolean isPaved(Hex hex) {
++        return hex.containsTerrain(Terrains.ROAD) || hex.containsTerrain(Terrains.PAVEMENT);
++    }
++
++    /** {@inheritDoc} Core pp.53, 122: every paved hex counts for a Mek. */
++    @Override
++    public int getRoadElevationCostDifference(Hex srcHex, Hex destHex, int deltaElevation, Entity entity) {
++        if ((entity instanceof megamek.common.units.Mek) && isPaved(srcHex) && isPaved(destHex)
++              && (deltaElevation > 0)) {
++            return 1;
++        }
++        return getRoadElevationCostDifference(srcHex, destHex, deltaElevation);
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -47,6 +47,20 @@
+     public abstract int getRoadElevationCostDifference(Hex srcHex, Hex destHex, int deltaElevation);
+ 
+     /**
++     * Do we change the road elevation cost for this unit? Core pp.53, 122
++     *
++     * @param srcHex the source hexagon
++     * @param destHex the destination hexagon
++     * @param deltaElevation the change in elevation
++     * @param entity the moving unit
++     * @return the road elevation cost difference
++     */
++    public int getRoadElevationCostDifference(Hex srcHex, Hex destHex, int deltaElevation,
++          megamek.common.units.Entity entity) {
++        return getRoadElevationCostDifference(srcHex, destHex, deltaElevation);
++    }
++
++    /**
+      * Can we change more levels than normally allowed?
+      *
+      * @param srcHex the source hexagon
+--- /dev/null
++++ b/megamek/unittests/megamek/common/rules/core/PavementIsRoadTest.java
+@@ -0,0 +1,153 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core pp.53, 122: a level change between two paved hexes costs 1 MP less. A Wolverine steps north from level 0 to
++ * level 1.
++ */
++class PavementIsRoadTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** One column: the Wolverine at the south end (level 0), the hex north of it at level 1; both with this terrain. */
++    private void place(String terrain) {
++        place(terrain, 0, 1);
++    }
++
++    /** One column: the Wolverine at the south end at level {@code from}, the hex north of it at {@code to}. */
++    private void place(String terrain, int from, int to) {
++        place(terrain, from, to, "Wolverine WVR-6R");
++    }
++
++    private void place(String terrain, int from, int to, String unitName) {
++        game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\n"
++              + "hex 0101 " + to + " \"" + terrain + "\" \"\"\n"
++              + "hex 0102 " + from + " \"" + terrain + "\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting(unitName, unitName.endsWith("Tank"));
++        assertNotNull(mek, unitName + " could not be loaded");
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 1));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.MOVEMENT);
++    }
++
++    private int mpToStepUp() {
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        return path.getMpUsed();
++    }
++
++    @Test
++    void pavementToPavementIsRoadMovement() {
++        place("pavement:1");
++        assertEquals(1, mpToStepUp(), "1 MP to enter + 1 for the level - 1 on a road");
++    }
++
++    @Test
++    void roadToRoadStaysDiscounted() {
++        place("road:1");
++        assertEquals(1, mpToStepUp(), "Control: road to road");
++    }
++
++    @Test
++    void clearGroundPaysTheLevel() {
++        place("");
++        assertEquals(2, mpToStepUp(), "Control: no pavement, no discount");
++    }
++
++    /** A Vedette gets no discount for pavement. */
++    @Test
++    void vehicleOnPavementKeepsTheRoadOnlyRule() {
++        place("pavement:1", 0, 1, "Vedette Medium Tank");
++        int pavement = mpToStepUp();
++        place("", 0, 1, "Vedette Medium Tank");
++        assertEquals(mpToStepUp(), pavement, "a non-'Mek pays the same on pavement as on clear ground");
++    }
++
++    @Test
++    void pavementDoesNotRaiseTheLevelLimit() {
++        place("pavement:1", 3, 0);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal(), "p.46: at most two levels down; p.53 lowers the cost on a road, not the limit");
++    }
++}

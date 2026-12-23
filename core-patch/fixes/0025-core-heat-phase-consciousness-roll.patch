@@ -1,0 +1,220 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPilot.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPilot.java
+@@ -214,6 +214,12 @@
+         return 1;
+     }
+ 
++    /** {@inheritDoc} Core pp.40, 98, 107, 117 */
++    @Override
++    public boolean isHeatPhaseConsciousnessRolledSeparately() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Seatbelt check for gyro has no modifier Core p.117
+--- a/megamek/src/megamek/common/rules/RulesPilot.java
++++ b/megamek/src/megamek/common/rules/RulesPilot.java
+@@ -143,6 +143,14 @@
+     public abstract int getExplosionPilotHits();
+ 
+     /**
++     * Is the consciousness roll for hits taken in the Heat Phase made at its end, apart from the End Phase's roll? If
++     * false, one roll covers both. Core pp.40, 98, 107, 117
++     */
++    public boolean isHeatPhaseConsciousnessRolledSeparately() {
++        return false;
++    }
++
++    /**
+      * Crew takeover report. Required by damage.
+      * Convenience method that fills in a report showing that a crew member of a multicrew cockpit has taken over for
+      * another incapacitated crew member.
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -958,6 +958,10 @@
+             // I guess nothing happened...
+             addReport(new Report(1205, Report.PUBLIC));
+         }
++        // before the End Phase's own damage
++        if (Game.rulesManager.getRulesPilot().isHeatPhaseConsciousnessRolledSeparately()) {
++            addReport(gameManager.resolveCrewConsciousness());
++        }
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/HeatPhaseConsciousnessTest.java
+@@ -0,0 +1,172 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.40, 98, 107, 117: the Heat Phase has its own consciousness roll. A Wolverine with a life support hit reaches
++ * 20 heat; every die rolls 6.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class HeatPhaseConsciousnessTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.END);
++        Compute.setRNG(dice);
++    }
++
++    /** Builds 32 heat, 20 after the sinks. */
++    private void heatPhaseWithLifeSupportHit() {
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(Mek.LOC_HEAD); slot++) {
++            CriticalSlot cs = mek.getCritical(Mek.LOC_HEAD, slot);
++            if ((cs != null) && (cs.getType() == CriticalSlot.TYPE_SYSTEM) && (cs.getIndex() == Mek.SYSTEM_LIFE_SUPPORT)) {
++                cs.setHit(true);
++                break;
++            }
++        }
++        mek.getAmmo().forEach(bin -> bin.setShotsLeft(0));
++        mek.heatBuildup = 32;
++        dice.next(6, 6, 6, 6, 6, 6, 6, 6);
++        gameManager.heatResolver.resolveHeat();
++    }
++
++    @Test
++    void coreRollsForTheHeatPhaseHitsAtItsEnd() {
++        place(OptionsConstants.RULES_CORE);
++        heatPhaseWithLifeSupportHit();
++        assertEquals(2, mek.getCrew().getHits(), "p.107: 20 heat with a life support hit, 2 hits");
++        assertTrue(!mek.getCrew().hasPendingConRolls(),
++              "pp.40, 117: the Heat Phase's consciousness roll is made at its end, apart from the End Phase's");
++    }
++}

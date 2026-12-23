@@ -1,0 +1,230 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -50,6 +50,12 @@
+     @Override
+     public int standingHeat() {
+         return 0;
++    }
++
++    /** {@inheritDoc} Core pp.88, 90, 99, 102 */
++    @Override
++    public boolean lostLocationSinksDissipate() {
++        return false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -48,6 +48,12 @@
+     public abstract int standingHeat();
+ 
+     /**
++     * Do heat sinks in a limb that has been blown off still dissipate heat? If false, they no longer count towards the
++     * heat capacity. Core pp.88, 90, 99, 102
++     */
++    public abstract boolean lostLocationSinksDissipate();
++
++    /**
+      * Whether the optional Avoiding Shutdown rule (TO:AR p.102) is in play, which turns the roll to avoid a heat
+      * shutdown into a Piloting Skill Roll. Both rulesets roll against the plain Avoid number by default; the rule is
+      * a Tactical Operations option that either can use, and each implementation cites where its own default comes
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesHeat.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesHeat.java
+@@ -51,6 +51,12 @@
+     @Override
+     public int standingHeat() {
+         return 1;
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean lostLocationSinksDissipate() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2382,7 +2382,8 @@
+         for (MiscMounted mounted : getMisc()) {
+             MiscType miscType = mounted.getType();
+             // A heat sink the player has switched off dissipates nothing until it is switched back on
+-            if ((miscType == null) || mounted.isDestroyed() || mounted.isBreached() || mounted.isModeTurnedOff()) {
++            if ((miscType == null) || mounted.isDestroyed() || mounted.isBreached() || mounted.isModeTurnedOff()
++                  || isInLostLocation(mounted)) {
+                 continue;
+             }
+             if (miscType.hasFlag(MiscType.F_HEAT_SINK)) {
+@@ -2428,6 +2429,11 @@
+         return getHeatCapacity(true, false) + Math.min(sinksUnderwater(), 6);
+     }
+ 
++    private boolean isInLostLocation(MiscMounted mounted) {
++        return !Game.rulesManager.getRulesHeat().lostLocationSinksDissipate() && mounted.isMissing()
++              && isLocationBad(mounted.getLocation());
++    }
++
+     /**
+      * Gets the number of heat sinks that are underwater.
+      */
+@@ -2452,7 +2458,7 @@
+         for (MiscMounted mounted : getMisc()) {
+             MiscType miscType = mounted.getType();
+             if ((miscType == null) || mounted.isDestroyed() || mounted.isBreached() || mounted.isModeTurnedOff()
+-                  || !locationIsLeg(mounted.getLocation())) {
++                  || !locationIsLeg(mounted.getLocation()) || isInLostLocation(mounted)) {
+                 continue;
+             }
+             if (miscType.hasFlag(MiscType.F_HEAT_SINK)) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/units/LostLimbHeatSinksTest.java
+@@ -0,0 +1,149 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.units;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.utils.BoardLoader;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.88, 90, 99, 102: heat sinks in a lost limb do not dissipate heat. */
++class LostLimbHeatSinksTest {
++
++    private RulesManager previousRulesManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberRulesManager() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreRulesManager() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** It has 20 single heat sinks, two of them in each leg. */
++    private void placeAtlas(String rules) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 3 3\n");
++        for (int y = 1; y <= 3; y++) {
++            for (int x = 1; x <= 3; x++) {
++                board.append(String.format("hex %02d%02d 0 \"\" \"\"\n", x, y));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(unit, "Atlas AS7-D could not be loaded");
++        mek = (Mek) unit;
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(1, 1));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private int sinksIn(int location) {
++        int sinks = 0;
++        for (MiscMounted mounted : mek.getMisc()) {
++            if ((mounted.getLocation() == location) && mounted.getType().hasFlag(MiscType.F_HEAT_SINK)) {
++                sinks++;
++            }
++        }
++        return sinks;
++    }
++
++    private void loseLeftLeg() {
++        mek.destroyLocation(Mek.LOC_LEFT_LEG, true);
++        mek.applyDamage();
++        assertTrue(mek.isLocationBad(Mek.LOC_LEFT_LEG), "The left leg must be gone");
++    }
++
++    @Test
++    void coreLostLegSinksNoLongerCool() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        int legSinks = sinksIn(Mek.LOC_LEFT_LEG);
++        assertTrue(legSinks > 0, "The test needs heat sinks in the left leg");
++        int before = mek.getHeatCapacity();
++
++        loseLeftLeg();
++
++        assertEquals(before - legSinks, mek.getHeatCapacity(), "The sinks went with the leg");
++    }
++
++    @Test
++    void coreLostArmSinksNoLongerCool() {
++        placeAtlas(OptionsConstants.RULES_CORE);
++        int armSinks = sinksIn(Mek.LOC_LEFT_ARM);
++        int before = mek.getHeatCapacity();
++
++        mek.destroyLocation(Mek.LOC_LEFT_ARM, true);
++        mek.applyDamage();
++
++        assertEquals(before - armSinks, mek.getHeatCapacity(), "The sinks went with the arm");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeAtlas(OptionsConstants.RULES_TW);
++        int before = mek.getHeatCapacity();
++
++        loseLeftLeg();
++
++        assertEquals(before, mek.getHeatCapacity(), "Only the Core rule set is changed");
++    }
++}

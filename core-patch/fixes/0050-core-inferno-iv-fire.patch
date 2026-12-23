@@ -1,0 +1,395 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -58,6 +58,18 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.123, 124, 190 */
++    @Override
++    public boolean isInfernoIVFireCertain() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core p.190 (errata) */
++    @Override
++    public int getInfernoIVFireTurnsInNonFlammableHex() {
++        return 2;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Road to road elevation change is -1 MP
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -62,6 +62,24 @@
+     }
+ 
+     /**
++     * Does an Inferno IV missile fill its hexes with fire whatever the start-fire option says, leaving burning hexes,
++     * ice and snow as they are? If false, the start-fire option decides, and ice and snow melt. Core pp.123, 124, 190
++     */
++    public boolean isInfernoIVFireCertain() {
++        return false;
++    }
++
++    /**
++     * End Phases after which an Inferno IV fire in a hex that cannot burn goes out, counting that of the turn it
++     * started in. Core p.190 (errata)
++     *
++     * @return the number of turns, 0 for never
++     */
++    public int getInfernoIVFireTurnsInNonFlammableHex() {
++        return 0;
++    }
++
++    /**
+      * Do we change the road elevation cost.
+      *
+      * @param srcHex the source hexagon
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -103,6 +103,7 @@
+ 
+         // Core p.123
+         boolean fixedFire = Game.rulesManager.getRulesTerrain().isFireFixedInItsHex();
++        int infernoIVTurns = Game.rulesManager.getRulesTerrain().getInfernoIVFireTurnsInNonFlammableHex();
+ 
+         // Get the position map of all entities in the game.
+         Map<BoardLocation, List<Entity>> positionMap = game.getPositionMapMulti();
+@@ -171,6 +172,14 @@
+                           && !currentHex.isIgnitable()
+                           && (!fixedFire || currentHex.containsTerrain(Terrains.RUBBLE))) {
+                         gameManager.removeFire(boardId, currentCoords, "lack of fuel");
++                        continue;
++                    }
++
++                    // Core p.190 (errata)
++                    if ((infernoIVTurns > 0)
++                          && (currentHex.terrainLevel(Terrains.FIRE) == Terrains.FIRE_LVL_INFERNO_IV)
++                          && (currentHex.getFireTurn() >= infernoIVTurns) && !isFlammableHex(currentHex)) {
++                        gameManager.removeFire(boardId, currentCoords, "Inferno IV fire in a hex that cannot burn");
+                         continue;
+                     }
+ 
+@@ -251,6 +260,15 @@
+         }
+     }
+ 
++    /** Core p.123, Flammable Hexes: a building hex burns whatever its terrain modification. */
++    private static boolean isFlammableHex(Hex hex) {
++        return hex.containsTerrain(Terrains.BUILDING)
++              || ((hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE))
++              && !hex.containsTerrain(Terrains.ICE) && !hex.containsTerrain(Terrains.BLACK_ICE)
++              && !hex.containsTerrain(Terrains.MUD) && !hex.containsTerrain(Terrains.SNOW)
++              && !hex.containsTerrain(Terrains.SWAMP));
++    }
++
+     public Vector<Report> burnDownWoods(Coords coords, Board board) {
+         Vector<Report> burnReports = new Vector<>();
+         int burnDamage = 5;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -7333,7 +7333,9 @@
+         Hex h = game.getBoard().getHex(coords);
+         Report r;
+         Vector<Integer> alreadyHit = new Vector<>();
+-        if (h != null) {
++        if (isInfernoIVFireCertain()) {
++            fillWithInfernoIVFire(coords, vPhaseReport);
++        } else if ((h != null) && !isInfernoIVFireStoppedByRain()) {
+             // Unless there is a fire in the hex already, start one.
+             if (h.terrainLevel(Terrains.FIRE) < Terrains.FIRE_LVL_INFERNO_IV) {
+                 ignite(coords, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport);
+@@ -7368,7 +7370,9 @@
+                 continue;
+             }
+             h = game.getBoard().getHex(tempcoords);
+-            if (h != null) {
++            if (isInfernoIVFireCertain()) {
++                fillWithInfernoIVFire(tempcoords, vPhaseReport);
++            } else if ((h != null) && !isInfernoIVFireStoppedByRain()) {
+                 // Unless there is a fire in the hex already, start one.
+                 if (h.terrainLevel(Terrains.FIRE) < Terrains.FIRE_LVL_INFERNO_IV) {
+                     ignite(tempcoords, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport);
+@@ -7395,6 +7399,30 @@
+             }
+         }
+         return alreadyHit;
++    }
++
++    /** False under the Rain condition, see {@link #isInfernoIVFireStoppedByRain()}. */
++    private boolean isInfernoIVFireCertain() {
++        return Game.rulesManager.getRulesTerrain().isInfernoIVFireCertain() && !isRaining();
++    }
++
++    /** Core p.123: rain keeps any hex from being set on fire; units in the hexes still take the heat. */
++    private boolean isInfernoIVFireStoppedByRain() {
++        return Game.rulesManager.getRulesTerrain().isInfernoIVFireCertain() && isRaining();
++    }
++
++    private boolean isRaining() {
++        Weather weather = game.getPlanetaryConditions().getWeather();
++        return weather.isLightRain() || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
++              || weather.isGustingRain() || weather.isLightningStorm();
++    }
++
++    /** Core pp.124, 190: any hex burns; a burning hex keeps its fire, and ice and snow stay. */
++    private void fillWithInfernoIVFire(Coords coords, Vector<Report> vPhaseReport) {
++        Hex hex = game.getBoard().getHex(coords);
++        if ((hex != null) && !hex.containsTerrain(Terrains.FIRE)) {
++            ignite(coords, 0, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport, true);
++        }
+     }
+ 
+     public void deliverScreen(Coords coords, Vector<Report> vPhaseReport) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/InfernoIVFireTest.java
+@@ -0,0 +1,248 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++
++import megamek.common.Player;
++import megamek.common.Report;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.Weather;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++import megamek.server.FireProcessor;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.123, 124, 190 (errata): Inferno IV fire. The missile lands on the centre hex of a 3 by 3 board on turn 2. */
++class InfernoIVFireTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++    }
++
++    private static final Coords CENTRE = new Coords(1, 1);
++    private static final Coords NORTH = CENTRE.translated(0);
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Board board;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** Every hex has {@code terrain}, the north hex {@code north}; the missile lands on the centre in turn 2. */
++    private void strike(String rules, String terrain, String north, boolean startFireOption, Weather weather) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder data = new StringBuilder("size 3 3\n");
++        for (int y = 1; y <= 3; y++) {
++            for (int x = 1; x <= 3; x++) {
++                data.append(String.format("hex %02d%02d 0 \"%s\" \"\"\n", x, y, (x == 2 && y == 1) ? north : terrain));
++            }
++        }
++        board = BoardLoader.initializeBoard(data.append("end").toString());
++        game.setBoard(board);
++        game.getOptions().getOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE).setValue(startFireOption);
++        game.getPlanetaryConditions().setWeather(weather);
++        game.setCurrentRound(2);
++        game.setPhase(GamePhase.FIRING);
++        gameManager.deliverArtilleryInferno(CENTRE, null, Entity.NONE, new Vector<Report>());
++    }
++
++    private void strike(String rules, String terrain) {
++        strike(rules, terrain, terrain, false, Weather.CLEAR);
++    }
++
++    /** End Phases of turns 2, 3, ... up to {@code lastTurn}. */
++    private void endPhasesThrough(int lastTurn) {
++        game.setPhase(GamePhase.END);
++        for (int turn = 2; turn <= lastTurn; turn++) {
++            game.setCurrentRound(turn);
++            new FireProcessor(gameManager).doEndPhaseChanges(new Vector<Report>());
++        }
++    }
++
++    private boolean burning(Coords coords) {
++        return board.getHex(coords).containsTerrain(Terrains.FIRE);
++    }
++
++    private int burningHexes() {
++        int count = 0;
++        for (int x = 0; x < 3; x++) {
++            for (int y = 0; y < 3; y++) {
++                if (burning(new Coords(x, y))) {
++                    count++;
++                }
++            }
++        }
++        return count;
++    }
++
++    @Test
++    void theTargetHexAndItsNeighboursBurn() {
++        strike(OptionsConstants.RULES_CORE, "");
++        assertTrue(burning(CENTRE), "p.190: the target hex is filled with fire");
++        assertTrue(burning(NORTH), "p.190: an adjacent hex too");
++        for (int x = 0; x < 3; x++) {
++            for (int y = 0; y < 3; y++) {
++                Coords coords = new Coords(x, y);
++                assertEquals(coords.distance(CENTRE) <= 1, burning(coords), "fire exactly in the centre and around it");
++            }
++        }
++        assertEquals(7, burningHexes(), "the centre and its six neighbours");
++    }
++
++    @Test
++    void aFireInAClearHexGoesOutInTheEndPhaseTwoTurnsLater() {
++        strike(OptionsConstants.RULES_CORE, "");
++        endPhasesThrough(3);
++        assertTrue(burning(CENTRE), "still burning after the End Phase of turn 3");
++        endPhasesThrough(4);
++        assertFalse(burning(CENTRE), "errata: fire created on turn 2 is extinguished in the End Phase of turn 4");
++    }
++
++    @Test
++    void aFireInWoodsBurnsOn() {
++        strike(OptionsConstants.RULES_CORE, "woods:1");
++        endPhasesThrough(6);
++        assertTrue(burning(CENTRE), "p.123: a fire in a flammable hex burns for the rest of the game");
++    }
++
++    @Test
++    void aFireInSnowyWoodsGoesOutAndTheSnowStays() {
++        strike(OptionsConstants.RULES_CORE, "woods:1", "woods:1;snow:1", false, Weather.CLEAR);
++        assertTrue(burning(NORTH), "p.190: the snowy hex is filled with fire too");
++        assertTrue(board.getHex(NORTH).containsTerrain(Terrains.SNOW), "no melting: terrain modifications stay");
++        endPhasesThrough(4);
++        assertFalse(burning(NORTH), "p.123: snow makes the woods not flammable, so the fire goes out");
++        assertTrue(burning(CENTRE), "the plain woods burn on");
++    }
++
++    @Test
++    void iceIsNotMelted() {
++        strike(OptionsConstants.RULES_CORE, "", "water:1;ice:1", false, Weather.CLEAR);
++        assertTrue(board.getHex(NORTH).containsTerrain(Terrains.ICE), "p.124: ice cannot be melted during the battle");
++        assertTrue(burning(NORTH), "p.123: fire can be added to any hex");
++    }
++
++    @Test
++    void aMekInAnAdjacentHexGainsTenHeat() {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        board = BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend");
++        game.setBoard(board);
++        Player owner = new Player(0, "A");
++        game.addPlayer(0, owner);
++        Entity wolverine = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(wolverine);
++        wolverine.setId(1);
++        wolverine.setOwner(owner);
++        game.addEntity(wolverine);
++        wolverine.setPosition(new Coords(0, 1));
++        wolverine.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        gameManager.deliverArtilleryInferno(new Coords(0, 0), null, Entity.NONE, new Vector<Report>());
++        assertEquals(10, wolverine.heatFromExternal, "p.190: 10 heat points in this turn's Heat Phase");
++    }
++
++    @Test
++    void totalWarfareLightsNothingWithoutTheStartFireOption() {
++        strike(OptionsConstants.RULES_TW, "");
++        assertEquals(0, burningHexes(), "Total Warfare, start-fire option off: no fire");
++    }
++
++    @Test
++    void totalWarfareFireBurnsOn() {
++        strike(OptionsConstants.RULES_TW, "", "", true, Weather.CLEAR);
++        endPhasesThrough(5);
++        assertTrue(burning(CENTRE), "Total Warfare: the Inferno IV fire does not go out");
++    }
++
++    /** Core p.123 */
++    @Test
++    void underRainNoFire() {
++        strike(OptionsConstants.RULES_CORE, "", "", false, Weather.LIGHT_RAIN);
++        assertEquals(0, burningHexes(), "Rain: no hex can be set on fire");
++    }
++
++    /** Core p.123 */
++    @Test
++    void underRainNoFireWithTheStartFireOption() {
++        strike(OptionsConstants.RULES_CORE, "woods:1", "woods:1", true, Weather.LIGHT_RAIN);
++        assertEquals(0, burningHexes(), "Rain stops the Inferno IV fire (p.123)");
++    }
++
++    @Test
++    void totalWarfareUnderRainKeepsTheFire() {
++        strike(OptionsConstants.RULES_TW, "woods:1", "woods:1", true, Weather.LIGHT_RAIN);
++        assertEquals(7, burningHexes(), "Total Warfare unchanged");
++    }
++}

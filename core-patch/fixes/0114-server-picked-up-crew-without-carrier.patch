@@ -1,0 +1,220 @@
+--- a/megamek/src/megamek/server/ServerReportsHelper.java
++++ b/megamek/src/megamek/server/ServerReportsHelper.java
+@@ -33,8 +33,7 @@
+ 
+ package megamek.server;
+ 
+-import java.util.Objects;
+-
++import jakarta.annotation.Nullable;
+ import megamek.common.Player;
+ import megamek.common.game.Game;
+ import megamek.common.units.EjectedCrew;
+@@ -89,24 +88,23 @@
+                           ((entity instanceof EjectedCrew) && !(entity instanceof MekWarrior)))).count());
+     }
+ 
++    /** @return the unit that has picked up this MekWarrior, or null if there is none or it has left the game */
++    private static @Nullable Entity carrierOf(Entity entity, Game game) {
++        return (entity instanceof MekWarrior mekWarrior) ? game.getEntity(mekWarrior.getPickedUpById()) : null;
++    }
++
+     public static int getEjectedCrewPickedUpByTeamCount(Player player, Game game) {
+         return Math.toIntExact(game.getPlayerEntities(player, false).stream()
+               .filter(entity -> !entity.isDestroyed() && !entity.isTrapped() &&
+-                    ((entity instanceof MekWarrior) && ((MekWarrior) entity).getPickedUpById() != Entity.NONE
+-                          && Objects.requireNonNull(game.getEntity(((MekWarrior) entity).getPickedUpById()))
+-                          .getOwner()
+-                          .getTeam()
+-                          == player.getTeam())).count());
++                    (carrierOf(entity, game) instanceof Entity carrier)
++                    && (carrier.getOwner().getTeam() == player.getTeam())).count());
+     }
+ 
+     public static int getEjectedCrewPickedUpByEnemyTeamCount(Player player, Game game) {
+         return Math.toIntExact(game.getPlayerEntities(player, false).stream()
+               .filter(entity -> !entity.isDestroyed() && !entity.isTrapped() &&
+-                    ((entity instanceof MekWarrior) && ((MekWarrior) entity).getPickedUpById() != Entity.NONE
+-                          && Objects.requireNonNull(game.getEntity(((MekWarrior) entity).getPickedUpById()))
+-                          .getOwner()
+-                          .getTeam()
+-                          != player.getTeam())).count());
++                    (carrierOf(entity, game) instanceof Entity carrier)
++                    && (carrier.getOwner().getTeam() != player.getTeam())).count());
+     }
+ 
+     public static int getEjectedCrewKilledCount(Player player, Game game) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PickedUpCrewCountTest.java
+@@ -0,0 +1,171 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.MekWarrior;
++import megamek.server.ServerReportsHelper;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** The counts of picked-up MekWarriors in the round report, with the carrier in the game and after it has left. */
++class PickedUpCrewCountTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player owner;
++    private Player enemy;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void setUp() {
++        previousRulesManager = Game.rulesManager;
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        owner = player(0, 1);
++        enemy = player(1, 2);
++        game.setupTeams();
++    }
++
++    @AfterEach
++    void restoreRules() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Player player(int id, int team) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(team);
++        game.addPlayer(id, player);
++        return player;
++    }
++
++    private Entity mek(int id, Player player) {
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    /** A MekWarrior of the first player, picked up by the given unit. */
++    private void pickedUpBy(Entity carrier) {
++        MekWarrior mekWarrior = new MekWarrior(mek(20, owner).getCrew(), owner, game);
++        mekWarrior.setId(10);
++        game.addEntity(mekWarrior);
++        mekWarrior.setDeployed(true);
++        mekWarrior.setPickedUpById(carrier.getId());
++        carrier.pickUp(mekWarrior);
++    }
++
++    private void assertCounts(int byTeam, int byEnemy) {
++        assertEquals(byTeam, ServerReportsHelper.getEjectedCrewPickedUpByTeamCount(owner, game), "own team");
++        assertEquals(byEnemy, ServerReportsHelper.getEjectedCrewPickedUpByEnemyTeamCount(owner, game), "enemy team");
++    }
++
++    @Test
++    void aCarrierInTheGameCountsForItsTeam() {
++        pickedUpBy(mek(1, owner));
++        assertCounts(1, 0);
++    }
++
++    @Test
++    void anEnemyCarrierInTheGameCountsForTheEnemy() {
++        pickedUpBy(mek(1, enemy));
++        assertCounts(0, 1);
++    }
++
++    @Test
++    void theTeamCountLeavesOutACarrierThatIsGone() {
++        pickedUpBy(mek(1, owner));
++        game.removeEntity(1, IEntityRemovalConditions.REMOVE_PUSHED);
++        assertEquals(0, ServerReportsHelper.getEjectedCrewPickedUpByTeamCount(owner, game));
++    }
++
++    @Test
++    void theEnemyCountLeavesOutACarrierThatIsGone() {
++        pickedUpBy(mek(1, enemy));
++        game.removeEntity(1, IEntityRemovalConditions.REMOVE_PUSHED);
++        assertEquals(0, ServerReportsHelper.getEjectedCrewPickedUpByEnemyTeamCount(owner, game));
++    }
++
++    @Test
++    void theRoundReportFollowsACarrierForcedOffTheMap() {
++        Entity carrier = mek(1, owner);
++        pickedUpBy(carrier);
++        gameManager.doEntityDisplacement(carrier, new Coords(0, 0), new Coords(0, -1), null);
++        assertNull(game.getEntity(1), "the carrier has left the game");
++        assertNotNull(game.getEntity(10), "the MekWarrior has not");
++        assertDoesNotThrow(() -> gameManager.bvReports(true));
++    }
++}

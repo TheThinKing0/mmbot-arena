@@ -1,0 +1,272 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
+@@ -269,4 +269,10 @@
+     public boolean blocksAblationTaserEffect() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core p.91 (errata) */
++    @Override
++    public boolean isThroughArmorCriticalCarriedInward() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesArmor.java
++++ b/megamek/src/megamek/common/rules/RulesArmor.java
+@@ -231,4 +231,12 @@
+ 
+     /** Whether ablation armor on the struck facing negates a taser effect at impact. */
+     public abstract boolean blocksAblationTaserEffect();
++
++    /**
++     * Does a through-armor critical on an already destroyed side torso travel inward with the damage? If false, the
++     * critical is lost. Core p.91 (errata)
++     */
++    public boolean isThroughArmorCriticalCarriedInward() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -805,6 +805,11 @@
+         // Allocate the damage
+         while (damage > 0) {
+             boolean destroyedBeforeThisDamage = mek.getInternal(hit) <= 0;
++            // Core p.91 (errata): the critical travels inward with the damage
++            boolean carryTac = destroyedBeforeThisDamage && hit.isThroughArmorCritical()
++                  && !ammoExplosion && !damageIS && !hit.getSpecCrit()
++                  && ((hit.getLocation() == Mek.LOC_LEFT_TORSO) || (hit.getLocation() == Mek.LOC_RIGHT_TORSO))
++                  && Game.rulesManager.getRulesArmor().isThroughArmorCriticalCarriedInward();
+ 
+             // damage some cargo if we're taking damage
+             // maybe move past "exterior passenger" check
+@@ -868,7 +873,7 @@
+             }
+ 
+             // was the section destroyed earlier this phase?
+-            if (mek.getInternal(hit) == IArmorState.ARMOR_DOOMED) {
++            if ((mek.getInternal(hit) == IArmorState.ARMOR_DOOMED) && !carryTac) {
+                 // cannot transfer a through armor crit if so
+                 mods.clearCriticalChecks();
+             }
+@@ -1260,7 +1265,9 @@
+             reportVec.addAll(manager.breachCheck(mek, hit.getLocation(), null, underWater));
+ 
+             // Deal special effect damage and crits
+-            dealSpecialCritEffects(mek, reportVec, hit, mods, damageType);
++            if (!carryTac) {
++                dealSpecialCritEffects(mek, reportVec, hit, mods, damageType);
++            }
+ 
+             if (mods.isHeadHit) {
+                 if (mek.hasAbility(OptionsConstants.MD_DERMAL_ARMOR)
+@@ -1332,6 +1339,23 @@
+             if (damage > 0) {
+                 hit = nextHit;
+                 updateArmorTypeMap(mods, mek, hit);
++                if (carryTac && (mods.locationCrits > 0)) {
++                    // the critical meets the armor of the location it is carried to
++                    mods.locationCritModifier = 0;
++                    var armor = Game.rulesManager.getRulesArmor();
++                    if ((mek.getArmor(hit) > 0) && armor.criticalProtectionsApplyAgainst(hit.getGeneralDamageType())) {
++                        if (armor.blockTAC(mek.getArmorType(hit.getLocation()))) {
++                            mods.crits -= mods.locationCrits;
++                            mods.locationCrits = 0;
++                            Report blocked = new Report(6266);
++                            blocked.subject = entityId;
++                            blocked.indent(2);
++                            reportVec.addElement(blocked);
++                        } else if (mods.hardenedArmor) {
++                            mods.locationCritModifier = armor.hardenedLocationCriticalModifier(hit);
++                        }
++                    }
++                }
+             }
+             if (damageIS) {
+                 mods.wasDamageIS = true;
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ThroughArmorCriticalCarriedTest.java
+@@ -0,0 +1,183 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.HitData;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.equipment.IArmorState;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.91 (errata): a through-armor critical on a destroyed side torso travels inward with the damage. A Wolverine
++ * takes 5 points on its left torso; the dice roll 1s and are counted.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class ThroughArmorCriticalCarriedTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        Compute.setRNG(dice);
++    }
++
++    /** Returns the dice the damage drew. */
++    private int tacOnLeftTorso() {
++        dice.next();
++        gameManager.damageEntity(mek, new HitData(Mek.LOC_LEFT_TORSO, false, HitData.EFFECT_TAC), 5);
++        return dice.drawn;
++    }
++
++    private void loseLeftTorsoEarlierThisPhase() {
++        mek.setArmor(IArmorState.ARMOR_DOOMED, Mek.LOC_LEFT_TORSO);
++        mek.setArmor(IArmorState.ARMOR_DOOMED, Mek.LOC_LEFT_TORSO, true);
++        mek.setInternal(IArmorState.ARMOR_DOOMED, Mek.LOC_LEFT_TORSO);
++    }
++
++    @Test
++    void coreTacOnALostSideTorsoIsCarriedToTheCentre() {
++        place(OptionsConstants.RULES_CORE);
++        loseLeftTorsoEarlierThisPhase();
++        int centre = mek.getArmor(Mek.LOC_CENTER_TORSO);
++        assertEquals(2, tacOnLeftTorso(), "p.91: the TAC check travels with the damage to the centre torso (2D6)");
++        assertEquals(centre - 5, mek.getArmor(Mek.LOC_CENTER_TORSO), "the 5 points go to the centre torso's armor");
++    }
++
++    @Test
++    void coreTacOnAnIntactSideTorsoIsChecked() {
++        place(OptionsConstants.RULES_CORE);
++        assertEquals(2, tacOnLeftTorso(), "Control, p.91: a TAC on an armored side torso is checked there");
++    }
++
++    @Test
++    void totalWarfareDropsTheTacOfALostLocation() {
++        place(OptionsConstants.RULES_TW);
++        loseLeftTorsoEarlierThisPhase();
++        assertEquals(0, tacOnLeftTorso(), "Total Warfare unchanged: the TAC is not transferred");
++    }
++}

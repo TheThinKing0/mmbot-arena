@@ -1,0 +1,76 @@
+Energy weapons are scored from the hex the unit would move to
+
+For weapons without ammunition, MegaMek took the to-hit estimate from the hex the unit was leaving.
+The projected position is now used, as it already was for other weapons. Torso twists are tried on
+the projected state, not on the live unit.
+
+Test. No unit test. Checked with stubbed units: an energy weapon is scored with the projected
+states, and a trial torso twist is undone on the projected state and never set on the unit, even
+when the trial fails.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -2185,7 +2185,8 @@
+ 
+             // Energy / ammo-independent weapons
+             if (effectivelyAmmoless(weaponType)) {
+-                bestShoot = buildWeaponFireInfo(shooter, target, weapon, null, game, true);
++                bestShoot = buildWeaponFireInfo(shooter, shooterState, target, targetState,
++                      weapon, null, game, true);
+             } else {
+                 // For certain weapon types, look over all their loaded ammunition
+                 List<AmmoMounted> ammos;
+@@ -3230,6 +3231,18 @@
+         return flips;
+     }
+ 
++    private FiringPlan guessWithTwist(Entity shooter, EntityState state, Targetable target,
++          EntityState targetState, int maxHeat, int twist) {
++        EntityState projected = state == null ? new EntityState(shooter) : state;
++        int facing = projected.getSecondaryFacing();
++        try {
++            projected.setSecondaryFacing(correctFacing(facing + twist));
++            return guessBestFiringPlanUnderHeat(shooter, projected, target, targetState, maxHeat, owner.getGame());
++        } finally {
++            projected.setSecondaryFacing(facing);
++        }
++    }
++
+     /**
+      * Figures out the best firing plan
+      *
+@@ -3287,18 +3300,15 @@
+         // twist" as default.
+         FiringPlan bestFiringPlan = noTwistPlan;
+         for (final int currentTwist : validFacingChanges) {
+-            shooter.setSecondaryFacing(correctFacing(originalFacing + currentTwist), false);
++            if (params.getCalculationType() == FiringPlanCalculationParameters.FiringPlanCalculationType.GET) {
++                shooter.setSecondaryFacing(correctFacing(originalFacing + currentTwist), false);
++            }
+ 
+             Map<Integer, Boolean> twistMountFlips = orientMounts
+                   ? orientDirectionalMountsAtTarget(shooter, target, originalMountFacings) : Map.of();
+             FiringPlan twistPlan = switch (params.getCalculationType()) {
+                 case GET -> getBestFiringPlan(shooter, target, owner.getGame(), ammoConservation);
+-                case GUESS -> guessBestFiringPlanUnderHeat(shooter,
+-                      shooterState,
+-                      target,
+-                      targetState,
+-                      maxHeat,
+-                      owner.getGame());
++                case GUESS -> guessWithTwist(shooter, shooterState, target, targetState, maxHeat, currentTwist);
+             };
+             twistPlan.setTwist(currentTwist);
+             twistPlan.setDirectionalMountFacings(twistMountFlips);
+@@ -3309,7 +3319,9 @@
+         }
+ 
+         // Back to where we started.
+-        shooter.setSecondaryFacing(originalFacing, false);
++        if (params.getCalculationType() == FiringPlanCalculationParameters.FiringPlanCalculationType.GET) {
++            shooter.setSecondaryFacing(originalFacing, false);
++        }
+         if (orientMounts) {
+             restoreDirectionalMountFacings(shooter, originalMountFacings);
+         }

@@ -1,0 +1,568 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -923,7 +923,8 @@
+         if ((violation != null)
+               && (getType() != MoveStepType.CHARGE)
+               && (getType() != MoveStepType.DFA)
+-              && (getType() != MoveStepType.MOUNT)) {
++              && (getType() != MoveStepType.MOUNT)
++              && !isTurnOrStandInFallHex(entity)) {
+             setStackingViolation(true);
+         }
+ 
+@@ -1366,6 +1367,64 @@
+             return getEntity().getMovementMode();
+         }
+         return movementMode;
++    }
++
++    /**
++     * Is this a facing change or stand attempt, in the occupied hex it fell in, of a prone Mek that has no way out
++     * ({@link #canLeaveHexAfterFall(Entity)})? Core pp.49, 51, 114
++     *
++     * @param entity the unit that moves, as it stands at the start of the path
++     */
++    private boolean isTurnOrStandInFallHex(Entity entity) {
++        return Game.rulesManager.getRulesMovement().isTurnAndStandInFallHexAllowed()
++              && (entity instanceof Mek)
++              && entity.isProne()
++              && (entity.mpUsed > 0)
++              && (distance == entity.delta_distance)
++              && !isJumping()
++              && (boardId == entity.getBoardId())
++              && getPosition().equals(entity.getPosition())
++              && ((getType() == MoveStepType.TURN_LEFT) || (getType() == MoveStepType.TURN_RIGHT)
++                    || (getType() == MoveStepType.GET_UP) || (getType() == MoveStepType.CAREFUL_STAND))
++              && !TRYING_WAYS_OUT.get()
++              && !canLeaveHexAfterFall(entity);
++    }
++
++    /**
++     * Set while {@link #canLeaveHexAfterFall(Entity)} tries the ways out: their own steps in the hex are not exempt.
++     */
++    private static final ThreadLocal<Boolean> TRYING_WAYS_OUT = ThreadLocal.withInitial(() -> false);
++
++    /** Can the unit stand up (if prone) and legally end its movement in an adjacent hex with the MP it has left? */
++    public static boolean canLeaveHexAfterFall(Entity faller) {
++        MoveStepType[][] turns = { {}, { MoveStepType.TURN_LEFT }, { MoveStepType.TURN_RIGHT },
++                                   { MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT },
++                                   { MoveStepType.TURN_RIGHT, MoveStepType.TURN_RIGHT },
++                                   { MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT } };
++        MoveStepType[] steps = { MoveStepType.FORWARDS, MoveStepType.BACKWARDS, MoveStepType.LATERAL_LEFT,
++                                 MoveStepType.LATERAL_RIGHT };
++        boolean outer = TRYING_WAYS_OUT.get();
++        TRYING_WAYS_OUT.set(true);
++        try {
++            for (MoveStepType[] turn : turns) {
++                for (MoveStepType step : steps) {
++                    MovePath path = new MovePath(faller.getGame(), faller);
++                    if (faller.isProne()) {
++                        path.addStep(MoveStepType.GET_UP);
++                    }
++                    for (MoveStepType facingChange : turn) {
++                        path.addStep(facingChange);
++                    }
++                    path.addStep(step);
++                    if (path.isMoveLegal() && !faller.getPosition().equals(path.getFinalCoords())) {
++                        return true;
++                    }
++                }
++            }
++            return false;
++        } finally {
++            TRYING_WAYS_OUT.set(outer);
++        }
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -304,6 +304,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.49, 51, 90, 204 */
++    @Override
++    public boolean isTurnAndStandInFallHexAllowed() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * The damage multiplier is "the number of levels fallen, minus the target's height; minimum result of 1" (Core
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -253,6 +253,12 @@
+     public abstract boolean isFallDominoEffectDelayed();
+ 
+     /**
++     * May a Mek that fell in an occupied hex and cannot leave it spend the rest of its movement on facing changes and
++     * stand attempts there? If false, any path that ends in the hex is a stacking violation. Core pp.49, 51, 90, 204
++     */
++    public abstract boolean isTurnAndStandInFallHexAllowed();
++
++    /**
+      * This is a helper for dominoEffectMovementCriteria. It returns true if you can move in that direction
+      *
+      * @param direction direction of source of domino
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -220,6 +220,12 @@
+     /** {@inheritDoc} */
+     @Override
+     public boolean isFallDominoEffectDelayed() {
++        return false;
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isTurnAndStandInFallHexAllowed() {
+         return false;
+     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1952,8 +1952,10 @@
+         // Need to check here if the 'Mek actually went from non-prone to prone
+         // here because 'fellDuringMovement' is sometimes abused just to force
+         // another turn and so doesn't reliably tell us.
+-        // Core pp.49, 114: a unit still in the occupied hex it fell in gets no further turn to leave it
+-        boolean stillInFallDominoHex = (fallDominoHexAtStart != null)
++        // Core pp.51, 114: a failed stand attempt in an occupied hex does not end the movement; the domino effect
++        // follows when it does
++        boolean stillInFallDominoHex = !Game.rulesManager.getRulesMovement().isTurnAndStandInFallHexAllowed()
++              && (fallDominoHexAtStart != null)
+               && fallDominoHexAtStart.equals(gameManager.getPendingFallDominoHex(entity));
+         gameManager.setFallDominoEntry(entity, lastPos, curPos);
+         boolean continueTurnFromFall = !(getGame().getOptions()
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9978,7 +9978,9 @@
+         return ((pending != null) && pending.hex().equals(faller.getPosition())) ? pending.hex() : null;
+     }
+ 
+-    /** Does this path end a fallen Mek's move in another Mek's hex although it could still leave? Core pp.49, 114 */
++    /**
++     * Does this path end a fallen Mek's move in another Mek's hex although it could still leave? Core pp.49, 51, 114
++     */
+     boolean isFallDominoStopRefused(Entity faller, MovePath path) {
+         Coords hex = getPendingFallDominoHex(faller);
+         return (hex != null) && (faller instanceof Mek)
+@@ -9989,28 +9991,7 @@
+ 
+     /** Can the unit stand up (if prone) and legally end its movement in an adjacent hex with the MP it has left? */
+     boolean canLeaveFallHex(Entity faller) {
+-        MoveStepType[][] turns = { {}, { MoveStepType.TURN_LEFT }, { MoveStepType.TURN_RIGHT },
+-                                   { MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT },
+-                                   { MoveStepType.TURN_RIGHT, MoveStepType.TURN_RIGHT },
+-                                   { MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT } };
+-        MoveStepType[] steps = { MoveStepType.FORWARDS, MoveStepType.BACKWARDS, MoveStepType.LATERAL_LEFT,
+-                                 MoveStepType.LATERAL_RIGHT };
+-        for (MoveStepType[] turn : turns) {
+-            for (MoveStepType step : steps) {
+-                MovePath path = new MovePath(game, faller);
+-                if (faller.isProne()) {
+-                    path.addStep(MoveStepType.GET_UP);
+-                }
+-                for (MoveStepType facingChange : turn) {
+-                    path.addStep(facingChange);
+-                }
+-                path.addStep(step);
+-                if (path.isMoveLegal() && !faller.getPosition().equals(path.getFinalCoords())) {
+-                    return true;
+-                }
+-            }
+-        }
+-        return false;
++        return MoveStep.canLeaveHexAfterFall(faller);
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FallenMekTurnAndStandInFallHexTest.java
+@@ -0,0 +1,343 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.49, 51, 90, 114, 204: a Mek that fell in an occupied hex and cannot leave may still turn and try to stand
++ * there.
++ * A Locust runs north into a Depth 1 hex in which a friendly Atlas lies prone and falls, with 9 of its 12 running MP
++ * used; standing up and climbing out need more than the 3 left.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class FallenMekTurnAndStandInFallHexTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        private final List<String> chat = new ArrayList<>();
++
++        @Override
++        public void sendServerChat(int connId, String message) {
++            chat.add(message);
++        }
++
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int NORTHEAST = 1;
++    private static final int NORTHWEST = 5;
++    private static final int COLUMN = 2;
++    private static final int BOARD_HEIGHT = 14;
++    /**
++     * Six clear hexes and the water hex (3 MP). The path goes one hex further, since it may not end in the Atlas's hex.
++     */
++    private static final int HEXES_AHEAD = 7;
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++    private Entity faller;
++    private Entity resident;
++    private Coords water;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static String boardWithWaterAt(int waterRow) {
++        StringBuilder board = new StringBuilder("size 5 " + BOARD_HEIGHT + "\n");
++        for (int y = 1; y <= BOARD_HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                String terrain = ((x == COLUMN + 1) && (y == waterRow + 1)) ? "water:1" : "";
++                board.append(String.format("hex %02d%02d 0 \"%s\" \"\"\n", x, y, terrain));
++            }
++        }
++        return board.append("end").toString();
++    }
++
++    /** The Atlas is prone, so it cannot dodge and no player has to be asked. */
++    private void placeUnits(String rules) {
++        placeUnits(rules, HEXES_AHEAD);
++    }
++
++    private void placeUnits(String rules, int hexesAhead) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        Coords start = new Coords(COLUMN, BOARD_HEIGHT - 1);
++        water = new Coords(COLUMN, BOARD_HEIGHT - 1 - hexesAhead);
++        game.setBoard(BoardLoader.initializeBoard(boardWithWaterAt(water.getY())));
++        game.setCurrentRound(2);
++        player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++
++        faller = addUnit("Locust LCT-1V", 1, start, 0);
++        resident = addUnit("Atlas AS7-D", 2, water, -1);
++        resident.setProne(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        // A second turn keeps the phase open after the faller's move ends
++        game.setTurnVector(List.of(new GameTurn(player.getId()), new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private Entity addUnit(String name, int id, Coords position, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(elevation);
++        unit.setFacing(NORTH);
++        unit.setSecondaryFacing(NORTH);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, faller);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private void fallWithNoWayOut() {
++        fall(HEXES_AHEAD, HEXES_AHEAD + 1);
++        assertEquals(9, faller.mpUsed, "The Locust has 3 of its 12 running MP left");
++    }
++
++    private void fall(int hexesAhead, int steps) {
++        placeUnits(OptionsConstants.RULES_CORE, hexesAhead);
++        MovePath run = new MovePath(game, faller);
++        for (int step = 0; step < steps; step++) {
++            run.addStep(MoveStepType.FORWARDS);
++        }
++        assertTrue(run.isMoveLegal(), "The run through the friendly unit's hex must be legal");
++        // The roll for running into the water is snake eyes
++        dice.next(1, 1);
++        new MovePathHandler(gameManager, faller, run, null).processMovement();
++        assertTrue(faller.isProne(), "The Locust must have fallen");
++        assertEquals(water, faller.getPosition(), "The Locust must have fallen in the Atlas's hex");
++        assertFalse(faller.isDone(), "The faller is given its continued movement");
++        assertEquals(water, resident.getPosition(), "No domino effect before the faller's movement ends");
++    }
++
++    private void sendMovement(MoveStepType... steps) {
++        gameManager.handlePacket(player.getId(), new Packet(PacketCommand.ENTITY_MOVE, faller.getId(), path(steps)));
++    }
++
++    @Test
++    void coreFallerWithoutAWayOutMayTurnInTheHex() {
++        fallWithNoWayOut();
++        assertTrue(path(MoveStepType.TURN_LEFT).isMoveLegal(), "A prone facing change in the hex is a legal path");
++
++        sendMovement(MoveStepType.TURN_LEFT);
++
++        assertTrue(gameManager.chat.isEmpty(), "With no way out, the path is accepted");
++        assertEquals(water, faller.getPosition(), "The Locust stays where it fell");
++        assertEquals(NORTHWEST, faller.getFacing(), "The facing change is carried out");
++        assertTrue(faller.isDone(), "Its movement is over");
++        assertEquals(water.translated(NORTH), resident.getPosition(),
++              "The domino effect follows, away from the hexside the faller came in by");
++    }
++
++    @Test
++    void coreFallerWithoutAWayOutMayStandAndTurnInTheHex() {
++        fallWithNoWayOut();
++        assertTrue(path(MoveStepType.GET_UP, MoveStepType.TURN_RIGHT).isMoveLegal(),
++              "Standing up and turning in the hex is a legal path");
++        dice.next(6, 6);
++
++        sendMovement(MoveStepType.GET_UP, MoveStepType.TURN_RIGHT);
++
++        assertTrue(gameManager.chat.isEmpty(), "With no way out, the path is accepted");
++        assertFalse(faller.isProne(), "The Locust must have stood up");
++        assertEquals(water, faller.getPosition(), "The Locust stays where it fell");
++        assertEquals(NORTHEAST, faller.getFacing(), "The facing change is carried out");
++        assertTrue(faller.isDone(), "Its movement is over");
++        assertEquals(water.translated(NORTH), resident.getPosition(), "The domino effect follows");
++    }
++
++    @Test
++    void coreFallerWithoutAWayOutKeepsItsMovementAfterAFailedStand() {
++        fallWithNoWayOut();
++        // The roll to stand fails
++        dice.next(1, 1);
++
++        sendMovement(MoveStepType.GET_UP);
++
++        assertTrue(gameManager.chat.isEmpty(), "With no way out, a stand attempt in the hex is accepted");
++        assertTrue(faller.isProne(), "The Locust must have failed to stand");
++        assertEquals(11, faller.mpUsed, "The stand attempt used 2 MP");
++        assertFalse(faller.isDone(), "A failed stand attempt does not end the move (Core p.51): 1 MP is left");
++        assertEquals(water, resident.getPosition(), "No domino effect before the faller's movement ends");
++
++        sendMovement(MoveStepType.TURN_LEFT);
++
++        assertEquals(NORTHWEST, faller.getFacing(), "The last MP turns the Locust");
++        assertTrue(faller.isDone(), "Its movement is over");
++        assertEquals(water.translated(NORTH), resident.getPosition(), "The domino effect follows");
++    }
++
++    @Test
++    void coreFallerWithAWayOutHasNoLegalPathEndingInTheHex() {
++        // The water is the first hex of an eight-hex run: the Locust falls with 3 of its 12 MP used
++        fall(1, 8);
++        assertTrue(path(MoveStepType.GET_UP, MoveStepType.FORWARDS).isMoveLegal(), "It can stand and walk out");
++
++        assertFalse(path(MoveStepType.TURN_LEFT).isMoveLegal(), "It must leave while it can");
++        assertFalse(path(MoveStepType.GET_UP).isMoveLegal(), "It must leave while it can");
++        assertFalse(path(MoveStepType.GET_UP, MoveStepType.TURN_RIGHT).isMoveLegal(), "It must leave while it can");
++    }
++
++    @Test
++    void coreFallerMayNotComeBackIntoTheHexAndStop() {
++        fallWithNoWayOut();
++        // Standing (2), out (2), three turns (3) and back in (2) fit in the 12 MP
++        faller.mpUsed = 2;
++        MoveStepType[] outAndAround = { MoveStepType.GET_UP, MoveStepType.FORWARDS, MoveStepType.TURN_LEFT,
++                                        MoveStepType.TURN_LEFT, MoveStepType.TURN_LEFT };
++        assertTrue(path(outAndAround).isMoveLegal(), "Standing, stepping out and turning around is legal");
++
++        MovePath back = path(outAndAround);
++        back.addStep(MoveStepType.FORWARDS);
++        assertEquals(water, back.getFinalCoords());
++        assertFalse(back.isMoveLegal(), "A path that leaves the hex and enters it again may not end there");
++        back.addStep(MoveStepType.TURN_LEFT);
++        assertFalse(back.isMoveLegal(), "Nor may it turn there after coming back");
++    }
++
++    @Test
++    void totalWarfareKeepsTheStackingRule() {
++        placeUnits(OptionsConstants.RULES_TW);
++        // Total Warfare displaces the Atlas at once, so the Locust is placed there prone
++        faller.setPosition(water);
++        faller.setElevation(-1);
++        faller.setProne(true);
++        faller.mpUsed = 9;
++        faller.delta_distance = 9;
++
++        assertFalse(path(MoveStepType.TURN_LEFT).isMoveLegal(), "Under Total Warfare a turn in the hex is a stacking "
++              + "violation");
++        assertFalse(path(MoveStepType.GET_UP).isMoveLegal(), "Under Total Warfare a stand in the hex is a stacking "
++              + "violation");
++
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        assertTrue(path(MoveStepType.TURN_LEFT).isMoveLegal(), "The same position under Core");
++        assertTrue(path(MoveStepType.GET_UP).isMoveLegal(), "The same position under Core");
++    }
++}
+--- a/megamek/unittests/megamek/server/totalWarfare/FallIntoOccupiedHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/FallIntoOccupiedHexTest.java
+@@ -68,7 +68,7 @@
+ import org.junit.jupiter.api.Timeout;
+ 
+ /**
+- * Core pp.49, 114 (errata): the unit in the hex is displaced only when the faller cannot leave. A Locust runs north
++ * Core pp.49, 51, 114 (errata): the unit in the hex is displaced only when the faller cannot leave. A Locust runs north
+  * through a Depth 1 hex occupied by a friendly Atlas and falls there (p.45).
+  */
+ @Timeout(value = 30, unit = TimeUnit.SECONDS)
+@@ -308,7 +308,7 @@
+     }
+ 
+     @Test
+-    void coreFallerThatFailsToStandDisplacesTheResidentAtOnce() {
++    void coreFallerThatFailsToStandKeepsItsMovementAndMustStillLeave() {
+         placeUnits(OptionsConstants.RULES_CORE, 1);
+         // A prone unit cannot dodge, so no player has to be asked
+         resident.setProne(true);
+@@ -321,9 +321,18 @@
+         assertTrue(gameManager.chat.isEmpty(), "A path out of the hex is accepted");
+         assertTrue(faller.isProne(), "The Locust must have failed to stand");
+         assertEquals(water, faller.getPosition(), "The Locust stays where it fell");
+-        assertTrue(faller.isDone(), "A failed stand attempt ends the faller's move");
+-        assertEquals(water.translated(NORTH), resident.getPosition(),
+-              "The resident is displaced at once, away from the hexside the faller first came in by");
++        assertFalse(faller.isDone(), "A failed stand attempt does not end the faller's move (Core p.51)");
++        assertEquals(water, resident.getPosition(), "The faller can still leave, so there is no domino effect yet");
++
++        sendMovement(faller);
++
++        assertEquals(1, gameManager.chat.size(), "With MP left to stand and step out, it may still not stop");
++        assertFalse(faller.isDone(), "The faller keeps its turn");
++
++        sendMovement(faller, MoveStepType.GET_UP, MoveStepType.FORWARDS);
++
++        assertEquals(water.translated(NORTH), faller.getPosition(), "The Locust must have left the hex");
++        assertEquals(water, resident.getPosition(), "The resident is never displaced");
+     }
+ 
+     @Test

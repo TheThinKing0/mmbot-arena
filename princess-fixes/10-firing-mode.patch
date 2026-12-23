@@ -1,0 +1,183 @@
+The firing mode weighed for one shot no longer carries over to the next
+
+MegaMek left a launcher or autocannon in the mode it had tried last, so later shots were planned in
+a mode other than the one sent to the server. The mode is now restored after each trial and set for
+the shots of the chosen plan. The rate of fire of an Ultra or Rotary autocannon was chosen from the
+to-hit number at the unit's present position; it is now chosen from the to-hit number of the shot
+being weighed.
+
+Test. MultiTargetFireControlTest.aLauncherWithNoShotEitherWayIsPutBackAsItWas, updated for one more
+look at the mode. Volleys from 4,680 positions: every weapon is left in the mode it started in.
+
+Needs: patch 01.
+
+diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/src/megamek/client/bot/princess/FireControl.java
+--- a/megamek/src/megamek/client/bot/princess/FireControl.java
++++ b/megamek/src/megamek/client/bot/princess/FireControl.java
+@@ -2560,11 +2560,13 @@
+                     // if we're below the threshold, try switching missile modes
+                     if (shoot.getProbabilityToHit() <= toHitThreshold) {
+ 
++                        final EquipmentMode currentMissileMode = weapon.curMode();
+                         int updatedMissileMode = switchMissileMode(weapon);
+ 
+                         if (updatedMissileMode > -1) {
+                             shoot = buildWeaponFireInfo(shooter, target, weapon, ammo, game, false);
+                             shoot.setUpdatedFiringMode(updatedMissileMode);
++                            weapon.setMode(currentMissileMode.getName());
+                         }
+                     }
+                     // Choose best expected damage shot, not best to-hit
+@@ -3701,6 +3703,7 @@
+     }
+ 
+     /**
++     * Sets the firing mode of each planned shot.
+      * Makes sure ammo is loaded for each weapon. Weapons that share a bin are never given more shots than it holds: a
+      * weapon whose bin is empty by the time it fires is reloaded by the server from any other bin, whatever that does
+      * to its chance to hit. A shot that no bin can supply with a chance worth the ammo is dropped from the plan.
+@@ -3727,6 +3730,11 @@
+             }
+             final WeaponType weaponType = currentWeapon.getType();
+ 
++            final EquipmentMode currentMode = currentWeapon.curMode();
++            if (info.getUpdatedFiringMode() != null) {
++                currentWeapon.setMode(info.getUpdatedFiringMode());
++            }
++
+             // Skip weapons that don't use ammo.
+             if (effectivelyAmmoless(weaponType)) {
+                 continue;
+@@ -3736,6 +3744,9 @@
+                   ammoConservation.getOrDefault(currentWeapon, 0.0));
+             if (mountedAmmo == null) {
+                 unsuppliedShots.add(info);
++                if (info.getUpdatedFiringMode() != null) {
++                    currentWeapon.setMode(currentMode.getName());
++                }
+                 continue;
+             }
+ 
+diff --git a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+--- a/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
++++ b/megamek/src/megamek/client/bot/princess/MultiTargetFireControl.java
+@@ -39,6 +39,7 @@
+ import java.util.Map;
+ 
+ import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentMode;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+@@ -192,7 +193,7 @@
+      *
+      * @param shooter       the unit firing
+      * @param target        the target
+-     * @param weapon        the weapon, switched to its other mode only if that gives it a shot
++     * @param weapon        the weapon, left in the mode it was in
+      * @param ammo          the ammunition to fire
+      * @param shotAsIs      the shot in the weapon's current mode, which does no damage
+      *
+@@ -200,6 +201,7 @@
+      */
+     private WeaponFireInfo shotInOtherMissileMode(Entity shooter, Targetable target, WeaponMounted weapon,
+           AmmoMounted ammo, WeaponFireInfo shotAsIs) {
++        final EquipmentMode currentMode = weapon.curMode();
+         int otherMode = switchMissileMode(weapon);
+         if (otherMode < 0) {
+             return shotAsIs;
+@@ -207,6 +209,7 @@
+         WeaponFireInfo shotInOtherMode = buildWeaponFireInfo(shooter, target, weapon, ammo, owner.getGame(), false);
+         if (shotInOtherMode.getExpectedDamage() > 0) {
+             shotInOtherMode.setUpdatedFiringMode(otherMode);
++            weapon.setMode(currentMode.getName());
+             logger.trace("[IndirectFire] {}: {} has no direct shot at {}, switching mode gives {} expected damage",
+                   shooter.getDisplayName(), weapon.getName(), target.getDisplayName(),
+                   shotInOtherMode.getExpectedDamage());
+diff --git a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+--- a/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
++++ b/megamek/src/megamek/client/bot/princess/WeaponFireInfo.java
+@@ -89,6 +89,9 @@
+ import megamek.common.units.Targetable;
+ import megamek.common.units.Terrains;
+ import megamek.common.units.VTOL;
++import megamek.common.weapons.Weapon;
++import megamek.common.weapons.autoCannons.RACWeapon;
++import megamek.common.weapons.autoCannons.UACWeapon;
+ import megamek.common.weapons.capitalWeapons.CapitalMissileWeapon;
+ import megamek.common.weapons.gaussRifles.HAGWeapon;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+@@ -1486,15 +1489,22 @@
+         // now that we've calculated hit odds, if we're shooting
+         // a weapon capable of rapid fire, it's time to decide whether we're going to
+         // spin it up
+-        String currentFireMode = getWeapon().curMode().getName();
+-        int spinMode = Compute.spinUpCannon(getGame(), getAction(), owner.getSpinUpThreshold());
+-        if (!currentFireMode.equals(getWeapon().curMode().getName())) {
+-            setUpdatedFiringMode(spinMode);
+-        }
+-
+-        setHeat(computeHeat(weapon));
+-
+-        setMaxDamage(computeExpectedDamage());
++        // The mode is this shot's only; FireControl#loadAmmo sets the modes of the chosen plan.
++        final String currentFireMode = getWeapon().curMode().getName();
++        try {
++            final int spinMode = chooseRateOfFire(getToHit().getValue());
++            if (!currentFireMode.equals(getWeapon().curMode().getName())) {
++                setUpdatedFiringMode(spinMode);
++            }
++
++            setHeat(computeHeat(weapon));
++
++            setMaxDamage(computeExpectedDamage());
++        } finally {
++            if (!currentFireMode.equals(getWeapon().curMode().getName())) {
++                getWeapon().setMode(currentFireMode);
++            }
++        }
+         setDamageOnHit(getMaxDamage());
+         // Only for our own firing decision: a missed direct artillery shot scatters, and it can land on our units.
+         // Path ranking and enemy estimates use guesses and skip this, as it shapes a blast for every missed roll.
+@@ -1620,6 +1630,29 @@
+         }
+     }
+ 
++    /** {@link Compute#spinUpCannon} for this shot's own to-hit number; returns the number of the mode set. */
++    private int chooseRateOfFire(final int toHitNumber) {
++        if (!(getWeapon().getType() instanceof UACWeapon)) {
++            // standard autocannons, optional rule
++            return Compute.spinUpCannon(getGame(), getAction(), owner.getSpinUpThreshold());
++        }
++        final int margin = owner.getSpinUpThreshold() - toHitNumber;
++        final String mode;
++        if (margin < 0) {
++            mode = Weapon.MODE_AC_SINGLE;
++        } else if (!(getWeapon().getType() instanceof RACWeapon)) {
++            mode = Weapon.MODE_UAC_ULTRA;
++        } else {
++            mode = switch (margin) {
++                case 0 -> Weapon.MODE_RAC_TWO_SHOT;
++                case 1 -> (toHitNumber >= 6) ? Weapon.MODE_RAC_THREE_SHOT : Weapon.MODE_RAC_FOUR_SHOT;
++                case 2 -> Weapon.MODE_RAC_FIVE_SHOT;
++                default -> Weapon.MODE_RAC_SIX_SHOT;
++            };
++        }
++        return getWeapon().setMode(mode);
++    }
++
+     WeaponAttackAction getWeaponAttackAction() {
+         if (getAction() != null){
+             return getAction();
+diff --git a/megamek/unittests/megamek/client/bot/princess/MultiTargetFireControlTest.java b/megamek/unittests/megamek/client/bot/princess/MultiTargetFireControlTest.java
+--- a/megamek/unittests/megamek/client/bot/princess/MultiTargetFireControlTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/MultiTargetFireControlTest.java
+@@ -125,7 +125,7 @@
+     @Test
+     void aLauncherWithNoShotEitherWayIsPutBackAsItWas() {
+         when(launcher.curMode()).thenReturn(EquipmentMode.getMode(""),
+-              EquipmentMode.getMode(Weapon.MODE_MISSILE_INDIRECT));
++              EquipmentMode.getMode(""), EquipmentMode.getMode(Weapon.MODE_MISSILE_INDIRECT));
+         when(indirectShot.getExpectedDamage()).thenReturn(0.0);
+         doReturn(noShot, indirectShot).when(fireControl)
+               .buildWeaponFireInfo(shooter, target, launcher, ammo, game, false);

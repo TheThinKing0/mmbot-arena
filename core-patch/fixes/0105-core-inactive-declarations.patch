@@ -1,0 +1,208 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesGame.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesGame.java
+@@ -40,6 +40,7 @@
+ import megamek.common.enums.GamePhase;
+ import megamek.common.rules.RulesGame;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.logging.MMLogger;
+ 
+ public class CoreRulesGame extends RulesGame {
+@@ -65,6 +66,11 @@
+     public boolean eligibleForPhase(Entity entity,
+           @Nullable GamePhase phase) {
+         if (phase != null) {
++            // Core pp.41, 49: a conscious Mek without movement points may still declare attacks
++            if ((entity instanceof Mek) && (phase.isFiring() || phase.isPhysical())
++                  && (entity.isShutDown() || ((entity.getCrew() != null) && entity.getCrew().isUnconscious()))) {
++                return false;
++            }
+             if (entity.isImmobile() && phase.isMovement()) {
+                 return false;
+             }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/InactiveDeclarationTest.java
+@@ -0,0 +1,183 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class InactiveDeclarationTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int COLUMN = 2;
++    private static final int HEIGHT = 8;
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player red;
++    private Player blue;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** The hex in the middle column, {@code row} hexes from the south edge of the board. */
++    private static Coords hex(int row) {
++        return new Coords(COLUMN, HEIGHT - 1 - row);
++    }
++
++    /** @param middleColumn from south to north, one level per hex; other hexes are clear at level 0 */
++    private void board(String rules, String... middleColumn) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 5 " + HEIGHT + "\n");
++        for (int y = 1; y <= HEIGHT; y++) {
++            for (int x = 1; x <= 5; x++) {
++                int row = HEIGHT - y;
++                String level = ((x == COLUMN + 1) && (row < middleColumn.length)) ? middleColumn[row] : "0";
++                board.append(String.format("hex %02d%02d %s \"\" \"\"\n", x, y, level));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        red = new Player(1, "Red");
++        blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        game.setCurrentRound(2);
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Entity add(String name, boolean vehicle, Player owner, int id, Coords position, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, vehicle);
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(0);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private Entity wolverine(int id, Coords position, int facing) {
++        return add("Wolverine WVR-6R", false, red, id, position, facing);
++    }
++
++    private Entity atlas(int id, Coords position) {
++        Entity target = add("Atlas AS7-D", false, blue, id, position, NORTH);
++        target.setDone(true);
++        return target;
++    }
++
++    @Test
++    void noSelectionForAnInactiveMek() {
++        board(OptionsConstants.RULES_CORE);
++        Entity mek = wolverine(1, hex(0), NORTH);
++        var rules = Game.rulesManager.getRulesGame();
++        for (GamePhase phase : List.of(GamePhase.FIRING, GamePhase.PHYSICAL)) {
++            assertTrue(rules.eligibleForPhase(mek, phase));
++            mek.setShutDown(true);
++            assertFalse(rules.eligibleForPhase(mek, phase));
++            mek.setShutDown(false);
++            mek.getCrew().setUnconscious(true);
++            assertFalse(rules.eligibleForPhase(mek, phase));
++            mek.getCrew().setUnconscious(false);
++        }
++    }
++
++    @Test
++    void totalWarfareAndVehiclesKeepTheirSelectionRules() {
++        board(OptionsConstants.RULES_CORE);
++        Entity tank = add("Vedette Medium Tank", true, red, 2, hex(1), NORTH);
++        tank.setShutDown(true);
++        assertTrue(Game.rulesManager.getRulesGame().eligibleForPhase(tank, GamePhase.FIRING));
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
++        Entity mek = wolverine(1, hex(0), NORTH);
++        mek.getCrew().setUnconscious(true);
++        assertTrue(Game.rulesManager.getRulesGame().eligibleForPhase(mek, GamePhase.PHYSICAL));
++    }
++}

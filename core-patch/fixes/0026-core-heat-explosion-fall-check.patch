@@ -1,0 +1,265 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
+@@ -120,6 +120,12 @@
+     @Override
+     public void standing(PilotingRollData roll) {
+         roll.addModifier(-1, "trying to stand");
++    }
++
++    /** {@inheritDoc} Core pp.96, 107, 110, 112-113, 117 */
++    @Override
++    public boolean isHeatExplosionDamageRolledInHeatPhase() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesPSR.java
++++ b/megamek/src/megamek/common/rules/RulesPSR.java
+@@ -69,6 +69,14 @@
+     public abstract void standing(PilotingRollData roll);
+ 
+     /**
++     * Do 20 or more points from a heat ammunition explosion force their Piloting Skill Roll in the Heat Phase? If
++     * false, the explosion forces no such roll. Core pp.96, 107, 110, 112-113, 117
++     */
++    public boolean isHeatExplosionDamageRolledInHeatPhase() {
++        return false;
++    }
++
++    /**
+      * Do we need to change facing when we fall?
+      *
+      * @param entity the entity that fell
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -791,7 +791,20 @@
+                     // boom!
+                     report.choose(false);
+                     addReport(report);
++                    int priorHeatDamage = entity.damageThisPhase;
+                     addReport(gameManager.explodeAmmoFromHeat(entity));
++                    // Core pp.110, 117: the roll comes before any consciousness roll, together with the rolls for the
++                    // explosion's critical hits
++                    if (Game.rulesManager.getRulesPSR().isHeatExplosionDamageRolledInHeatPhase()
++                          && !entity.isDoomed() && !entity.isDestroyed() && !entity.isProne()) {
++                        if ((priorHeatDamage < 20) && (entity.damageThisPhase >= 20)) {
++                            gameManager.checkForPSRFromDamage(entity);
++                        }
++                        if (!getGame().getPSRsForEntity(entity).isEmpty()) {
++                            addReport(gameManager.resolvePilotingRolls(entity));
++                            getGame().resetPSRs(entity);
++                        }
++                    }
+                 }
+             }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/HeatExplosionFallCheckTest.java
+@@ -0,0 +1,207 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.96, 107, 110, 117: 20 points from a heat ammunition explosion force a Piloting Skill Roll in the Heat Phase.
++ * A Wolverine at 19 heat avoids the shutdown but not the explosion; later dice roll 1.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class HeatExplosionFallCheckTest {
++
++    /** Rolls the scripted faces first, then 1s; counts every die drawn. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int drawn;
++
++        private void next(int... scripted) {
++            faces.clear();
++            drawn = 0;
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn++;
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.END);
++        Compute.setRNG(dice);
++    }
++
++    /** 31 heat built, 19 after the sinks. */
++    private void explodeFromHeat() {
++        mek.setAutoEject(false); // the ejection would take the MekWarrior out
++        mek.heatBuildup = 31;
++        dice.next(6, 6, 1, 1);
++        gameManager.heatResolver.resolveHeat();
++        assertEquals(19, mek.heat);
++        assertTrue(mek.damageThisPhase >= 20, "the explosion deals 20 or more: " + mek.damageThisPhase);
++    }
++
++    @Test
++    void coreRollsForTheExplosionsDamageAndFalls() {
++        place(OptionsConstants.RULES_CORE);
++        explodeFromHeat();
++        assertTrue(mek.isProne(), "p.110: 20+ damage in the Heat Phase forces a PSR, failed on 2: the 'Mek falls");
++    }
++
++    @Test
++    void totalWarfareMakesNoRoll() {
++        place(OptionsConstants.RULES_TW);
++        explodeFromHeat();
++        assertTrue(!mek.isProne(), "Total Warfare unchanged: no roll in the Heat Phase");
++    }
++
++    /** Core pp.110-111: the pending roll and the 20-point roll are both made. */
++    @Test
++    void corePendingRollDoesNotStopTheRoll() {
++        place(OptionsConstants.RULES_CORE);
++        mek.getGame().addPSR(new megamek.common.rolls.PilotingRollData(mek.getId(), 3, "gyro hit"));
++        explodeFromHeat();
++        assertTrue(mek.isProne(), "the pending roll and the 20-point roll are made in the Heat Phase; on 2 it falls");
++        assertTrue(mek.getGame().getPSRsForEntity(mek).isEmpty(), "no roll is left pending after the Heat Phase");
++    }
++
++    /** Core pp.105, 110 */
++    @Test
++    void coreShutDownMekFalls() {
++        place(OptionsConstants.RULES_CORE);
++        mek.setAutoEject(false);
++        mek.setShutDown(true);
++        mek.heatBuildup = 31;
++        dice.next(); // every die a 1: no restart, the explosion is not avoided
++        gameManager.heatResolver.resolveHeat();
++        assertTrue(mek.damageThisPhase >= 20, "the explosion deals 20 or more: " + mek.damageThisPhase);
++        assertTrue(mek.isProne(), "a shut-down 'Mek that must roll falls (p.105)");
++    }
++
++    /** Core p.110 */
++    @Test
++    void coreMekWithAnUnconsciousMechWarriorFalls() {
++        place(OptionsConstants.RULES_CORE);
++        mek.setAutoEject(false);
++        mek.getCrew().setUnconscious(true);
++        mek.heatBuildup = 31;
++        dice.next(); // every die a 1: the explosion is not avoided (the unit may also shut down)
++        gameManager.heatResolver.resolveHeat();
++        assertTrue(mek.damageThisPhase >= 20, "the explosion deals 20 or more: " + mek.damageThisPhase);
++        assertTrue(mek.isProne(), "a 'Mek whose MekWarrior is unconscious fails the roll and falls (p.110)");
++    }
++}

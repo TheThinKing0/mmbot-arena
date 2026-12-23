@@ -1,0 +1,463 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -203,7 +203,8 @@
+             clubLocation = Mek.LOC_RIGHT_ARM;
+         }
+ 
+-        if (entity.getLocationStatus(clubLocation) == ILocationExposureStatus.WET) {
++        if ((entity.getLocationStatus(clubLocation) == ILocationExposureStatus.WET)
++              && !Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()) {
+             nDamage /= 2;
+         }
+ 
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -179,7 +179,8 @@
+         }
+ 
+         // Core p.77 confirms this is round down (floor)
+-        if (entity.getLocationStatus(kickingLeg) == ILocationExposureStatus.WET) {
++        if ((entity.getLocationStatus(kickingLeg) == ILocationExposureStatus.WET)
++              && !Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()) {
+             damage = (int) Math.floor(damage * 0.5f);
+         }
+         if (targetInfantry) {
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -466,7 +466,8 @@
+         }
+ 
+         // underwater damage is half, round down Core p.77
+-        if (entity.getLocationStatus(armLoc) == ILocationExposureStatus.WET) {
++        if ((entity.getLocationStatus(armLoc) == ILocationExposureStatus.WET)
++              && !Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()) {
+             damage = (int) Math.floor(damage / 2.0f);
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -260,9 +260,21 @@
+         return -1;
+     }
+ 
+-    /**
+-     * {@inheritDoc} Charges deal different damage Core p.78
+-     */
++    /** {@inheritDoc} Core pp.77, 127 */
++    @Override
++    public boolean isPhysicalDamageHalvedByStruckLocation() {
++        return true;
++    }
++
++    /**
++     * A Mek's charge is halved per damage group in the damage code (Core p.77); other units have the whole charge
++     * halved.
++     */
++    private static double submergedChargerFactor(Entity entity) {
++        return (!(entity instanceof Mek) && (entity.getLocationStatus(1) == ILocationExposureStatus.WET)) ? 0.5 : 1;
++    }
++
++    /** {@inheritDoc} Charges deal different damage Core p.78 */
+     @Override
+     public int getChargeDamage(Entity entity,
+                                Entity target,
+@@ -272,7 +284,7 @@
+         return (int) Math
+                 .ceil((entity.getWeight() / 5.0)
+                       * (Compute.getTargetMovementModifier(hexesMoved, false, false, entity.getGame()).getValue() + 1)
+-                      * (entity.getLocationStatus(1) == ILocationExposureStatus.WET ? 0.5 : 1));
++                      * submergedChargerFactor(entity));
+     }
+ 
+     /**
+@@ -284,8 +296,7 @@
+                                       boolean tacOps,
+                                       int distance) {
+         return (int) Math
+-                .ceil((effectiveTargetWeight / 10.0)
+-                      * (entity.getLocationStatus(1) == ILocationExposureStatus.WET ? 0.5 : 1));
++                .ceil((effectiveTargetWeight / 10.0) * submergedChargerFactor(entity));
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -191,6 +191,14 @@
+           int distance);
+ 
+     /**
++     * Is physical damage halved by the struck location being under water, rather than the attacker's limb or torso? If
++     * false, the attacker's limb or torso decides. Core pp.77, 127
++     */
++    public boolean isPhysicalDamageHalvedByStruckLocation() {
++        return false;
++    }
++
++    /**
+      * Missed charges, where does the attacker end up?
+      *
+      * @param game      the game instance
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -145,6 +145,18 @@
+         );
+     }
+ 
++    /** Core p.127: the legs in Depth 1; the whole Mek when prone or in Depth 2 or deeper. */
++    private boolean isLocationUnderwater(Entity entity, int location) {
++        if (!(entity instanceof Mek) || (entity.getPosition() == null) || (location < 0)) {
++            return false;
++        }
++        Hex hex = game.getHexOf(entity);
++        if ((hex == null) || (hex.terrainLevel(Terrains.WATER) <= 0) || (entity.getElevation() >= 0)) {
++            return false;
++        }
++        return (entity.relHeight() < 0) || entity.locationIsLeg(location);
++    }
++
+     /**
+      * Top-level damage function; calls specialized functions to deal with damage to specific unit types.
+      *
+@@ -168,6 +180,14 @@
+ 
+         Report report;
+         int entityId = entity.getId();
++
++        // Core p.77: rounded down. Falls have their own water rule (p.115)
++        if ((hit.getGeneralDamageType() == HitDamageType.DAMAGE_PHYSICAL) && !hit.isFallDamage()
++              && game.getPhase().isPhysical()
++              && Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()
++              && isLocationUnderwater(entity, hit.getLocation())) {
++            damage /= 2;
++        }
+ 
+         // A bulldozer is destroyed on a 2D6 roll of 2 each time damage is dealt to the location mounting it (TacOps).
+         if ((damage > 0) && (entity instanceof Tank bulldozerTank)) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17450,7 +17450,9 @@
+             // be at ANY elevation underwater, and VTOLs can be well above the surface.
+             targetEntity = (Entity) target;
+             Hex hex = board.getHex(targetEntity.getPosition());
+-            if (hex.containsTerrain(Terrains.WATER)) {
++            // halved per damage group in the damage code where the rules say so
++            if (hex.containsTerrain(Terrains.WATER)
++                  && !Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()) {
+                 if (targetEntity.relHeight() < 0) {
+                     damage = (int) Math.ceil(damage * 0.5f);
+                 }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PhysicalDamageUnderwaterTest.java
+@@ -0,0 +1,312 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.lang.reflect.Method;
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.PhysicalResult;
++import megamek.common.Player;
++import megamek.common.actions.AbstractAttackAction;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.KickAttackAction;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.77, 127: physical damage is halved per damage group that lands on an underwater location.
++ * Two Atlases face each other, the attacker in the south hex. After the to-hit roll the d6s alternate 4 and 5, so every
++ * 2D6 roll is 9 (standard table: left leg; piloting and breach rolls pass) and the first 1D6 is 4 (Kick table: left
++ * leg; Punch table: right torso).
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class PhysicalDamageUnderwaterTest {
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int cycle;
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            if (maxValue != 6) {
++                return cycle++ % maxValue;
++            }
++            return (faces.isEmpty() ? 4 + (cycle++ % 2) : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int SOUTH = 3;
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++    private String toHitDesc = "";
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /**
++     * The attacker stands in hex 0203, the target in 0202. Each argument is the water depth of that hex at level 0, or
++     * minus the level of a dry hex (-1: dry ground at level -1).
++     */
++    private void setUp(int attackerDepth, int targetDepth) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        StringBuilder board = new StringBuilder("size 3 3\n");
++        for (int y = 1; y <= 3; y++) {
++            for (int x = 1; x <= 3; x++) {
++                int depth = (x == 2 && y == 3) ? attackerDepth : (x == 2 && y == 2) ? targetDepth : 0;
++                board.append(String.format("hex %02d%02d %d \"%s\" \"\"\n", x, y, Math.min(0, depth),
++                      depth > 0 ? "water:" + depth : ""));
++            }
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker = atlas(1, new Coords(1, 2), NORTH, attackerDepth);
++        target = atlas(2, new Coords(1, 1), SOUTH, targetDepth);
++        Compute.setRNG(dice);
++    }
++
++    private Entity atlas(int id, Coords position, int facing, int depth) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(unit, "Atlas AS7-D could not be loaded");
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(-Math.max(0, depth));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        unit.setDone(true);
++        gameManager.doSetLocationsExposure(unit, game.getBoard().getHex(position), false, -Math.max(0, depth));
++        return unit;
++    }
++
++    private static int structure(Entity unit) {
++        return unit.getTotalArmor() + unit.getTotalInternal();
++    }
++
++    private static String damageBy(Entity unit) {
++        StringBuilder text = new StringBuilder();
++        for (int loc = 0; loc < unit.locations(); loc++) {
++            int lost = unit.getOArmor(loc) + (unit.hasRearArmor(loc) ? unit.getOArmor(loc, true) : 0)
++                  + unit.getOInternal(loc) - Math.max(0, unit.getArmor(loc))
++                  - (unit.hasRearArmor(loc) ? Math.max(0, unit.getArmor(loc, true)) : 0)
++                  - Math.max(0, unit.getInternal(loc));
++            if (lost > 0) {
++                text.append(' ').append(unit.getLocationAbbr(loc)).append(' ').append(lost);
++            }
++        }
++        return text.toString().trim();
++    }
++
++    /** Returns {damage to the target, damage to the attacker}. */
++    private int[] resolve(AbstractAttackAction action) {
++        int before = structure(target);
++        int attackerBefore = structure(attacker);
++        dice.next(6, 6);
++        try {
++            Method pre = TWGameManager.class.getDeclaredMethod("preTreatPhysicalAttack", AbstractAttackAction.class);
++            pre.setAccessible(true);
++            PhysicalResult result = (PhysicalResult) pre.invoke(gameManager, action);
++            toHitDesc = result.toHit.getValue() + " (" + result.toHit.getDesc() + ") table " + result.toHit.getHitTable();
++            assertTrue(result.toHit.getValue() <= 12, "the attack is possible: " + result.toHit.getDesc());
++            Method resolve = TWGameManager.class.getDeclaredMethod("resolvePhysicalAttack", PhysicalResult.class,
++                  int.class);
++            resolve.setAccessible(true);
++            resolve.invoke(gameManager, result, Entity.NONE);
++        } catch (ReflectiveOperationException e) {
++            throw new AssertionError("TWGameManager physical attack resolution", e);
++        }
++        System.out.println(getClass().getSimpleName() + " " + new Throwable().getStackTrace()[2].getMethodName() + ": to-hit "
++              + toHitDesc + "; target "
++              + damageBy(target) + " | attacker " + damageBy(attacker));
++        return new int[] { before - structure(target), attackerBefore - structure(attacker) };
++    }
++
++    private int[] kick() {
++        return resolve(new KickAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              KickAttackAction.LEFT));
++    }
++
++    private int[] punch() {
++        return resolve(new PunchAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              PunchAttackAction.LEFT, false, false, false));
++    }
++
++    private int[] charge() {
++        attacker.moved = EntityMovementType.MOVE_RUN;
++        attacker.delta_distance = 3;
++        ChargeAttackAction charge = new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              target.getPosition());
++        attacker.setDisplacementAttack(charge);
++        return resolve(charge);
++    }
++
++    /**
++     * Core p.77, Different Levels Table: the kick uses the Punch Location Table and strikes the upper body, which is
++     * above water.
++     */
++    @Test
++    void kickFromDryGroundAtAMekInDepthOneStrikesAboveTheWater() {
++        setUp(0, 1);
++        assertEquals(20, kick()[0], "An Atlas kick (20) on the Punch Location Table: the torso is not under water");
++    }
++
++    /** Core p.77: the kicking leg is under water, the struck leg is not. */
++    @Test
++    void kickFromDepthOneAtALegOnDryGroundIsNotHalved() {
++        setUp(1, -1);
++        assertEquals(20, kick()[0], "The struck leg is not under water: full damage (p.77), whatever the kicking leg");
++    }
++
++    @Test
++    void kickBetweenTwoMeksInDepthOneIsHalved() {
++        setUp(1, 1);
++        assertEquals(10, kick()[0], "Control: a submerged leg takes half (p.77)");
++    }
++
++    @Test
++    void punchBetweenTwoMeksInDepthTwoIsHalved() {
++        setUp(2, 2);
++        assertEquals(5, punch()[0], "Control: every location of a Mek standing in Depth 2 is under water (pp.77, 127)");
++    }
++
++    @Test
++    void chargeFromDryGroundAtAMekInDepthOneHalvesEachGroupOnALeg() {
++        setUp(0, 1);
++        int[] damage = charge();
++        assertEquals(16, damage[0], "40 points in eight 5-point groups, each on the submerged left leg: 2 each (p.77)");
++        assertEquals(10, damage[1], "The attacker on dry ground takes its 10 in full");
++    }
++
++    @Test
++    void chargeFromDepthOneHalvesTheGroupsOnTheAttackersOwnLegs() {
++        setUp(1, 0);
++        int[] damage = charge();
++        assertEquals(40, damage[0], "The target on dry ground takes the charge in full");
++        assertEquals(4, damage[1], "The attacker's 10 in two 5-point groups on its submerged left leg: 2 each (p.77)");
++    }
++
++    /** Core p.77: each group is halved where it lands. */
++    @Test
++    void chargeBetweenTwoMeksInDepthTwoHalvesEachGroup() {
++        setUp(2, 2);
++        int[] damage = charge();
++        assertEquals(16, damage[0], "Eight 5-point groups on an underwater location: 2 each (p.77)");
++        assertEquals(4, damage[1], "The attacker's two groups: 2 each (p.77)");
++    }
++
++    @Test
++    void totalWarfareKickAtALegInDepthOneIsUnchanged() {
++        setUp(0, 1);
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
++        int[] damage = kick();
++        assertEquals(20, damage[0], "Total Warfare keys the halving to the kicking leg, which is dry");
++        assertTrue(target.getLocationStatus(Mek.LOC_LEFT_LEG) > 0, "the struck leg is wet");
++    }
++}

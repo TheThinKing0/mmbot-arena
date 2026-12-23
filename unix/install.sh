@@ -1,0 +1,208 @@
+#!/bin/bash
+# Installs the game on macOS or Linux. See README.txt, or run: bash install.sh --help
+set -eu
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+kit=$(cd "$(dirname "$0")" && pwd -P)
+[ -f "$kit/common.sh" ] || fail "Missing common.sh in $kit. Extract the whole download first."
+. "$kit/common.sh"
+
+usage() {
+    cat <<TEXT
+Usage: bash install.sh [options]
+
+  --game-data PATH       Copy this unpacked MegaMek data folder (images, boards,
+                         universe, sounds, mekfiles) instead of downloading it
+  --download-game-data   Download the game data without asking
+  --install-dir PATH     Install to another folder
+  --java-home PATH       Use this Java 21
+  --shortcut             Add "$product" to the Desktop (macOS) or to the
+                         applications menu (Linux)
+  --check-only           Check everything without installing
+TEXT
+}
+
+game_data= download=0 install_dir= java_home= shortcut=0 check_only=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --game-data|--install-dir|--java-home)
+            [ $# -ge 2 ] || fail "$1 needs a path."
+            case $1 in
+                --game-data) game_data=$2 ;;
+                --install-dir) install_dir=$2 ;;
+                --java-home) java_home=$2 ;;
+            esac
+            shift ;;
+        --download-game-data) download=1 ;;
+        --shortcut) shortcut=1 ;;
+        --check-only) check_only=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; fail "Unknown option: $1" ;;
+    esac
+    shift
+done
+
+manifest=$kit/manifest.json
+[ -f "$manifest" ] || fail "Missing manifest.json in $kit. Extract the whole download first."
+
+find_platform
+if [ -z "$install_dir" ]; then
+    case $platform in
+        macos-*) install_dir="$HOME/Library/Application Support/$product" ;;
+        *) install_dir="${XDG_DATA_HOME:-$HOME/.local/share}/$linux_name" ;;
+    esac
+fi
+case $install_dir in /*) ;; *) install_dir=$PWD/$install_dir ;; esac
+case $install_dir in *:*) fail "The install folder's path must not contain a colon: $install_dir" ;; esac
+
+if [ "${platform%%-*}" = macos ] && xattr -p com.apple.quarantine "$kit/bots/$platform/queen" >/dev/null 2>&1; then
+    fail "macOS has marked this download as quarantined and would refuse to start the bot
+programs, which are not signed by an Apple developer. If you trust the download
+and its SHA-256 matches SHA256SUMS-unix.txt, remove the mark and run this again:
+
+  xattr -dr com.apple.quarantine \"$kit\""
+fi
+
+find_java
+echo "Checking the download ..."
+# Every file of the kit is listed as   "path": "sha256"   in manifest.json.
+list=$(sed -n 's/^ *"\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manifest" | grep -v '  data/' || true)
+[ -n "$list" ] || fail "manifest.json lists no files."
+(cd "$kit" && printf '%s\n' "$list" | sha256_check) || fail "The download is damaged or incomplete. Extract or download it again."
+
+is_game_data() {
+    [ -f "$1/images/hexes/defaulthexset.txt" ] && [ -d "$1/universe/factions" ] &&
+        [ -n "$(find -L "$1/mekfiles/meks" -name '*.mtf' -type f 2>/dev/null | head -n 1)" ]
+}
+
+if [ -L "$install_dir/data" ]; then
+    fail "$install_dir/data is a link. Remove the link and run this again."
+fi
+if [ -e "$install_dir/data" ] && ! is_game_data "$install_dir/data"; then
+    fail "$install_dir/data is not a complete data folder. Move it away and run this again."
+fi
+if [ -n "$game_data" ]; then
+    [ -d "$game_data" ] || fail "No such folder: $game_data"
+    game_data=$(cd "$game_data" && pwd -P)
+    is_game_data "$game_data" || fail "Not an unpacked MegaMek data folder: $game_data"
+elif is_game_data "$install_dir/data"; then
+    game_data=$install_dir/data
+fi
+
+number() { sed -n "s/^ *\"$1\": \([0-9]*\),\{0,1\}\$/\1/p" "$manifest"; }
+commit=$(sed -n 's/^ *"commit": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$manifest")
+data_files=$(number files) data_bytes=$(number bytes)
+data_url="https://github.com/MegaMek/mm-data/archive/$commit.tar.gz"
+data_size="about $(number download_mb) MB to download, $((data_bytes / 1048576)) MB unpacked"
+
+for bot in queen council; do
+    identity=$(chmod +x "$kit/bots/$platform/$bot" && "$kit/bots/$platform/$bot" --identity) ||
+        fail "The bot program $bot does not start on this computer."
+    echo "  $identity starts"
+done
+
+if [ $check_only = 1 ]; then
+    [ -n "$game_data" ] || fail "Game data not found. Run without --check-only to download it ($data_size), or pass --game-data PATH."
+    echo "CHECK-OK platform=$platform java=$java install_dir=$install_dir"
+    exit 0
+fi
+
+work=
+trap '[ -z "$work" ] || rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM
+
+get_game_data() {
+    command -v curl >/dev/null || fail "curl is needed to download the game data. Install it, or pass --game-data PATH."
+    free=$(df -Pk "$install_dir" | awk 'NR == 2 { print $4 }')
+    [ "$free" -ge $((data_bytes / 1024 * 2)) ] || fail "Not enough free space for the game data ($data_size)."
+    work=$(mktemp -d "$install_dir/get-XXXXXX")
+    try=1
+    # GitHub cannot continue a broken download of this file, so each try starts again.
+    until curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 30 \
+        --speed-limit 1000 --speed-time 60 --output "$work/mm-data.tar.gz" "$data_url"; do
+        [ $try -lt 3 ] || fail "The game data could not be downloaded. Try again later, or pass --game-data PATH."
+        try=$((try + 1))
+        echo "The download stopped. Trying again."
+    done
+    echo "Unpacking the game data ..."
+    tar -xzf "$work/mm-data.tar.gz" -C "$work" "mm-data-$commit/data" || fail "The game data could not be unpacked."
+    new=$work/mm-data-$commit/data
+    count=$(find "$new" -type f | wc -l | tr -d ' ')
+    bytes=$(find "$new" -type f -exec cat {} + | wc -c | tr -d ' ')
+    [ "$count" = "$data_files" ] && [ "$bytes" = "$data_bytes" ] ||
+        fail "The game data is incomplete: $count files with $bytes bytes, expected $data_files with $data_bytes."
+    (cd "$new/.." && sed -n 's/^ *"\(data\/[^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manifest" | sha256_check) ||
+        fail "The game data is not the expected version."
+    is_game_data "$new" || fail "The game data is incomplete."
+    mv "$new" "$install_dir/data"
+    rm -rf "$work"
+    work=
+}
+
+if [ -z "$game_data" ]; then
+    echo "Game data not found. It can be downloaded from MegaMek's public repository:"
+    echo "  $data_url"
+    echo "  $data_size"
+    if [ $download = 0 ]; then
+        printf 'Download it now? (y/n) '
+        read -r answer || answer=n
+        case $answer in
+            y|Y|yes|Yes|YES) ;;
+            *) echo "Nothing was installed. To use a data folder you have, add --game-data PATH."; exit 1 ;;
+        esac
+    fi
+    mkdir -p "$install_dir"
+    get_game_data
+    game_data=$install_dir/data
+fi
+
+echo "Installing into $install_dir ..."
+mkdir -p "$install_dir/bots" "$install_dir/lib" "$install_dir/licenses" "$install_dir/home"
+for name in "$file_name-Bots.jar" play.sh common.sh README.txt LICENSE-GPLv3.txt THIRD-PARTY-NOTICES.txt LIBRARIES.md; do
+    cp "$kit/$name" "$install_dir/$name"
+done
+cp "$kit"/lib/*.jar "$install_dir/lib/"
+cp "$kit"/licenses/* "$install_dir/licenses/"
+for bot in queen council; do
+    # A new file, not a new content: macOS remembers the signature of a program that has run.
+    rm -f "$install_dir/bots/$bot"
+    cp "$kit/bots/$platform/$bot" "$install_dir/bots/$bot"
+done
+chmod 755 "$install_dir/play.sh" "$install_dir"/bots/queen "$install_dir"/bots/council
+[ -d "$install_dir/mmconf" ] || cp -R "$kit/Runtime/mmconf" "$install_dir/mmconf"
+if [ "$game_data" != "$install_dir/data" ]; then
+    if [ -e "$install_dir/data" ]; then
+        echo "Keeping the game data already in $install_dir/data."
+    else
+        echo "Copying the game data ..."
+        work=$(mktemp -d "$install_dir/get-XXXXXX")
+        cp -RL "$game_data" "$work/data"
+        mv "$work/data" "$install_dir/data"
+        rm -rf "$work"
+        work=
+    fi
+fi
+printf '%s\n' "$list" | grep -E "  ($file_name-Bots\.jar|lib/.*|bots/$platform/.*)\$" |
+    sed "s#  bots/$platform/#  bots/#" > "$install_dir/installed.sha256"
+printf '%s\n' "$java" > "$install_dir/java.txt"
+
+if [ $shortcut = 1 ]; then
+    case $platform in
+        macos-*)
+            target="$HOME/Desktop/$product.command"
+            printf '#!/bin/bash\nexec bash %q "$@"\n' "$install_dir/play.sh" > "$target"
+            chmod 755 "$target" ;;
+        *)
+            target="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$linux_name.desktop"
+            case $install_dir in *[\"\\\`\$%]*) fail "Installed, but no shortcut: the folder's path has special characters." ;; esac
+            mkdir -p "$(dirname "$target")"
+            printf '[Desktop Entry]\nType=Application\nName=%s\nExec="%s"\nCategories=Game;\n' "$product" "$install_dir/play.sh" > "$target" ;;
+    esac
+    echo "Created $target"
+fi
+
+bash "$install_dir/play.sh" --check-only
+echo
+echo "Installed. To play:"
+echo "  \"$install_dir/play.sh\""

@@ -1,0 +1,291 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -52,6 +52,12 @@
+ import megamek.common.units.QuadVee;
+ 
+ public class CoreRulesMovement extends RulesMovement {
++
++    /** {@inheritDoc} Core pp.46, 51, 63, 115 */
++    @Override
++    public boolean isBackwardLevelChangeByStandingHeight() {
++        return true;
++    }
+     /**
+      * {@inheritDoc}
+      * Core removed skidding: pavement forces no PSR (Core p.122), nor does entering ice (Core p.124; errata v0.2), and
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -45,6 +45,15 @@
+ import megamek.common.units.Mek;
+ 
+ public abstract class RulesMovement {
++
++    /**
++     * Is the lower hex of a backward level change the one the unit stands lower in, a water floor included, with only
++     * hexes entered counted as moved? If false, the surface levels of the two hexes are compared. Core pp.46, 51, 63,
++     * 115
++     */
++    public boolean isBackwardLevelChangeByStandingHeight() {
++        return false;
++    }
+     /**
+      * Can units skid?
+      *
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4833,13 +4833,17 @@
+                 // it falls into the lower hex. The caveat is if it already fell from some other
+                 // PSR in this
+                 // invocation of processMovement, then it can't fall again.
+-                if ((entity instanceof Mek) && (curHex.getLevel() < getGame().getBoard(curBoardId)
+-                                                                             .getHex(lastPos)
+-                                                                             .getLevel()) && !entity.hasFallen()) {
++                // Where the rules say so, a water floor counts as the lower hex
++                boolean byStandingHeight = Game.rulesManager.getRulesMovement().isBackwardLevelChangeByStandingHeight();
++                Hex backedFromHex = getGame().getBoard(curBoardId).getHex(lastPos);
++                boolean intoLowerHex = byStandingHeight
++                      ? ((curHex.getLevel() + step.getElevation()) < (backedFromHex.getLevel() + lastElevation))
++                      : (curHex.getLevel() < backedFromHex.getLevel());
++                if ((entity instanceof Mek) && intoLowerHex && !entity.hasFallen()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity,
+-                                                        entity.getElevation(),
++                                                        byStandingHeight ? step.getElevation() : entity.getElevation(),
+                                                         curPos,
+                                                         curPos,
+                                                         rollTarget,
+@@ -4848,6 +4852,10 @@
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
++                    if (byStandingHeight && entity.hasFallen()) {
++                        // the other hex was not entered
++                        distance = step.getDistance() - 1;
++                    }
+                 }
+             }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/BackwardWaterBoundaryFallTest.java
+@@ -0,0 +1,220 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.46, 51, 63, 115: a failed backward step falls in the lower hex, water depth included, and only hexes entered
++ * count. A Wolverine takes 6 points from a fall, 3 in water. The dice roll the scripted faces, then 4s.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class BackwardWaterBoundaryFallTest {
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final int NORTH = 0;
++    private static final int SOUTH = 3;
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    /** Rows 0 and 1 Depth 1 water, rows 2 and 3 dry, all level 0. */
++    private void place(String rules, Coords start, int facing) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 4\nhex 0101 0 \"water:1\" \"\"\nhex 0102 0 \"water:1\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nhex 0104 0 \"\" \"\"\nend"));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(start);
++        mek.setElevation(game.getBoard(0).getHex(start).containsTerrain(megamek.common.units.Terrains.WATER) ? -1 : 0);
++        mek.setFacing(facing);
++        mek.setSecondaryFacing(facing);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private void move(int[] scripted, MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        assertTrue(path.isMoveLegal(), "The backward move is legal");
++        dice.next(scripted);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++    }
++
++    private int armourLost() {
++        int lost = 0;
++        for (int location = 0; location < mek.locations(); location++) {
++            lost += mek.getOArmor(location) - mek.getArmor(location);
++            if (mek.hasRearArmor(location)) {
++                lost += mek.getOArmor(location, true) - mek.getArmor(location, true);
++            }
++        }
++        return lost;
++    }
++
++    @Test
++    void coreFailedBackwardEntryFallsInTheWater() {
++        place(OptionsConstants.RULES_CORE, new Coords(0, 2), SOUTH);
++        move(new int[] { 1, 1 }, MoveStepType.BACKWARDS);
++        assertTrue(mek.isProne(), "The Wolverine must have fallen");
++        assertEquals(new Coords(0, 1), mek.getPosition(), "p.115: it falls in the lower hex, the water");
++        assertEquals(3, armourLost(), "p.115: falling in water halves the 6 points");
++    }
++
++    @Test
++    void coreFailedBackwardExitCountsOnlyTheHexesEntered() {
++        place(OptionsConstants.RULES_CORE, new Coords(0, 0), NORTH);
++        move(new int[] { 1, 1 }, MoveStepType.BACKWARDS, MoveStepType.BACKWARDS);
++        assertTrue(mek.isProne(), "The Wolverine must have fallen");
++        assertEquals(new Coords(0, 1), mek.getPosition(), "p.115: it falls in the water it was leaving");
++        assertEquals(3, armourLost(), "p.115: in water, half");
++        assertEquals(1, mek.delta_distance, "p.63: one hex entered");
++    }
++
++    @Test
++    void coreSuccessfulBackwardEntryIsUnchanged() {
++        place(OptionsConstants.RULES_CORE, new Coords(0, 2), SOUTH);
++        move(new int[] { 6, 6 }, MoveStepType.BACKWARDS);
++        assertFalse(mek.isProne(), "Control");
++        assertEquals(new Coords(0, 1), mek.getPosition(), "Control");
++        assertEquals(1, mek.delta_distance, "Control");
++    }
++
++    @Test
++    void totalWarfareForbidsBackingIntoWater() {
++        place(OptionsConstants.RULES_TW, new Coords(0, 2), SOUTH);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.BACKWARDS);
++        assertFalse(path.isMoveLegal(), "Total Warfare control: the rule is never reached");
++    }
++}
