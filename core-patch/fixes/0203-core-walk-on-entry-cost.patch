@@ -1,0 +1,438 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -564,6 +564,16 @@
+         return game.getBoard(boardId).getHex(prev.getPosition());
+     }
+ 
++    private boolean isWalkOnFromSameLevel() {
++        return (getType() == MoveStepType.DEPLOY) && (entity instanceof Mek) && !isJumping()
++              && Game.rulesManager.getRulesMovement().isWalkOnFromSameLevel();
++    }
++
++    /** The server compiles the path again with the Mek already on the bottom of a water hex. */
++    private int elevationAtOrigin() {
++        return isWalkOnFromSameLevel() ? Math.max(0, elevation) : elevation;
++    }
++
+     /**
+      * Helper for compile(), to deal with steps that move to a new hex.
+      *
+@@ -745,7 +755,7 @@
+                 } else {
+                     setElevation(entity.calcElevation(elevationOrigin(game, entity, prev),
+                                                       game.getBoard(boardId).getHex(getPosition()),
+-                                                      elevation,
++                                                      elevationAtOrigin(),
+                                                       climbMode()));
+                 }
+             } else if (isClimbing) {
+@@ -756,7 +766,7 @@
+             } else {
+                 setElevation(entity.calcElevation(elevationOrigin(game, entity, prev),
+                                                   game.getBoard(boardId).getHex(getPosition()),
+-                                                  elevation,
++                                                  elevationAtOrigin(),
+                                                   climbMode()));
+             }
+         }
+@@ -3282,7 +3292,9 @@
+                                   || (stepType == MoveStepType.HULL_DOWN)
+                                   || (isClimbing && (stepType == MoveStepType.DOWN));
+         boolean movementPossible = isInPlaceAction
+-                                   || isMovementPossible(game, lastPos, prev.getElevation(), cachedEntityState);
++                                   || isMovementPossible(game, lastPos,
++                                         isWalkOnFromSameLevel() ? getElevation() : prev.getElevation(),
++                                         cachedEntityState);
+         if (!movementPossible ||
+             (isUnloaded && !(type == MoveStepType.CHAFF || type == MoveStepType.UNLOAD))
+         ) {
+@@ -3602,6 +3614,9 @@
+         // destHex.getLevel() (ignoring the BLDG_ELEV / BRIDGE_ELEV component) and the
+         // nDestEl > nSrcEl check below missed the climb, dropping the climbing MP cost.
+         int nDestEl = destHex.getLevel() + elevation;
++        if (isWalkOnFromSameLevel()) {
++            nSrcEl = nDestEl;
++        }
+         PlanetaryConditions conditions = game.getPlanetaryConditions();
+ 
+         mp = 1;
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -405,4 +405,9 @@
+     public int getEngagedMPBoosters(Entity entity) {
+         return (entity.isMASCUsed() ? 1 : 0) + (entity.isSuperchargerUsed() ? 1 : 0);
+     }
++
++    /** Whether a Mek walking onto the board pays no level change for its entry hex. */
++    public boolean isWalkOnFromSameLevel() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -479,4 +479,10 @@
+         }
+         return (masc ? 1 : 0) + (supercharger ? 1 : 0);
+     }
++
++    /** Core p.224: the off-map hex has the level or depth of the entry hex. */
++    @Override
++    public boolean isWalkOnFromSameLevel() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2651,6 +2651,11 @@
+                         fellDuringMovement = mascFailed || superchargerFailed;
+                         if (fellDuringMovement) {
+                             // the Mek has not moved yet and plots again
++                            if ((step.getType() == MoveStepType.DEPLOY)
++                                  && Game.rulesManager.getRulesMovement().isWalkOnFromSameLevel()) {
++                                mpUsed = step.getMpUsed();
++                                distance = step.getDistance();
++                            }
+                             md.clear();
+                             break;
+                         }
+--- a/megamek/unittests/megamek/common/moves/WalkOnIntoDepthOneHomeEdgeTest.java
++++ b/megamek/unittests/megamek/common/moves/WalkOnIntoDepthOneHomeEdgeTest.java
+@@ -134,7 +134,7 @@
+     }
+ 
+     @Test
+-    void coreWalkOnIntoDepthOneCostsWhatWalkingInCosts() {
++    void coreWalkOnIntoDepthOneCostsNoLevelChange() {
+         setUp(OptionsConstants.RULES_CORE);
+         int walkOnCost = walkOn(mek, WATER, MoveStepType.DEPLOY).getMpUsed();
+ 
+@@ -147,7 +147,8 @@
+         walkIn.addStep(MoveStepType.FORWARDS);
+         assertEquals(WATER, walkIn.getFinalCoords());
+ 
+-        assertEquals(walkIn.getMpUsed(), walkOnCost, "MP expenditure begins with the first full hex (Core p.224)");
++        assertEquals(walkIn.getMpUsed() - 1, walkOnCost,
++              "MP expenditure begins with the first full hex, entered from a hex of the same depth (Core p.224)");
+     }
+ 
+     @Test
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/WalkOnEntryCostTest.java
+@@ -0,0 +1,317 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.52, 224: the entry hex costs 1 MP plus its terrain, without a level change. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class WalkOnEntryCostTest {
++    /** The scripted faces first, then 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String DEVASTATOR = "Devastator DVS-X10 MUSE EARTH";
++    private static final String BARGHEST = "../../megamek/common/units/Barghest BGS-1T";
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String unit) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 17\n");
++        for (int y = 1; y <= 17; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = add(unit, 1, player, 13);
++        for (MiscMounted misc : mek.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC)) {
++                misc.setMode("Armed");
++            }
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private Entity add(String unit, int id, Player owner, int y) {
++        Entity entity = MMTestUtilities.getEntityForUnitTesting(unit, unit.contains("Tank"));
++        assertNotNull(entity, unit + " could not be loaded");
++        entity.setId(id);
++        entity.setOwner(owner);
++        game.addEntity(entity);
++        entity.setPosition(new Coords(0, y));
++        entity.setFacing(0);
++        entity.setSecondaryFacing(0);
++        entity.setDeployed(true);
++        return entity;
++    }
++
++    private void process(MovePath path) {
++        new MovePathHandler(gameManager, path.getEntity(), path, null).processMovement();
++    }
++
++    private MovePath steps(MoveStepType... types) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType type : types) {
++            path.addStep(type);
++        }
++        return path;
++    }
++
++    private MovePath forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path;
++    }
++
++    private static final Coords EDGE = new Coords(0, 16);
++
++    private void walkOnto(String rules, String unit, int level, int terrain, int terrainLevel) {
++        place(rules, unit);
++        Hex hex = new Hex(level);
++        if (terrain != 0) {
++            hex.addTerrain(new Terrain(terrain, terrainLevel));
++        }
++        if (terrain == Terrains.WOODS) {
++            hex.addTerrain(new Terrain(Terrains.FOLIAGE_ELEV, 2));
++        }
++        game.getBoard().setHex(EDGE, hex);
++        mek.setPosition(EDGE);
++        mek.setDeployed(false);
++        mek.setStartingPos(megamek.common.board.Board.START_S);
++    }
++
++    private int entryCost() {
++        MovePath path = steps(MoveStepType.DEPLOY);
++        assertTrue(path.isMoveLegal());
++        return path.getMpUsed();
++    }
++
++    @Test
++    void coreEntryHexIsPaid() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, 0, 0);
++        assertEquals(1, entryCost(), "clear");
++        assertTrue(steps(MoveStepType.DEPLOY, MoveStepType.FORWARDS, MoveStepType.FORWARDS, MoveStepType.FORWARDS)
++              .getLastStepMovementType() == EntityMovementType.MOVE_WALK, "Walking 4: the entry hex and three more");
++        assertEquals(EntityMovementType.MOVE_RUN, steps(MoveStepType.DEPLOY, MoveStepType.FORWARDS,
++              MoveStepType.FORWARDS, MoveStepType.FORWARDS, MoveStepType.FORWARDS).getLastStepMovementType(), "a fifth");
++    }
++
++    @Test
++    void coreWoods() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WOODS, 1);
++        assertEquals(2, entryCost(), "light woods");
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WOODS, 2);
++        assertEquals(3, entryCost(), "heavy woods");
++    }
++
++    @Test
++    void coreLevelAtTheEdgeIsFree() {
++        for (int level : new int[] { -1, 1, 2, 5 }) {
++            walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, level, 0, 0);
++            assertEquals(1, entryCost(), "level " + level);
++        }
++        assertFalse(steps(MoveStepType.DEPLOY, MoveStepType.FORWARDS).isMoveLegal(), "Control: five levels down");
++    }
++
++    @Test
++    void coreDepthOneCostsNoLevelChange() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 1);
++        assertEquals(2, entryCost(), "1 MP + 1 MP for Depth 1");
++        assertEquals(-1, steps(MoveStepType.DEPLOY).getLastStep().getElevation(), "It stands on the bottom");
++        assertEquals(4, steps(MoveStepType.DEPLOY, MoveStepType.FORWARDS).getMpUsed(), "Leaving pays the level");
++    }
++
++    @Test
++    void coreDepthTwoCostsNoLevelChange() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 2);
++        assertEquals(3, entryCost(), "1 MP + 2 MP for Depth 2");
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 3);
++        assertEquals(3, entryCost(), "Depth 3: the hex off the map is as deep");
++    }
++
++    @Test
++    void coreQuadPaysTheSame() {
++        walkOnto(OptionsConstants.RULES_CORE, BARGHEST, 0, Terrains.WATER, 1);
++        assertEquals(2, entryCost());
++    }
++
++    @Test
++    void coreJumpOnPaysOneForTheEntryHex() {
++        for (int depth = 0; depth < 2; depth++) {
++            walkOnto(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", 0, (depth == 0) ? 0 : Terrains.WATER, depth);
++            MovePath jump = steps(MoveStepType.START_JUMP, MoveStepType.DEPLOY);
++            assertTrue(jump.isMoveLegal());
++            assertEquals(1, jump.getMpUsed(), "a jump pays 1 MP a hex");
++            jump.addStep(MoveStepType.FORWARDS);
++            assertEquals(2, jump.getMpUsed());
++        }
++    }
++
++    @Test
++    void coreServerPlaysTheDepthOneEntry() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 1);
++        process(steps(MoveStepType.DEPLOY));
++        assertEquals(EntityMovementType.MOVE_WALK, mek.moved);
++        assertEquals(2, mek.mpUsed);
++        assertEquals(-1, mek.getElevation());
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 1);
++        process(steps(MoveStepType.DEPLOY, MoveStepType.FORWARDS));
++        assertEquals(new Coords(0, 15), mek.getPosition(), "It goes on");
++        assertEquals(4, mek.mpUsed);
++    }
++
++    @Test
++    void coreBoosterFailedOnEntryStillPaysTheEntryHex() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, 0, 0);
++        MovePath path = steps(MoveStepType.DEPLOY);
++        for (int i = 0; i < 7; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        dice.next(1, 1, 1, 1);
++        process(path);
++        assertTrue(mek.isMASCFailed() || mek.isSuperchargerFailed());
++        assertEquals(EDGE, mek.getPosition());
++        assertTrue(forwards(5).isMoveLegal());
++        assertFalse(forwards(6).isMoveLegal(), "Running 6: the entry hex and five more");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        walkOnto(OptionsConstants.RULES_TW, DEVASTATOR, 0, 0, 0);
++        assertEquals(1, entryCost());
++        walkOnto(OptionsConstants.RULES_TW, DEVASTATOR, 0, Terrains.WATER, 1);
++        assertFalse(steps(MoveStepType.DEPLOY).isMoveLegal(), "Total Warfare control: as before");
++    }
++}

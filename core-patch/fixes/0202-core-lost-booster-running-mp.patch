@@ -1,0 +1,383 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2445,7 +2445,7 @@
+         // Core p.204: a continued move cannot engage a booster that was not engaged before the unit first moved
+         if (((entity.mpUsed > 0) || hasMASCBeenUsed || hasSuperchargerBeenUsed) && (entity instanceof Mek)
+               && Game.rulesManager.getRulesMovement().isMPBoosterEngagedOnlyBeforeMoving()) {
+-            int engaged = (hasMASCBeenUsed ? 1 : 0) + (hasSuperchargerBeenUsed ? 1 : 0);
++            int engaged = Game.rulesManager.getRulesMovement().getEngagedMPBoosters(entity);
+             if (engaged == 0) {
+                 runMPMax = runMPSingleBoost = runMPNoBoost;
+                 sprintMPMax = sprintMPSingleBoost = sprintMPNoBoost;
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -400,4 +400,9 @@
+     public boolean isMPBoosterDeclared() {
+         return false;
+     }
++
++    /** How many boosters used this turn still raise the MP. */
++    public int getEngagedMPBoosters(Entity entity) {
++        return (entity.isMASCUsed() ? 1 : 0) + (entity.isSuperchargerUsed() ? 1 : 0);
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -41,6 +41,9 @@
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.enums.MiscTypeFlag;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+@@ -455,4 +458,25 @@
+     public boolean isMPBoosterDeclared() {
+         return true;
+     }
++
++    /** Core p.204: a booster hit while in use stops at once. */
++    @Override
++    public int getEngagedMPBoosters(Entity entity) {
++        if (!(entity instanceof Mek)) {
++            return super.getEngagedMPBoosters(entity);
++        }
++        boolean masc = false;
++        boolean supercharger = false;
++        for (MiscMounted misc : entity.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC) && !misc.isInoperable() && !misc.isHit()
++                  && misc.curMode().equals("Armed")) {
++                if (misc.getType().hasFlag(MiscTypeFlag.S_SUPERCHARGER)) {
++                    supercharger = entity.isSuperchargerUsed() && !entity.isSuperchargerFailed();
++                } else {
++                    masc = entity.isMASCUsed() && !entity.isMASCFailed();
++                }
++            }
++        }
++        return (masc ? 1 : 0) + (supercharger ? 1 : 0);
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -5835,6 +5835,15 @@
+               && (entity.moved == EntityMovementType.MOVE_WALK)) {
+             return entity.getWalkMP();
+         }
++        if ((entity instanceof Mek) && (entity.moved == EntityMovementType.MOVE_RUN)
++              && Game.rulesManager.getRulesMovement().isMPBoosterEngagedOnlyBeforeMoving()) {
++            int engaged = Game.rulesManager.getRulesMovement().getEngagedMPBoosters(entity);
++            if (engaged == 0) {
++                return entity.getRunMPWithoutMASC();
++            } else if (engaged == 1) {
++                return entity.getRunMP(MPCalculationSetting.ONE_MASC);
++            }
++        }
+         return entity.getRunMP();
+     }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/LostBoosterRunningMPTest.java
+@@ -0,0 +1,301 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core p.204: a booster lost in the move gives no more MP, and an unused one does not replace it. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class LostBoosterRunningMPTest {
++    /** The scripted faces first, then 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String DEVASTATOR = "Devastator DVS-X10 MUSE EARTH";
++    private static final String BARGHEST = "../../megamek/common/units/Barghest BGS-1T";
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String unit) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 17\n");
++        for (int y = 1; y <= 17; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = add(unit, 1, player, 13);
++        for (MiscMounted misc : mek.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC)) {
++                misc.setMode("Armed");
++            }
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private Entity add(String unit, int id, Player owner, int y) {
++        Entity entity = MMTestUtilities.getEntityForUnitTesting(unit, unit.contains("Tank"));
++        assertNotNull(entity, unit + " could not be loaded");
++        entity.setId(id);
++        entity.setOwner(owner);
++        game.addEntity(entity);
++        entity.setPosition(new Coords(0, y));
++        entity.setFacing(0);
++        entity.setSecondaryFacing(0);
++        entity.setDeployed(true);
++        return entity;
++    }
++
++    private void process(MovePath path) {
++        new MovePathHandler(gameManager, path.getEntity(), path, null).processMovement();
++    }
++
++    private MovePath steps(MoveStepType... types) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType type : types) {
++            path.addStep(type);
++        }
++        return path;
++    }
++
++    private MovePath forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path;
++    }
++
++    private void continueRun(int mpUsed, boolean mascUsed, boolean superchargerUsed) {
++        mek.moved = EntityMovementType.MOVE_RUN;
++        mek.mpUsed = mpUsed;
++        mek.setMASCUsed(mascUsed);
++        mek.setSuperchargerUsed(superchargerUsed);
++    }
++
++    private void destroy(MiscMounted booster) {
++        booster.setHit(true);
++        booster.setDestroyed(true);
++    }
++
++    private void assertHexesLeft(int hexes) {
++        assertTrue(forwards(hexes).isMoveLegal(), hexes + " more hexes");
++        assertFalse(forwards(hexes + 1).isMoveLegal(), "not " + (hexes + 1) + " more hexes");
++    }
++
++    @Test
++    void coreLostMASCIsNotReplacedByAnUnusedSupercharger() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        continueRun(3, true, false);
++        assertHexesLeft(5);
++        destroy(mek.getMASC());
++        assertHexesLeft(3);
++    }
++
++    @Test
++    void coreLostSuperchargerIsNotReplacedByUnusedMASC() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        continueRun(3, false, true);
++        assertHexesLeft(5);
++        destroy(mek.getSuperCharger());
++        assertHexesLeft(3);
++    }
++
++    @Test
++    void coreOneOfTwoUsedBoostersLost() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        continueRun(3, true, true);
++        assertHexesLeft(7);
++        destroy(mek.getMASC());
++        assertHexesLeft(5);
++    }
++
++    @Test
++    void coreFailedSuperchargerAndLostMASC() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        continueRun(3, true, true);
++        mek.setSuperchargerFailed(true);
++        assertHexesLeft(5);
++        destroy(mek.getMASC());
++        assertHexesLeft(3);
++    }
++
++    @Test
++    void coreMovementEndsWhenTheRecalculatedMPAreSpent() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        mek.setProne(true);
++        continueRun(4, true, false);
++        destroy(mek.getMASC());
++        dice.next(1, 1);
++        process(steps(MoveStepType.GET_UP));
++        assertTrue(mek.isProne(), "The attempt failed");
++        assertEquals(6, mek.mpUsed);
++        assertTrue(mek.isDone(), "p.204: 6 of 6 MP are spent, the movement ends");
++    }
++
++    @Test
++    void coreMovementGoesOnWhileTheUsedBoosterWorks() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        mek.setProne(true);
++        continueRun(4, true, false);
++        dice.next(1, 1);
++        process(steps(MoveStepType.GET_UP));
++        assertFalse(mek.isDone(), "Control: 6 of 8 MP are spent");
++    }
++
++    @Test
++    void coreMovementEndsWithoutAnEngagedBooster() {
++        place(OptionsConstants.RULES_CORE, DEVASTATOR);
++        mek.setProne(true);
++        continueRun(4, false, false);
++        dice.next(1, 1);
++        process(steps(MoveStepType.GET_UP));
++        assertTrue(mek.isDone(), "6 of 6 MP are spent; no booster was activated before moving");
++    }
++
++    @Test
++    void coreQuadLosesItsBooster() throws Exception {
++        place(OptionsConstants.RULES_CORE, BARGHEST);
++        mek.addEquipment(EquipmentType.get("ISMASC"), Mek.LOC_LEFT_TORSO);
++        mek.addEquipment(EquipmentType.get("ISSuperCharger"), Mek.LOC_LEFT_TORSO);
++        continueRun(3, true, false);
++        assertHexesLeft(7);
++        destroy(mek.getMASC());
++        assertHexesLeft(5);
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        place(OptionsConstants.RULES_TW, DEVASTATOR);
++        continueRun(3, true, false);
++        destroy(mek.getMASC());
++        assertHexesLeft(5);
++    }
++}

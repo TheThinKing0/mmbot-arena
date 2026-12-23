@@ -3,7 +3,7 @@ import re
 
 NAME = "MMBot Arena"  # shown to players; also the install folder, the shortcut and the Game Log folder
 FILE_NAME = "MMBot-Arena"  # in file names
-VERSION = "0.1"
+VERSION = "0.1.1"
 CONTACT = "nubattlevalue@gmail.com"
 
 JAR = f"{FILE_NAME}-Bots.jar"

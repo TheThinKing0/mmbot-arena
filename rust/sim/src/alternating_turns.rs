@@ -38,6 +38,7 @@ pub fn declare_physical(d: PhysicalDeclaration) {
 pub fn clear() {
     HEX.with(|c| c.borrow_mut().clear());
     CLUBS.with(|c| c.borrow_mut().clear());
+    SPOTS.with(|c| c.borrow_mut().clear());
     FIRE.with(|c| c.borrow_mut().clear());
     PHYSICAL.with(|c| c.borrow_mut().clear());
 }
@@ -142,7 +143,6 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
             if target != Some(unit) || mask == 0 {
                 continue;
             }
-            let dist = i32::from(a.pos.distance(t.pos));
             let mut dmg = 0.0;
             for w in 0..usize::from(a.num_weapons) {
                 if mask & (1 << w) == 0 {
@@ -152,7 +152,7 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
                 let Some((tn, _)) = weapon_to_hit(board, a, t, w, d.torso_twist, sec) else { continue };
                 let p = p2d6(tn);
                 let wt = a.weapons[w].wtype;
-                dmg += p * wt.expected_damage_on_hit_with_mod(dist, i32::from(wt.spec().cluster_mod));
+                dmg += p * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, false));
                 if wt.spec().is_flamer {
                     out.heat += p * 2.0;
                 }
@@ -278,6 +278,7 @@ pub fn physical_key(d: &PhysicalDeclaration) -> String {
 thread_local! {
     static HEX: RefCell<Vec<crate::fire_smoke::HexAttack>> = const { RefCell::new(Vec::new()) };
     static CLUBS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static SPOTS: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn hex_attacks() -> Vec<crate::fire_smoke::HexAttack> {
@@ -286,6 +287,11 @@ pub fn hex_attacks() -> Vec<crate::fire_smoke::HexAttack> {
 
 pub fn club_finders() -> Vec<usize> {
     CLUBS.with(|c| c.borrow().clone())
+}
+
+/// Units that spot by an order of their own, each with its target.
+pub fn spot_orders() -> Vec<(usize, usize)> {
+    SPOTS.with(|c| c.borrow().clone())
 }
 
 pub fn extras_key(i: usize) -> String {
@@ -347,6 +353,7 @@ pub(crate) struct ScopeGuard {
     physical: Vec<PhysicalDeclaration>,
     hex: Vec<crate::fire_smoke::HexAttack>,
     clubs: Vec<usize>,
+    spots: Vec<(usize, usize)>,
 }
 impl Drop for ScopeGuard {
     fn drop(&mut self) {
@@ -354,13 +361,16 @@ impl Drop for ScopeGuard {
         PHYSICAL.with(|v| v.replace(std::mem::take(&mut self.physical)));
         HEX.with(|v| v.replace(std::mem::take(&mut self.hex)));
         CLUBS.with(|v| v.replace(std::mem::take(&mut self.clubs)));
+        SPOTS.with(|v| v.replace(std::mem::take(&mut self.spots)));
     }
 }
-pub(crate) fn scoped(shots:&[WeaponDeclaration], hex:&[crate::fire_smoke::HexAttack], clubs:&[usize]) -> ScopeGuard {
+pub(crate) fn scoped(shots:&[WeaponDeclaration], hex:&[crate::fire_smoke::HexAttack], clubs:&[usize],
+                     spots:&[(usize, usize)]) -> ScopeGuard {
     ScopeGuard {
         fire: FIRE.with(|v| v.replace(shots.to_vec())),
         physical: PHYSICAL.with(|v| v.replace(vec![])),
         hex: HEX.with(|v| v.replace(hex.to_vec())),
         clubs: CLUBS.with(|v| v.replace(clubs.to_vec())),
+        spots: SPOTS.with(|v| v.replace(spots.to_vec())),
     }
 }

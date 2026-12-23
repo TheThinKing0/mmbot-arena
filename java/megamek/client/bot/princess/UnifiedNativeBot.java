@@ -31,6 +31,8 @@ import megamek.client.ui.clientGUI.ClientGUI;
 import megamek.common.Configuration;
 import megamek.common.actions.AbstractAttackAction;
 import megamek.common.actions.EntityAction;
+import megamek.common.actions.FlipArmsAction;
+import megamek.common.actions.TorsoTwistAction;
 import megamek.common.board.Board;
 import megamek.common.board.Coords;
 import megamek.common.enums.GamePhase;
@@ -44,6 +46,7 @@ import megamek.common.options.OptionsConstants;
 import megamek.common.turns.SpecificEntityTurn;
 import megamek.common.units.BipedMek;
 import megamek.common.units.Entity;
+import megamek.common.units.Mek;
 import megamek.logging.MMLogger;
 import megamek.server.commands.RadioCommand;
 import megamek.releaseprobe.persistent.NativeSeatWorker;
@@ -90,6 +93,9 @@ public class UnifiedNativeBot extends PrincessFixed {
     private volatile boolean pendingNativePhysical;
     private volatile int pendingPhysicalActor = Entity.NONE;
     private volatile int physicalEchoCount;
+
+    /** The units given a place in the zone "Any", by game, round and unit. */
+    private final java.util.Set<String> placed = ConcurrentHashMap.newKeySet();
 
     private Board checkedBoard;
     private String gameReason;
@@ -526,7 +532,7 @@ public class UnifiedNativeBot extends PrincessFixed {
             } else if (terrain != null) {
                 gameReason = "the board has " + terrain;
             } else if (meks > 0) {
-                gameReason = "it has " + meks + " 'Mechs, and the new bots play games with up to " + LobbyCompatibility.MOST_MEKS;
+                gameReason = "it has " + meks + " Meks, and the new bots play games with up to " + LobbyCompatibility.MOST_MEKS;
             } else if (whole != null) {
                 gameReason = whole.substring(0, 1).toLowerCase(Locale.ROOT) + whole.substring(1);
             }
@@ -594,8 +600,25 @@ public class UnifiedNativeBot extends PrincessFixed {
         }
     }
 
+    /**
+     * Turns automatic ejection off on this bot's own 'Mechs: the bot program expects a 'Mech to fight on after an
+     * ammunition explosion it survives. Called at each initiative report, where the server waits for this bot's ready
+     * sign, so nothing changes in the game meanwhile. That covers scenarios, reinforcements and saved games too.
+     */
+    private void switchOffAutomaticEjection() {
+        for (Entity unit : getGame().getPlayerEntities(getLocalPlayer(), false)) {
+            if (unit instanceof Mek mek && mek.isAutoEject()) {
+                mek.setAutoEject(false);
+                sendUpdateEntity(mek);
+            }
+        }
+    }
+
     @Override
     public void changePhase(GamePhase phase) {
+        if (phase != null && phase.isInitiativeReport() && !closed) {
+            switchOffAutomaticEjection();
+        }
         if (phase != null && phase.isPhysical()) {
             int round = (getGame() != null) ? getGame().getCurrentRound() : -1;
             resetPhysicalForRound(round);
@@ -642,6 +665,24 @@ public class UnifiedNativeBot extends PrincessFixed {
         }
     }
 
+    /**
+     * Princess Fixed fires TAG in the phase before weapon attacks. A torso twist or arm flip for it would use up the
+     * unit's only one this turn, which the bot program decides, so such a TAG shot is not fired.
+     */
+    private Vector<EntityAction> withoutTurning(int entityId, Vector<EntityAction> attacks) {
+        Game currentGame = getGame();
+        Entity unit = (currentGame != null) ? currentGame.getEntity(entityId) : null;
+        if (unit == null || !currentGame.getPhase().isOffboard() || !programPlays()) {
+            return attacks;
+        }
+        // Princess tries the turns on this client's own copy of the unit and leaves it marked as turned.
+        unit.setAlreadyTwisted(false);
+        unit.setSecondaryFacing(unit.getFacing(), false);
+        unit.setAlreadyTwisted(false);
+        boolean turns = attacks.stream().anyMatch(a -> a instanceof TorsoTwistAction || a instanceof FlipArmsAction);
+        return turns ? new Vector<>() : attacks;
+    }
+
     @Override
     public void sendAttackData(int entityId, Vector<EntityAction> attacks) {
         if (pendingNativePhysical && entityId == pendingPhysicalActor) {
@@ -665,7 +706,7 @@ public class UnifiedNativeBot extends PrincessFixed {
                 return;
             }
         }
-        super.sendAttackData(entityId, attacks);
+        super.sendAttackData(entityId, withoutTurning(entityId, attacks));
     }
 
     @Override
@@ -683,7 +724,10 @@ public class UnifiedNativeBot extends PrincessFixed {
             Entity unit = getEntityToDeploy(turn);
             if (unit instanceof BipedMek && programPlays()) {
                 NativeDeployment.Placement order = NativeDeployment.choose(currentGame, unit);
-                if (order != null) {
+                // The server hands a turn back if it refuses a place in the zone "Any"; Princess Fixed knows of refused hexes.
+                boolean refused = unit.getStartingPos() == Board.START_ANY
+                      && !placed.add(getGameId() + ":" + currentGame.getCurrentRound() + ":" + unit.getId());
+                if (order != null && !refused) {
                     deploy(order.actor(), order.hex(), order.board(), order.facing(), order.elevation(),
                           List.of(), false);
                     return;

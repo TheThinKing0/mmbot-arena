@@ -1,0 +1,180 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -482,10 +482,11 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Attacker is prone");
+         }
+ 
+-        // Core p.77
+-        if ((target instanceof Mek submerged) && submerged.isUnderwater()
+-              && (ae.getLocationStatus(club.getLocation()) != ILocationExposureStatus.WET)
+-              && Game.rulesManager.getRulesPhysical().isClubAgainstSubmergedMekFromAboveBarred()) {
++        // Core p.77. A picked-up club doesn't have a location: use the right arm, as getDamageFor does
++        int limb = (club.getLocation() == Entity.LOC_NONE) ? Mek.LOC_RIGHT_ARM : club.getLocation();
++        if (Game.rulesManager.getRulesPhysical().isClubAgainstSubmergedMekFromAboveBarred()
++              && (target instanceof Mek submerged) && submerged.isUnderwater()
++              && (ae.getLocationStatus(limb) != ILocationExposureStatus.WET)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
+         }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/ClubWithoutLocationTest.java
+@@ -0,0 +1,159 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.EquipmentTypeLookup;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Core p.77: a fully submerged Mek cannot be clubbed from above the water. An Archer holding a picked-up club, which
++ * has no location, stands beside an Atlas in Depth 2.
++ */
++class ClubWithoutLocationTest {
++
++    private static final List<String> CLUBS = List.of(EquipmentTypeLookup.TREE_CLUB, EquipmentTypeLookup.LIMB_CLUB,
++          EquipmentTypeLookup.GIRDER_CLUB);
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords at, int facing, int elevation) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(at);
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** The to-hit number of the club. The Archer must be eligible for the Physical Attack Phase only if it can hit. */
++    private static ToHitData toHit(String rules, String clubName, boolean armsUnderWater) throws Exception {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"water:2\" \"\"\n"
++              + "hex 0102 0 \"water:" + (armsUnderWater ? 2 : 1) + "\" \"\"\nend"));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        Entity archer = unit(game, "Archer ARC-2R", 1, one, new Coords(0, 1), 0, armsUnderWater ? -2 : -1);
++        Mounted<?> club = archer.addEquipment(EquipmentType.get(clubName), Entity.LOC_NONE);
++        assertEquals(Entity.LOC_NONE, club.getLocation());
++        if (armsUnderWater) {
++            archer.setLocationStatus(Mek.LOC_LEFT_ARM, ILocationExposureStatus.WET);
++            archer.setLocationStatus(Mek.LOC_RIGHT_ARM, ILocationExposureStatus.WET);
++        }
++        Entity atlas = unit(game, "Atlas AS7-D", 2, two, new Coords(0, 0), 3, -2);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        ToHitData toHit = ClubAttackAction.toHit(game, archer.getId(), atlas, club, ToHitData.HIT_NORMAL, false);
++        if (toHit.getValue() == TargetRoll.IMPOSSIBLE) {
++            assertFalse(archer.isEligibleForPhysical(), clubName + ": no physical attack is possible");
++        } else {
++            assertTrue(archer.isEligibleForPhysical(), clubName);
++        }
++        return toHit;
++    }
++
++    @Test
++    void coreRefusesAPickedUpClubFromAbove() throws Exception {
++        for (String club : CLUBS) {
++            ToHitData toHit = toHit(OptionsConstants.RULES_CORE, club, false);
++            assertEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), club);
++            assertEquals("Target is fully submerged", toHit.getDesc(), club);
++        }
++    }
++
++    @Test
++    void coreAllowsAPickedUpClubUnderWater() throws Exception {
++        for (String club : CLUBS) {
++            ToHitData toHit = toHit(OptionsConstants.RULES_CORE, club, true);
++            assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), club + ": " + toHit.getDesc());
++        }
++    }
++
++    @Test
++    void totalWarfareAllowsAPickedUpClubFromAbove() throws Exception {
++        for (String club : CLUBS) {
++            ToHitData toHit = toHit(OptionsConstants.RULES_TW, club, false);
++            assertNotEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), club + ": " + toHit.getDesc());
++        }
++    }
++}

@@ -1,0 +1,154 @@
+// What a bot is given, and what it must answer. A bot of your own implements `Player`; see starter.rs for an example.
+use bot_sim::{
+    combat::{self, PhysicalDeclaration, PhysicalKind, WeaponDeclaration},
+    hex::Board,
+    mech::Mech,
+    movement::{self, MoveCandidate},
+    phase_history::{self, PhysicalPrefix},
+};
+
+/// The bots of this file's `new_player`, by the name used on the command line.
+pub const OWN: [&str; 1] = ["starter"];
+
+/// A new bot for each game. Add a line here for your own. `seed` is for bots that want random numbers: use it, and not
+/// the clock, or a game cannot be played again.
+pub fn new_player(name: &str, _seed: u64) -> Option<Box<dyn Player>> {
+    match name {
+        "starter" => Some(Box::new(super::starter::Starter::new())),
+        _ => None,
+    }
+}
+
+/// Units are named by their place in `units`. Both sides see everything, except that a unit of the other side that
+/// passed its firing or physical turn is not announced.
+pub trait Player {
+    /// Move one unit of `turn.ready`. Called again for the same unit if it falls and has MP left.
+    fn movement(&mut self, turn: &MoveTurn) -> (usize, MoveCandidate);
+    /// Fire with one unit of `turn.ready`, or `WeaponDeclaration::hold(unit)`.
+    fn firing(&mut self, turn: &FireTurn) -> WeaponDeclaration;
+    /// Make a physical attack with one unit of `turn.ready`, or `turn.hold(unit)`.
+    fn physical(&mut self, turn: &PhysicalTurn) -> PhysicalDeclaration;
+}
+
+pub struct MoveTurn<'a> {
+    pub board: &'a Board,
+    pub units: &'a [Mech],
+    /// Your side, 0 or 1: `units[i].team`.
+    pub side: u8,
+    pub round: u32,
+    /// Your units that may move now.
+    pub ready: &'a [usize],
+    /// Sides of the movement turns still to come this round, yours first.
+    pub turns: &'a [u8],
+}
+
+impl MoveTurn<'_> {
+    /// Every legal move of a unit, standing still included. A move whose `run_path.attack()` is set is a charge or a
+    /// death from above.
+    pub fn moves(&self, unit: usize) -> Vec<MoveCandidate> {
+        let mut out = vec![];
+        movement::with_scratch(|s| movement::enumerate_moves(self.board, self.units, unit, s, &mut out));
+        out
+    }
+}
+
+pub struct FireTurn<'a> {
+    pub board: &'a Board,
+    pub units: &'a [Mech],
+    pub side: u8,
+    pub round: u32,
+    pub ready: &'a [usize],
+    /// Shots both sides have declared this round. They are resolved together after the last one.
+    pub declared: &'a [WeaponDeclaration],
+}
+
+impl FireTurn<'_> {
+    /// The number to roll with two dice for weapon `weapon` of `unit` at `target`, or None if it cannot hit. `twist` is
+    /// the torso twist: -1 left, 0, 1 right.
+    pub fn to_hit(&self, unit: usize, target: usize, weapon: usize, twist: i8) -> Option<i32> {
+        combat::weapon_to_hit_full(self.board, self.units, unit, target, weapon, twist, false)
+            .map(|(number, _, _)| number)
+            .filter(|&number| number <= 12)
+    }
+    /// Why the rules refuse a declaration.
+    pub fn check(&self, shot: &WeaponDeclaration) -> Result<(), &'static str> {
+        check_shot(self.units, self.ready, shot)
+    }
+}
+
+pub struct PhysicalTurn<'a> {
+    pub board: &'a Board,
+    pub units: &'a [Mech],
+    pub side: u8,
+    pub round: u32,
+    pub ready: &'a [usize],
+    pub(super) before: &'a PhysicalPrefix,
+    pub(super) orders: &'a [PhysicalDeclaration],
+    pub(super) twists: &'a [usize],
+}
+
+impl PhysicalTurn<'_> {
+    pub fn hold(&self, unit: usize) -> PhysicalDeclaration {
+        let physical_twist = self.units[unit].torso_twist;
+        PhysicalDeclaration { attacker_idx: unit, target_idx: unit, kind: PhysicalKind::None, physical_twist }
+    }
+    /// Every legal attack of a unit and the number to roll with two dice; for two punches, the higher of the two.
+    pub fn attacks(&self, unit: usize) -> Vec<(PhysicalDeclaration, i32)> {
+        let (a, mut out) = (&self.units[unit], vec![]);
+        for (target_idx, t) in self.units.iter().enumerate().filter(|(_, t)| t.alive && t.team != self.side) {
+            for physical_twist in [-1i8, 0, 1] {
+                let punch = |arm| combat::punch_to_hit_with_twist(self.board, a, t, arm, physical_twist);
+                let facing = physical_twist == a.torso_twist;
+                for (kind, number) in [
+                    (PhysicalKind::Kick, if facing { combat::kick_to_hit(self.board, a, t) } else { None }),
+                    (PhysicalKind::PunchLeft, punch(0)),
+                    (PhysicalKind::PunchRight, punch(1)),
+                    (PhysicalKind::PunchBoth, punch(0).zip(punch(1)).map(|(l, r)| l.max(r))),
+                    (PhysicalKind::Push, if facing { phase_history::push_to_hit_after(self.board, self.units, self.before, unit, target_idx) } else { None }),
+                    // A tree or a torn-off limb picked up in an earlier firing turn.
+                    (PhysicalKind::MeleeRight, phase_history::found_club_tn(self.board, a, t, physical_twist)),
+                ] {
+                    let attack = PhysicalDeclaration { attacker_idx: unit, target_idx, kind, physical_twist };
+                    if let Some(number) = number.filter(|&n| n <= 12) {
+                        if self.check(&attack).is_ok() {
+                            out.push((attack, number));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+    pub fn check(&self, attack: &PhysicalDeclaration) -> Result<(), &'static str> {
+        check_attack(self, attack)
+    }
+}
+
+fn check_shot(units: &[Mech], ready: &[usize], d: &WeaponDeclaration) -> Result<(), &'static str> {
+    if !ready.contains(&d.attacker_idx) {
+        return Err("this unit has no firing turn now");
+    }
+    let side = units[d.attacker_idx].team;
+    let enemy = |t: usize| units.get(t).is_some_and(|u| u.alive && u.team != side);
+    if d.weapon_mask != 0 && !enemy(d.target_idx) || d.weapon_mask == 0 && !enemy(d.target_idx) && d.target_idx != d.attacker_idx {
+        return Err("the target is not an enemy unit on the map");
+    }
+    match d.secondary_target_idx {
+        Some(t) if !enemy(t) || t == d.target_idx => return Err("the second target must be another enemy unit"),
+        None if d.secondary_weapon_mask != 0 => return Err("shots at a second target without a second target"),
+        _ => {}
+    }
+    phase_history::check_volley(&units[d.attacker_idx], d, &[])
+}
+
+fn check_attack(turn: &PhysicalTurn, d: &PhysicalDeclaration) -> Result<(), &'static str> {
+    if !turn.ready.contains(&d.attacker_idx) {
+        return Err("this unit has no physical turn now");
+    }
+    let (mut orders, mut twists) = (turn.orders.to_vec(), turn.twists.to_vec());
+    orders.push(*d);
+    if phase_history::selected_twist(turn.units, d) {
+        twists.push(d.attacker_idx);
+    }
+    phase_history::project_physical_with_postures(turn.board, turn.units, turn.side, turn.before.initiative_loser(), &orders, &twists).map(|_| ())
+}

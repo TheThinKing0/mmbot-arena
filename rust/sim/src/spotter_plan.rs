@@ -6,6 +6,8 @@ use crate::mech::{Mech, MAX_WEAPONS};
 
 const SHIFT: u32 = 24;
 const FIELD: u32 = 63 << SHIFT;
+/// The target of a spot order for something that is not a unit, such as a hex.
+pub const NO_UNIT: usize = usize::MAX;
 
 /// The spotter named by `d`.
 #[inline]
@@ -59,15 +61,23 @@ pub fn indirect_volleys(board: &Board, mechs: &[Mech], d: &WeaponDeclaration) ->
 
 /// The spot plan as named, bound in declaration order. A volley without an eligible spotter is refused.
 pub fn plan(board: &Board, mechs: &[Mech], decls: &[WeaponDeclaration]) -> SpotPlan {
-    plan_with_hex(board, mechs, decls, &[])
+    plan_with_hex(board, mechs, decls, &[], &[])
 }
 
+/// `orders`: the units that spot by an order of their own, each with its target. Such a unit spots that target whether or not
+/// a volley uses it, and no other (Core p.62).
 pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
-                     hex:&[crate::fire_smoke::HexAttack]) -> SpotPlan {
+                     hex:&[crate::fire_smoke::HexAttack], orders:&[(usize,usize)]) -> SpotPlan {
     let attacking: Vec<bool> = (0..mechs.len())
         .map(|i| hex.iter().any(|a|a.attacker==i) || decls.iter().any(|d| d.attacker_idx == i && weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0))
         .collect();
     let mut p = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new() };
+    for (s, m) in mechs.iter().enumerate() {
+        p.spots[s] = m.tagged;
+    }
+    for &(s, t) in orders {
+        p.spots[s] = Some(t);
+    }
     for d in decls {
         let a = &mechs[d.attacker_idx];
         if !a.alive || a.shutdown || a.pilot_unconscious || a.charge.is_some() {
@@ -83,7 +93,7 @@ pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
             let m = &mechs[s];
             let los = crate::los::combat_los(board, m, &mechs[t]);
             let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
-                + i32::from(attacking[s] && !crate::equipment_rules::console_active(m)); // Core p.203
+                + i32::from(attacking[s] && m.tagged.is_none() && !crate::equipment_rules::console_active(m)); // Core p.203
             p.spots[s] = Some(t);
             p.pairs.push((d.attacker_idx, t, cost));
         }
@@ -93,13 +103,13 @@ pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
 
 /// Expected damage of all declared weapons under their spot plan (Core p.70).
 pub fn value(board: &Board, mechs: &[Mech], decls: &[WeaponDeclaration]) -> f32 {
-    value_with_hex(board,mechs,decls,&[])
+    value_with_hex(board,mechs,decls,&[],&[])
 }
 
 // Unit targets only. The spotter modifier counts once, however many shots the spotter fires.
 pub fn value_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
-                      hex:&[crate::fire_smoke::HexAttack]) -> f32 {
-    let p = plan_with_hex(board, mechs, decls, hex);
+                      hex:&[crate::fire_smoke::HexAttack], orders:&[(usize,usize)]) -> f32 {
+    let p = plan_with_hex(board, mechs, decls, hex, orders);
     let mut v = 0.0;
     for d in decls {
         let a = &mechs[d.attacker_idx];
@@ -116,9 +126,8 @@ pub fn value_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
                 continue;
             }
             let sec_non_front = is_sec && crate::los::firing_arc(a.pos, a.facing, if d.torso_twist == crate::combat::ARMS_REVERSED { 0 } else { d.torso_twist }, mechs[t].pos) != crate::los::Arc::Front;
-            let Some((tn, _, _)) = weapon_to_hit_planned(board, mechs, d.attacker_idx, t, w, d.torso_twist, sec_non_front, &p) else { continue };
-            let spec = a.weapons[w].wtype.spec();
-            v += prob_2d6(tn) * a.weapons[w].wtype.expected_damage_on_hit_with_mod(a.pos.distance(mechs[t].pos), spec.cluster_mod as i32);
+            let Some((tn, _, indirect)) = weapon_to_hit_planned(board, mechs, d.attacker_idx, t, w, d.torso_twist, sec_non_front, &p) else { continue };
+            v += prob_2d6(tn) * a.weapons[w].wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect));
         }
     }
     v
@@ -237,12 +246,13 @@ pub fn assign_fixed(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaratio
         return;
     }
     let hex=crate::alternating_turns::hex_attacks();
-    let bound = plan_with_hex(board, mechs, &decls[..fixed], &hex).spots;
+    let orders=crate::alternating_turns::spot_orders();
+    let bound = plan_with_hex(board, mechs, &decls[..fixed], &hex, &orders).spots;
     let indirect = volleys.iter().fold(0u32, |mask, &(_, bits)| mask | bits);
     let mut best: Option<(f32, usize, WeaponDeclaration)> = None;
     let mut consider = |candidate: WeaponDeclaration, changes: usize| {
         decls[fixed] = candidate;
-        let score = value_with_hex(board, mechs, decls, &hex);
+        let score = value_with_hex(board, mechs, decls, &hex, &orders);
         if best.as_ref().map_or(true, |&(v, n, _)| {
             score > v + 1e-6 || ((score - v).abs() <= 1e-6 && changes < n)
         }) {
@@ -406,6 +416,26 @@ mod spotter_tests {
                 assert_eq!(plan(&b, &ms, &ds).pairs.len(), 2);
             }
         }
+    }
+
+    #[test]
+    fn a_tag_hit_spots_without_a_penalty_and_no_other_target() {
+        let (b, mut ms) = setup();
+        let order = |ms: &[Mech]| {
+            let ds = [shot(1, 4), { let mut d = shot(0, 4); set_named(&mut d, Some(1)); d }];
+            let p = plan(&b, ms, &ds);
+            (p.indirect_mod(0, 4), weapon_to_hit_planned(&b, ms, 1, 4, 0, 0, false, &p).unwrap().0)
+        };
+        let (indirect, own) = order(&ms);
+        ms[1].tagged = Some(4);
+        assert_eq!(order(&ms), (indirect.map(|m| m - 1), own - 1));
+        for t in [3, 4] {
+            let mut ds = [shot(0, t)];
+            assign_fixed(&b, &ms, &mut ds, 0);
+            assert_eq!(named(&ds[0]), (t == 4).then_some(1));
+        }
+        crate::combat::begin_round(&mut ms);
+        assert_eq!(ms[1].tagged, None);
     }
 
     #[test]

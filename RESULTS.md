@@ -67,7 +67,7 @@ Queen and PrincessFixed are too close to call in every format.
 
 - Every pairing played until it had at least 100 finished games in each format.
 - Each start was played twice with the same dice seed, the bots swapping sides.
-- The two forces have different 'Mech designs with Battle Value within 3% of each other: 20 to 100 tons, gunnery 2
+- The two forces have different Mek designs with Battle Value within 3% of each other: 20 to 100 tons, gunnery 2
   to 5, piloting 3 to 6. About half the starts begin at short range, the others at long range.
 - Boards are one to four standard map sheets, from 16x17 hexes up to 32x34, 16x51 and 48x17.
 - Forced Withdrawal and auto-eject are off.

@@ -1,0 +1,329 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2897,7 +2897,9 @@
+             !entity.isHullDown() &&
+             !entity.isStuck() &&
+             !entity.isGyroDestroyed() &&
+-            (stepType == MoveStepType.FORWARDS)) {
++            (stepType == MoveStepType.FORWARDS) &&
++            (!(entity instanceof Mek) || (getMpUsed() == getMp())
++             || !Game.rulesManager.getRulesMovement().isMinimumMovementOnlyMPSpent())) {
+             movementType = EntityMovementType.MOVE_RUN;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -410,4 +410,9 @@
+     public boolean isWalkOnFromSameLevel() {
+         return false;
+     }
++
++    /** Whether Minimum Movement needs a unit that has spent no MP this turn. */
++    public boolean isMinimumMovementOnlyMPSpent() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -485,4 +485,10 @@
+     public boolean isWalkOnFromSameLevel() {
+         return true;
+     }
++
++    /** Core p.49: "Such movement is the only MP it expends that turn." */
++    @Override
++    public boolean isMinimumMovementOnlyMPSpent() {
++        return true;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MinimumMovementMPSpentTest.java
+@@ -0,0 +1,288 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MPBoosters;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core p.49: Minimum Movement must be the only MP the Mek expends that turn. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class MinimumMovementMPSpentTest {
++    /** The scripted faces first, then 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String DEVASTATOR = "Devastator DVS-X10 MUSE EARTH";
++    private static final String BARGHEST = "../../megamek/common/units/Barghest BGS-1T";
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String unit) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 17\n");
++        for (int y = 1; y <= 17; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = add(unit, 1, player, 13);
++        for (MiscMounted misc : mek.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC)) {
++                misc.setMode("Armed");
++            }
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private Entity add(String unit, int id, Player owner, int y) {
++        Entity entity = MMTestUtilities.getEntityForUnitTesting(unit, unit.contains("Tank"));
++        assertNotNull(entity, unit + " could not be loaded");
++        entity.setId(id);
++        entity.setOwner(owner);
++        game.addEntity(entity);
++        entity.setPosition(new Coords(0, y));
++        entity.setFacing(0);
++        entity.setSecondaryFacing(0);
++        entity.setDeployed(true);
++        return entity;
++    }
++
++    private void process(MovePath path) {
++        new MovePathHandler(gameManager, path.getEntity(), path, null).processMovement();
++    }
++
++    private MovePath steps(MoveStepType... types) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType type : types) {
++            path.addStep(type);
++        }
++        return path;
++    }
++
++    private MovePath forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path;
++    }
++
++    /** Walking 2, Running 3; the hex ahead is heavy woods one level up (4 MP). */
++    private void placeSlow(String rules, String unit, int y, boolean onBoard) {
++        place(rules, unit);
++        ((Mek) mek).setOriginalWalkMP(2);
++        for (MiscMounted misc : mek.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC)) {
++                misc.setMode("Off");
++            }
++        }
++        Hex woods = new Hex(1);
++        woods.addTerrain(new Terrain(Terrains.WOODS, 2));
++        woods.addTerrain(new Terrain(Terrains.FOLIAGE_ELEV, 2));
++        game.getBoard().setHex(new Coords(0, y - 1), woods);
++        mek.setPosition(new Coords(0, y));
++        mek.setDeployed(onBoard);
++        mek.setStartingPos(Board.START_S);
++        assertEquals(3, mek.getRunMP());
++    }
++
++    @Test
++    void coreNothingSpentIsAllowed() {
++        placeSlow(OptionsConstants.RULES_CORE, DEVASTATOR, 13, true);
++        MovePath path = forwards(1);
++        assertTrue(path.isMoveLegal());
++        assertEquals(EntityMovementType.MOVE_RUN, path.getLastStepMovementType());
++    }
++
++    @Test
++    void coreNotAfterTheWalkOnEntryHex() {
++        for (String unit : List.of(DEVASTATOR, BARGHEST)) {
++            placeSlow(OptionsConstants.RULES_CORE, unit, 16, false);
++            MovePath path = steps(MoveStepType.DEPLOY, MoveStepType.FORWARDS);
++            assertFalse(path.isMoveLegal(), "1 MP for the entry hex, then 4 with 2 left");
++            process(path);
++            assertEquals(new Coords(0, 16), mek.getPosition());
++        }
++    }
++
++    @Test
++    void coreNotAfterAFailedBoosterOnEntry() {
++        placeSlow(OptionsConstants.RULES_CORE, DEVASTATOR, 16, false);
++        mek.getSuperCharger().setMode("Armed");
++        MovePath path = steps(MoveStepType.DEPLOY);
++        path.setDeclaredBoosters(MPBoosters.SUPERCHARGER_ONLY);
++        dice.next(1, 1, 1, 1);
++        process(path);
++        assertTrue(mek.isSuperchargerFailed() && !mek.isDone());
++        assertEquals(1, mek.mpUsed);
++        assertFalse(forwards(1).isMoveLegal());
++    }
++
++    @Test
++    void coreAfterAFailedBoosterWithNothingSpent() {
++        placeSlow(OptionsConstants.RULES_CORE, DEVASTATOR, 13, true);
++        mek.getSuperCharger().setMode("Armed");
++        MovePath path = steps(MoveStepType.TURN_LEFT);
++        path.setDeclaredBoosters(MPBoosters.SUPERCHARGER_ONLY);
++        dice.next(1, 1, 1, 1);
++        process(path);
++        assertTrue(mek.isSuperchargerFailed() && !mek.isDone());
++        assertTrue(forwards(1).isMoveLegal());
++    }
++
++    @Test
++    void coreNotInAMoveContinuedWithNoMPLeft() {
++        placeSlow(OptionsConstants.RULES_CORE, DEVASTATOR, 13, true);
++        mek.mpUsed = 3;
++        mek.moved = EntityMovementType.MOVE_RUN;
++        assertFalse(forwards(1).isMoveLegal());
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        placeSlow(OptionsConstants.RULES_TW, DEVASTATOR, 13, true);
++        mek.mpUsed = 3;
++        mek.moved = EntityMovementType.MOVE_RUN;
++        assertTrue(forwards(1).isMoveLegal());
++    }
++
++    @Test
++    void coreVehicleKeepsItsBehaviour() {
++        place(OptionsConstants.RULES_CORE, "Bulldog Medium Tank");
++        game.getBoard().setHex(new Coords(0, 12), new Hex(1));
++        mek.mpUsed = mek.getRunMP();
++        mek.moved = EntityMovementType.MOVE_RUN;
++        assertTrue(forwards(1).isMoveLegal());
++    }
++}

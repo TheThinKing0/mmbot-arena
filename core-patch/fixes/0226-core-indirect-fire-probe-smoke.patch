@@ -1,0 +1,365 @@
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -34,7 +34,9 @@
+ package megamek.common;
+ 
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+@@ -168,6 +170,7 @@
+     int ultraWoods = 0;
+     int lightSmoke = 0;
+     int bapReduceSmoke = 0;
++    private Map<Coords, Integer> interveningSmoke = Map.of();
+     int heavySmoke = 0;
+     int screen = 0;
+     int softBuildings = 0;
+@@ -271,6 +274,7 @@
+         lightSmoke += other.lightSmoke;
+         heavySmoke += other.heavySmoke;
+         bapReduceSmoke += other.bapReduceSmoke;
++        other.interveningSmoke.forEach(this::addInterveningSmoke);
+         buildingLevelsOrHexes += other.buildingLevelsOrHexes;
+         screen += other.screen;
+         softBuildings += other.softBuildings;
+@@ -320,6 +324,19 @@
+     }
+ 
+     public int getBAPReduceSmoke() { return bapReduceSmoke; }
++
++    private void addInterveningSmoke(Coords coords, int modifier) {
++        if (interveningSmoke.isEmpty()) {
++            interveningSmoke = new HashMap<>();
++        }
++        interveningSmoke.put(coords, modifier);
++    }
++
++    public int getInterveningSmokeWithin(Coords position, int range) {
++        return interveningSmoke.entrySet().stream()
++              .filter(smoke -> position.distance(smoke.getKey()) <= range)
++              .mapToInt(Map.Entry::getValue).sum();
++    }
+ 
+     public int getScreen() {
+         return screen;
+@@ -1779,6 +1796,9 @@
+                             logger.debug("    -> {} counted as HEAVY SMOKE (2-level check)", coords);
+                             break;
+                     }
++                    if (smokeModifier > 0) {
++                        los.addInterveningSmoke(coords, smokeModifier);
++                    }
+                     Entity attacker = game.getEntity(ai.attackerId);
+                     if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {
+                         los.bapReduceSmoke += smokeModifier;
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -362,7 +362,7 @@
+         }
+         // Reduces smoke modifiers for Active Probes if the rules support it.
+         if (attacker.hasBAP(true) && (los.getLightSmoke() + los.getHeavySmoke() > 0) && los.canSee()) {
+-            int smokeReduction = Game.rulesManager.getRulesTarget().getBAPSmokeReduction(los);
++            int smokeReduction = Game.rulesManager.getRulesTarget().getProbeSmokeReduction(attacker, los, underWater);
+             if (smokeReduction > 0) {
+                 toHit.addModifier(-smokeReduction, Messages.getString("WeaponAttackAction.BAPSmokeReduction"));
+             }
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -182,6 +182,11 @@
+      * @return the BAP smoke reduction amount
+      */
+     public abstract int getBAPSmokeReduction(LosEffects los);
++
++    /** The intervening smoke modifier that the working probe of the firing unit ignores (Core p.124). */
++    public int getProbeSmokeReduction(Entity attacker, LosEffects los, boolean underWater) {
++        return getBAPSmokeReduction(los);
++    }
+ 
+     /**
+      * Compute whether this specific target will get an immobile mod, and applies the mod if necessary
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -177,6 +177,16 @@
+         return los.getBAPReduceSmoke();
+     }
+ 
++    /** Core p.124. In indirect fire the line of sight is the spotter's, the probe the firing Mek's. */
++    @Override
++    public int getProbeSmokeReduction(Entity attacker, LosEffects los, boolean underWater) {
++        if (!(attacker instanceof Mek)) {
++            return super.getProbeSmokeReduction(attacker, los, underWater);
++        }
++        return (underWater || (attacker.getPosition() == null)) ? 0
++              : los.getInterveningSmokeWithin(attacker.getPosition(), attacker.getBAPRange());
++    }
++
+     /**
+      * {@inheritDoc}
+      *
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/IndirectFireProbeSmokeTest.java
+@@ -0,0 +1,260 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.124: in indirect fire the firing Mek's probe decides which smoke on the spotter's line is ignored. */
++class IndirectFireProbeSmokeTest {
++
++    private static final int HEIGHT = 12;
++    private static final int HILL_ROW = 3;
++    private static final int TARGET_ROW = 6;
++    private static final int SPOTTER_ROW = 10;
++    private static final String NONE = "none";
++    private static final String BEAGLE = "BeagleActiveProbe";
++    private static final String BLOODHOUND = "BloodhoundActiveProbe";
++
++    private RulesManager previousRulesManager;
++    private String rules = OptionsConstants.RULES_CORE;
++    private String attackerName = "Archer ARC-2R";
++    private String targetSuite = NONE;
++    private boolean wading = false;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private static Coords hex(int row) {
++        return new Coords(0, HEIGHT - 1 - row);
++    }
++
++    private Entity unit(Game game, String name, int id, Player owner, int row, int facing) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setGameOptions();
++        unit.setPosition(hex(row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        if (wading) {
++            unit.setElevation(-1);
++            for (int location = 0; location < unit.locations(); location++) {
++                unit.setLocationStatus(location, unit.locationIsLeg(location)
++                      ? ILocationExposureStatus.WET : ILocationExposureStatus.NORMAL);
++            }
++        }
++        return unit;
++    }
++
++    private static void mount(Entity unit, String equipment, int location) {
++        try {
++            unit.addEquipment(EquipmentType.get(equipment), location);
++        } catch (LocationFullException e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    /** Puts the equipment in the first location with room for it. */
++    private static void mount(Entity unit, String equipment) {
++        if (equipment.equals(NONE)) {
++            return;
++        }
++        for (int location = 0; location < unit.locations(); location++) {
++            try {
++                unit.addEquipment(EquipmentType.get(equipment), location);
++                return;
++            } catch (LocationFullException e) {
++                // try the next location
++            }
++        }
++        throw new IllegalStateException("no room for " + equipment + " on " + unit.getDisplayName());
++    }
++
++    private int targetNumber(boolean indirect, int[][] smoke, String attackerProbe, String spotterProbe) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        game.getOptions().getOption(OptionsConstants.BASE_INDIRECT_FIRE).setValue(true);
++        StringBuilder board = new StringBuilder("size 1 " + HEIGHT + "\n");
++        for (int y = 1; y <= HEIGHT; y++) {
++            int row = HEIGHT - y;
++            String terrain = "";
++            for (int[] cloud : smoke) {
++                terrain = (cloud[0] == row) ? "smoke:" + cloud[1] : terrain;
++            }
++            if (wading) {
++                terrain = terrain.isEmpty() ? "water:1" : terrain + ";water:1";
++            }
++            board.append(String.format("hex 01%02d %d \"%s\" \"\"%n", y, (indirect && (row == HILL_ROW)) ? 4 : 0,
++                  terrain));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        Entity attacker = unit(game, attackerName, 1, owner, 0, 0);
++        if (attacker instanceof Tank) {
++            mount(attacker, "ISLRM10");
++            mount(attacker, "IS Ammo LRM-10");
++            attacker.loadAllWeapons();
++            attacker.setGameOptions();
++        }
++        if (wading) {
++            mount(attacker, "ISMediumLaser", Mek.LOC_LEFT_LEG);
++        }
++        Entity spotter = unit(game, "Archer ARC-2R", 2, owner, SPOTTER_ROW, 3);
++        Entity target = unit(game, "Atlas AS7-D", 3, enemy, TARGET_ROW, 0);
++        mount(attacker, attackerProbe);
++        mount(spotter, spotterProbe);
++        mount(target, targetSuite);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        spotter.setSpotting(true);
++        spotter.setSpotTarget(target.getTargetType(), target.getId());
++        WeaponMounted launcher = attacker.getWeaponList().stream()
++              .filter(w -> wading ? (w.getLocation() == Mek.LOC_LEFT_LEG) : w.getType().getName().startsWith("LRM"))
++              .findFirst().orElseThrow();
++        launcher.setMode(indirect ? "Indirect" : "");
++        assertEquals(indirect, launcher.hasModes() && launcher.curMode().isIndirect(), "the launcher's mode");
++        ToHitData toHit = WeaponAttackAction.toHit(game, 1, target, attacker.getEquipmentNum(launcher), false);
++        assertTrue(toHit.getValue() <= 12, "a possible attack: " + toHit.getDesc());
++        return toHit.getValue();
++    }
++
++    private int modifier(boolean indirect, String attackerProbe, String spotterProbe, int[]... smoke) {
++        return targetNumber(indirect, smoke, attackerProbe, spotterProbe)
++              - targetNumber(indirect, new int[0][], attackerProbe, spotterProbe);
++    }
++
++    private static int[] smoke(int row, int level) {
++        return new int[] { row, level };
++    }
++
++    /** Rows count from the attacker: the Beagle reaches row 4, the Bloodhound row 8. */
++    @ParameterizedTest(name = "attacker {0}, spotter {1}, smoke level {3} at {2} hexes: +{4}")
++    @CsvSource({ "none, none, 7, 1, 1",
++                 "BloodhoundActiveProbe, none, 7, 1, 0",
++                 "BloodhoundActiveProbe, none, 8, 2, 0",
++                 "BloodhoundActiveProbe, none, 9, 1, 1",
++                 "none, BloodhoundActiveProbe, 7, 1, 1",
++                 "BeagleActiveProbe, BeagleActiveProbe, 8, 1, 1",
++                 "BloodhoundActiveProbe, BloodhoundActiveProbe, 8, 1, 0" })
++    void theFiringMeksProbeDecides(String attackerProbe, String spotterProbe, int row, int level, int expected) {
++        assertEquals(expected, modifier(true, attackerProbe, spotterProbe, smoke(row, level)), "p.124");
++    }
++
++    @Test
++    void eachHexCountsByItsOwnDistance() {
++        assertEquals(1, modifier(true, BLOODHOUND, NONE, smoke(8, 1), smoke(9, 1)),
++              "p.124: the smoke 8 hexes away is ignored, the smoke 9 hexes away is not");
++    }
++
++    @Test
++    void anAngelSuiteAtTheAttackerBlocksTheBloodhound() {
++        targetSuite = "ISAngelECMSuite";
++        assertEquals(1, modifier(true, BLOODHOUND, NONE, smoke(7, 1)), "the attacker is 6 hexes from the suite");
++        targetSuite = "ISGuardianECMSuite";
++        assertEquals(0, modifier(true, BLOODHOUND, NONE, smoke(7, 1)), "standard ECM does not block it");
++    }
++
++    @Test
++    void directFireIsUnchanged() {
++        assertEquals(0, modifier(false, BEAGLE, NONE, smoke(3, 1)));
++        assertEquals(1, modifier(false, BEAGLE, NONE, smoke(5, 1)));
++        assertEquals(1, modifier(false, BEAGLE, NONE, smoke(4, 1), smoke(5, 1)));
++        assertEquals(1, modifier(false, NONE, BLOODHOUND, smoke(5, 1)));
++    }
++
++    @Test
++    void aWeaponUnderWaterGetsNoBonus() {
++        wading = true;
++        assertEquals(0, modifier(false, NONE, NONE, smoke(3, 1)), "no probe");
++        assertEquals(0, modifier(false, BEAGLE, NONE, smoke(3, 1)), "with a probe");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        rules = OptionsConstants.RULES_TW;
++        assertEquals(1, modifier(true, BLOODHOUND, BLOODHOUND, smoke(7, 1)));
++    }
++
++    @Test
++    void aVehicleKeepsItsBehaviour() {
++        attackerName = "Vedette Medium Tank";
++        assertEquals(1, modifier(true, BLOODHOUND, NONE, smoke(7, 1)));
++        assertEquals(0, modifier(true, BLOODHOUND, BEAGLE, smoke(7, 1)));
++    }
++}

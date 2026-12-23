@@ -40,6 +40,7 @@ final class WirePhase {
         require(turns.get(idx).playerId() == actor.getOwnerId(), "wrong actor seat");
         int[] used = {0, 0};
         for (int j = 0; j < idx; j++) used[team(g, turns.get(j).playerId())]++;
+        for (var crew : BotWire.crews(g)) if (crew.isDone()) used[team(g, crew.getOwnerId())]--;
         return session(g) + "," + g.getCurrentRound() + "," + observer + ","
               + team(g, turns.getFirst().playerId()) + "," + used[0] + "," + used[1];
     }
@@ -48,14 +49,18 @@ final class WirePhase {
         b.append("PHASE\t").append(phase[0]).append('\t').append(phase[1]).append('\t')
               .append(phase[2]).append('\t').append(phase[3]).append('\n');
         b.append("USED\t").append(phase[4]).append('\t').append(phase[5]).append('\n');
+        for (var tag : g.getTagInfo()) {
+            if (!tag.missed && tag.target instanceof megamek.common.units.Mek && g.getEntity(tag.attackerId) instanceof megamek.common.units.Mek) {
+                b.append("TAGGED\t").append(tag.attackerId).append('\t').append(tag.target.getId()).append('\n');
+            }
+        }
         var actions = Collections.list(g.getActions());
+        var spotters = new HashSet<Integer>();
         for (var ea : actions) {
-            if (ea instanceof SpotAction spot) {
-                // Only a spotting order without a volley.
-                if (actions.stream().noneMatch(x -> x instanceof WeaponAttackAction
-                      && x.getEntityId() == spot.getEntityId())) {
-                    b.append("XSPOT\t").append(spot.getEntityId()).append('\n');
-                }
+            if (ea instanceof SpotAction spot && spotters.add(spot.getEntityId())) {
+                // Target -1 is not a 'Mek, such as a hex.
+                b.append("XSPOT\t").append(spot.getEntityId()).append('\t')
+                      .append(spot.getTarget(g) instanceof megamek.common.units.Mek ? spot.getTargetId() : -1).append('\n');
             }
             if (!(ea instanceof WeaponAttackAction shot)) continue;
             Entity a = g.getEntity(shot.getEntityId());
@@ -75,6 +80,17 @@ final class WirePhase {
         String now = BotWire.fireSnapshot(g, actor, policy, excluded, pool);
         require(now.equals(supplied), "public view changed before dispatch");
         return now;
+    }
+
+    /** The number with the modifier of a second target. Primary is the first target in the forward arc, else the first
+     *  one (Core p.64). The actor already has its torso twist. */
+    static int secondTarget(Entity a, Entity target, List<Entity> targets, int n) {
+        java.util.function.Predicate<Entity> front = t -> t != null && megamek.common.compute.ComputeArc.isInArc(
+              a.getPosition(), a.getSecondaryFacing(), t, a.getForwardArc());
+        if (targets.stream().distinct().count() < 2
+              || target == targets.stream().filter(front).findFirst().orElse(targets.getFirst())) return n;
+        var rules = Game.rulesManager.getRulesTarget();
+        return Math.addExact(n, front.test(target) ? rules.getSecondaryTargetModifier() : rules.getSecondaryArcModifier());
     }
 
     // The first unit target is the primary one. The secondary modifier is worked out without changing the client game.

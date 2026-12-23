@@ -213,6 +213,19 @@ pub enum WeaponType {
     // Ammunition only; not selectable attacks.
     ISAMSAmmo = 94,
     ClanAMSAmmo = 95,
+
+    LightAC2 = 96,
+    LightAC5 = 97,
+    Blazer = 98,
+    SmallReengineeredLaser = 99,
+    MediumReengineeredLaser = 100,
+    LargeReengineeredLaser = 101,
+    SmallXPulseLaser = 102,
+    MediumXPulseLaser = 103,
+    LargeXPulseLaser = 104,
+    ClanERSmallPulseLaser = 105,
+    ClanERMediumPulseLaser = 106,
+    ClanERLargePulseLaser = 107,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -290,6 +303,13 @@ const fn base_spec(
     }
 }
 
+/// A pulse laser with its target number modifier.
+const fn pulse(mut s: WeaponSpec, to_hit_mod: i8, is_clan: bool) -> WeaponSpec {
+    s.to_hit_mod = to_hit_mod;
+    s.is_clan = is_clan;
+    s
+}
+
 impl WeaponType {
     pub const fn is_ams_ammo(self) -> bool {
         matches!(self, Self::ISAMSAmmo | Self::ClanAMSAmmo)
@@ -305,6 +325,27 @@ impl WeaponType {
                 s.ammo_per_ton = if s.is_clan { 24 } else { 12 };
                 s
             }
+            // Core pp.248, 249 and 252; the modifiers p.185.
+            LightAC2 | LightAC5 => {
+                let mut s = if matches!(self, LightAC2) {
+                    base_spec("Light AC/2", Ballistic, 1, 2, 0, 6, 12, 18, 1)
+                } else {
+                    base_spec("Light AC/5", Ballistic, 1, 5, 0, 5, 10, 15, 2)
+                };
+                s.uses_ammo = true;
+                s.ammo_per_ton = if matches!(self, LightAC2) { 45 } else { 20 };
+                s
+            }
+            Blazer => base_spec("Binary Laser (Blazer) Cannon", Energy, 16, 12, 0, 5, 10, 15, 4),
+            SmallReengineeredLaser => pulse(base_spec("Small Re-engineered Laser", Energy, 4, 4, 0, 1, 2, 3, 1), -1, false),
+            MediumReengineeredLaser => pulse(base_spec("Medium Re-engineered Laser", Energy, 6, 6, 0, 3, 6, 9, 2), -1, false),
+            LargeReengineeredLaser => pulse(base_spec("Large Re-engineered Laser", Energy, 9, 9, 0, 5, 10, 15, 5), -1, false),
+            SmallXPulseLaser => pulse(base_spec("Small X-Pulse Laser", Energy, 3, 3, 0, 2, 4, 5, 1), -2, false),
+            MediumXPulseLaser => pulse(base_spec("Medium X-Pulse Laser", Energy, 6, 6, 0, 3, 6, 9, 1), -2, false),
+            LargeXPulseLaser => pulse(base_spec("Large X-Pulse Laser", Energy, 14, 9, 0, 5, 10, 15, 2), -2, false),
+            ClanERSmallPulseLaser => pulse(base_spec("Clan ER Small Pulse Laser", Energy, 3, 5, 0, 2, 4, 6, 1), -1, true),
+            ClanERMediumPulseLaser => pulse(base_spec("Clan ER Medium Pulse Laser", Energy, 6, 7, 0, 5, 9, 14, 2), -1, true),
+            ClanERLargePulseLaser => pulse(base_spec("Clan ER Large Pulse Laser", Energy, 13, 10, 0, 7, 15, 23, 3), -1, true),
             SmallLaser => base_spec("Small Laser", Energy, 1, 3, 0, 1, 2, 3, 1),
             MediumLaser => base_spec("Medium Laser", Energy, 3, 5, 0, 3, 6, 9, 1),
             LargeLaser => base_spec("Large Laser", Energy, 8, 8, 0, 5, 10, 15, 2),
@@ -834,7 +875,7 @@ impl WeaponType {
                 s.ammo_per_ton = 6;
                 s
             }
-            TAG => base_spec("TAG", Special, 0, 0, 0, 5, 10, 15, 1),
+            TAG => base_spec("TAG", Special, 0, 0, 0, 5, 9, 15, 1), // Core p.200
 
             ClanLRM5 => {
                 let mut s = base_spec("Clan LRM 5", Missile, 2, 1, 0, 7, 14, 21, 1);
@@ -999,7 +1040,7 @@ impl WeaponType {
         use WeaponType::*;
         matches!(
             self,
-            AC2 | AC5 | AC10 | AC20
+            AC2 | AC5 | AC10 | AC20 | LightAC2 | LightAC5
                 | UAC2 | UAC5 | UAC10 | UAC20
                 | LB2X | LB5X | LB10X | LB20X
                 | RAC2 | RAC5
@@ -1011,6 +1052,12 @@ impl WeaponType {
     #[inline]
     pub const fn is_energy(self) -> bool {
         matches!(self.spec().class, WeaponClass::Energy)
+    }
+
+    /// Pulse weapons (Core p.182, type P): the lasers with a bonus to hit, re-engineered lasers among them (p.185).
+    #[inline]
+    pub const fn is_pulse(self) -> bool {
+        self.is_energy() && self.spec().to_hit_mod < 0
     }
 
     /// Whether a Targeting Computer helps this weapon.
@@ -1038,6 +1085,22 @@ impl WeaponType {
                 if dist <= 9 { 3 } else if dist <= 15 { 2 } else { 1 }
             }
             _ => self.spec().damage,
+        }
+    }
+
+    /// The same for a shot fired under water, which counts as one bracket farther (Core p.127).
+    pub const fn damage_from(self, dist: i32, underwater: bool) -> u8 {
+        match self {
+            WeaponType::SnubNosePPC if underwater => if dist <= 9 { 8 } else { 5 },
+            _ => self.damage_at_range(dist),
+        }
+    }
+
+    /// The distance at which `damage_at_range` gives `damage_from(dist, underwater)`.
+    pub const fn damage_distance(self, dist: i32, underwater: bool) -> i32 {
+        match self {
+            WeaponType::SnubNosePPC if underwater => if dist <= 9 { 10 } else { 14 },
+            _ => dist,
         }
     }
 
@@ -1250,6 +1313,8 @@ pub struct MountedWeapon {
     pub has_artemis_iv: bool,
     /// Linked Apollo (Core p.197).
     pub has_apollo: bool,
+    /// The outer location of a weapon split between two.
+    pub loc2: Option<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -1258,7 +1323,7 @@ pub struct AmmoBin {
     pub loc: u8,
     pub shots: u16,
     pub destroyed: bool,
-    /// The bin's munition (Core pp.190-193). Only `Standard` is modelled.
+    /// The bin's munition (Core pp.190-193).
     pub munition: Munition,
 }
 
@@ -1274,7 +1339,7 @@ impl std::fmt::Debug for AmmoBin {
     }
 }
 
-/// Munitions (Core pp.190-193). `Other` is any outside Core. Artemis- and Narc-capable bins are standard ammunition.
+/// Munitions (Core pp.190-193). `Other` is any outside Core. Narc-capable bins are standard ammunition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Munition {
@@ -1302,6 +1367,8 @@ pub enum Munition {
     NarcHaywire,
     NarcEcm,
     NarcNemesis,
+    /// Artemis IV missiles: guided from a launcher with the fire control, else as standard ones.
+    ArtemisIv,
     /// A munition outside Core.
     Other,
 }
@@ -1309,7 +1376,7 @@ pub enum Munition {
 impl Munition {
     /// True if the simulator models this munition.
     pub fn modelled(self) -> bool {
-        self == Munition::Standard
+        matches!(self, Munition::Standard | Munition::ArtemisIv)
     }
 }
 
@@ -1334,6 +1401,8 @@ pub struct Mech {
     pub is_clan: bool,
     pub engine_type: EngineType,
     pub double_heat_sinks: bool,
+    /// Double heat sinks of Clan make, with two slots. A design of the other tech base can carry them.
+    pub clan_sinks: bool,
 
     pub base_walk: u8,
     pub base_jump: u8,
@@ -1382,6 +1451,8 @@ pub struct Mech {
     pub has_ecm: bool,
     pub has_bap: bool,
     pub has_tag: bool,
+    /// The unit that this one hit with TAG this turn. It spots that unit and no other, without a penalty (Core pp.70, 200).
+    pub tagged: Option<usize>,
     pub has_ams: bool,
     pub ams_ammo: u16,
     pub ams_shots_this_turn: u8,
@@ -1429,6 +1500,8 @@ pub struct Mech {
     /// Virtual Reality Piloting Pod (Interstellar Operations: Alternate Eras p.63): Gunnery -1, Piloting -2; under
     /// hostile ECM no weapon attacks and Piloting +3.
     pub vr_pod: bool,
+    /// Hostile ECM blinds the pod: Piloting +3. Kept by `combat::refresh_pods`.
+    pub pod_blind: bool,
     /// Cockpit type (`COCKPIT_*`, Core p.203). MegaMek treats the VR pod as torso-mounted for damage.
     pub cockpit: u8,
     /// Core p.203: the command console's second MechWarrior. The `pilot_*` fields always hold the current pilot;
@@ -1804,9 +1877,10 @@ impl Mech {
 
     /// Piloting modifier from damage: gyro hit +2, destroyed leg +4, destroyed hip +1, upper or lower leg +1, foot 0.
     #[inline]
-    /// Cockpit modifier to piloting rolls: small or torso-mounted +1 (Core pp.111, 203), VR pod -2.
+    /// Cockpit modifier to piloting rolls: small or torso-mounted +1 (Core pp.111, 203), VR pod -2, or +3
+    /// while hostile ECM blinds it.
     pub fn cockpit_psr_mod(&self) -> i32 {
-        let vr = if self.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) { -2 } else { 0 };
+        let vr = if self.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) { if self.pod_blind { 3 } else { -2 } } else { 0 };
         let k = if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) && matches!(self.cockpit, COCKPIT_SMALL | COCKPIT_TORSO) { 1 } else { 0 };
         vr + k + self.sensor_physical_mod() // Core p.203
     }
@@ -1816,10 +1890,12 @@ impl Mech {
         self.psr_damage_mod() + if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) { self.cockpit_psr_mod() } else { 0 }
     }
 
-    /// Core p.62: neither arm was built with a lower arm or hand actuator, and the unit is not prone.
+    /// Core p.62: neither arm was built with a lower arm or hand actuator, no weapon is split between a torso and an
+    /// arm, and the unit is not prone.
     pub fn can_reverse_arms(&self) -> bool {
         crate::attack_rules::on(crate::attack_rules::ARM_REVERSAL) && !self.prone
             && [LOC_LA, LOC_RA].iter().all(|&l| !self.crits[l].iter().any(|c| matches!(c, CritSlot::LowerArm | CritSlot::Hand)))
+            && !self.weapons[..self.num_weapons as usize].iter().any(|w| w.loc2.is_some() && w.arm().is_some())
     }
 
     /// Torso-mounted cockpit or VR pod, as MegaMek's `hasTorsoMountedCockpit`.
@@ -1890,7 +1966,9 @@ impl Mech {
             return false;
         }
         let w = self.weapons[idx];
-        if w.destroyed || self.internal[w.loc as usize] == 0 || self.leg_flooded(w.loc as usize) || self.hull_breached(w.loc as usize) {
+        if w.destroyed || self.internal[w.loc as usize] == 0 || self.leg_flooded(w.loc as usize) || self.hull_breached(w.loc as usize)
+            || w.loc2.is_some_and(|l| self.internal[l as usize] == 0 || self.hull_breached(l as usize))
+        {
             return false;
         }
         let spec = w.wtype.spec();
@@ -1971,6 +2049,7 @@ impl Mech {
             ac_damaged: false,
             has_artemis_iv: false,
             has_apollo: false,
+            loc2: None,
         };
         self.num_weapons += 1;
         let slots = wtype.spec().crit_slots;
@@ -2022,7 +2101,7 @@ impl Mech {
     }
 
     pub(crate) const fn slots_per_sink(&self) -> u8 {
-        if !self.double_heat_sinks { 1 } else if self.is_clan { 2 } else { 3 }
+        if !self.double_heat_sinks { 1 } else if self.clan_sinks { 2 } else { 3 }
     }
 
     /// Core pp.95, 98. Mark only the struck slot. Other slots of the same sink still absorb critical hits without a
@@ -2096,6 +2175,7 @@ impl Mech {
             is_clan,
             engine_type,
             double_heat_sinks,
+            clan_sinks: is_clan,
             base_walk: walk,
             base_jump: jump,
             gunnery: 4,
@@ -2131,6 +2211,7 @@ impl Mech {
             has_ecm: false,
             has_bap: false,
             has_tag: false,
+            tagged: None,
             has_ams: false,
             ams_ammo: 0,
             ams_shots_this_turn: 0,
@@ -2169,6 +2250,7 @@ impl Mech {
                 ac_damaged: false,
                 has_artemis_iv: false,
                 has_apollo: false,
+                loc2: None,
             }; MAX_WEAPONS],
             num_weapons: 0,
             ammo: [AmmoBin {
@@ -2182,6 +2264,7 @@ impl Mech {
             damage_taken_this_phase: 0,
             arm_fired_this_turn: [false; 2],
             vr_pod: false,
+            pod_blind: false,
             cockpit: 0,
             crew2: crate::equipment_rules::Warrior::default(),
             console_seat: false,

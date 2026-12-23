@@ -1,0 +1,287 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -2556,17 +2556,19 @@
+             } else {
+                 // Has hip crit or lost leg(s): follow standard biped prone rules
+                 int l3ProneFiringArm = Entity.LOC_NONE;
+-
+-                if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) || attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++                boolean rightArmLost = isArmLostForProneFire(attacker, Mek.LOC_RIGHT_ARM);
++                boolean leftArmLost = isArmLostForProneFire(attacker, Mek.LOC_LEFT_ARM);
++
++                if (rightArmLost || leftArmLost) {
+                     if (Game.rulesManager.getRulesTarget().proneFireWithOneArm(
+                           game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PRONE_FIRE))) {
+                         // Can fire with only one arm
+-                        if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) && attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++                        if (rightArmLost && leftArmLost) {
+                             return new ToHitData(TargetRoll.IMPOSSIBLE,
+                                   Messages.getString("WeaponAttackAction.AeProneBothArmsDestroyed"));
+                         }
+ 
+-                        l3ProneFiringArm = attacker.isLocationBad(Mek.LOC_RIGHT_ARM) ?
++                        l3ProneFiringArm = rightArmLost ?
+                               Mek.LOC_LEFT_ARM :
+                               Mek.LOC_RIGHT_ARM;
+                     } else {
+@@ -2614,17 +2616,19 @@
+             }
+         } else {
+             int l3ProneFiringArm = Entity.LOC_NONE;
+-
+-            if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) || attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++            boolean rightArmLost = isArmLostForProneFire(attacker, Mek.LOC_RIGHT_ARM);
++            boolean leftArmLost = isArmLostForProneFire(attacker, Mek.LOC_LEFT_ARM);
++
++            if (rightArmLost || leftArmLost) {
+                 if (Game.rulesManager.getRulesTarget().proneFireWithOneArm(
+                       game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PRONE_FIRE))) {
+                     // Can fire with only one arm
+-                    if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) && attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++                    if (rightArmLost && leftArmLost) {
+                         return new ToHitData(TargetRoll.IMPOSSIBLE,
+                               Messages.getString("WeaponAttackAction.AeProneBothArmsDestroyed"));
+                     }
+ 
+-                    l3ProneFiringArm = attacker.isLocationBad(Mek.LOC_RIGHT_ARM) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
++                    l3ProneFiringArm = rightArmLost ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
+                 } else {
+                     // must have an arm intact
+                     return new ToHitData(TargetRoll.IMPOSSIBLE,
+@@ -2666,6 +2670,13 @@
+             }
+         }
+         return mods;
++    }
++
++    /** Whether the arm can neither prop up a prone Mek nor fire while it is prone. */
++    private static boolean isArmLostForProneFire(Entity attacker, int arm) {
++        return attacker.isLocationBad(arm)
++              || ((attacker.getLocationStatus(arm) == ILocationExposureStatus.BREACHED)
++              && Game.rulesManager.getRulesUnderwater().isBreachedArmDestroyedForProneFire());
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -56,6 +56,11 @@
+      */
+     public abstract boolean treatBreachedLegAsDestroyed();
+ 
++    /** Whether a prone Mek counts a breached arm as destroyed when it fires. Core pp.67, 127 */
++    public boolean isBreachedArmDestroyedForProneFire() {
++        return false;
++    }
++
+     /**
+      * Does water block LOS?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -54,6 +54,12 @@
+      */
+     @Override
+     public boolean treatBreachedLegAsDestroyed() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core pp.67, 127 */
++    @Override
++    public boolean isBreachedArmDestroyedForProneFire() {
+         return true;
+     }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/common/compute/ProneFireBreachedArmTest.java
+@@ -0,0 +1,191 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.IArmorState;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.common.units.TripodMek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.67, 127 */
++class ProneFireBreachedArmTest {
++
++    private static final int PRONE = 2;
++
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private void join(Mek mek, String rules) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        mek.setId(1);
++        mek.setOwner(owner);
++        game.addEntity(mek);
++        mek.setProne(true);
++    }
++
++    /** A prone Mek with a medium laser in each arm and the center torso. */
++    private Mek biped(String rules) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(mek);
++        join(mek, rules);
++        return mek;
++    }
++
++    private Mek tripod(boolean hasLostLeg) throws Exception {
++        EquipmentType.initializeTypes();
++        TripodMek mek = new TripodMek(Mek.GYRO_STANDARD, Mek.COCKPIT_STANDARD);
++        mek.setWeight(75.0);
++        for (int location = 0; location < mek.locations(); location++) {
++            mek.initializeArmor(10, location);
++            mek.initializeInternal(10, location);
++        }
++        for (int location : new int[] { Mek.LOC_LEFT_ARM, Mek.LOC_RIGHT_ARM, Mek.LOC_CENTER_TORSO }) {
++            mek.addEquipment(EquipmentType.get("ISMediumLaser"), location);
++        }
++        join(mek, OptionsConstants.RULES_CORE);
++        if (hasLostLeg) {
++            mek.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_CENTER_LEG);
++        }
++        return mek;
++    }
++
++    private void breach(Mek mek, int... arms) {
++        for (int arm : arms) {
++            mek.setLocationStatus(arm, ILocationExposureStatus.BREACHED);
++        }
++    }
++
++    private int modifier(Mek mek, int location) {
++        int weapon = mek.getWeaponList().stream().filter(w -> w.getLocation() == location).findFirst()
++              .map(mek::getEquipmentNum).orElseThrow();
++        ToHitData mods = Compute.getProneMods(mek.getGame(), mek, weapon);
++        assertNotNull(mods);
++        return mods.getValue();
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "LA, RA", "RA, LA" })
++    void coreBreachedArmLeavesTheOtherToProp(String breached, String other) {
++        Mek mek = biped(OptionsConstants.RULES_CORE);
++        breach(mek, mek.getLocationFromAbbr(breached));
++        assertEquals(TargetRoll.IMPOSSIBLE, modifier(mek, mek.getLocationFromAbbr(other)));
++        assertEquals(PRONE, modifier(mek, Mek.LOC_CENTER_TORSO), "The other arm props the Mek up");
++    }
++
++    @Test
++    void coreTwoBreachedArmsCannotProp() {
++        Mek mek = biped(OptionsConstants.RULES_CORE);
++        breach(mek, Mek.LOC_LEFT_ARM, Mek.LOC_RIGHT_ARM);
++        assertEquals(TargetRoll.IMPOSSIBLE, modifier(mek, Mek.LOC_CENTER_TORSO));
++    }
++
++    @Test
++    void coreBreachedAndDestroyedArmCannotProp() {
++        Mek mek = biped(OptionsConstants.RULES_CORE);
++        breach(mek, Mek.LOC_LEFT_ARM);
++        mek.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_RIGHT_ARM);
++        assertEquals(TargetRoll.IMPOSSIBLE, modifier(mek, Mek.LOC_CENTER_TORSO));
++    }
++
++    @Test
++    void coreTripodWithALostLeg() throws Exception {
++        Mek mek = tripod(true);
++        assertEquals(PRONE, modifier(mek, Mek.LOC_RIGHT_ARM));
++        breach(mek, Mek.LOC_LEFT_ARM);
++        assertEquals(TargetRoll.IMPOSSIBLE, modifier(mek, Mek.LOC_RIGHT_ARM));
++        assertEquals(PRONE, modifier(mek, Mek.LOC_CENTER_TORSO));
++    }
++
++    /** Controls: these already behave as they should. */
++    @Test
++    void coreDestroyedArmLeavesTheOtherToProp() {
++        Mek mek = biped(OptionsConstants.RULES_CORE);
++        mek.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_ARM);
++        assertEquals(TargetRoll.IMPOSSIBLE, modifier(mek, Mek.LOC_RIGHT_ARM));
++        assertEquals(PRONE, modifier(mek, Mek.LOC_CENTER_TORSO));
++    }
++
++    @Test
++    void coreWholeAndWetArms() {
++        Mek mek = biped(OptionsConstants.RULES_CORE);
++        mek.setLocationStatus(Mek.LOC_LEFT_ARM, ILocationExposureStatus.WET);
++        assertEquals(PRONE, modifier(mek, Mek.LOC_RIGHT_ARM));
++        assertEquals(PRONE, modifier(mek, Mek.LOC_LEFT_ARM));
++    }
++
++    @Test
++    void coreStandingMek() {
++        Mek mek = biped(OptionsConstants.RULES_CORE);
++        mek.setProne(false);
++        breach(mek, Mek.LOC_LEFT_ARM);
++        assertNull(Compute.getProneMods(mek.getGame(), mek, mek.getEquipmentNum(mek.getWeaponList().getFirst())));
++    }
++
++    @Test
++    void coreTripodOnThreeLegsNeedsNoArm() throws Exception {
++        Mek mek = tripod(false);
++        breach(mek, Mek.LOC_LEFT_ARM);
++        assertEquals(1, modifier(mek, Mek.LOC_RIGHT_ARM));
++    }
++
++    @Test
++    void totalWarfareIsUnchanged() {
++        Mek mek = biped(OptionsConstants.RULES_TW);
++        breach(mek, Mek.LOC_LEFT_ARM);
++        assertEquals(PRONE, modifier(mek, Mek.LOC_RIGHT_ARM));
++        assertEquals(PRONE, modifier(mek, Mek.LOC_CENTER_TORSO));
++    }
++}

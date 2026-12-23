@@ -34,7 +34,9 @@
 package megamek.common;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import jakarta.annotation.Nullable;
 import megamek.client.ui.Messages;
@@ -168,6 +170,7 @@ public class LosEffects {
     int ultraWoods = 0;
     int lightSmoke = 0;
     int bapReduceSmoke = 0;
+    private Map<Coords, Integer> interveningSmoke = Map.of();
     int heavySmoke = 0;
     int screen = 0;
     int softBuildings = 0;
@@ -271,6 +274,7 @@ public class LosEffects {
         lightSmoke += other.lightSmoke;
         heavySmoke += other.heavySmoke;
         bapReduceSmoke += other.bapReduceSmoke;
+        other.interveningSmoke.forEach(this::addInterveningSmoke);
         buildingLevelsOrHexes += other.buildingLevelsOrHexes;
         screen += other.screen;
         softBuildings += other.softBuildings;
@@ -320,6 +324,19 @@ public class LosEffects {
     }
 
     public int getBAPReduceSmoke() { return bapReduceSmoke; }
+
+    private void addInterveningSmoke(Coords coords, int modifier) {
+        if (interveningSmoke.isEmpty()) {
+            interveningSmoke = new HashMap<>();
+        }
+        interveningSmoke.put(coords, modifier);
+    }
+
+    public int getInterveningSmokeWithin(Coords position, int range) {
+        return interveningSmoke.entrySet().stream()
+              .filter(smoke -> position.distance(smoke.getKey()) <= range)
+              .mapToInt(Map.Entry::getValue).sum();
+    }
 
     public int getScreen() {
         return screen;
@@ -1932,6 +1949,9 @@ public class LosEffects {
                             smokeModifier = 2;
                             logger.debug("    -> {} counted as HEAVY SMOKE (2-level check)", coords);
                             break;
+                    }
+                    if (smokeModifier > 0) {
+                        los.addInterveningSmoke(coords, smokeModifier);
                     }
                     Entity attacker = game.getEntity(ai.attackerId);
                     if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {

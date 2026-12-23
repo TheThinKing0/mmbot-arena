@@ -208,7 +208,7 @@ pub fn select_lance_focus_target_los(board: &Board, mechs: &[Mech], team: u8) ->
             if e.weapon_ready(w) {
                 let wt = e.weapons[w].wtype;
                 if wt.range_modifier(eval_dist).is_some() {
-                    alpha += wt.expected_damage_on_hit_with_mod(eval_dist, wt.spec().cluster_mod as i32);
+                    alpha += wt.expected_damage_on_hit_with_mod(eval_dist, e.weapons[w].clear_cluster_mod());
                 } else {
                     alpha += wt.expected_damage_on_hit() * 0.25;
                 }
@@ -339,7 +339,7 @@ pub fn eval_board_state_for_mech(
 ) -> f32 {
     let pref_r = preferred_range(hyp);
     let dest_hex = board.get(hyp.pos);
-    let my_under_ecm = is_under_enemy_ecm(mechs, hyp.team, hyp.pos);
+    let my_under_ecm = is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos);
 
     let mut best_out_score = 0.0f32;
     let mut best_out_phys = 0.0f32;
@@ -421,7 +421,7 @@ pub fn eval_board_state_for_mech(
         } else {
             None
         };
-        let e_under_ecm = my_under_ecm || is_under_enemy_ecm(mechs, hyp.team, enemy.pos);
+        let e_under_ecm = my_under_ecm || is_under_enemy_ecm(board, mechs, hyp.team, enemy.pos);
         let (edmg, _mask, _heat, _twist) = best_salvo_vs_target_precomputed(
             board,
             hyp,
@@ -469,8 +469,8 @@ pub fn eval_board_state_for_mech(
         } else {
             None
         };
-        let att_under_ecm = is_under_enemy_ecm(mechs, enemy.team, hyp.pos)
-            || is_under_enemy_ecm(mechs, enemy.team, enemy.pos);
+        let att_under_ecm = is_under_enemy_ecm(board, mechs, enemy.team, hyp.pos)
+            || is_under_enemy_ecm(board, mechs, enemy.team, enemy.pos);
         let (idmg, _, _, _) = best_salvo_vs_target_precomputed(
             board,
             enemy,
@@ -500,7 +500,7 @@ pub fn eval_board_state_for_mech(
     // Fall risk from 20 or more damage
     let psr_20_penalty = if !hyp.prone && total_in_dmg_raw >= 15.0 {
         let p_20 = ((total_in_dmg_raw - 14.0) / 10.0).clamp(0.0, 1.0);
-        let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + hyp.psr_forecast_mod() + 1);
+        let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + crate::combat::psr_forecast_at(board, mechs, hyp) + 1);
         p_20 * p_fail * ((hyp.fall_damage() as f32) + 6.0)
     } else {
         0.0
@@ -753,14 +753,14 @@ pub fn choose_queen_move_with_focus(
         let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
         let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
         let spot_e = if !los_e_to_me.has_los && mech_idx < 8 { e_spotters[mech_idx] } else { None };
-        let ecm_e = is_under_enemy_ecm(mechs, enemy_orig.team, ec.dest)
-            || is_under_enemy_ecm(mechs, enemy_orig.team, me.pos);
+        let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
+            || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
         let (ed, _, _, _) = best_salvo_vs_target_precomputed(
             board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e,
         );
         let (in_me, _, _, _) = best_salvo_vs_target_precomputed(
             board, me, &e_hyp, 13, los_me_to_e, None,
-            is_under_enemy_ecm(mechs, me.team, ec.dest) || is_under_enemy_ecm(mechs, me.team, me.pos),
+            is_under_enemy_ecm(board, mechs, me.team, ec.dest) || is_under_enemy_ecm(board, mechs, me.team, me.pos),
         );
         let e_arc_to_me = hit_arc(e_hyp.pos, e_hyp.facing, me.pos);
         let mut es = ed * 1.30
@@ -836,14 +836,14 @@ pub fn choose_queen_move_with_focus(
             let los_e_to_a = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, a_idx, ally.pos, ally.prone);
             let (a_to_e, _, _, _) = best_salvo_vs_target_precomputed(
                 board, ally, &e_hyp, 13, los_a_to_e, None,
-                is_under_enemy_ecm(mechs, ally.team, ec.dest) || is_under_enemy_ecm(mechs, ally.team, ally.pos),
+                is_under_enemy_ecm(board, mechs, ally.team, ec.dest) || is_under_enemy_ecm(board, mechs, ally.team, ally.pos),
             );
             let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
             other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
             let spot_ea = if !los_e_to_a.has_los && a_idx < 8 { e_spotters[a_idx] } else { None };
             let (e_to_a, _, _, _) = best_salvo_vs_target_precomputed(
                 board, &e_hyp, ally, 13, los_e_to_a, spot_ea,
-                is_under_enemy_ecm(mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(mechs, e_hyp.team, ally.pos),
+                is_under_enemy_ecm(board, mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(board, mechs, e_hyp.team, ally.pos),
             );
             if e_to_a > other_out {
                 other_out = e_to_a;
@@ -883,10 +883,10 @@ pub fn choose_queen_move_with_focus(
 
             let los_e_us = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
             let los_us_e = compute_los(board, hyp.pos, hyp.prone, e_hyp.pos, e_hyp.prone);
-            let ecm_flag = is_under_enemy_ecm(mechs, e_hyp.team, e_hyp.pos)
-                || is_under_enemy_ecm(mechs, e_hyp.team, hyp.pos);
-            let ecm_us = is_under_enemy_ecm(mechs, hyp.team, hyp.pos)
-                || is_under_enemy_ecm(mechs, hyp.team, e_hyp.pos);
+            let ecm_flag = is_under_enemy_ecm(board, mechs, e_hyp.team, e_hyp.pos)
+                || is_under_enemy_ecm(board, mechs, e_hyp.team, hyp.pos);
+            let ecm_us = is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos)
+                || is_under_enemy_ecm(board, mechs, hyp.team, e_hyp.pos);
 
             let (e_to_us, _, _, _) = best_salvo_vs_target_precomputed(
                 board, &e_hyp, &hyp, 13, los_e_us, None, ecm_flag,
@@ -998,7 +998,7 @@ pub fn select_secondary_split_fire_ex(
     if attacker.prone {
         for wi in 0..(attacker.num_weapons as usize) {
             if (primary_mask & (1u32 << wi)) != 0 {
-                let loc = attacker.weapons[wi].loc as usize;
+                let loc = attacker.weapons[wi].limb();
                 if loc == LOC_LA || loc == LOC_RA {
                     primary_prone_arm = Some(loc);
                     break;
@@ -1027,8 +1027,8 @@ pub fn select_secondary_split_fire_ex(
         if !los.has_los && spot_mod.is_none() {
             continue;
         }
-        let ecm = is_under_enemy_ecm(mechs, attacker.team, sec.pos)
-            || is_under_enemy_ecm(mechs, attacker.team, attacker.pos);
+        let ecm = is_under_enemy_ecm(board, mechs, attacker.team, sec.pos)
+            || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
         let dist = attacker.pos.distance(sec.pos);
         let tgt_arc = hit_arc(sec.pos, sec.facing, attacker.pos);
         let pc_scale = if los.has_los && los.partial_cover {
@@ -1074,7 +1074,7 @@ pub fn select_secondary_split_fire_ex(
                     cmod = 0;
                 }
                 let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(dist, cmod) * hit_scale;
+                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, sec), cmod) * hit_scale;
                 if is_rapid_fire(&spec) {
                     // First and second shot are separate items, each worth a round at an expected damage of 0.45 or
                     // more.
@@ -1132,7 +1132,7 @@ pub fn select_secondary_split_fire_ex(
                 }
                 continue;
             }
-            let loc = attacker.weapons[w_idx].loc as usize;
+            let loc = attacker.weapons[w_idx].limb();
             if attacker.prone && (loc == LOC_LA || loc == LOC_RA) {
                 match prone_arm {
                     None => prone_arm = Some(loc),

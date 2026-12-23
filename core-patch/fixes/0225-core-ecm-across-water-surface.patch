@@ -1,0 +1,417 @@
+--- a/megamek/src/megamek/common/ECMInfo.java
++++ b/megamek/src/megamek/common/ECMInfo.java
+@@ -102,6 +102,9 @@
+      * regular ECM, except that it's the only ECM that can disrupt the Nova C3i system.
+      */
+     boolean isECMNova = false;
++
++    /** Core p.196 */
++    boolean isSubmerged = false;
+ 
+     public ECMInfo() {
+     }
+@@ -140,6 +143,7 @@
+         this.direction = other.direction;
+         this.owningEntity = other.owningEntity;
+         this.isECMNova = other.isECMNova;
++        this.isSubmerged = other.isSubmerged;
+     }
+ 
+     public boolean isAngel() {
+@@ -289,12 +293,14 @@
+               (eccmStrength == other.eccmStrength) &&
+               (angelECCMStrength == other.angelECCMStrength) &&
+               (isECMNova == other.isECMNova) &&
++              (isSubmerged == other.isSubmerged) &&
+               (range == other.range);
+     }
+ 
+     @Override
+     public int hashCode() {
+-        return Objects.hash(owner, pos, strength, angelStrength, eccmStrength, angelECCMStrength, isECMNova, range);
++        return Objects.hash(owner, pos, strength, angelStrength, eccmStrength, angelECCMStrength, isECMNova, isSubmerged,
++              range);
+     }
+ 
+     public int getRange() {
+@@ -369,6 +375,14 @@
+         this.isECMNova = isECMNova;
+     }
+ 
++    public boolean isSubmerged() {
++        return isSubmerged;
++    }
++
++    public void setSubmerged(boolean isSubmerged) {
++        this.isSubmerged = isSubmerged;
++    }
++
+     public Entity getEntity() {
+         return owningEntity;
+     }
+--- a/megamek/src/megamek/common/compute/ComputeECM.java
++++ b/megamek/src/megamek/common/compute/ComputeECM.java
+@@ -59,6 +59,8 @@
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
+ import megamek.server.SmokeCloud;
+ 
+ /**
+@@ -556,7 +558,7 @@
+             for (ECMInfo ecmInfo : allEcmInfo) {
+                 // Is the ECMInfo in range of this position?
+                 int dist = c.distance(ecmInfo.getPos());
+-                if (dist <= ecmInfo.getRange()) {
++                if ((dist <= ecmInfo.getRange()) && !isStoppedByWaterSurface(ecmInfo, ae, c)) {
+                     if (affectedInfo == null) {
+                         affectedInfo = new ECMInfo(0, 0, ae.getOwner(), c);
+                     }
+@@ -570,6 +572,35 @@
+             }
+         }
+         return worstECMEffects;
++    }
++
++    /** A hex without a Mek has no side of the surface, so the field reaches it. */
++    private static boolean isStoppedByWaterSurface(ECMInfo field, Entity ae, Coords c) {
++        if (!(field.getEntity() instanceof Mek)) {
++            return false;
++        }
++        if (c.equals(ae.getPosition())) {
++            return Game.rulesManager.getRulesUnderwater().isFieldStoppedByWaterSurface(field, ae);
++        }
++        boolean stopped = false;
++        for (Entity unit : ae.getGame().getEntitiesVector(c, ae.getBoardId())) {
++            if (unit instanceof Mek) {
++                if (!Game.rulesManager.getRulesUnderwater().isFieldStoppedByWaterSurface(field, unit)) {
++                    return false;
++                }
++                stopped = true;
++            }
++        }
++        return stopped;
++    }
++
++    private static boolean isLocationSubmerged(Entity entity, int location) {
++        if (!(entity instanceof Mek) || !entity.hasOccupiedHex()) {
++            return false;
++        }
++        return entity.isUnderwater()
++              || (entity.locationIsLeg(location) && (entity.getElevation() < 0)
++                    && entity.getOccupiedHex().containsTerrain(Terrains.WATER));
+     }
+ 
+     /**
+@@ -661,6 +692,7 @@
+             }
+             // In some type of ECM mode...
+             if (newInfo != null) {
++                newInfo.setSubmerged(isLocationSubmerged(entity, m.getLocation()));
+                 if ((bestInfo == null) || (ecmComparator.compare(newInfo, bestInfo) > 0)) {
+                     bestInfo = newInfo;
+                 }
+@@ -752,6 +784,7 @@
+             }
+             // In some type of ECCM mode...
+             if (newInfo != null) {
++                newInfo.setSubmerged(isLocationSubmerged(entity, m.getLocation()));
+                 if ((bestInfo == null) || (ecmComparator.compare(newInfo, bestInfo) > 0)) {
+                     bestInfo = newInfo;
+                 }
+--- a/megamek/src/megamek/common/compute/VirtualRealityPilotingPod.java
++++ b/megamek/src/megamek/common/compute/VirtualRealityPilotingPod.java
+@@ -237,7 +237,8 @@
+     private static boolean isHostileEcmInHex(Mek mek, Coords position, List<ECMInfo> allFields) {
+         for (ECMInfo field : allFields) {
+             boolean isHostileEcm = field.isECM() && field.isOpposed(mek.getOwner());
+-            if (isHostileEcm && (position.distance(field.getPos()) <= field.getRange())) {
++            if (isHostileEcm && (position.distance(field.getPos()) <= field.getRange())
++                  && !Game.rulesManager.getRulesUnderwater().isFieldStoppedByWaterSurface(field, mek)) {
+                 return true;
+             }
+         }
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -32,7 +32,9 @@
+  * affiliated with Microsoft.
+  */
+ 
++import megamek.common.ECMInfo;
+ import megamek.common.equipment.WeaponType;
++import megamek.common.units.Entity;
+ 
+ public abstract class RulesUnderwater {
+ 
+@@ -102,4 +104,9 @@
+      * @return true if the underwater attack can use line-of-sight range beyond its extreme range
+      */
+     public abstract boolean allowsLosRange(WeaponType weaponType);
++
++    /** Whether an ECM suite and a unit in its radius are on different sides of the water surface (Core p.196). */
++    public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -32,8 +32,12 @@
+  * affiliated with Microsoft.
+  */
+ 
++import megamek.common.ECMInfo;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.rules.RulesUnderwater;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
+ 
+ public class CoreRulesUnderwater extends RulesUnderwater {
+     /**
+@@ -140,4 +144,15 @@
+     public boolean breachOnLowRoll() {
+         return true;
+     }
++
++    /** Core p.196. A Mek standing in Depth 1 is on both sides of the surface. */
++    @Override
++    public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
++        if (!(field.getEntity() instanceof Mek) || !(unit instanceof Mek)) {
++            return false;
++        }
++        boolean isWading = !unit.isUnderwater() && (unit.getElevation() < 0) && unit.hasOccupiedHex()
++              && unit.getOccupiedHex().containsTerrain(Terrains.WATER);
++        return !isWading && (field.isSubmerged() != unit.isUnderwater());
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/EcmAcrossWaterSurfaceTest.java
+@@ -0,0 +1,226 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.board.Coords;
++import megamek.common.compute.ComputeECM;
++import megamek.common.compute.VirtualRealityPilotingPod;
++import megamek.common.compute.VirtualRealityPilotingPod.InterferenceState;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.QuadMek;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.196: an ECM suite affects only Meks on its own side of the water surface. */
++class EcmAcrossWaterSurfaceTest {
++
++    private static final Coords SUITE_HEX = new Coords(0, 0);
++    private static final Coords RECEIVER_HEX = new Coords(0, 3);
++    private static final Coords FAR_HEX = new Coords(0, 9);
++
++    private RulesManager previousRulesManager;
++    private String rules = OptionsConstants.RULES_CORE;
++    private String suiteCarrier = "Archer ARC-2R";
++    private String receiverName = "Wolverine WVR-6R";
++    private String suite = "ISGuardianECMSuite";
++    private Entity carrier;
++    private Entity receiver;
++    private Entity farMek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(int suiteDepth, boolean suiteProne, int suiteLocation, int receiverDepth,
++          boolean receiverProne) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 10\n");
++        for (int row = 0; row < 10; row++) {
++            int depth = (row == SUITE_HEX.getY()) ? suiteDepth : (row == RECEIVER_HEX.getY()) ? receiverDepth : 0;
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"%n", row + 1, (depth > 0) ? "water:" + depth : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player owner = new Player(0, "A");
++        owner.setTeam(1);
++        game.addPlayer(0, owner);
++        Player enemy = new Player(1, "B");
++        enemy.setTeam(2);
++        game.addPlayer(1, enemy);
++        carrier = unit(game, suiteCarrier, 1, owner, SUITE_HEX, suiteDepth, suiteProne);
++        receiver = unit(game, receiverName, 2, enemy, RECEIVER_HEX, receiverDepth, receiverProne);
++        farMek = unit(game, "Wolverine WVR-6R", 3, enemy, FAR_HEX, 0, false);
++        if (carrier instanceof QuadMek) {
++            carrier.setCritical(suiteLocation, 4, null);
++            carrier.setCritical(suiteLocation, 5, null);
++        }
++        mount(carrier, suite, suiteLocation);
++        mount(receiver, "BeagleActiveProbe", (receiver instanceof Mek) ? Mek.LOC_LEFT_TORSO : Tank.LOC_BODY);
++        game.setupTeams();
++    }
++
++    private static void mount(Entity unit, String equipment, int location) {
++        try {
++            unit.addEquipment(EquipmentType.get(equipment), location);
++        } catch (LocationFullException e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    private static Entity unit(Game game, String name, int id, Player owner, Coords position, int depth,
++          boolean prone) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(-depth);
++        unit.setProne(prone);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void assertAffected(boolean expected) {
++        Coords hex = receiver.getPosition();
++        assertEquals(expected, ComputeECM.isAffectedByECM(receiver, hex, hex), "the receiver itself");
++        assertEquals(!expected, receiver.hasBAP(true), "the receiver's probe works outside hostile ECM only");
++        assertTrue(receiver.hasBAP(false), "the probe itself is in order");
++        assertEquals(expected, ComputeECM.isAffectedByECM(farMek, farMek.getPosition(), hex),
++              "an attack of its friend: the receiver's hex is an endpoint");
++        List<ECMInfo> fields = ComputeECM.computeAllEntitiesECMInfo(receiver.getGame().getEntitiesVector());
++        assertEquals(expected, ComputeECM.isAffectedByECM(receiver, hex, hex, fields), "with the list computed once");
++    }
++
++    @ParameterizedTest(name = "suite in location {2}, Depth {0}, prone {1}; receiver Depth {3}, prone {4}: {5}")
++    @CsvSource({
++          "0, false, 2, 0, false, true",
++          "0, false, 2, 1, false, true",
++          "0, false, 2, 1, true, false",
++          "0, false, 2, 2, false, false",
++          "1, false, 2, 0, false, true",
++          "1, false, 2, 2, false, false",
++          "2, false, 2, 0, false, false",
++          "2, false, 2, 1, false, true",
++          "2, false, 2, 2, false, true",
++          "1, true, 2, 0, false, false",
++          "1, true, 2, 1, true, true",
++          "1, false, 7, 0, false, false",
++          "1, false, 7, 1, false, true",
++          "1, false, 7, 2, false, true" })
++    void aSuiteActsOnlyOnItsOwnSideOfTheSurface(int suiteDepth, boolean suiteProne, int suiteLocation,
++          int receiverDepth, boolean receiverProne, boolean affected) {
++        place(suiteDepth, suiteProne, suiteLocation, receiverDepth, receiverProne);
++        assertAffected(affected);
++    }
++
++    @Test
++    void anAngelSuiteFollowsTheRuleToo() {
++        suite = "ISAngelECMSuite";
++        place(0, false, Mek.LOC_RIGHT_TORSO, 2, false);
++        assertEquals(false, ComputeECM.isAffectedByAngelECM(receiver, RECEIVER_HEX, RECEIVER_HEX));
++        place(2, false, Mek.LOC_RIGHT_TORSO, 2, false);
++        assertEquals(true, ComputeECM.isAffectedByAngelECM(receiver, RECEIVER_HEX, RECEIVER_HEX));
++    }
++
++    @Test
++    void aSuiteInTheFrontLegOfAWadingQuadIsUnderWater() {
++        suiteCarrier = "Great Turtle GTR-1";
++        place(1, false, Mek.LOC_LEFT_ARM, 0, false);
++        assertAffected(false);
++        place(1, false, Mek.LOC_LEFT_ARM, 2, false);
++        assertAffected(true);
++    }
++
++    @Test
++    void aSubmergedPodIsNotBlindedFromAbove() {
++        place(0, false, Mek.LOC_RIGHT_TORSO, 2, false);
++        Mek pod = (Mek) receiver;
++        pod.setCockpitType(Mek.COCKPIT_VRRP);
++        assertEquals(InterferenceState.NORMAL, VirtualRealityPilotingPod.getInterference(pod).state());
++        place(0, false, Mek.LOC_RIGHT_TORSO, 0, false);
++        pod = (Mek) receiver;
++        pod.setCockpitType(Mek.COCKPIT_VRRP);
++        assertEquals(InterferenceState.BLINDED, VirtualRealityPilotingPod.getInterference(pod).state());
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        rules = OptionsConstants.RULES_TW;
++        place(0, false, Mek.LOC_RIGHT_TORSO, 2, false);
++        assertAffected(true);
++        place(2, false, Mek.LOC_RIGHT_TORSO, 0, false);
++        assertAffected(true);
++    }
++
++    @Test
++    void vehiclesKeepTheirBehaviour() {
++        receiverName = "Vedette Medium Tank";
++        place(0, false, Mek.LOC_RIGHT_TORSO, 2, false);
++        assertAffected(true);
++        receiverName = "Wolverine WVR-6R";
++        suiteCarrier = "Vedette Medium Tank";
++        place(0, false, Tank.LOC_BODY, 2, false);
++        assertAffected(true);
++    }
++}

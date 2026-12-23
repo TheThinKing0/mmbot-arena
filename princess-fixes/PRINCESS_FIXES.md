@@ -54,13 +54,13 @@ needs 10; 17 needs 02 and 08; 18 and 23 need 15; 24 needs 06; 30 needs 28. Fix 2
   These, and the arc and reach of arm-held weapons, follow the rules (pp. 77, 81-82). `FireControl`, `PhysicalInfo`
 - 17: She applies a unit's present stance and water depth to every path. Sight, cover, twist and arm flip use the
   end of the path (pp. 51, 56, 62, 66). `FireControl`, `BasicPathRanker`, `megamek/common/LosEffects`
-- 18: She plans the weapons of both arms for a prone 'Mech and loses one arm's shots. Each choice of propping arm is
+- 18: She plans the weapons of both arms for a prone Mek and loses one arm's shots. Each choice of propping arm is
   weighed (p. 67). `FireControl`, `MultiTargetFireControl`
 - 19: She tests armor with physical damage already cut by the chance to hit, gives both punches one arm's damage and
   reads the right leg's armor for the left. All three are corrected. `megamek/client/bot/PhysicalCalculator`
 - 20: She never twists the torso for a physical attack. An unused twist is spent when it allows a better attack
   (pp. 61-62, 76). `PhysicalCalculator`, `PhysicalOption` in `megamek/client/bot`
-- 21: She treats a step onto ice over water as the likely loss of the 'Mech. That hazard is gone under rules where ice
+- 21: She treats a step onto ice over water as the likely loss of the Mek. That hazard is gone under rules where ice
   does not break (p. 124, errata v0.2). `BasicPathRanker`
 - 23: She ignores the extra cooling of submerged heat sinks, up to 6 points a turn. The water a move ends in is
   counted (p. 103). `FireControl`
@@ -68,7 +68,7 @@ needs 10; 17 needs 02 and 08; 18 and 23 need 15; 24 needs 06; 30 needs 28. Fix 2
   LB-X cluster rounds. All follow the rules, as does the Core cap of 2 for smoke plus woods (pp. 124, 197, 200).
   `FireControl`
 - 25: She keeps only the longest path to each end hex and facing, which hides walking there or standing still. Both
-  are listed for 'Mechs (pp. 44, 69). `PathEnumerator`
+  are listed for Meks (pp. 44, 69). `PathEnumerator`
 - 26: Her list of moves can be out of date after a failed attempt to stand, or when another unit has just left a hex.
   It is renewed before each move. `Princess`
 - 27: A unit that sees enemies but has no shot heads for hexes where enemies stood on earlier turns. It heads for the

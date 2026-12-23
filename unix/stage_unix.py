@@ -218,7 +218,7 @@ def main() -> None:
             entries[f"licenses/{path.name}"] = path.read_bytes()
     entries["licenses/llvm-libunwind.txt"] = (args.zig / "lib/libunwind/LICENSE.TXT").read_bytes()
     entries["licenses/zig-0.17.1.txt"] = (args.zig / "LICENSE").read_bytes()
-    for name in ("LICENSE-GPLv3.txt", "LIBRARIES.md"):
+    for name in ("LICENSE-GPLv3.txt", "LIBRARIES.md", "BOT_SUPPORT.md"):
         entries[name] = (kit / name).read_bytes()
     entries["THIRD-PARTY-NOTICES.txt"] = notices(kit)
     for name in SCRIPTS:

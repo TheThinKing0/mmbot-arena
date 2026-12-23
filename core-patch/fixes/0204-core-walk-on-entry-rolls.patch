@@ -1,0 +1,311 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4037,10 +4037,15 @@
+ 
+             // check if we've moved into rubble
+             boolean isLastStep = step.equals(md.getLastStep());
++            // Core p.224: a walk-on moves into its entry hex, though the Mek already stands there
++            boolean isWalkOnEntry = (step.getType() == MoveStepType.DEPLOY) && (entity instanceof Mek)
++                  && (!md.isJumping() || isLastStep)
++                  && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard();
++            Coords enteredFrom = isWalkOnEntry ? curPos.translated((curFacing + 3) % 6) : lastPos;
+             rollTarget = entity.checkRubbleMove(step,
+                                                 overallMoveType,
+                                                 curHex,
+-                                                lastPos,
++                                                enteredFrom,
+                                                 curPos,
+                                                 isLastStep,
+                                                 isPavementStep);
+@@ -4378,7 +4383,7 @@
+             }
+ 
+             // check if we've moved into water
+-            rollTarget = entity.checkWaterMove(step, lastStepMoveType, curHex, lastPos, curPos, isPavementStep);
++            rollTarget = entity.checkWaterMove(step, lastStepMoveType, curHex, enteredFrom, curPos, isPavementStep);
+             if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+                 // Swarmers need special handling.
+                 final int swarmerId = entity.getSwarmAttackerId();
+@@ -4391,7 +4396,7 @@
+ 
+                 // Now do the skill check.
+                 entity.setFacing(curFacing);
+-                if (hasCompletedWaterEntry(step, lastHex, curHex)) {
++                if (isWalkOnEntry || hasCompletedWaterEntry(step, lastHex, curHex)) {
+                     gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
+                 } else {
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/WalkOnEntryRollTest.java
+@@ -0,0 +1,271 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.52, 122, 224: the entry hex is a hex moved into, so water and rubble need their rolls. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class WalkOnEntryRollTest {
++    /** The scripted faces first, then 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String DEVASTATOR = "Devastator DVS-X10 MUSE EARTH";
++    private static final String BARGHEST = "../../megamek/common/units/Barghest BGS-1T";
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Player player;
++    private Entity mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String unit) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 17\n");
++        for (int y = 1; y <= 17; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = add(unit, 1, player, 13);
++        for (MiscMounted misc : mek.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC)) {
++                misc.setMode("Armed");
++            }
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private Entity add(String unit, int id, Player owner, int y) {
++        Entity entity = MMTestUtilities.getEntityForUnitTesting(unit, unit.contains("Tank"));
++        assertNotNull(entity, unit + " could not be loaded");
++        entity.setId(id);
++        entity.setOwner(owner);
++        game.addEntity(entity);
++        entity.setPosition(new Coords(0, y));
++        entity.setFacing(0);
++        entity.setSecondaryFacing(0);
++        entity.setDeployed(true);
++        return entity;
++    }
++
++    private void process(MovePath path) {
++        new MovePathHandler(gameManager, path.getEntity(), path, null).processMovement();
++    }
++
++    private MovePath steps(MoveStepType... types) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType type : types) {
++            path.addStep(type);
++        }
++        return path;
++    }
++
++    private MovePath forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path;
++    }
++
++    private static final Coords EDGE = new Coords(0, 16);
++
++    private void walkOnto(String rules, String unit, int level, int terrain, int terrainLevel) {
++        place(rules, unit);
++        Hex hex = new Hex(level);
++        if (terrain != 0) {
++            hex.addTerrain(new Terrain(terrain, terrainLevel));
++        }
++        if (terrain == Terrains.WOODS) {
++            hex.addTerrain(new Terrain(Terrains.FOLIAGE_ELEV, 2));
++        }
++        game.getBoard().setHex(EDGE, hex);
++        mek.setPosition(EDGE);
++        mek.setDeployed(false);
++        mek.setStartingPos(megamek.common.board.Board.START_S);
++    }
++
++    private boolean falls(boolean run, MoveStepType... types) {
++        MovePath path = steps(types);
++        path.setDeclaredRun(run);
++        dice.next(1, 1);
++        process(path);
++        assertEquals(!mek.isProne(), !dice.faces.isEmpty(), "A roll was made only if it fell");
++        return mek.isProne();
++    }
++
++    @Test
++    void coreRunIntoDepthOneRolls() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 1);
++        assertTrue(falls(true, MoveStepType.DEPLOY), "p.52: running into Depth 1");
++        assertEquals(EDGE, mek.getPosition());
++        assertEquals(-1, mek.getElevation());
++        assertEquals(2, mek.mpUsed);
++        assertFalse(mek.isDone(), "It may go on with the MP left");
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 1);
++        assertTrue(falls(false, MoveStepType.DEPLOY, MoveStepType.FORWARDS, MoveStepType.FORWARDS),
++              "5 MP are a run");
++        assertEquals(EDGE, mek.getPosition(), "It fell in the entry hex");
++    }
++
++    @Test
++    void coreQuadRolls() {
++        walkOnto(OptionsConstants.RULES_CORE, BARGHEST, 0, Terrains.WATER, 1);
++        assertTrue(falls(true, MoveStepType.DEPLOY));
++    }
++
++    @Test
++    void coreWalkIntoDepthOneAndRunOntoClearDoNot() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.WATER, 1);
++        assertFalse(falls(false, MoveStepType.DEPLOY), "Control: a walk");
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, 0, 0);
++        assertFalse(falls(true, MoveStepType.DEPLOY), "Control: a clear hex");
++    }
++
++    @Test
++    void coreRubbleRolls() {
++        walkOnto(OptionsConstants.RULES_CORE, DEVASTATOR, 0, Terrains.RUBBLE, 1);
++        assertTrue(falls(false, MoveStepType.DEPLOY));
++    }
++
++    @Test
++    void coreJumpIntoDepthOneRollsOnce() {
++        walkOnto(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", 0, Terrains.WATER, 1);
++        assertTrue(falls(false, MoveStepType.START_JUMP, MoveStepType.DEPLOY), "Control: p.50, as before");
++        walkOnto(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", 0, Terrains.WATER, 1);
++        assertFalse(falls(false, MoveStepType.START_JUMP, MoveStepType.DEPLOY, MoveStepType.FORWARDS),
++              "Control: no roll in a hex it does not land in");
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() {
++        walkOnto(OptionsConstants.RULES_TW, DEVASTATOR, 0, Terrains.RUBBLE, 1);
++        assertFalse(falls(false, MoveStepType.DEPLOY));
++    }
++}

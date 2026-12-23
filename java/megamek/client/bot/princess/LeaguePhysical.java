@@ -34,7 +34,7 @@ import megamek.common.units.Targetable;
 
 /** Keeps the order of physical declarations and checks each one against the server's echo. */
 final class LeaguePhysical {
-    private enum Kind { None, Push, KickLeft, KickRight, PunchLeft, PunchRight, PunchBoth, TreeClub }
+    private enum Kind { None, Push, KickLeft, KickRight, PunchLeft, PunchRight, PunchBoth, FoundClub }
 
     private record Pose(int twist, boolean spent, boolean left, boolean right,
                         boolean spotting, boolean flipped, boolean leftLeg, boolean rightLeg) {
@@ -111,6 +111,26 @@ final class LeaguePhysical {
         return unit;
     }
 
+    /** Whether a charge or death from above will not be made (Core pp.78, 80): a unit is gone, or the target of a charge fell. */
+    static boolean ended(Game game, DisplacementAttackAction action) {
+        if (action instanceof PushAttackAction) return false;
+        var units = live(game);
+        var unit = game.getEntity(action.getEntityId());
+        var target = game.getEntity(action.getTargetId());
+        return !units.contains(unit) || !units.contains(target) || action instanceof ChargeAttackAction && target.isProne();
+    }
+
+    /** Removes the attacks that ended from this client's game, or all of them, as the server has done. */
+    static void forgetCharges(Game game, boolean all) {
+        for (var entry : List.copyOf(game.getChargesVector())) {
+            if (all || entry instanceof DisplacementAttackAction action && ended(game, action)) game.removeDisplacementAttack(entry);
+        }
+        for (var unit : game.getEntitiesVector()) {
+            var action = unit.getDisplacementAttack();
+            if (action != null && (all || ended(game, action))) unit.setDisplacementAttack(null);
+        }
+    }
+
     /** Replaces the CHARGE rows with the movement orders in the order they were accepted. Both must agree. */
     static String withMovementOrders(Game game, String wire) {
         var lines = wire.lines().toList();
@@ -142,11 +162,13 @@ final class LeaguePhysical {
                 require(game.getPhase().isPhysical(), "push outside physical phase");
                 continue;
             }
+            if (ended(game, action)) continue;
             var unit = game.getEntity(action.getEntityId());
             var target = game.getEntity(action.getTargetId());
+            boolean down = unit.isProne() || unit.isShutDown() || unit.getCrew().isUnconscious();
             require(unit instanceof Mek && target instanceof Mek && unit.isEnemyOf(target)
                         && unit.isDone() && !unit.isDestroyed() && !unit.isDoomed()
-                        && !unit.isProne() && !unit.isShutDown() && !unit.getCrew().isUnconscious()
+                        && (!down || game.getPhase().isPhysical())
                         && !target.isDestroyed() && !target.isDoomed() && unit.mpUsed > 0
                         && Targetable.TYPE_ENTITY == action.getTargetType()
                         && action.getTargetPos() != null && action.getTargetPos().equals(target.getPosition())
@@ -164,7 +186,7 @@ final class LeaguePhysical {
                 require(game.getPhase().isPhysical(), "push outside physical phase");
                 observed.put(unit.getId(), fields("CHARGE", unit.getId(), active.getTargetId(), 0, unit.mpUsed));
             } else {
-                require(active == null || observed.containsKey(unit.getId()), "unannounced movement attack");
+                require(active == null || observed.containsKey(unit.getId()) || ended(game, active), "unannounced movement attack");
             }
         }
         require(raw.equals(observed), "movement queue and captured roster differ");
@@ -186,6 +208,7 @@ final class LeaguePhysical {
               "physical phase is not sequential open team initiative");
         require(game.getChargesVector().stream().noneMatch(PushAttackAction.class::isInstance),
               "physical start has prior pushes");
+        forgetCharges(game, false);
         var sides = WirePhase.seats(game).stream()
               .sorted(Comparator.comparingInt(Player::getTeam)).toList();
         require(sides.size() == 2 && sides.get(0).getTeam() > Player.TEAM_NONE
@@ -253,10 +276,10 @@ final class LeaguePhysical {
             };
             return new Row(id, target.getId(), kind, twist, marked);
         }
-        if (action instanceof ClubAttackAction club && LeagueTreeClub.tree(club.getClub())) {
-            require(!marked && batch.size() == 1, "unsupported acquired-tree grouping");
+        if (action instanceof ClubAttackAction club && LeagueTreeClub.found(club.getClub())) {
+            require(batch.size() == from + 1, "unsupported club grouping");
             LeagueTreeClub.accepted(game, club);
-            return new Row(id, club.getTargetId(), Kind.TreeClub, twist, false);
+            return new Row(id, club.getTargetId(), Kind.FoundClub, twist, marked);
         }
         if (!(action instanceof PunchAttackAction first)) {
             throw new IllegalArgumentException("unsupported accepted physical action");
@@ -358,9 +381,7 @@ final class LeaguePhysical {
                 require(verifiedKick(game, proposed.actor(), proposed.target(), plannedKick) == proposed.kind(),
                       "kick equivalence changed before dispatch");
             }
-            if (plannedTree != null) {
-                LeagueTreeClub.order(game, proposed.actor(), proposed.target(), plannedTree.tn(), plannedTree.damage());
-            }
+            if (plannedTree != null) order(game, proposed, plannedTree);
             var row = decode(game, actions);
             boolean hold = proposed.kind() == Kind.None && !proposed.marked();
             require(hold ? row == null : proposed.equals(row), "outgoing physical order changed");
@@ -476,7 +497,7 @@ final class LeaguePhysical {
         return Kind.KickLeft;
     }
 
-    private PhysicalOption order(Game game, Row row) {
+    private PhysicalOption order(Game game, Row row, TreeProof club) {
         var unit = actor(game, row.actor());
         if (row.kind() == Kind.None && !row.marked()) return new PhysicalOption(unit);
         var actions = new Vector<EntityAction>();
@@ -513,10 +534,7 @@ final class LeaguePhysical {
                               "requested kick leg unavailable");
                         actions.add(new KickAttackAction(row.actor(), row.target(), leg));
                     }
-                    case TreeClub -> {
-                        require(!row.marked(), "unsupported acquired-tree posture");
-                        actions.add(LeagueTreeClub.order(game, row.actor(), row.target(), -1, 0));
-                    }
+                    case FoundClub -> actions.add(LeagueTreeClub.order(game, row.actor(), row.target(), club.tn(), club.damage()));
                     case PunchLeft, PunchRight, PunchBoth -> {
                         if (row.kind() != Kind.PunchRight) {
                             checkPunch(game, unit, target, PunchAttackAction.LEFT, Mek.LOC_LEFT_ARM);
@@ -572,24 +590,24 @@ final class LeaguePhysical {
                     require(fields[5].equals("0") && twist == start.get(id).twist(), "unexpected kick posture");
                     proof = new KickProof(Integer.parseInt(fields[6]), Integer.parseInt(fields[7]));
                     row = new Row(id, target, verifiedKick(game, id, target, proof), twist, false);
-                } else if (fields.length == 8 && fields[0].equals("PHYS") && fields[3].equals("TreeClub")) {
+                } else if (fields.length == 8 && fields[0].equals("PHYS") && fields[3].equals("FoundClub")) {
                     int target = Integer.parseInt(fields[2]);
                     int twist = Integer.parseInt(fields[4]);
-                    require(fields[5].equals("0") && twist == start.get(id).twist(), "unsupported acquired-tree posture");
+                    boolean turn = fields[5].equals("1");
+                    require((turn || fields[5].equals("0")) && turn == (twist != start.get(id).twist()), "malformed club posture");
                     tree = new TreeProof(Integer.parseInt(fields[6]), Integer.parseInt(fields[7]));
-                    require(tree.tn() >= 0 && tree.damage() > 0, "invalid native acquired-tree proof");
-                    LeagueTreeClub.order(game, id, target, tree.tn(), tree.damage());
-                    row = new Row(id, target, Kind.TreeClub, twist, false);
+                    require(tree.tn() >= 0 && tree.damage() > 0, "invalid native club proof");
+                    row = new Row(id, target, Kind.FoundClub, twist, turn);
                 } else {
                     require(fields.length == 6 && fields[0].equals("PHYS")
                                 && Set.of("0", "1").contains(fields[5]), "malformed physical reply");
                     require(!fields[3].equals("Kick"), "native kick has no accepted leg");
-                    require(!fields[3].equals("TreeClub"), "native acquired tree has no proof");
+                    require(!fields[3].equals("FoundClub"), "native club has no proof");
                     row = new Row(id, Integer.parseInt(fields[2]), Kind.valueOf(fields[3]),
                           Integer.parseInt(fields[4]), fields[5].equals("1"));
                     require(row.kind() != Kind.None || row.marked(), "use PASS for an empty activation");
                 }
-                var option = order(game, row);
+                var option = order(game, row, tree);
                 require(before.equals(frame(bot, hint, policy)), "physical validation changed client state");
                 proposed = row;
                 plannedFrame = before;

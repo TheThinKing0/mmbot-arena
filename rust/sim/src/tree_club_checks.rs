@@ -1,4 +1,4 @@
-// Tests of tree clubs: every one the bots propose passes check_action. TREE_CLUB_MTF names the file of a 'Mech with
+// Tests of found clubs, trees and limbs: every one the bots propose passes check_action. TREE_CLUB_MTF names the file of a 'Mech with
 // two hands (Quickdraw QKD-4G).
 use super::*;
 use crate::hex::Coord;
@@ -52,7 +52,7 @@ fn every_club_the_chooser_proposes_is_accepted() {
             states += 1;
             // The full club calculator still values what check_action cannot accept.
             let free = crate::bot::best_physical(&board, &ms, a).0;
-            if free.kind == Kind::MeleeRight && tree_club_tn(&board, &ms[a], &ms[b], free.physical_twist).is_none() {
+            if free.kind == Kind::MeleeRight && found_club_tn(&board, &ms[a], &ms[b], free.physical_twist).is_none() {
                 narrowed += 1;
             }
             let d = choose_physical_after(&board, &ms, &p, a)
@@ -60,10 +60,9 @@ fn every_club_the_chooser_proposes_is_accepted() {
                     water {water} building {building} prone {prone} fired {fired}"));
             if d.kind == Kind::MeleeRight {
                 clubs += 1;
-                assert_eq!(item, W::TreeClub);
             }
             // Where the full calculator picks a supported swing, the chooser does too.
-            if free.kind == Kind::MeleeRight && tree_club_tn(&board, &ms[a], &ms[b], free.physical_twist).is_some() {
+            if free.kind == Kind::MeleeRight && found_club_tn(&board, &ms[a], &ms[b], free.physical_twist).is_some() {
                 assert_eq!((d.kind, d.target_idx, d.physical_twist), (free.kind, free.target_idx, free.physical_twist));
             }
         }}}}}}}}
@@ -82,4 +81,106 @@ fn a_built_in_melee_weapon_is_still_refused_not_ignored() {
     let p = project_physical(&board, &ms, 0, 0, &[]).unwrap();
     assert_eq!(crate::bot::best_physical(&board, &ms, 0).0.kind, Kind::MeleeRight);
     assert_eq!(choose_physical_after(&board, &ms, &p, 0).err(), Some("illegal physical declaration"));
+}
+
+// Core p.77. The target's hex is `level` higher; Depth 1 water puts a 'Mech one level lower.
+#[test]
+fn the_levels_and_water_of_a_swing() {
+    rules();
+    for item in [W::TreeClub, W::Club] {
+        for (level, from_water, to_water, prone, allowed) in [
+            (0, 0, 0, false, true), (1, 0, 0, false, true), (-1, 0, 0, false, true), (2, 0, 0, false, false), (-2, 0, 0, false, false),
+            (0, 0, 0, true, true), (1, 0, 0, true, true), (-1, 0, 0, true, false),
+            (0, 1, 0, false, true), (0, 0, 1, false, true), (1, 1, 1, false, true), (0, 1, 1, true, false),
+        ] {
+            let (mut board, mut ms) = pair(0);
+            ms[0].facing = 0;
+            ms[0].melee_weapon = [W::None, item];
+            ms[1].prone = prone;
+            board.get_mut(ms[0].pos).water = from_water;
+            board.get_mut(ms[1].pos).water = to_water;
+            board.get_mut(ms[1].pos).elevation = level;
+            assert_eq!(found_club_tn(&board, &ms[0], &ms[1], 0).is_some(), allowed,
+                       "{item:?} level {level} water {from_water}/{to_water} prone {prone}");
+        }
+    }
+}
+
+/// Whether any of 400 swings hit a leg, and the head.
+fn struck(level: i8) -> (bool, bool) {
+    let (mut legs, mut head) = (false, false);
+    for seed in 0..400 {
+        let (mut board, mut ms) = pair(0);
+        ms[0].facing = 0;
+        ms[0].piloting = 0;
+        ms[0].melee_weapon = [W::None, W::Club];
+        board.get_mut(ms[1].pos).elevation = level;
+        let before = ms[1].armor;
+        let d = Phys { attacker_idx: 0, target_idx: 1, kind: Kind::MeleeRight, physical_twist: 0 };
+        let schedule = physical_turns(&board, &ms, 0, 1);
+        let acts: Vec<Phys> = schedule.iter().map(|&t| if t == 0 { d } else { Phys { attacker_idx: 1, target_idx: 1, kind: Kind::None, physical_twist: 0 } }).collect();
+        resolve_physical_accepted(&board, &mut ms, 0, &acts, &mut Rng::new(seed)).unwrap();
+        if ms[1].prone { continue; } // a fall adds hits of its own
+        legs |= before[6] != ms[1].armor[6] || before[7] != ms[1].armor[7];
+        head |= before[0] != ms[1].armor[0];
+        assert_eq!(ms[0].melee_weapon[1], W::Club, "only a tree breaks");
+    }
+    (legs, head)
+}
+
+#[test]
+fn a_club_uses_the_table_of_its_level() {
+    rules();
+    // Core p.77: upwards the Kick Location Table, downwards the Punch Location Table, else the Hit Location Table.
+    assert_eq!(struck(1), (true, false));
+    assert_eq!(struck(-1), (false, true));
+    assert_eq!(struck(0), (true, true));
+}
+
+#[test]
+fn a_twist_and_a_swing_are_one_turn() {
+    rules();
+    let (board, mut ms) = pair(0);
+    ms[0].facing = 1; // the target is one hexside to the left of its front
+    ms[0].pos = Coord::new(4, 7);
+    ms[1].pos = ms[0].pos.neighbor(5);
+    ms[0].melee_weapon = [W::None, W::TreeClub];
+    let swing = |twist: i8| Phys { attacker_idx: 0, target_idx: 1, kind: Kind::MeleeRight, physical_twist: twist };
+    let read = |d: Phys, postures: &[usize]| project_physical_with_postures(&board, &ms, 1, 0, &[d], postures).map(|_| ());
+    assert_eq!(read(swing(0), &[]), Err("illegal physical declaration"));
+    read(swing(-1), &[0]).unwrap();
+    assert_eq!(read(swing(-1), &[]), Err("missing or spurious posture marker"));
+}
+
+#[test]
+fn a_limb_is_picked_up_and_leaves_the_hex() {
+    rules();
+    let (mut board, mut ms) = pair(0);
+    let ids = [10u32, 11];
+    for m in &mut ms { m.moved_this_turn = true; }
+    let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [1, 0] };
+    let hold = [Shot::hold(0)];
+    let read = |board: &Board, ms: &[Mech], source: Finder| {
+        let h = PublicHistory { phase, actor_ids: &ids, shots: &hold, hex: &[], finders: &[source], standalone: &[] };
+        let expected = bind_public(board, ms, h)?;
+        let mut after = ms.to_vec();
+        import_public(board, &mut after, &expected, h).map(|p| (p.into_prefix(), after))
+    };
+    let refused = "no such club in the hex";
+    assert_eq!(read(&board, &ms, Finder::Limb(0)).err(), Some(refused));
+    ms[1].limbs_left[2] = Some(ms[0].pos);
+    let (prefix, after) = read(&board, &ms, Finder::Limb(0)).unwrap();
+    assert_eq!((after[0].melee_weapon, after[1].limbs_left, prefix.club_finders()), ([W::None, W::Club], [None; 4], &[0][..]));
+    // With a tree beside it the limb goes first.
+    board.get_mut(ms[0].pos).woods = 1;
+    assert_eq!(read(&board, &ms, Finder::Tree(0)).err(), Some(refused));
+    read(&board, &ms, Finder::Limb(0)).unwrap();
+    ms[1].limbs_left = [None; 4];
+    read(&board, &ms, Finder::Tree(0)).unwrap();
+    // Taken without one hand, a club cannot be swung.
+    ms[0].arm_has_hand[0] = false;
+    let (_, after) = read(&board, &ms, Finder::Tree(0)).unwrap();
+    assert_eq!((after[0].melee_weapon[1], found_club_tn(&board, &after[0], &after[1], 0)), (W::TreeClub, None));
+    ms[0].melee_weapon = [W::None, W::Club];
+    assert_eq!(read(&board, &ms, Finder::Tree(0)).err(), Some("the unit already has a club"));
 }

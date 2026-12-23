@@ -80,7 +80,7 @@ public final class GameLogUploader {
         HttpRequest.Builder req = HttpRequest.newBuilder(endpoint)
                 .timeout(TIMEOUT)
                 .header("Content-Type", "application/zip")
-                .header("X-Client-Version", "0.1")
+                .header("X-Client-Version", GameLogCapture.VERSION)
                 .header("X-Content-SHA256", digest);
         if (anonPlayerId != null && !anonPlayerId.isBlank()) {
             req.header("X-Anonymous-Id", anonPlayerId.trim());

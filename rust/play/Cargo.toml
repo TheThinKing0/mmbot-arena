@@ -1,0 +1,20 @@
+# The game runner. It compiles the bots' own ../src/main.rs with the feature "play", which adds the files in src/ here.
+[package]
+name="play"
+edition="2021"
+publish=false
+version="0.1.0"
+license="GPL-3.0-or-later"
+[[bin]]
+name="play"
+path="../src/main.rs"
+[dependencies]
+move-planner={path="../move-planner",features=["proposer","evaluator"]}
+bot-sim={path="../sim"}
+position-eval={path="../position-eval",features=["volley"]}
+[features]
+default=["play"]
+play=[]
+check_hits=[]
+[profile.release]
+codegen-units=1

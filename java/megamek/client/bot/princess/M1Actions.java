@@ -19,8 +19,9 @@ final class M1Actions {
 
     static String source(Game g, Entity a) {
         var h = g.getHex(a.getBoardLocation());
-        check(h != null && h.terrainLevel(Terrains.ARMS) <= 0 && h.terrainLevel(Terrains.LEGS) <= 0,
-              "a loose limb in the hex could also be picked up");
+        check(h != null, "no hex");
+        // The server takes a limb first.
+        if (h.terrainLevel(Terrains.ARMS) > 0 || h.terrainLevel(Terrains.LEGS) > 0) return "LIMB";
         var rules = Game.rulesManager.getRulesPhysical();
         if (rules.isGirderClubFoundInRubbleWithoutRoll()
               && h.terrainLevel(Terrains.RUBBLE) >= rules.getClubFindInRubble()) return "GIRDER";

@@ -327,6 +327,7 @@ pub fn declare(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate,
         target_idx: target,
         target_id: t.id,
         target_pos: t.pos,
+        target_prone: t.prone,
         mp_spent: mv.mp_spent,
         resolved: false,
         dfa: kind == DFA,
@@ -383,6 +384,13 @@ pub fn live_attack(board: &Board, snapshot: &[Mech], i: usize) -> Option<Physica
 #[inline]
 pub fn airborne(m: &Mech) -> bool {
     crate::attack_rules::on(crate::attack_rules::DFA) && m.charge.is_some_and(|o| o.dfa && !o.resolved)
+}
+
+/// The level that a unit in the air for a DFA stands at: the higher of its own and its target's hex, plus the target's
+/// height (Core p.79).
+pub fn air_level(board: &Board, m: &Mech) -> Option<i8> {
+    let o = m.charge.filter(|_| airborne(m))?;
+    Some(board.get(m.pos).elevation.max(board.get(o.target_pos).elevation) + if o.target_prone { 1 } else { 2 })
 }
 
 /// End of the Ranged Attack Phase (Core p.80): a DFA whose target was destroyed is cancelled. The attacker lands in
@@ -588,7 +596,7 @@ pub fn charged_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> f
 pub fn live_charge_order(mechs: &mut [Mech], idx: usize, target: usize, dfa: bool, mp: u8) {
     let t = mechs[target];
     let from = mechs[idx].pos;
-    mechs[idx].charge = Some(ChargeOrder { target_idx: target, target_id: t.id, target_pos: t.pos, mp_spent: mp,
+    mechs[idx].charge = Some(ChargeOrder { target_idx: target, target_id: t.id, target_pos: t.pos, target_prone: t.prone, mp_spent: mp,
         resolved: false, dfa, from, forced_miss: false, cancelled: false, seq: 0, });
 }
 impl ChargeOrder {

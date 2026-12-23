@@ -23,3 +23,8 @@ pub mod map_entry;
 pub mod alternating_turns;
 
 pub mod phase_history;
+mod split_weapons;
+pub mod guidance;
+pub mod aiming;
+#[cfg(test)]
+mod new_design_checks;

@@ -10,5 +10,6 @@ bot-sim={path="sim"}
 position-eval={path="position-eval",features=["volley"]}
 [features]
 check_hits=[]
+play=[]
 [profile.release]
 codegen-units=1

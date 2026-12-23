@@ -1,0 +1,134 @@
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -6758,11 +6758,7 @@
+ 
+     @Override
+     public boolean isGyroDestroyed() {
+-        if (getGyroType() == GYRO_HEAVY_DUTY) {
+-            return getGyroHits() > 2;
+-        } else {
+-            return getGyroHits() > 1;
+-        }
++        return getGyroHits() >= Game.rulesManager.getRulesEquipment().hitsToDestroyGyro(getGyroType());
+     }
+ 
+     @Override
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23331,10 +23331,9 @@
+     private void handleGyroCriticalHit(Entity en, int loc, Vector<Report> reports) {
+         int actualGyroHits = en.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_GYRO, loc);
+ 
+-        // Special case: LandAirMek crashes when airborne with gyro destroyed (3+ hits for HD, 2+ for standard)
+-        boolean isGyroDestroyed = (en.getGyroType() == Mek.GYRO_HEAVY_DUTY)
+-              ? (actualGyroHits >= 3)
+-              : (actualGyroHits >= 2);
++        // Special case: LandAirMek crashes when airborne with gyro destroyed
++        boolean isGyroDestroyed = actualGyroHits
++              >= Game.rulesManager.getRulesEquipment().hitsToDestroyGyro(en.getGyroType());
+ 
+         if (isGyroDestroyed && en instanceof LandAirMek && en.isAirborneVTOLorWIGE()) {
+             crashAirMek(en,
+--- /dev/null
++++ b/megamek/unittests/megamek/common/units/HeavyDutyGyroDestroyedTest.java
+@@ -0,0 +1,100 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.units;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Player;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.98 */
++class HeavyDutyGyroDestroyedTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Mek mek(String rules, int gyroType, int gyroHits) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(owner);
++        game.addEntity(mek);
++        mek.setGyroType(gyroType);
++        int left = gyroHits;
++        for (int index = 0; (index < 12) && (left > 0); index++) {
++            CriticalSlot slot = mek.getCritical(Mek.LOC_CENTER_TORSO, index);
++            if ((slot.getType() == CriticalSlot.TYPE_SYSTEM) && (slot.getIndex() == Mek.SYSTEM_GYRO)) {
++                slot.setDestroyed(true);
++                left--;
++            }
++        }
++        assertEquals(0, left, "Control: the gyro has enough slots");
++        return mek;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "0, false", "1, false", "2, false", "3, false", "4, true" })
++    void coreFourthHitDestroysAHeavyDutyGyro(int hits, boolean destroyed) {
++        Mek mek = mek(OptionsConstants.RULES_CORE, Mek.GYRO_HEAVY_DUTY, hits);
++        assertEquals(destroyed, mek.isGyroDestroyed());
++        assertEquals(!destroyed, mek.getBasePilotingRoll().getValue() < 100, "A destroyed gyro fails every roll");
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "1, false", "2, true" })
++    void coreStandardGyro(int hits, boolean destroyed) {
++        assertEquals(destroyed, mek(OptionsConstants.RULES_CORE, Mek.GYRO_STANDARD, hits).isGyroDestroyed());
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "2, false", "3, true" })
++    void totalWarfareHeavyDutyGyro(int hits, boolean destroyed) {
++        assertEquals(destroyed, mek(OptionsConstants.RULES_TW, Mek.GYRO_HEAVY_DUTY, hits).isGyroDestroyed());
++    }
++}

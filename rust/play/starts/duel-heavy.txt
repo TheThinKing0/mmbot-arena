@@ -1,0 +1,4 @@
+board boards/Deserts/16x17 Washout 2.board
+
+unit 1  hex 0802  facing S  gunnery 4  piloting 5  bv 1311  file mekfiles/meks/3039u/Warhammer WHM-6L.mtf
+unit 2  hex 0816  facing N  gunnery 4  piloting 5  bv 1310  file mekfiles/meks/3039u/Orion ON1-V-DC.mtf

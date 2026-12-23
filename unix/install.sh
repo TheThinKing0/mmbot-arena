@@ -159,10 +159,20 @@ fi
 
 echo "Installing into $install_dir ..."
 mkdir -p "$install_dir/bots" "$install_dir/lib" "$install_dir/licenses" "$install_dir/home"
-for name in "$file_name-Bots.jar" play.sh common.sh README.txt LICENSE-GPLv3.txt THIRD-PARTY-NOTICES.txt LIBRARIES.md; do
+for name in "$file_name-Bots.jar" play.sh common.sh README.txt LICENSE-GPLv3.txt THIRD-PARTY-NOTICES.txt LIBRARIES.md BOT_SUPPORT.md; do
     cp "$kit/$name" "$install_dir/$name"
 done
 cp "$kit"/lib/*.jar "$install_dir/lib/"
+# Remove the libraries that the version installed here before had listed in installed.sha256 and this one does not have.
+# A file that is not in that list, or was changed since, stays. Names are compared without case, as macOS does.
+if [ -f "$install_dir/installed.sha256" ] && [ ! -L "$install_dir/lib" ]; then
+    sed -n 's#^\([0-9a-f]\{64\}\)  lib/\([^/]*\.jar\)$#\1 \2#p' "$install_dir/installed.sha256" |
+        while read -r sha name; do
+            file=$install_dir/lib/$name
+            if printf '%s\n' "$list" | grep -iqF "  lib/$name" || [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
+            if (cd "$install_dir" && printf '%s  lib/%s\n' "$sha" "$name" | sha256_check 2>/dev/null); then rm -f "$file"; fi
+        done
+fi
 cp "$kit"/licenses/* "$install_dir/licenses/"
 for bot in queen council; do
     # A new file, not a new content: macOS remembers the signature of a program that has run.
@@ -183,8 +193,17 @@ if [ "$game_data" != "$install_dir/data" ]; then
         work=
     fi
 fi
+# MegaMek reads again only the unit files newer than its list of units, so after an update it would keep the values that
+# the old version worked out. Without the list it makes a new one at the next start.
+# One that came with --game-data goes too: it names the files of the folder it was made in, and every unit would be there twice.
+cache=$install_dir/data/mekfiles/units.cache
+if [ -f "$cache" ] && [ ! -L "$cache" ] && [ ! -L "$install_dir/data/mekfiles" ]; then rm -f "$cache"; fi
 printf '%s\n' "$list" | grep -E "  ($file_name-Bots\.jar|lib/.*|bots/$platform/.*)\$" |
     sed "s#  bots/$platform/#  bots/#" > "$install_dir/installed.sha256"
+# For later versions: every file of this version. Those of mmconf are the defaults it came with; an mmconf that was
+# already here is kept as it was.
+printf '%s\n' "$list" | grep -v '  install\.sh$' |
+    sed -e "s#  bots/$platform/#  bots/#" -e '/  bots\/.*\//d' -e 's#  Runtime/#  #' > "$install_dir/installed-files.sha256"
 printf '%s\n' "$java" > "$install_dir/java.txt"
 
 if [ $shortcut = 1 ]; then

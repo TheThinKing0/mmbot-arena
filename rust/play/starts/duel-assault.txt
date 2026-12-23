@@ -1,0 +1,4 @@
+board boards/GrassLands/16x17 Grasslands Open Terrain 2.board
+
+unit 1  hex 0802  facing S  gunnery 4  piloting 5  bv 1605  file mekfiles/meks/3039u/Awesome AWS-8Q.mtf
+unit 2  hex 0816  facing N  gunnery 4  piloting 5  bv 1624  file mekfiles/meks/3039u/Stalker STK-3H.mtf

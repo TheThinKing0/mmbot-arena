@@ -49,6 +49,29 @@ fn clean_slot_token(raw: &str) -> (String, bool) {
     (s.trim().to_lowercase(), rear)
 }
 
+/// Weapons whose names the loose matchers below would give another row, by their letters and digits without the prefix
+/// of the tech base. The same names stand in their ammunition.
+const EXACT: &[(&str, bool, WeaponType)] = {
+    use WeaponType::*;
+    &[
+        ("lightautocannon2", false, LightAC2), ("lac2", false, LightAC2), ("lightautocannon5", false, LightAC5),
+        ("lac5", false, LightAC5), ("binarylaserblazercannon", false, Blazer), ("blazer", false, Blazer),
+        ("binarylasercannon", false, Blazer), ("smallreengineeredlaser", false, SmallReengineeredLaser),
+        ("mediumreengineeredlaser", false, MediumReengineeredLaser), ("largereengineeredlaser", false, LargeReengineeredLaser),
+        ("smallxpulselaser", false, SmallXPulseLaser), ("mediumxpulselaser", false, MediumXPulseLaser),
+        ("largexpulselaser", false, LargeXPulseLaser), ("ersmallpulselaser", true, ClanERSmallPulseLaser),
+        ("ermediumpulselaser", true, ClanERMediumPulseLaser), ("erlargepulselaser", true, ClanERLargePulseLaser),
+    ]
+};
+
+fn exact_weapon(tok: &str) -> Option<WeaponType> {
+    let compact = tok.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().replace("ammo", "");
+    let clan = compact.strip_prefix("clan").or_else(|| compact.strip_prefix("cl"));
+    let name = clan.or_else(|| compact.strip_prefix("is")).unwrap_or(&compact);
+    // The Clan weapons here always carry their prefix.
+    EXACT.iter().find(|e| e.0 == name && e.1 == clan.is_some()).map(|e| e.2)
+}
+
 /// Map a normalized slot token to a `WeaponType`.
 fn match_weapon_token(tok: &str, default_clan: bool) -> Option<WeaponType> {
     use WeaponType::*;
@@ -66,6 +89,9 @@ fn match_weapon_token(tok: &str, default_clan: bool) -> Option<WeaponType> {
         return None;
     }
 
+    if let Some(w) = exact_weapon(tok) {
+        return Some(w);
+    }
     let is_clan = tok.starts_with("cl")
         || tok.starts_with("clan ")
         || (!tok.starts_with("is") && !tok.starts_with("inner sphere") && default_clan);
@@ -135,7 +161,6 @@ fn match_weapon_token(tok: &str, default_clan: bool) -> Option<WeaponType> {
             }
             return Some(ClanHeavySmallLaser);
         }
-        // X-Pulse lasers map to pulse lasers
         if stripped.contains("pulse") {
             if stripped.contains("large") {
                 return Some(if is_clan { ClanLargePulseLaser } else { LargePulseLaser });
@@ -334,7 +359,10 @@ const MODELLED_WEAPONS: &[WeaponType] = {
         MachineGun, ClanMG, AC2, AC5, AC10, AC20, UAC2, UAC5, UAC10, UAC20, ClanUAC2, ClanUAC5, ClanUAC10, ClanUAC20,
         GaussRifle, ClanGaussRifle, LightGaussRifle, HeavyGaussRifle, ClanAPGauss, LRM5, LRM10, LRM15, LRM20,
         ClanLRM5, ClanLRM10, ClanLRM15, ClanLRM20, SRM2, SRM4, SRM6, ClanSRM2, ClanSRM4, ClanSRM6, StreakSRM2,
-        StreakSRM4, StreakSRM6, ClanStreakSRM2, ClanStreakSRM4, ClanStreakSRM6, MRM10, MRM20, MRM30, TAG,
+        StreakSRM4, StreakSRM6, ClanStreakSRM2, ClanStreakSRM4, ClanStreakSRM6, MRM10, MRM20, MRM30, MRM40, TAG, LightMG,
+        HeavyMG, SnubNosePPC, LightAC2, LightAC5, Blazer, SmallReengineeredLaser, MediumReengineeredLaser,
+        LargeReengineeredLaser, SmallXPulseLaser, MediumXPulseLaser, LargeXPulseLaser, ClanERSmallPulseLaser,
+        ClanERMediumPulseLaser, ClanERLargePulseLaser,
     ]
 };
 
@@ -364,6 +392,8 @@ fn variant_family(compact: &str) -> Option<&'static str> {
         ("lightauto", "light autocannon"),
         ("lac2", "light autocannon"),
         ("lac5", "light autocannon"),
+        ("lac10", "light autocannon"),
+        ("lac20", "light autocannon"),
         ("heavyflamer", "heavy flamer"),
         ("erflamer", "ER flamer"),
         ("vehicle", "vehicle flamer"),
@@ -458,7 +488,32 @@ pub fn munition_of(tok: &str) -> Munition {
             return Munition::Other;
         }
     }
+    if compact.contains("artemisv") {
+        return Munition::Other;
+    }
+    if compact.contains("artemis") {
+        return Munition::ArtemisIv;
+    }
     Munition::Standard
+}
+
+/// Whether `tok` is a name of `w` or of its ammunition. The matchers above read parts of names, so that "Autocannon/15"
+/// looks like an AC/5 to them.
+fn own_name(tok: &str, w: WeaponType) -> bool {
+    let bare = |s: &str| {
+        let s: String = s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        s.strip_prefix("clan").or_else(|| s.strip_prefix("cl")).or_else(|| s.strip_prefix("is")).unwrap_or(&s).to_string()
+    };
+    let mut name = tok.to_string();
+    for word in ["(clan)", "artemis-capable", "narc-capable", " - full", " - half", "ammo", "rifle"] {
+        name = name.replace(word, "");
+    }
+    let (name, row) = (bare(&name), bare(&w.spec().name.replace(" Rifle", "")));
+    const SHORT: &[(&str, &str)] = &[
+        ("autocannon", "ac"), ("snppc", "snubnoseppc"), ("mg", "machinegun"), ("lightmg", "lightmachinegun"),
+        ("heavymg", "heavymachinegun"),
+    ];
+    name == row || SHORT.iter().any(|(a, b)| name.strip_prefix(a).is_some_and(|rest| format!("{b}{rest}") == row))
 }
 
 /// The class of one slot item of a design whose tech base is `default_clan`.
@@ -484,10 +539,15 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
     match compact.as_str() {
         // structure and armour kinds are checked in `header_class`
         "isendosteel" | "clanendosteel" | "endosteel" | "isferrofibrous" | "clanferrofibrous" | "ferrofibrous"
+        // Core pp.94, 201, 205: slots that take no critical hits
+        | "islightferrofibrous" | "isheavyferrofibrous" | "isendocomposite" | "clanendocomposite"
         | "heatsink" | "isdoubleheatsink" | "cldoubleheatsink" | "doubleheatsink" | "clandoubleheatsink"
         | "jumpjet" | "iscase" | "clcase" | "case" => return Modelled,
         "isantimissilesystem" | "clantimissilesystem" | "isams" | "clams" | "isamsammo" | "clamsammo" => return Modelled,
         "istag" | "cltag" => return Modelled,
+        "isguardianecmsuite" | "isguardianecm" | "clecmsuite" | "clanecmsuite" => return Modelled,
+        "isartemisiv" | "clartemisiv" => return Modelled,
+        "istargetingcomputer" | "cltargetingcomputer" => return Modelled,
         // C3 is carried, never networked
         "isc3slaveunit" | "isc3masterunit" | "isc3boostedsystemslaveunit" | "isc3masterboostedsystemunit" | "isc3iunit"
         | "clc3slaveunit" | "clc3masterunit" => return Inert,
@@ -496,6 +556,9 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         "novacews" => return Unsupported("Nova CEWS"),
         _ => {}
     }
+    if exact_weapon(tok).is_some() {
+        return Modelled;
+    }
     if let Some(fam) = variant_family(&compact) {
         return Unsupported(fam);
     }
@@ -503,21 +566,22 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         return match match_ammo_token(tok, default_clan) {
             Some((w, _)) if !MODELLED_WEAPONS.contains(&w) => Unsupported("ammunition of a weapon not modelled"),
             Some(_) if !munition_of(tok).modelled() => Unsupported("special munition"),
+            Some((w, _)) if !own_name(tok, w) => Unsupported("ammunition of a weapon not modelled"),
             Some(_) => Modelled,
             None => Unsupported("ammunition of a weapon not modelled"),
         };
     }
     // parsed equipment without rules in the simulator
     const KNOWN: &[(&str, &str)] = &[
+        ("angel", "Angel ECM"),
+        ("watchdog", "Watchdog CEWS"),
         ("ecm", "ECM"),
-        ("angel", "ECM"),
         ("activeprobe", "active probe"),
-        ("watchdog", "ECM"),
         ("laserantimissile", "laser AMS"),
         ("masc", "MASC"),
         ("supercharger", "supercharger"),
         ("targetingcomputer", "targeting computer"),
-        ("artemis", "Artemis IV/V"),
+        ("artemis", "Artemis V"),
         ("apollo", "Apollo FCS"),
         ("caseii", "CASE II"),
         ("hatchet", "physical weapon"),
@@ -535,7 +599,7 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         }
     }
     match match_weapon_token(tok, default_clan) {
-        Some(w) if MODELLED_WEAPONS.contains(&w) => Modelled,
+        Some(w) if MODELLED_WEAPONS.contains(&w) && own_name(tok, w) => Modelled,
         Some(_) => Unsupported("weapon not modelled"),
         None => Unsupported("item not modelled"),
     }
@@ -558,7 +622,8 @@ pub fn header_class(key: &str, val: &str) -> SlotClass {
             _ => Unsupported("not a biped 'Mech"),
         },
         "engine" => match compact.as_str() {
-            "fusionengine" | "xlengine" | "lightengine" => Modelled,
+            // Core p.204: no rule but engine hits; the compact engine has its three slots in the centre torso.
+            "fusionengine" | "xlengine" | "lightengine" | "compactengine" => Modelled,
             _ => Unsupported("engine type not modelled"),
         },
         "myomer" => match compact.as_str() {
@@ -566,19 +631,23 @@ pub fn header_class(key: &str, val: &str) -> SlotClass {
             _ => Unsupported("myomer not modelled"),
         },
         "armor" => match compact.as_str() {
-            "standard" | "standardarmor" | "ferrofibrous" => Modelled,
+            "standard" | "standardarmor" | "ferrofibrous" | "lightferrofibrous" | "heavyferrofibrous" => Modelled,
+            // Not in Core. MegaMek gives a BattleMech's primitive armour and cockpit no rule in play.
+            "primitive" => Modelled,
             _ => Unsupported("armour type not modelled"),
         },
         "structure" => match compact.as_str() {
-            "standard" | "isstandard" | "clanstandard" | "isendosteel" | "clanendosteel" | "endosteel" => Modelled,
+            "standard" | "isstandard" | "clanstandard" | "isendosteel" | "clanendosteel" | "endosteel" | "isendocomposite"
+            | "clanendocomposite" => Modelled,
             _ => Unsupported("internal structure not modelled"),
         },
         "gyro" => match compact.as_str() {
-            "standardgyro" | "xlgyro" => Modelled,
+            // Core p.204: no rule but gyro hits; the compact gyro has two slots.
+            "standardgyro" | "xlgyro" | "compactgyro" => Modelled,
             _ => Unsupported("gyro not modelled"),
         },
         "cockpit" => match compact.as_str() {
-            "standardcockpit" | "smallcockpit" | "torsomountedcockpit" | "commandconsole" | "virtualrealitypilotingpod" => Modelled,
+            "standardcockpit" | "primitivecockpit" | "smallcockpit" | "torsomountedcockpit" | "commandconsole" | "virtualrealitypilotingpod" => Modelled,
             _ => Unsupported("cockpit not modelled"),
         },
         "heat sinks" => match compact.as_str() {
@@ -621,6 +690,19 @@ pub fn pool_manifest_hash(designs: &[(String, String)]) -> String {
     format!("{h:016x}")
 }
 
+/// The weapon and the ammunition that a slot line of a design stands for, if the import accepts it.
+#[cfg(test)]
+pub(crate) fn weapon_of_line(line: &str, default_clan: bool) -> Option<(WeaponType, bool)> {
+    let (tok, _) = clean_slot_token(line);
+    if slot_class(&tok, default_clan) != SlotClass::Modelled {
+        return None;
+    }
+    match match_ammo_token(&tok, default_clan) {
+        Some((w, _)) => Some((w, true)),
+        None => match_weapon_token(&tok, default_clan).map(|w| (w, false)),
+    }
+}
+
 const LOC_NAMES: [&str; 8] = ["HD", "CT", "LT", "RT", "LA", "RA", "LL", "RL"];
 
 fn location_header(line: &str) -> Option<usize> {
@@ -657,6 +739,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
     let mut tonnage: u8 = 0;
     let mut engine_type = EngineType::Standard;
     let mut double_hs = false;
+    let mut clan_sinks = None;
     let mut heat_sinks: u8 = 10;
     let mut walk_mp: u8 = 4;
     let mut jump_mp: u8 = 0;
@@ -733,7 +816,8 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                     if vl.contains("xxl") {
                         engine_type = EngineType::XXL;
                     } else if vl.contains("xl") {
-                        if vl.contains("clan") || is_clan {
+                        // The file names the maker's side; an unmarked XL engine follows the design.
+                        if vl.contains("clan") || (is_clan && !vl.contains("(is)") && !vl.contains("inner sphere")) {
                             engine_type = EngineType::ClanXL;
                         } else {
                             engine_type = EngineType::ISXL;
@@ -758,6 +842,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                         heat_sinks = num_tok.parse::<u8>().unwrap_or(10);
                     }
                     double_hs = vl.contains("double");
+                    clan_sinks = if vl.contains("clan") { Some(true) } else if vl.contains("is ") { Some(false) } else { None };
                 }
                 "walk mp" => {
                     walk_mp = val.parse::<u8>().unwrap_or(4);
@@ -831,6 +916,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
         has_hands,
     );
     mech.has_tsm = has_tsm;
+    mech.clan_sinks = clan_sinks.unwrap_or(is_clan);
     mech.has_stealth_armor = has_stealth;
     mech.vr_pod = vr_pod;
     mech.cockpit = cockpit;
@@ -997,6 +1083,10 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
             if tok.contains("ecm") || tok.contains("angel") {
                 mech.has_ecm = true;
                 record(&mut mech, CritSlot::ECM);
+                // The Guardian has two slots, the Clan suite one.
+                if mech.crits.iter().flatten().filter(|&&c| c == CritSlot::ECM).count() > if tok.starts_with("is") { 2 } else { 1 } {
+                    refused.push("two ECM suites".into()); // Core p.200: one works at a time, the player's choice
+                }
                 active_weapon = None;
                 continue;
             }
@@ -1042,10 +1132,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
             }
             // "Artemis-capable" in a bin's name does not mean a fire-control system.
             if tok.contains("artemis") && !tok.contains("ammo") {
-                if let Some(w_idx) = last_missile_idx {
-                    mech.weapons[w_idx as usize].has_artemis_iv = true;
-                    record(&mut mech, CritSlot::ArtemisIV(w_idx));
-                }
+                record(&mut mech, CritSlot::ArtemisIV(crate::guidance::UNLINKED));
                 active_weapon = None;
                 continue;
             }
@@ -1120,6 +1207,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                         ac_damaged: false,
                         has_artemis_iv: false,
                         has_apollo: false,
+                        loc2: None,
                     };
                     mech.num_weapons += 1;
                     record(&mut mech, CritSlot::Weapon(idx));
@@ -1147,6 +1235,9 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                 .saturating_add(leg_hs_slot_count / hs_slots_per_unit);
         }
     }
+
+    crate::split_weapons::join(&mut mech);
+    crate::guidance::link(&mut mech, refused);
 
     // Stealth Armor starts active if ECM is also mounted
     if mech.has_stealth_armor && mech.has_ecm {
@@ -1233,12 +1324,12 @@ mod tests {
             assert_eq!(weapon("CLMediumPulseLaser", clan_unit), Some(ClanMediumPulseLaser));
             assert_eq!(weapon("CLLargePulseLaser", clan_unit), Some(ClanLargePulseLaser));
             assert_eq!(weapon("CLMicroPulseLaser", clan_unit), Some(ClanMicroPulseLaser));
-            assert_eq!(weapon("ISSmallXPulseLaser", clan_unit), Some(SmallPulseLaser));
-            assert_eq!(weapon("ISMediumXPulseLaser", clan_unit), Some(MediumPulseLaser));
-            assert_eq!(weapon("ISLargeXPulseLaser", clan_unit), Some(LargePulseLaser));
-            assert_eq!(weapon("CLERSmallPulseLaser", clan_unit), Some(ClanSmallPulseLaser));
-            assert_eq!(weapon("CLERMediumPulseLaser", clan_unit), Some(ClanMediumPulseLaser));
-            assert_eq!(weapon("CLERLargePulseLaser", clan_unit), Some(ClanLargePulseLaser));
+            assert_eq!(weapon("ISSmallXPulseLaser", clan_unit), Some(SmallXPulseLaser));
+            assert_eq!(weapon("ISMediumXPulseLaser", clan_unit), Some(MediumXPulseLaser));
+            assert_eq!(weapon("ISLargeXPulseLaser", clan_unit), Some(LargeXPulseLaser));
+            assert_eq!(weapon("CLERSmallPulseLaser", clan_unit), Some(ClanERSmallPulseLaser));
+            assert_eq!(weapon("CLERMediumPulseLaser", clan_unit), Some(ClanERMediumPulseLaser));
+            assert_eq!(weapon("CLERLargePulseLaser", clan_unit), Some(ClanERLargePulseLaser));
         }
     }
 
@@ -1334,15 +1425,14 @@ Fusion Engine\nGyro\nGyro\nGyro\nGyro\nFusion Engine\nFusion Engine\nFusion Engi
     fn re_engineered_laser_is_not_an_engine_slot() {
         let mut refused = vec![];
         let m = parse_mtf_checked(RE_ENGINEERED_MTF, 0, 0, &mut refused).unwrap();
-        assert_eq!(refused, vec!["Large Re-engineered Laser [RA]: re-engineered laser".to_string(); 2]);
-        assert_eq!(parse_mtf_str(RE_ENGINEERED_MTF, 0, 0).is_err(), !crate::game_rules::all_off(), "strict while the game rules are on");
+        assert_eq!(refused, Vec::<String>::new());
         let ra = &m.crits[LOC_RA][..m.crit_counts[LOC_RA] as usize];
         assert!(!ra.iter().any(|c| *c == CritSlot::Engine), "{ra:?}");
         let ct = &m.crits[LOC_CT][..m.crit_counts[LOC_CT] as usize];
         assert_eq!(ct.iter().filter(|c| **c == CritSlot::Engine).count(), 6);
         let mut ws: Vec<_> = m.weapons[..m.num_weapons as usize].iter().map(|w| w.wtype as u8).collect();
         ws.sort();
-        assert_eq!(ws, vec![SmallLaser as u8, MediumLaser as u8, LargeLaser as u8]);
+        assert_eq!(ws, vec![SmallLaser as u8, MediumLaser as u8, LargeReengineeredLaser as u8]);
     }
 
     #[test]

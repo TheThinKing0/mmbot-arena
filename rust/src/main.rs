@@ -477,6 +477,28 @@ fn parallel_map<T:Send,F:Fn(usize)->T+Sync>(n:usize,board:&bot_sim::hex::Board,f
     });
     out.into_iter().map(|x|x.unwrap()).collect()
 }
+/// Playout scores, `batch` for each candidate. One that could not be played says nothing about its candidate: it takes
+/// the mean of the candidate's others, else of the other candidates with the same dice, else of all.
+fn without_failures(flat:Vec<Result<f64,&'static str>>,batch:usize)->Result<Vec<f64>,&'static str>{
+    let Some(&why)=flat.iter().find_map(|x|x.as_ref().err()) else {return flat.into_iter().collect()};
+    let mean=|of:&mut dyn Iterator<Item=usize>|{let v:Vec<f64>=of.filter_map(|x|flat[x].ok()).collect();
+        (!v.is_empty()).then(||v.iter().sum::<f64>()/v.len() as f64)};
+    let n=flat.len();
+    eprintln!("{} of {n} playouts left out: {why}",flat.iter().filter(|x|x.is_err()).count());
+    (0..n).map(|x|flat[x].ok().or_else(||mean(&mut (x/batch*batch..x/batch*batch+batch)))
+        .or_else(||mean(&mut (x%batch..n).step_by(batch))).or_else(||mean(&mut (0..n))).ok_or(why)).collect()
+}
+#[cfg(test)]
+#[test]
+fn a_failed_playout_says_nothing_about_its_candidate(){
+    let f=Err("why");
+    assert_eq!(without_failures(vec![Ok(0.1),Ok(0.3),Ok(0.5),Ok(0.9)],2),Ok(vec![0.1,0.3,0.5,0.9]));
+    // The candidate's others, then the same dice, then all.
+    assert_eq!(without_failures(vec![Ok(0.25),f,Ok(0.5),Ok(1.0)],2),Ok(vec![0.25,0.25,0.5,1.0]));
+    assert_eq!(without_failures(vec![f,f,Ok(0.5),Ok(1.0)],2),Ok(vec![0.5,1.0,0.5,1.0]));
+    assert_eq!(without_failures(vec![f,f,Ok(0.5),f],2),Ok(vec![0.5,0.5,0.5,0.5]));
+    assert_eq!(without_failures(vec![f,f],1),Err("why"));
+}
 fn fire_choose(s:&PublicState,team:u8,seed:u64)->Vec<WeaponDeclaration>{fire_pick(fire_candidates(s,team),s,team,seed)}
 /// The search when declarations alternate. Candidates are made on the planners' view `sv`; playouts run on the true
 /// state `s` with every declaration made so far fixed.
@@ -1092,7 +1114,7 @@ pub mod council_fire {
             return Err("actor already committed");
         }
         let a = s.mechs.get(i).ok_or("unknown actor")?;
-        phase_history::check_proposal(&s.board, &s.mechs, p, &d)?;
+        phase_history::check_proposal(&s.mechs, &d)?;
         if phase_history::check_volley(a, &d, &[]).is_ok() {
             return Ok(vec![d]);
         }
@@ -1121,7 +1143,7 @@ pub mod council_fire {
             if !bot_sim::spotter_plan::indirect_volleys(&s.board, &s.mechs, &x).is_empty() {
                 bot_sim::spotter_plan::set_named(&mut x, bot_sim::spotter_plan::named(&d));
             }
-            phase_history::check_proposal(&s.board, &s.mechs, p, &x)?;
+            phase_history::check_proposal(&s.mechs, &x)?;
             out.push(x);
         }
         Ok(out)
@@ -1326,7 +1348,7 @@ pub mod council_fire {
                         *d = preferred(s, &options)
                     }
                 }
-                phase_history::check_proposal(&s.board, &s.mechs, prefix, d)?;
+                phase_history::check_proposal(&s.mechs, d)?;
                 phase_history::check_volley(&s.mechs[d.attacker_idx], d, &[])?;
             }
             pending.push(branch);
@@ -1334,7 +1356,7 @@ pub mod council_fire {
         let flat = parallel_map(candidates.len() * r, &s.board, |x| {
             value(authenticated, prefix, &pending[x / r], seeds[x % r])
         });
-        let flat = flat.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let flat = without_failures(flat, r)?;
         assert!(flat.iter().all(|v| v.is_finite()));
         let means: Vec<_> = flat
             .chunks_exact(r)
@@ -1416,7 +1438,7 @@ pub mod council_fire {
                     .find(|d| d.attacker_idx == actor)
                     .copied()
                     .unwrap_or(hold(actor));
-                phase_history::check_proposal(&s.board, &s.mechs, &prefix, &proposal)?;
+                phase_history::check_proposal(&s.mechs, &proposal)?;
                 phase_history::check_volley(&s.mechs[actor], &proposal, &[])?;
                 Ok((
                     pool,
@@ -1500,8 +1522,6 @@ pub mod council_host {
             &decision.plan,
             BinPolicy::Drain,
         );
-        phase_history::check_followup(&decision.prefix, &committed)
-            .expect("unsupported completed declaration");
         Turn {
             decision,
             committed,
@@ -2097,12 +2117,11 @@ pub mod council_move {
                     .copied()
                     .unwrap_or(hold(i));
                 let d = phase_history::fit_ammo(&s.board, &policy.mechs, d);
-                phase_history::check_proposal(&s.board, &policy.mechs, &p, &d)?;
+                phase_history::check_proposal(&policy.mechs, &d)?;
                 phase_history::check_volley(&policy.mechs[i], &d, &[])?;
                 Ok((plan, d))
             })?;
-            let accepted = phase_history::publish(&s.board, &mut s.mechs, proposal, &plan, BinPolicy::Drain);
-            phase_history::check_followup(&p, &accepted)?;
+            phase_history::publish(&s.board, &mut s.mechs, proposal, &plan, BinPolicy::Drain);
         }
         phase_history::resolve(&s.board, &mut s.mechs, &alternating_turns::declared(), dice);
         if !fire_smoke::end_ranged_phase(&mut s.board).is_empty() {
@@ -2237,10 +2256,11 @@ pub mod council_move {
                         let (actor, m) = candidates[alive[x / batch]];
                         leaf(s, &ctx, actor, m, seeds[x % batch], w)
                     });
+                    let flat = without_failures(flat, batch)?;
                     for (k, &i) in alive.iter().enumerate() {
                         last[i] = 0.;
                         for j in 0..batch {
-                            let score = flat[k * batch + j]?;
+                            let score = flat[k * batch + j];
                             if !score.is_finite() {
                                 return Err("invalid score");
                             }
@@ -2398,7 +2418,7 @@ pub mod pretender_turn {
             bot::free_arms_for_physical(&s.board, &s.mechs, &mut selected);
             selected = phase_history::fit_ammo(&s.board, &s.mechs, selected);
             equipment_rules::declare_bins(&s.mechs, &mut selected, BinPolicy::Princess);
-            phase_history::check_proposal(&s.board, &s.mechs, p, &selected)?;
+            phase_history::check_proposal(&s.mechs, &selected)?;
             Ok((plan, selected))
         })
     }
@@ -2491,7 +2511,7 @@ mod queen_turn {
             let mut shot=*plan.iter().find(|d|d.attacker_idx==i).ok_or("missing selected actor")?;
             bot_sim::bot::free_arms_for_physical(&s.board,&s.mechs,&mut shot);
             shot=phase_history::fit_ammo(&s.board,&s.mechs,shot);
-            phase_history::check_proposal(&s.board,&s.mechs,p,&shot)?;
+            phase_history::check_proposal(&s.mechs, &shot)?;
             Ok((plan,shot))
         })
     }
@@ -2546,7 +2566,7 @@ pub mod council_turn {
             return Err("Council gave an invalid firing decision");
         }
         phase_history::with_prefix(&state.board, p, || {
-            phase_history::check_proposal(&state.board, &state.mechs, p, &decision.proposal)?;
+            phase_history::check_proposal(&state.mechs, &decision.proposal)?;
             phase_history::check_volley(&state.mechs[decision.actor], &decision.proposal, &[])
         })?;
         Ok((decision.plan, decision.proposal))
@@ -2622,7 +2642,7 @@ pub mod bot_turn {
                 phase_history::choose_physical_after(&s.board,&view,p,i)
             ).collect::<Checked<Vec<_>>>()?;
             let d=choices[alternating_turns::pick_physical(&choices)];
-            Ok((d,phase_history::selected_punch_turn(&s.mechs,&d)))
+            Ok((d,phase_history::selected_twist(&s.mechs,&d)))
         })
     }
 }
@@ -2786,6 +2806,11 @@ fn spent_slot(b: &Board, m: &mut Mech, loc: usize, slot: usize) {
         return;
     }
     match m.crits[loc][slot] {
+        // A one-slot autocannon takes two hits to the same slot (Core p.183). MegaMek marks the slot at the second.
+        CritSlot::Weapon(i) if m.weapons[i as usize].wtype.is_autocannon() && m.weapons[i as usize].wtype.spec().crit_slots == 1 => {
+            m.crit_hit[loc][slot] = true;
+            m.weapons[i as usize].destroyed = true;
+        }
         // Structure and armour slots (Endo Steel, Ferro-Fibrous, CASE) have no simulated effect.
         CritSlot::Empty | CritSlot::Cockpit => m.crit_hit[loc][slot] = true,
         CritSlot::Ammo(i) => {
@@ -2892,7 +2917,7 @@ fn unit(t: &[&str], idx: &HashMap<String, Vec<String>>, root: &Path, _index: u8,
     let inside: [u8; 8] = csv(t[19])?;
     if armor.iter().zip(m.max_armor).any(|(a, max)| *a > max)
         || inside.iter().zip(m.max_internal).any(|(a, max)| *a > max)
-        || inside[0] == 0
+        || (inside[0] == 0 && !m.torso_cockpit()) // Core p.90
         || inside[1] == 0
     {
         return Err(format!("armor/structure mismatch {}", m.name()));
@@ -2979,7 +3004,7 @@ fn unmodelled(path: &Path, m: &Mech) -> Vec<String> {
     };
     let inert = |item: &str| {
         let c: String = item.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        c.is_empty() || c == "empty" || c.contains("endosteel") || c.contains("ferrofibrous") || c.starts_with("case")
+        c.is_empty() || c == "empty" || c.contains("endosteel") || c.contains("endocomposite") || c.contains("ferrofibrous") || c.starts_with("case")
             || c.starts_with("iscase") || c.starts_with("clcase") || c.contains("c3")
             // A-Pods, B-Pods and the ejection system are carried without effect.
             || c.contains("antipersonnelpod") || c.contains("bpod")
@@ -3031,6 +3056,8 @@ fn damage(b: &Board, m: &mut Mech, armor: [u8; 11], inside: [u8; 8], masks: [u16
     }
     m.armor = armor;
     m.internal = inside;
+    // Lost limbs do not lie where the unit is now; LIMBS rows tell where.
+    m.limbs_left = [None; 4];
 }
 
 struct Snap {
@@ -3098,7 +3125,7 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
                 }
             }
             "UNIT" | "GONE" if rows.len() < 16 => rows.push(line),
-            "MOVECTX" | "SLOTS" | "POOL" | "WEAPON" | "PHYSICAL" | "EXCLUDE" | "FOCUS" | "SEED" | "CHECK" | "WINDOW" | "SHOULDER" | "PENDING" | "CHARGE" | "DECL" | "PHASE" | "USED" | "PDECL" | "CDORDER" | "XHEX" | "XFIND" | "XSPOT" | "OWNBIN" | "HELD" | "RUBBLE" => meta.push(t.iter().map(|s| s.to_string()).collect()),
+            "MOVECTX" | "SLOTS" | "POOL" | "WEAPON" | "PHYSICAL" | "EXCLUDE" | "FOCUS" | "SEED" | "CHECK" | "WINDOW" | "SHOULDER" | "PENDING" | "CHARGE" | "DECL" | "PHASE" | "USED" | "PDECL" | "CDORDER" | "XHEX" | "XFIND" | "XSPOT" | "OWNBIN" | "HELD" | "RUBBLE" | "LIMBS" | "TAGGED" => meta.push(t.iter().map(|s| s.to_string()).collect()),
             "END" if t.len() == 1 => {
                 ended = true;
                 break;
@@ -3145,7 +3172,7 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
         }
     }
     import_check(&ids, &units, &views, &meta, round);
-    read_charge_orders(&b, &ids, &meta, &mut units)?;
+    read_charge_orders(&b, &ids, &meta, &mut units, kind == "PHYS")?;
     // SHOULDER id left right: 1 = the shoulder actuator works (Core pp.77, 83).
     for r in meta.iter().filter(|r| r[0] == "SHOULDER" && r.len() == 4) {
         let Ok(sid) = r[1].parse::<i32>() else { continue };
@@ -3154,6 +3181,12 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
             if units[k].alive && r[2 + arm] == "0" && units[k].internal[[LOC_LA, LOC_RA][arm]] > 0 {
                 units[k].arm_shoulder_hit[arm] = true;
             }
+        }
+    }
+    // MegaMek fires TAG in a phase of its own, before this one. It does no damage, so no plan here needs it.
+    if kind == "FIRE" {
+        for m in &mut units {
+            m.weapons.iter_mut().filter(|w| w.wtype == bot_sim::mech::WeaponType::TAG).for_each(|w| w.destroyed = true);
         }
     }
     let actor = ids.iter().position(|&v| v == id).ok_or("unknown actor")?;
@@ -3183,6 +3216,7 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
     if units[actor].team != 0 || !units[actor].alive || !units.iter().any(|x| x.alive && x.team == 1) {
         return Err("the unit is not ours, or no enemy is left".into());
     }
+    bot_sim::combat::refresh_pods(&b, &mut units);
     let mut s = Snap { kind, policy, round, actor, b, units, ids, meta };
     read_items(&mut s)?;
     Ok(s)
@@ -3500,7 +3534,7 @@ fn movement_state(s: &Snap) -> R<(PublicState, u8)> {
     }
     if s.meta.iter().any(|r| !matches!(
         r[0].as_str(), "MOVECTX" | "SLOTS" | "POOL" | "FOCUS" | "WINDOW" |
-        "SEED" | "CHECK" | "SHOULDER" | "PENDING" | "HELD" | "CDORDER"
+        "SEED" | "CHECK" | "SHOULDER" | "PENDING" | "HELD" | "CDORDER" | "LIMBS"
     )) {
         return Err("unexpected movement metadata".into());
     }
@@ -3679,15 +3713,23 @@ fn read_items(s: &mut Snap) -> R<()> {
                 if !s.b.in_bounds(hex) { return Err("RUBBLE bounds".into()); }
                 s.b.get_mut(hex).rubble = true;
             }
-            "LOOSE" => {
-                let [_, id, k, x, y] = row.as_slice() else { return Err("LOOSE fields".into()) };
-                let i = actor_index(&s.ids, id)?;
-                let k: usize = number(k)?;
+            "TAGGED" => {
+                // A hit with TAG in the phase before this one.
+                let [_, id, target] = row.as_slice() else { return Err("TAGGED fields".into()) };
+                let (i, t) = (actor_index(&s.ids, id)?, actor_index(&s.ids, target)?);
+                s.units[i].tagged = Some(t);
+            }
+            "LIMBS" => {
+                // Severed limbs in a hex. Whose they were is not known, so each goes to a limb that is gone.
+                let [_, x, y, count] = row.as_slice() else { return Err("LIMBS fields".into()) };
                 let hex = Coord::new(number(x)?, number(y)?);
-                if k >= 4 || !s.b.in_bounds(hex) || s.units[i].limbs_left[k].is_some() {
-                    return Err("LOOSE slot or hex".into());
+                if !s.b.in_bounds(hex) { return Err("LIMBS bounds".into()); }
+                for _ in 0..number::<u8>(count)? {
+                    let free = |gone: bool| (0..s.units.len()).flat_map(|i| (0..4).map(move |k| (i, k)))
+                        .find(|&(i, k)| s.units[i].limbs_left[k].is_none() && (!gone || s.units[i].internal[LOC_LA + k] == 0));
+                    let (i, k) = free(true).or_else(|| free(false)).ok_or("more severed limbs than units have")?;
+                    s.units[i].limbs_left[k] = Some(hex);
                 }
-                s.units[i].limbs_left[k] = Some(hex);
             }
             _ => {}
         }
@@ -3712,7 +3754,7 @@ fn finish_fire_line(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32
         let m = &s.units[i];
         let source = match equipment_rules::findable_club(&s.b, m) {
             Some(MeleeWeapon::Club) => return Err("unsupported girder".into()),
-            _ if equipment_rules::limb_in_hex(&s.units, m.pos).is_some() => return Err("a loose limb in the hex could also be picked up".into()),
+            _ if equipment_rules::limb_in_hex(&s.units, m.pos).is_some() => "LIMB",
             Some(MeleeWeapon::TreeClub) => "TREE",
             _ => return Err("missing club source".into()),
         };
@@ -3738,7 +3780,7 @@ struct Captured {
     own: Vec<WeaponDeclaration>,
     hex: Vec<bot_sim::fire_smoke::HexAttack>,
     finders: Vec<Finder>,
-    standalone: Vec<usize>,
+    standalone: Vec<(usize, usize)>,
 }
 
 impl Captured {
@@ -3819,7 +3861,7 @@ fn capture(s: &Snap) -> R<Captured> {
                         let w = weapon_at(m, key)?;
                         if !weapons.insert((i,w)) { return Err("repeated declared mount".into()); }
                         mask |= 1 << w;
-                        if matches!(m.weapons[w].loc as usize, LOC_LA | LOC_RA) { arms[n].push(w); }
+                        if m.weapons[w].arm().is_some() { arms[n].push(w); }
                     }
                     if n == 0 { d.target_idx = t; d.weapon_mask = mask; }
                     else { d.secondary_target_idx = Some(t); d.secondary_weapon_mask = mask; }
@@ -3869,12 +3911,16 @@ fn capture(s: &Snap) -> R<Captured> {
             }
             "XFIND" => {
                 let [_, id, kind] = row.as_slice() else {return Err("XFIND fields".into())};
-                if kind != "TREE" {return Err("only tree pickups supported".into());}
-                finders.push(Finder::Tree(actor(id)?));
+                finders.push(match kind.as_str() {
+                    "TREE" => Finder::Tree(actor(id)?),
+                    "LIMB" => Finder::Limb(actor(id)?),
+                    _ => return Err("only trees and limbs are supported as clubs".into()),
+                });
             }
             "XSPOT" => {
-                let [_, id] = row.as_slice() else {return Err("standalone actor only".into())};
-                standalone.push(actor(id)?);
+                // A unit that spots by an order of its own; target -1 is not a unit.
+                let [_, id, target] = row.as_slice() else {return Err("XSPOT fields".into())};
+                standalone.push((actor(id)?, if target == "-1" {bot_sim::spotter_plan::NO_UNIT} else {actor(target)?}));
             }
             "OWNBIN" => {
                 let [_, id, key, bin] = row.as_slice() else {return Err("OWNBIN fields".into())};
@@ -3938,10 +3984,9 @@ fn fire_alt(s: &Snap, pool: Vec<usize>, rd: &mut dyn io::BufRead, phase: Option<
     phase_history::with_prefix(&s.b,&prefix,|| {
         phase_history::check_volley(&mechs[i],&shot,&[])?;
         let d = phase_history::publish(&s.b,&mut mechs,shot,&plan,super::bot_turn::bin_policy(role(&s.policy)?)?);
-        phase_history::check_followup(&prefix,&d)?;
         let fired = d.weapon_mask | d.secondary_weapon_mask;
-        if (0..32).any(|w|fired & (1u32<<w) != 0 && map.get(w).copied().flatten().is_none()) {
-            return Err("unmapped committed weapon".into());
+        if let Some(w) = (0..32).find(|&w|fired & (1u32<<w) != 0 && map.get(w).copied().flatten().is_none()) {
+            return Err(format!("unmapped committed weapon {w} of unit {}: {:?}", s.ids[i], mechs[i].weapons.get(w)));
         }
         let spots: Vec<_> = named_spotter(&d).into_iter().flat_map(|k|
             indirect_targets(&s.b,&mechs,&d).into_iter().map(move |t| (k,t,0))).collect();
@@ -4509,10 +4554,13 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
             Some("HELD") => {
                 let [_, id, kind] = row.as_slice() else {return Err("HELD fields".into());};
                 let i = actor(id)?;
-                if kind != "TREE" {return Err("unsupported held physical item".into());}
-                if !held.insert(i) || !roster[i].alive || roster[i].melee_weapon !=
-                    [bot_sim::mech::MeleeWeapon::None,bot_sim::mech::MeleeWeapon::TreeClub] {
-                    return Err("invalid physical tree provenance".into());
+                let club = match kind.as_str() {
+                    "TREE" => bot_sim::mech::MeleeWeapon::TreeClub,
+                    "CLUB" => bot_sim::mech::MeleeWeapon::Club,
+                    _ => return Err("unsupported held physical item".into()),
+                };
+                if !held.insert(i) || !roster[i].alive || roster[i].melee_weapon != [bot_sim::mech::MeleeWeapon::None, club] {
+                    return Err("invalid club provenance".into());
                 }
             }
             Some("PDECL") => {
@@ -4528,8 +4576,7 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
                     "PunchLeft" => PhysicalKind::PunchLeft,
                     "PunchRight" => PhysicalKind::PunchRight,
                     "PunchBoth" => PhysicalKind::PunchBoth,
-                    "TreeClub" if !flag(marked)? && roster[i].melee_weapon[1]
-                        == bot_sim::mech::MeleeWeapon::TreeClub => PhysicalKind::MeleeRight,
+                    "FoundClub" if held.contains(&i) => PhysicalKind::MeleeRight,
                     _ => return Err("unsupported accepted physical kind".into()),
                 };
                 if flag(marked)? {
@@ -4539,15 +4586,16 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
                     attacker_idx: i, target_idx: t, kind, physical_twist: number(twist)?,
                 });
             }
-            Some("PHASE" | "USED" | "POOL" | "CHECK" | "SHOULDER" | "RUBBLE" | "PENDING" | "CDORDER") => {}
+            Some("PHASE" | "USED" | "POOL" | "CHECK" | "SHOULDER" | "RUBBLE" | "PENDING" | "CDORDER" | "LIMBS") => {}
             _ => return Err("unexpected physical metadata".into()),
         }
     }
     if roster.iter().enumerate().any(|(i, m)| m.alive && !seen.contains(&i)) {
         return Err("missing phase-start unit".into());
     }
-    if roster.iter().enumerate().any(|(i,m)|m.melee_weapon.contains(&bot_sim::mech::MeleeWeapon::TreeClub)
-        && !held.contains(&i)) {return Err("missing physical tree provenance".into());}
+    use bot_sim::mech::MeleeWeapon::{Club, TreeClub};
+    if roster.iter().enumerate().any(|(i,m)|m.melee_weapon.iter().any(|w|matches!(w,Club|TreeClub))
+        && !held.contains(&i)) {return Err("missing club provenance".into());}
     let ids = s.ids.iter().map(|&id| u32::try_from(id)).collect::<Result<Vec<_>, _>>()
         .map_err(|_| "invalid external physical ID")?;
     Ok(PhysicalFrame { phase, ids, roster, pool, actions, postures })
@@ -4586,34 +4634,37 @@ fn physical_answer(s: &Snap, now: &Snap, header: &str) -> R<String> {
         return Err("selected actor outside physical pool".into());
     }
     if choice.kind == PhysicalKind::MeleeRight {
-        if marked {return Err("unsupported tree posture".into());}
         let a=&frame.roster[choice.attacker_idx];
         let b=&frame.roster[choice.target_idx];
-        let tn=phase_history::with_physical_prefix(&prefix,||phase_history::tree_club_tn(&s.b,a,b,choice.physical_twist))
-            .ok_or("unsupported selected tree club")?;
-        return Ok(format!("PHYS\t{}\t{}\tTreeClub\t{}\t0\t{}\t{}",s.ids[choice.attacker_idx],
-                          s.ids[choice.target_idx],choice.physical_twist,tn,a.melee_damage(1)));
+        let tn=phase_history::with_physical_prefix(&prefix,||phase_history::found_club_tn(&s.b,a,b,choice.physical_twist))
+            .ok_or("unsupported selected club")?;
+        return Ok(format!("PHYS\t{}\t{}\tFoundClub\t{}\t{}\t{}\t{}",s.ids[choice.attacker_idx],
+                          s.ids[choice.target_idx],choice.physical_twist,u8::from(marked),tn,a.melee_damage(1)));
     }
     let kick = if choice.kind == PhysicalKind::Kick {
-        Some(phase_history::with_physical_prefix(&prefix, || either_kick(&s.b, &frame.roster, choice))?)
+        Some(phase_history::with_physical_prefix(&prefix, || kick_leg(&s.b, &frame.roster, choice))?)
     } else {
         None
     };
     physical_line(s, choice, marked, kick)
 }
 
-fn either_kick(board: &Board, roster: &[Mech], choice: PhysicalDeclaration) -> R<(i32,u8)> {
+/// The leg of a kick, with target number and damage where both legs kick alike. A leg whose weapon fired cannot kick
+/// (Core p.81).
+fn kick_leg(board: &Board, roster: &[Mech], choice: PhysicalDeclaration) -> R<(&'static str, Option<(i32,u8)>)> {
     let a = roster.get(choice.attacker_idx).ok_or("missing kicker")?;
     let t = roster.get(choice.target_idx).ok_or("missing kick target")?;
     let tn = |leg| bot_sim::combat::kick_to_hit_with_leg(board, a, t, leg);
     match (tn(0), tn(1)) {
-        (Some(left), Some(right)) if left == right && left <= 12 => Ok((left, a.kick_damage())),
-        _ => Err("the two legs do not kick alike".into()),
+        (Some(left), Some(right)) if left == right => Ok(("KickEither", Some((left, a.kick_damage())))),
+        (Some(left), right) if right.is_none_or(|r| left < r) => Ok(("KickLeft", None)),
+        (_, Some(_)) => Ok(("KickRight", None)),
+        _ => Err("no leg can kick".into()),
     }
 }
 
 fn physical_line(
-    s: &Snap, choice: PhysicalDeclaration, marked: bool, kick: Option<(i32,u8)>
+    s: &Snap, choice: PhysicalDeclaration, marked: bool, kick: Option<(&str, Option<(i32,u8)>)>
 ) -> R<String> {
     let actor = s.ids[choice.attacker_idx];
     let target = s.ids.get(choice.target_idx).ok_or("missing physical target")?;
@@ -4627,18 +4678,19 @@ fn physical_line(
         PhysicalKind::PunchRight => "PunchRight",
         PhysicalKind::PunchBoth => "PunchBoth",
         PhysicalKind::Kick => {
-            let (tn, damage) = kick.ok_or("no kick is possible")?;
+            let (leg, proof) = kick.ok_or("no kick is possible")?;
             if marked {return Err("a kick cannot change the torso twist".into());}
-            return Ok(format!("PHYS\t{actor}\t{target}\tKickEither\t{}\t0\t{tn}\t{damage}",
-                              choice.physical_twist));
+            let proof = proof.map_or(String::new(), |(tn, damage)| format!("\t{tn}\t{damage}"));
+            return Ok(format!("PHYS\t{actor}\t{target}\t{leg}\t{}\t0{proof}", choice.physical_twist));
         }
         _ => return Err("unsupported selected physical kind".into()),
     };
     Ok(format!("PHYS\t{actor}\t{target}\t{kind}\t{}\t{}", choice.physical_twist, u8::from(marked)))
 }
 
-// The active movement attacks in order. The sequence is relative to this queue, not a movement-slot number.
-fn read_charge_orders(board: &Board, ids: &[i32], meta: &[Vec<String>], units: &mut [Mech]) -> R<()> {
+// The active movement attacks in order. The sequence is relative to this queue, not a movement-slot number. In the
+// Physical Attack Phase an attacker may be down: its attack misses (Core pp.78-79).
+fn read_charge_orders(board: &Board, ids: &[i32], meta: &[Vec<String>], units: &mut [Mech], physical: bool) -> R<()> {
     if meta.iter().any(|r| r[0] == "CHARGE") {
         return Err("unbound pending movement attack".into());
     }
@@ -4651,12 +4703,22 @@ fn read_charge_orders(board: &Board, ids: &[i32], meta: &[Vec<String>], units: &
         let target_pos = Coord::new(number(x)?, number(y)?);
         let seq = u8::try_from(n + 1).map_err(|_| "CDORDER sequence overflow")?;
         if number::<u8>(ordinal)? != seq || !units[i].alive || !units[t].alive
-            || units[i].prone || units[i].shutdown || units[i].pilot_unconscious
             || units[i].charge.is_some() || units[t].pos != target_pos {
             return Err("invalid accepted displacement".into());
         }
-        bot_sim::charge_dfa::live_charge_order(units, i, t, flag(dfa)?, number(mp)?);
-        units[i].charge.as_mut().ok_or("missing displacement order")?.seq = seq;
+        let dfa = flag(dfa)?;
+        let down = units[i].prone || units[i].shutdown || units[i].pilot_unconscious;
+        if down && !physical {
+            return Err("invalid accepted displacement".into());
+        }
+        if dfa {
+            // Until the attack resolves, it stays in the air (Core p.79). MegaMek marks its coming fall.
+            units[i].prone = false;
+        }
+        bot_sim::charge_dfa::live_charge_order(units, i, t, dfa, number(mp)?);
+        let order = units[i].charge.as_mut().ok_or("missing displacement order")?;
+        order.seq = seq;
+        order.forced_miss = down;
     }
     if units.iter().any(|m| m.charge.is_some()) {
         phase_history::check_cd_state(board, units)?;
@@ -4664,10 +4726,14 @@ fn read_charge_orders(board: &Board, ids: &[i32], meta: &[Vec<String>], units: &
     Ok(())
 }
 
+#[cfg(feature = "play")]
+pub mod play {
+    include!("../play/src/host.rs");
+}
 }
 fn main() {
     if std::env::args().len() == 2 && std::env::args().nth(1).as_deref() == Some("--identity") {
-        println!("Queen v0.1");
+        println!("Queen v0.1.1");
         return;
     }
     if std::env::var_os("BOT_THREADS").is_some_and(|v| !(1..=MAX_THREADS).any(|n| v == *n.to_string())) {
@@ -4692,5 +4758,8 @@ fn main() {
     bot_sim::attack_rules::set_all_off(false);
     bot_sim::game_rules::set_all_off(false);
     bot_sim::game_rules::set_options(None);
+    #[cfg(feature = "play")]
+    return bridge::play::run();
+    #[cfg(not(feature = "play"))]
     bridge::run();
 }

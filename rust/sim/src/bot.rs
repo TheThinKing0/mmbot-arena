@@ -287,7 +287,7 @@ pub fn best_salvo_vs_target_precomputed_ex(
     for &twist in twists { for &propped in prop {
         let mut n = 0usize;
         for w_idx in 0..(attacker.num_weapons as usize) {
-            if propped.is_some_and(|a| attacker.weapons[w_idx].loc as usize == a) {
+            if propped.is_some_and(|a| attacker.weapons[w_idx].limb() == a) {
                 continue;
             }
             if let Some((tn, pc, is_indirect)) = weapon_to_hit_precomputed(
@@ -322,7 +322,7 @@ pub fn best_salvo_vs_target_precomputed_ex(
                     cmod = 0;
                 }
                 let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(dist, cmod) * hit_scale;
+                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, target), cmod) * hit_scale;
                 if is_rapid_fire(&spec) {
                     crate::los::count_rule(crate::los::RULE_SINGLE_SHOT);
                     let one = p * (w.wtype.damage_at_range(dist) as f32) * hit_scale;
@@ -374,7 +374,7 @@ pub fn best_salvo_vs_target_precomputed_ex(
                 }
                 continue;
             }
-            let loc = attacker.weapons[w_idx].loc as usize;
+            let loc = attacker.weapons[w_idx].limb();
             if attacker.prone && (loc == LOC_LA || loc == LOC_RA) {
                 match prone_arm {
                     None => prone_arm = Some(loc),
@@ -429,7 +429,8 @@ pub struct AimPlan {
     pub heat_saved: u8,
 }
 
-/// The aim against an immobile target (Core p.70), or None. Options: every aimable weapon at the centre torso, at a
+/// The aim against an immobile target (Core p.70), or None; `aiming::plan_aim` is the choice that also
+/// aims at targets that can move. Options: every aimable weapon at the centre torso, at a
 /// side torso whose loss kills the engine, or at the head, each also with Ultra autocannons cut to one shot. Value:
 /// `k` x expected damage + kill bonus. An aim is declared only if it beats the unaimed shots.
 #[allow(clippy::too_many_arguments)]
@@ -446,6 +447,9 @@ pub fn plan_aim(
 ) -> Option<AimPlan> {
     use crate::mech::{ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_HD, LOC_LT, LOC_RT};
     let (a, t) = (&mechs[a_idx], &mechs[t_idx]);
+    if a.has_targeting_computer && crate::aiming::at_mobile_targets() {
+        return crate::aiming::plan_aim(board, mechs, a_idx, t_idx, twist, secondary, mask, single_mask, k);
+    }
     if mask == 0 || !t.alive || !t.is_immobile() {
         return None;
     }
@@ -476,7 +480,7 @@ pub fn plan_aim(
         let spec = wt.spec();
         let double = is_rapid_fire(&spec) && single_mask & (1u32 << w) == 0 && a.ammo_for(wt) >= 2;
         any_double |= double;
-        let full = wt.expected_damage_on_hit_with_mod(dist, spec.cluster_mod as i32);
+        let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, indirect));
         let one = if is_rapid_fire(&spec) { wt.damage_at_range(dist) as f32 } else { full };
         shots[n] = Shot { w, tn, cover, indirect, one, full, double, heat: spec.heat };
         n += 1;
@@ -634,7 +638,7 @@ pub fn best_salvo_vs_target_full_ex(
 ) -> Salvo {
     let attacker = attacker_override.unwrap_or(&mechs[attacker_idx]);
     let target = target_override.unwrap_or(&mechs[target_idx]);
-    if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious {
+    if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious || crate::combat::pod_blinded(board, mechs, attacker) {
         return Salvo::default();
     }
     if attacker.sensors_blind() {
@@ -663,8 +667,8 @@ pub fn best_salvo_vs_target_full_ex(
     } else {
         None
     };
-    let ecm = is_under_enemy_ecm(mechs, attacker.team, target.pos)
-        || is_under_enemy_ecm(mechs, attacker.team, attacker.pos);
+    let ecm = is_under_enemy_ecm(board, mechs, attacker.team, target.pos)
+        || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
     best_salvo_vs_target_precomputed_ex(
         board,
         attacker,
@@ -709,7 +713,7 @@ pub fn choose_weapon_declaration(
         let focus_mult = 1.0 + (1.0 - target.health_frac()) * 0.5;
         let plan = plan_aim(board, mechs, mech_idx, t_idx, twist, false, mask, salvo.single_mask, focus_mult);
         if let Some(p) = &plan {
-            edmg += p.edmg_delta;
+            edmg += crate::aiming::score_delta(attacker, p);
         }
         let score = edmg * focus_mult;
         if score > best_score {
@@ -824,8 +828,8 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
             for arm in 0..2usize {
                 use crate::mech::MeleeWeapon::{Club, TreeClub};
                 let hit = if prefix.is_some() && matches!(attacker.melee_weapon[arm], Club | TreeClub) {
-                    // check_action accepts one tree club, on the right arm's slot.
-                    if arm == 1 { crate::phase_history::tree_club_tn(board, attacker, target, tw) } else { None }
+                    // check_action accepts one found club, on the right arm's slot.
+                    if arm == 1 { crate::phase_history::found_club_tn(board, attacker, target, tw) } else { None }
                 } else {
                     melee_to_hit(board, attacker, target, arm, tw)
                 };
@@ -882,7 +886,7 @@ pub fn free_arms_for_physical(board: &Board, mechs: &[Mech], decl: &mut WeaponDe
     }
     let all = decl.weapon_mask | decl.secondary_weapon_mask;
     let arm_mask = (0..a.num_weapons as usize)
-        .filter(|&w| all & (1 << w) != 0 && matches!(a.weapons[w].loc as usize, LOC_LA | LOC_RA))
+        .filter(|&w| all & (1 << w) != 0 && a.weapons[w].arm().is_some())
         .fold(0u32, |m, w| m | (1 << w));
     if arm_mask == 0 || !mechs.iter().any(|e| e.alive && e.team != a.team && e.pos.distance(a.pos) == 1) {
         return;
@@ -891,7 +895,7 @@ pub fn free_arms_for_physical(board: &Board, mechs: &[Mech], decl: &mut WeaponDe
     let mut fired = mechs.to_vec();
     for w in 0..a.num_weapons as usize {
         if arm_mask & (1 << w) != 0 {
-            fired[i].arm_fired_this_turn[usize::from(a.weapons[w].loc as usize == LOC_RA)] = true;
+            fired[i].arm_fired_this_turn[usize::from(a.weapons[w].limb() == LOC_RA)] = true;
         }
     }
     let gain = free - best_physical(board, &fired, i).1;
@@ -905,9 +909,9 @@ pub fn free_arms_for_physical(board: &Board, mechs: &[Mech], decl: &mut WeaponDe
         }
         let primary = decl.weapon_mask & (1 << w) != 0;
         let t = if primary { decl.target_idx } else { decl.secondary_target_idx.unwrap_or(decl.target_idx) };
-        if let Some((tn, _, _)) = weapon_to_hit_full(board, mechs, i, t, w, decl.torso_twist, !primary) {
+        if let Some((tn, _, indirect)) = weapon_to_hit_full(board, mechs, i, t, w, decl.torso_twist, !primary) {
             let wt = a.weapons[w].wtype;
-            lost += prob_2d6(tn) * wt.expected_damage_on_hit_with_mod(a.pos.distance(mechs[t].pos), wt.spec().cluster_mod as i32);
+            lost += prob_2d6(tn) * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect));
         }
     }
     if gain > lost {
@@ -1017,7 +1021,7 @@ pub fn score_move_candidate_with_ctx(
 
     let pref_r = preferred_range(&hyp);
     let dest_hex = board.get(cand.dest);
-    let my_under_ecm = is_under_enemy_ecm(mechs, orig.team, cand.dest);
+    let my_under_ecm = is_under_enemy_ecm(board, mechs, orig.team, cand.dest);
 
     let mut out_dmg = 0.0f32;
     let mut out_phys = 0.0f32;
@@ -1043,7 +1047,7 @@ pub fn score_move_candidate_with_ctx(
         } else {
             None
         };
-        let e_under_ecm = is_under_enemy_ecm(mechs, orig.team, enemy.pos) || my_under_ecm;
+        let e_under_ecm = is_under_enemy_ecm(board, mechs, orig.team, enemy.pos) || my_under_ecm;
 
         let (edmg, _mask, _heat, _twist) = best_salvo_vs_target_precomputed(
             board,
@@ -1080,8 +1084,8 @@ pub fn score_move_candidate_with_ctx(
         } else {
             None
         };
-        let att_under_ecm = is_under_enemy_ecm(mechs, enemy.team, cand.dest)
-            || is_under_enemy_ecm(mechs, enemy.team, enemy.pos);
+        let att_under_ecm = is_under_enemy_ecm(board, mechs, enemy.team, cand.dest)
+            || is_under_enemy_ecm(board, mechs, enemy.team, enemy.pos);
         let (idmg, _, _, _) = best_salvo_vs_target_precomputed(
             board,
             &enemy,

@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs MMBot Arena 0.1, or with -CheckOnly checks that everything needed is present.
+    Installs MMBot Arena 0.1.1, or with -CheckOnly checks that everything needed is present.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 # Under -File, Windows PowerShell leaves $PSScriptRoot empty in parameter defaults.
 if (!$PackageDir) { $PackageDir = $PSScriptRoot }
 
-$ReleaseVersion = '0.1'
+$ReleaseVersion = '0.1.1'
 $RequiredBots = @('bots/queen.exe', 'bots/council.exe')
 
 function Get-Sha256Hex([string]$Path) {
@@ -68,7 +68,7 @@ function Find-SystemJava21 {
 
 $manifestPath = Join-Path $PackageDir 'manifest.json'
 if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.1 folder."
+    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.1.1 folder."
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([string]$manifest.version -cne $ReleaseVersion) {
@@ -280,6 +280,27 @@ foreach ($dep in $manifest.dependencies) {
     Copy-Item -LiteralPath (Join-Path $JavaLibraries $depName) -Destination (Join-Path $dstLib $depName) -Force
 }
 
+# Remove the libraries that the version installed here before had listed in its manifest.json and this one does not have.
+# A file that is not in that list, or was changed since, stays. One that is in use stays too: the launcher ignores it.
+$dstManifest = Join-Path $InstallDir 'manifest.json'
+$oldLibraries = @()
+if ((Test-Path -LiteralPath $dstManifest -PathType Leaf) -and !(Test-Link $dstLib)) {
+    try {
+        $oldLibraries = @((Get-Content -LiteralPath $dstManifest -Raw -Encoding UTF8 | ConvertFrom-Json).dependencies |
+            Where-Object { $_.sha256 -and $_.name -match '^[^\\/:]+\.jar$' })
+    } catch {
+        Write-Verbose "No list of the old libraries: $($_.Exception.Message)"
+    }
+}
+$newNames = @($manifest.dependencies | ForEach-Object { [string]$_.name })
+foreach ($dep in $oldLibraries) {
+    $oldFile = Join-Path $dstLib $dep.name
+    if ($newNames -notcontains $dep.name -and (Test-Path -LiteralPath $oldFile -PathType Leaf) -and
+        !(Test-Link $oldFile) -and (Get-Sha256Hex $oldFile) -ceq $dep.sha256) {
+        Remove-Item -LiteralPath $oldFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $srcRuntime = Join-Path $PackageDir 'Runtime'
 $dstMmConf = Join-Path $InstallDir 'mmconf'
 if ((Test-Path -LiteralPath (Join-Path $srcRuntime 'mmconf') -PathType Container) -and !(Test-Path -LiteralPath $dstMmConf)) {
@@ -295,6 +316,14 @@ if ((Test-Link $dstData) -or !(Test-Path -LiteralPath $dstData)) {
         Remove-WorkFolder $work
     }
 }
+# MegaMek reads again only the unit files newer than its list of units, so after an update it would keep the values that
+# the old version worked out. Without the list it makes a new one at the next start.
+# One that came with -GameData goes too: it names the files of the folder it was made in, and every unit would be there twice.
+$unitCache = Join-Path $dstData 'mekfiles\units.cache'
+if ((Test-Path -LiteralPath $unitCache -PathType Leaf) -and !(Test-Link $unitCache) -and
+    !(Test-Link (Split-Path -Parent $unitCache))) {
+    Remove-Item -LiteralPath $unitCache -Force
+}
 
 $installedManifest = [ordered]@{
     version      = $ReleaseVersion
@@ -304,11 +333,12 @@ $installedManifest = [ordered]@{
     dependencies = $manifest.dependencies
 }
 [IO.File]::WriteAllText(
-    (Join-Path $InstallDir 'manifest.json'),
+    $dstManifest,
     ($installedManifest | ConvertTo-Json -Depth 6),
     (New-Object Text.UTF8Encoding($false))
 )
-foreach ($launcher in @('Launch-Unified.ps1', 'Play-MMBot-Arena.cmd', 'README.txt', 'LICENSE-GPLv3.txt', 'THIRD-PARTY-NOTICES.txt', 'LIBRARIES.md')) {
+$launchers = @('Launch-Unified.ps1', 'Play-MMBot-Arena.cmd', 'README.txt', 'LICENSE-GPLv3.txt', 'THIRD-PARTY-NOTICES.txt', 'LIBRARIES.md', 'BOT_SUPPORT.md')
+foreach ($launcher in $launchers) {
     $srcLauncher = Join-Path $PackageDir $launcher
     if (Test-Path -LiteralPath $srcLauncher -PathType Leaf) {
         Copy-Item -LiteralPath $srcLauncher -Destination (Join-Path $InstallDir $launcher) -Force
@@ -321,6 +351,24 @@ if (Test-Path -LiteralPath $srcLicenses -PathType Container) {
     [void][IO.Directory]::CreateDirectory($dstLicenses)
     Get-ChildItem -LiteralPath $srcLicenses -File | Copy-Item -Destination $dstLicenses -Force
 }
+
+# For later versions: every file of this version. Those of mmconf are the defaults it came with; an mmconf that was
+# already here is kept as it was.
+$packageRoot = (Get-Item -LiteralPath $PackageDir).FullName.TrimEnd('\')
+$shipped = @(@($jarName) + $RequiredBots + $launchers | ForEach-Object { Join-Path $packageRoot $_ })
+foreach ($folder in @('licenses', 'Runtime\mmconf')) {
+    $folder = Join-Path $packageRoot $folder
+    if (Test-Path -LiteralPath $folder -PathType Container) {
+        $shipped += @(Get-ChildItem -LiteralPath $folder -File -Recurse | ForEach-Object { $_.FullName })
+    }
+}
+$lines = @(foreach ($file in $shipped) {
+    if (Test-Path -LiteralPath $file -PathType Leaf) {
+        $relative = $file.Substring($packageRoot.Length + 1).Replace('\', '/') -creplace '^Runtime/', ''
+        "$(Get-Sha256Hex $file)  $relative"
+    }
+}) + @($manifest.dependencies | ForEach-Object { "$($_.sha256)  lib/$($_.name)" })
+[IO.File]::WriteAllText((Join-Path $InstallDir 'installed-files.sha256'), (($lines -join "`n") + "`n"))
 
 function New-ShortcutIcon([string]$Path) {
     Add-Type -AssemblyName System.Drawing
@@ -373,7 +421,7 @@ if ($shortcut) {
     $sc = $shell.CreateShortcut($shortcutPath)
     $sc.TargetPath = Join-Path $InstallDir 'Play-MMBot-Arena.cmd'
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = 'MMBot Arena 0.1 with two new bots'
+    $sc.Description = 'MMBot Arena 0.1.1 with two new bots'
     try {
         $iconPath = Join-Path $InstallDir 'MMBot-Arena.ico'
         New-ShortcutIcon $iconPath
@@ -385,7 +433,7 @@ if ($shortcut) {
 }
 
 Write-Output ''
-Write-Output "MMBot Arena 0.1 is installed in $InstallDir"
+Write-Output "MMBot Arena 0.1.1 is installed in $InstallDir"
 if ($shortcut) {
     Write-Output 'Start it with the "MMBot Arena" shortcut on your Desktop, or with Play-MMBot-Arena.cmd in that folder.'
 } else {

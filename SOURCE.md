@@ -1,4 +1,4 @@
-# Source code of MMBot Arena 0.1
+# Source code of MMBot Arena 0.1.1
 
 This archive and MegaMek's public repository hold everything needed to build the packages for Windows,
 macOS and Linux.
@@ -16,11 +16,12 @@ here.
 
 | Path | What |
 |---|---|
-| `core-patch/` | The 102 changes to MegaMek and the scripts that apply them |
+| `core-patch/` | The 120 changes to MegaMek and the scripts that apply them. `core-patch/README.md` lists the changes |
 | `princess-fixes/` | The changes that make Princess Fixed, one patch each. The files in `java/` already contain them |
 | `java/` | The JAR's own files: bots, lobby and Game Log. A file here replaces MegaMek's of the same name |
 | `rust/` | The bot programs. `rust/README.md` says how they differ. It also names Pretender, a third one from the same code that is not in this release |
-| `package/` | Launcher, installer, licence files and README for Windows |
+| `rust/play/` | Games between two bots without MegaMek, a starter bot and how to write your own: `rust/play/README.md` |
+| `package/` | Launcher, installer, licence files, README and `BOT_SUPPORT.md` for Windows |
 | `unix/` | The build for macOS and Linux, with its scripts and README |
 | `tests/` | The lobby test. It needs an installed package with game data |
 | `RESULTS.md` | How the bots did against each other |

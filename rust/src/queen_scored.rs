@@ -283,7 +283,7 @@ fn evaluate_move(
     let w = &cfg.w;
     let pref_r = preferred_range(hyp);
     let dest_hex = board.get(hyp.pos);
-    let my_under_ecm = is_under_enemy_ecm(mechs, hyp.team, hyp.pos);
+    let my_under_ecm = is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos);
 
     let mut best_out_score = 0.0f32;
     let mut best_out_phys = 0.0f32;
@@ -360,7 +360,7 @@ fn evaluate_move(
         } else {
             None
         };
-        let e_under_ecm = my_under_ecm || is_under_enemy_ecm(mechs, hyp.team, enemy.pos);
+        let e_under_ecm = my_under_ecm || is_under_enemy_ecm(board, mechs, hyp.team, enemy.pos);
         let (edmg, _, _, _) =
             best_salvo_vs_target_precomputed(board, hyp, enemy, cap, los_out, spot_out, e_under_ecm);
         if edmg > 0.0 {
@@ -402,7 +402,7 @@ fn evaluate_move(
             None
         };
         let att_under_ecm =
-            is_under_enemy_ecm(mechs, enemy.team, hyp.pos) || is_under_enemy_ecm(mechs, enemy.team, enemy.pos);
+            is_under_enemy_ecm(board, mechs, enemy.team, hyp.pos) || is_under_enemy_ecm(board, mechs, enemy.team, enemy.pos);
         let (idmg, _, _, _) =
             best_salvo_vs_target_precomputed(board, enemy, hyp, 13, los_in, spot_in, att_under_ecm);
         let our_arc = hit_arc(hyp.pos, hyp.facing, enemy.pos);
@@ -431,7 +431,7 @@ fn evaluate_move(
 
     let psr_20_penalty = if !hyp.prone && total_in_dmg_raw >= 15.0 {
         let p_20 = ((total_in_dmg_raw - 14.0) / 10.0).clamp(0.0, 1.0);
-        let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + hyp.psr_forecast_mod() + 1);
+        let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + bot_sim::combat::psr_forecast_at(board, mechs, hyp) + 1);
         p_20 * p_fail * ((hyp.fall_damage() as f32) + 6.0) * w[W_PSR20]
     } else {
         0.0
@@ -547,7 +547,7 @@ fn compute_share_ctx(board: &Board, mechs: &[Mech], mech_idx: usize) -> ShareCtx
             if !los.has_los {
                 continue;
             }
-            let ecm = is_under_enemy_ecm(mechs, e.team, a.pos) || is_under_enemy_ecm(mechs, e.team, e.pos);
+            let ecm = is_under_enemy_ecm(board, mechs, e.team, a.pos) || is_under_enemy_ecm(board, mechs, e.team, e.pos);
             let (d, _, _, _) = best_salvo_vs_target_precomputed(board, &e, a, 13, los, None, ecm);
             tot += d;
         }
@@ -841,8 +841,8 @@ pub fn choose_planned_move(
             let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let spot_e = if !los_e_to_me.has_los && mech_idx < 8 { e_spotters[mech_idx] } else { None };
-            let ecm_e = is_under_enemy_ecm(mechs, enemy_orig.team, ec.dest)
-                || is_under_enemy_ecm(mechs, enemy_orig.team, me.pos);
+            let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
+                || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
             let (ed, _, _, _) = best_salvo_vs_target_precomputed(board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e);
             let (in_me, _, _, _) = best_salvo_vs_target_precomputed(
                 board,
@@ -851,7 +851,7 @@ pub fn choose_planned_move(
                 13,
                 los_me_to_e,
                 None,
-                is_under_enemy_ecm(mechs, me.team, ec.dest) || is_under_enemy_ecm(mechs, me.team, me.pos),
+                is_under_enemy_ecm(board, mechs, me.team, ec.dest) || is_under_enemy_ecm(board, mechs, me.team, me.pos),
             );
             let e_arc_to_me = hit_arc(e_hyp.pos, e_hyp.facing, me.pos);
             let mut es = ed * 1.30 - in_me * arc_vulnerability_mult(&e_hyp, e_arc_to_me) * 0.90
@@ -901,7 +901,7 @@ pub fn choose_planned_move(
                     13,
                     los_a_to_e,
                     None,
-                    is_under_enemy_ecm(mechs, ally.team, ec.dest) || is_under_enemy_ecm(mechs, ally.team, ally.pos),
+                    is_under_enemy_ecm(board, mechs, ally.team, ec.dest) || is_under_enemy_ecm(board, mechs, ally.team, ally.pos),
                 );
                 let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
                 other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
@@ -913,7 +913,7 @@ pub fn choose_planned_move(
                     13,
                     los_e_to_a,
                     spot_ea,
-                    is_under_enemy_ecm(mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(mechs, e_hyp.team, ally.pos),
+                    is_under_enemy_ecm(board, mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(board, mechs, e_hyp.team, ally.pos),
                 );
                 if e_to_a > other_out {
                     other_out = e_to_a;
@@ -949,9 +949,9 @@ pub fn choose_planned_move(
                 let los_e_us = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
                 let los_us_e = compute_los(board, hyp.pos, hyp.prone, e_hyp.pos, e_hyp.prone);
                 let ecm_flag =
-                    is_under_enemy_ecm(mechs, e_hyp.team, e_hyp.pos) || is_under_enemy_ecm(mechs, e_hyp.team, hyp.pos);
+                    is_under_enemy_ecm(board, mechs, e_hyp.team, e_hyp.pos) || is_under_enemy_ecm(board, mechs, e_hyp.team, hyp.pos);
                 let ecm_us =
-                    is_under_enemy_ecm(mechs, hyp.team, hyp.pos) || is_under_enemy_ecm(mechs, hyp.team, e_hyp.pos);
+                    is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos) || is_under_enemy_ecm(board, mechs, hyp.team, e_hyp.pos);
                 let (e_to_us, _, _, _) =
                     best_salvo_vs_target_precomputed(board, &e_hyp, &hyp, 13, los_e_us, None, ecm_flag);
                 let (us_to_e, _, _, _) =
@@ -1393,7 +1393,6 @@ fn best_salvo_knapsack(
     let cap = (heat_budget_cap + cooling - base).max(0) as usize;
     // Core p.62: reversed arms are one more choice in place of a torso twist
     let twists: &[i8] = if attacker.prone { &[0] } else if attacker.can_reverse_arms() { &[0, -1, 1, bot_sim::combat::ARMS_REVERSED] } else { &[0, -1, 1] };
-    let dist = attacker.pos.distance(target.pos);
     let tgt_arc = hit_arc(target.pos, target.facing, attacker.pos);
     let pc_scale = if los.has_los && los.partial_cover { 1.0 - leg_hit_frac(tgt_arc) } else { 1.0 };
 
@@ -1424,12 +1423,12 @@ fn best_salvo_knapsack(
                     cmod = 0;
                 }
                 let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(dist, cmod) * hit_scale;
+                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, attacker, w_idx, target), cmod) * hit_scale;
                 if spec.uses_ammo && edmg < 0.35 {
                     continue;
                 }
                 let h = spec.heat.saturating_mul(spec.max_shots.max(1));
-                items[n] = (w_idx, edmg, h, attacker.weapons[w_idx].loc as usize);
+                items[n] = (w_idx, edmg, h, attacker.weapons[w_idx].limb());
                 n += 1;
             }
         }
@@ -1492,7 +1491,9 @@ fn salvo_full(
 ) -> (f32, u32, u8, i8) {
     let attacker = &mechs[a_idx];
     let target = &mechs[t_idx];
-    if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious || attacker.sensors_blind() {
+    if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious || attacker.sensors_blind()
+        || bot_sim::combat::pod_blinded(board, mechs, attacker)
+    {
         return (0.0, 0, 0, 0);
     }
     let los = bot_sim::los::fire_los(board, attacker, target);
@@ -1501,7 +1502,7 @@ fn salvo_full(
     } else {
         None
     };
-    let ecm = is_under_enemy_ecm(mechs, attacker.team, target.pos) || is_under_enemy_ecm(mechs, attacker.team, attacker.pos);
+    let ecm = is_under_enemy_ecm(board, mechs, attacker.team, target.pos) || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
     if cfg.knapsack {
         best_salvo_knapsack(board, attacker, target, cap, los, spot, ecm)
     } else {

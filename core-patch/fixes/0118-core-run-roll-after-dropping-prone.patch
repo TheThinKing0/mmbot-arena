@@ -1,0 +1,414 @@
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -382,4 +382,12 @@
+     public boolean isDestroyedGyroTurnCountedAlone() {
+         return false;
+     }
++
++    /**
++     * Is the roll a run owes for gyro or leg damage also made when the Mek ends the run by dropping to the ground? Core
++     * pp.51, 113
++     */
++    public boolean isRunningRollMadeAfterDrop() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -436,4 +436,10 @@
+     public boolean isDestroyedGyroTurnCountedAlone() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.51, 113 */
++    @Override
++    public boolean isRunningRollMadeAfterDrop() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -131,6 +131,7 @@
+     private MoveStep prevStep = null;
+     private boolean wasProne;
+     private boolean fellDuringMovement;
++    private boolean droppedToGround;
+     private boolean crashedDuringMovement;
+     private boolean dropshipStillUnloading;
+     private boolean detectedHiddenHazard;
+@@ -1364,6 +1365,14 @@
+             entity.setPassedThroughBoardId(location.boardId());
+         }
+ 
++        // Core p.113: a drop at the end of a run does not avoid the roll the run owes. It is made standing; a failed
++        // one is a fall in place of the drop
++        boolean rollsBeforeDrop = droppedToGround && (entity instanceof Mek) && entity.isProne()
++              && Game.rulesManager.getRulesMovement().isRunningRollMadeAfterDrop();
++        if (rollsBeforeDrop) {
++            entity.setProne(false);
++        }
++
+         // if we ran with destroyed hip or gyro, we need a psr; with several, a failed one ends the sequence
+         if (entity.canFall() && !((entity instanceof Mek) && entity.isCharging()
+               && Game.rulesManager.getRulesPhysical().chargeCompletesMovement())) {
+@@ -1372,6 +1381,9 @@
+                     break;
+                 }
+             }
++        }
++        if (rollsBeforeDrop) {
++            entity.setProne(true);
+         }
+ 
+         // if we sprinted with MASC or a supercharger, then we need a PSR
+@@ -3226,6 +3238,7 @@
+                 entity.setProne(false);
+                 // entity.setHullDown(false);
+                 wasProne = false;
++                droppedToGround = false;
+                 getGame().resetPSRs(entity);
+                 entityFellWhileAttemptingToStand = !gameManager.doSkillCheckInPlace(entity, rollTarget);
+             }
+@@ -5348,6 +5361,7 @@
+                 if (rollTarget.getValue() == TargetRoll.CHECK_FALSE) {
+                     // Not being swarmed
+                     entity.setProne(true);
++                    droppedToGround = true;
+                     // check to see if we washed off infernos
+                     gameManager.checkForWashedInfernos(entity, curPos, step.getBoardId());
+                 } else {
+@@ -5362,6 +5376,7 @@
+                     }
+                     // roll failed, go prone but don't dislodge swarmers
+                     entity.setProne(true);
++                    droppedToGround = true;
+                     // check to see if we washed off infernos
+                     gameManager.checkForWashedInfernos(entity, curPos, step.getBoardId());
+                     break;
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/RunRollAfterDroppingProneTest.java
+@@ -0,0 +1,324 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Collections;
++import java.util.Deque;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.51, 113: a Wolverine (walks 5, runs 8) with gyro or leg damage runs north and drops to the ground. The roll of
++ * the run is made standing, in the hex of the drop.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class RunRollAfterDroppingProneTest {
++
++    /** Report messages: the roll for running with damage, and a breached location. */
++    private static final int RUNNING_ROLL = 2180;
++    private static final int HULL_BREACH = 6350;
++
++    private static final int[] SUCCESS = { 6, 6 };
++    private static final int[] FAILURE = { 1, 1 };
++
++    /** Rolls the scripted faces first, then a 4 on every d6. */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++    private int undamaged;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String terrain) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 9\n");
++        for (int y = 1; y <= 9; y++) {
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"\n", y, terrain));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 8));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId()), new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        undamaged = mek.getTotalArmor() + mek.getTotalInternal();
++    }
++
++    private void hit(int system, int location) {
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(location); slot++) {
++            CriticalSlot critical = mek.getCritical(location, slot);
++            if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM) && (critical.getIndex() == system)) {
++                critical.setDestroyed(true);
++                return;
++            }
++        }
++    }
++
++    private void hitGyro() {
++        hit(Mek.SYSTEM_GYRO, Mek.LOC_CENTER_TORSO);
++    }
++
++    private MovePath path(int hexes, MoveStepType... then) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : Collections.nCopies(hexes, MoveStepType.FORWARDS)) {
++            path.addStep(step);
++        }
++        for (MoveStepType step : then) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private void move(MovePath path, int[]... rolls) {
++        assertTrue(path.isMoveLegal(), "the move is legal");
++        ScriptedDice dice = new ScriptedDice();
++        for (int[] roll : rolls) {
++            for (int face : roll) {
++                dice.faces.add(face);
++            }
++        }
++        Compute.setRNG(dice);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertTrue(dice.faces.isEmpty(), "every scripted die is rolled");
++        assertTrue(mek.isProne(), "it ends the move on the ground");
++        assertEquals(new Coords(0, 8 - path.getHexesMoved()), mek.getPosition());
++        assertEquals(path.getMpUsed(), mek.mpUsed, "the MP of the whole move, the drop included");
++        assertTrue(mek.isDone(), "the move is over");
++        assertEquals(2, game.getTurnsList().size(), "a failed roll gives no further move");
++    }
++
++    private long runningRolls() {
++        return gameManager.getMainPhaseReport().stream().filter(r -> r.messageId == RUNNING_ROLL).count();
++    }
++
++    private int damageTaken() {
++        return undamaged - mek.getTotalArmor() - mek.getTotalInternal();
++    }
++
++    @Test
++    void coreAPassedRollLeavesTheDropWithoutDamage() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        move(path(6, MoveStepType.GO_PRONE), SUCCESS);
++        assertEquals(1, runningRolls());
++        assertEquals(0, damageTaken());
++        assertEquals(0, mek.getFacing(), "a drop keeps the facing");
++    }
++
++    @Test
++    void coreAFailedRollIsAFallOfZeroLevels() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        move(path(6, MoveStepType.GO_PRONE), FAILURE);
++        assertEquals(1, runningRolls());
++        assertEquals(6, damageTaken(), "p.115: 1 point per 10 tons of a 55-ton Mek");
++    }
++
++    @Test
++    void coreGyroAndHipRollOnceEach() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        hit(Mek.ACTUATOR_HIP, Mek.LOC_LEFT_LEG);
++        MovePath path = path(3);
++        path.setDeclaredRun(true);
++        path.addStep(MoveStepType.GO_PRONE);
++        move(path, SUCCESS, SUCCESS);
++        assertEquals(2, runningRolls());
++        assertEquals(0, damageTaken());
++    }
++
++    @Test
++    void coreAFailedFirstRollEndsTheSequence() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        hit(Mek.ACTUATOR_HIP, Mek.LOC_LEFT_LEG);
++        MovePath path = path(3);
++        path.setDeclaredRun(true);
++        path.addStep(MoveStepType.GO_PRONE);
++        move(path, FAILURE);
++        assertEquals(1, runningRolls());
++        assertEquals(6, damageTaken());
++    }
++
++    @Test
++    void coreAWalkOwesNoRoll() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        move(path(3, MoveStepType.GO_PRONE));
++        assertEquals(0, runningRolls());
++    }
++
++    @Test
++    void coreAnUndamagedMekOwesNoRoll() {
++        place(OptionsConstants.RULES_CORE, "");
++        move(path(6, MoveStepType.GO_PRONE));
++        assertEquals(0, runningRolls());
++    }
++
++    @Test
++    void coreARunOfNoHexesOwesNoRoll() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        MovePath path = path(0);
++        path.setDeclaredRun(true);
++        path.addStep(MoveStepType.GO_PRONE);
++        move(path);
++        assertEquals(0, runningRolls());
++    }
++
++    @Test
++    void coreARunWithoutTheDropIsUnchanged() {
++        place(OptionsConstants.RULES_CORE, "");
++        hitGyro();
++        move(path(6), FAILURE);
++        assertEquals(1, runningRolls());
++        assertEquals(6, damageTaken());
++    }
++
++    @Test
++    void coreInWaterTheRollComesBeforeTheBareTorsoFloods() {
++        place(OptionsConstants.RULES_CORE, "water:1");
++        hitGyro();
++        mek.setArmor(0, Mek.LOC_LEFT_TORSO);
++        undamaged = mek.getTotalArmor() + mek.getTotalInternal();
++        mek.setElevation(-1);
++        MovePath path = path(1);
++        path.setDeclaredRun(true);
++        path.addStep(MoveStepType.GO_PRONE);
++        // the roll for running into the water, then the roll of the run
++        move(path, SUCCESS, SUCCESS);
++        List<Integer> reports = gameManager.getMainPhaseReport().stream().map(r -> r.messageId)
++              .filter(id -> (id == RUNNING_ROLL) || (id == HULL_BREACH)).toList();
++        assertEquals(RUNNING_ROLL, reports.get(0));
++        assertEquals(1, runningRolls());
++        assertTrue(reports.contains(HULL_BREACH));
++        assertEquals(ILocationExposureStatus.BREACHED, mek.getLocationStatus(Mek.LOC_LEFT_TORSO),
++              "p.127: prone in Depth 1 the bare torso is under water");
++    }
++
++    @Test
++    void totalWarfareStillDropsTheRoll() {
++        place(OptionsConstants.RULES_TW, "");
++        hitGyro();
++        move(path(6, MoveStepType.GO_PRONE));
++        assertEquals(0, runningRolls());
++    }
++}

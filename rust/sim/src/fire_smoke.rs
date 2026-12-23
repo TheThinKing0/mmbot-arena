@@ -344,7 +344,8 @@ pub(crate) fn plan_fixed(board: &Board, mechs: &[Mech], decls: &[WeaponDeclarati
         return None;
     }
     // Only an earlier commitment can bind the actor as a spotter.
-    let spots=crate::spotter_plan::plan_with_hex(board,mechs,previous,fixed);
+    let orders=if previous.is_empty() {vec![]} else {crate::alternating_turns::spot_orders()};
+    let spots=crate::spotter_plan::plan_with_hex(board,mechs,previous,fixed,&orders);
     let mut out = decls.to_vec();
     let mut attacks = Vec::new();
     for side in 0..2u8 {
@@ -455,8 +456,8 @@ pub(crate) fn plan_fixed(board: &Board, mechs: &[Mech], decls: &[WeaponDeclarati
                     }
                     if !new.is_empty() {
                         let mut all=fixed.to_vec(); all.extend(new);
-                        penalty=crate::spotter_plan::value_with_hex(board,mechs,previous,fixed)
-                                -crate::spotter_plan::value_with_hex(board,mechs,previous,&all);
+                        penalty=crate::spotter_plan::value_with_hex(board,mechs,previous,fixed,&orders)
+                                -crate::spotter_plan::value_with_hex(board,mechs,previous,&all,&orders);
                     }
                 }
                 let v = (p_two(&ps) - base) * gain - penalty - cand[..k].iter().map(|c| c.1).sum::<f32>();
@@ -490,7 +491,7 @@ pub fn resolve(board: &Board, snapshot: &[Mech], mechs: &mut [Mech], attacks: &[
 }
 
 pub fn hex_spot_penalty(m:&Mech, i:usize, p:&crate::combat::SpotPlan) -> i32 {
-    i32::from(p.spots[i].is_some() && !crate::equipment_rules::console_active(m))
+    i32::from(p.spots[i].is_some() && m.tagged.is_none() && !crate::equipment_rules::console_active(m))
 }
 
 pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
@@ -517,9 +518,9 @@ pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
             m.twisted_in_weapon_phase = true;
         }
         m.weapon_heat_this_turn = m.weapon_heat_this_turn.saturating_add(spec.heat);
-        if w.loc as usize == crate::mech::LOC_LA {
+        if w.limb() == crate::mech::LOC_LA {
             m.arm_fired_this_turn[0] = true;
-        } else if w.loc as usize == crate::mech::LOC_RA {
+        } else if w.limb() == crate::mech::LOC_RA {
             m.arm_fired_this_turn[1] = true;
         }
         crate::game_rules::count(crate::game_rules::C_HEX_ATTACK);

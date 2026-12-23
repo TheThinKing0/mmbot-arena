@@ -1,13 +1,13 @@
-MMBot Arena 0.1 for Windows
-===========================
+MMBot Arena 0.1.1 for Windows
+=============================
 
 This is an unofficial build. Report problems to nubattlevalue@gmail.com,
 not to the MegaMek team.
 
-MegaMek, patched to be closer to the 2026 BattleTech Core Rulebook, with two
-new computer opponents:
-  Queen v0.1       fast
-  Council v0.1     stronger, slower
+MegaMek, with our patches applied to more closely implement Core Rulebook
+changes, and two new computer opponents:
+  Queen v0.1.1       fast
+  Council v0.1.1     stronger, slower
 
 Council uses up to 8 processor cores and leaves 2 free. To limit it, set the
 environment variable MEGAMEK_BOT_THREADS to a number from 1 to 8.
@@ -18,12 +18,13 @@ default game Princess Fixed keeps MegaMek's usual bot settings, for example
 Forced Withdrawal on.
 
 One default differs from MegaMek: Ejected Crews Flee is on, so ejected pilots
-leave the map at once. With a pilot on the map, Princess Fixed plays many of the
-new bots' turns. You can turn it off in the game options.
+leave the map at once. With a pilot on the map, Princess Fixed plays the pilot's
+turns and some of the new bots' firing turns. You can turn it off in the game
+options.
 
 Limits of the new bots
 ----------------------
-They play two-legged 'Mechs only, on ordinary ground, in the designs they were
+They play two-legged Meks only, on ordinary ground, in the designs they were
 tested with. Before the game starts the lobby lists what does not fit:
 
 - A quad, LAM, tripod or untested design on either side: Princess Fixed plays the
@@ -36,27 +37,25 @@ tested with. Before the game starts the lobby lists what does not fit:
   ultra woods, ultra rough, rapids, fields, swamp, mud, sand, snow, magma and
   other special terrain. About 700 of MegaMek's 2,400 boards suit them; the lobby
   names what it finds on yours.
-- The new bots play games with up to eight 'Mechs, both sides together, for
-  example four against four. Destroyed 'Mechs and reinforcements count. In a
+- The new bots play games with up to eight Meks, both sides together, for
+  example four against four. Destroyed Meks and reinforcements count. In a
   larger game Princess Fixed plays all their turns.
 - They play with one player on each of two sides. With more players, or with
   hidden units, Princess Fixed plays the whole game for them. Others may watch.
 - Night, weather, wind, gravity and other planetary conditions, minefields, and
   most optional rules: the new bots are not told. They play as in an ordinary
   game, and Princess Fixed plays the turns they cannot.
-- With the deployment zone "Any", Princess Fixed places the new bots' units.
-- When a bot starts at the map's edge its units walk on, and Princess Fixed plays
-  the first round for them.
+- When a bot or its opponent starts at the map's edge the units walk on, and
+  Princess Fixed plays the movement and firing of the first round for the new
+  bots.
+
+The full list of what the bots can and cannot play is in BOT_SUPPORT.md.
 
 With Double Blind on, a game with a new bot does not start.
 
 A line in the game's chat says when Princess Fixed plays for them, and why.
 
 If a player leaves, type /skip or use /replacePlayer to go on.
-
-Princess Fixed also plays a turn when a unit uses a blown-off limb as a club,
-when a loose limb lies in the hex, and when an enemy spots for indirect fire
-without firing itself.
 
 You need
 --------
@@ -71,7 +70,7 @@ Install
 -------
 Compare the download with SHA256SUMS.txt:
 
-  Get-FileHash .\MMBot-Arena-0.1-Windows.zip
+  Get-FileHash .\MMBot-Arena-0.1.1-Windows.zip
 
 Extract it, open PowerShell in the extracted folder and run:
 
@@ -133,6 +132,6 @@ To run without the Game Log: Play-MMBot-Arena.cmd -NoGameLog
 Licenses and source
 -------------------
 The licenses are in LICENSE-GPLv3.txt, THIRD-PARTY-NOTICES.txt, LIBRARIES.md and
-the licenses folder. The source code is in MMBot-Arena-0.1-Source.zip, offered
+the licenses folder. The source code is in MMBot-Arena-0.1.1-Source.zip, offered
 beside this download. It also holds the bots' results (RESULTS.md) and the single
 changes that make Princess Fixed (princess-fixes).

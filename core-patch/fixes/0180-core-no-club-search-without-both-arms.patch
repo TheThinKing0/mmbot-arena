@@ -1,0 +1,161 @@
+--- a/megamek/src/megamek/common/actions/FindClubAction.java
++++ b/megamek/src/megamek/common/actions/FindClubAction.java
+@@ -97,6 +97,11 @@
+             return false;
+         }
+ 
++        // the actuators of a lost arm are missing, which hasWorkingSystem does not see. Core p.79
++        if (entity.isLocationBad(Mek.LOC_RIGHT_ARM) || entity.isLocationBad(Mek.LOC_LEFT_ARM)) {
++            return false;
++        }
++
+         // also, need shoulders and hands; Claws can substitute as hands --Torren
+         if (!entity.hasWorkingSystem(Mek.ACTUATOR_SHOULDER, Mek.LOC_RIGHT_ARM)
+               || !entity.hasWorkingSystem(Mek.ACTUATOR_SHOULDER, Mek.LOC_LEFT_ARM)
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/FindClubBothArmsTest.java
+@@ -0,0 +1,144 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Core p.79: a Mek with a damaged or missing hand or shoulder actuator cannot pick up a club. It stands in woods. */
++class FindClubBothArmsTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Mek mek;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"woods:1;foliage_elev:2\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        assertTrue(findsAClub(), "a whole Mek may search");
++    }
++
++    private boolean findsAClub() {
++        return FindClubAction.canMekFindClub(game, mek.getId());
++    }
++
++    @ParameterizedTest
++    @CsvSource({ OptionsConstants.RULES_CORE + "," + Mek.LOC_LEFT_ARM, OptionsConstants.RULES_CORE + "," + Mek.LOC_RIGHT_ARM,
++                 OptionsConstants.RULES_TW + "," + Mek.LOC_LEFT_ARM })
++    void anArmBlownOff(String rules, int arm) {
++        place(rules);
++        mek.destroyLocation(arm, true);
++        mek.applyDamage();
++        assertFalse(findsAClub());
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = { Mek.LOC_LEFT_TORSO, Mek.LOC_RIGHT_TORSO })
++    void anArmLostWithItsSideTorso(int torso) {
++        place(OptionsConstants.RULES_CORE);
++        mek.destroyLocation(torso);
++        mek.applyDamage();
++        assertFalse(findsAClub());
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = { Mek.ACTUATOR_HAND, Mek.ACTUATOR_SHOULDER })
++    void aDamagedActuator(int actuator) {
++        place(OptionsConstants.RULES_CORE);
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); slot++) {
++            CriticalSlot critical = mek.getCritical(Mek.LOC_LEFT_ARM, slot);
++            if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                  && (critical.getIndex() == actuator)) {
++                critical.setDestroyed(true);
++            }
++        }
++        assertFalse(findsAClub());
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = { Mek.ACTUATOR_UPPER_ARM, Mek.ACTUATOR_LOWER_ARM })
++    void aDamagedArmActuatorDoesNotMatter(int actuator) {
++        place(OptionsConstants.RULES_CORE);
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); slot++) {
++            CriticalSlot critical = mek.getCritical(Mek.LOC_LEFT_ARM, slot);
++            if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                  && (critical.getIndex() == actuator)) {
++                critical.setDestroyed(true);
++            }
++        }
++        assertTrue(findsAClub(), "p.79: only a +2 modifier on the attack");
++    }
++}

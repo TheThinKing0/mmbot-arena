@@ -143,7 +143,7 @@ public final class LeagueEvidence {
                         .append(',').append(punch.isBladeExtended(PunchAttackAction.RIGHT));
                 case KickAttackAction kick -> target(out, kick).append(',').append(kick.getLeg());
                 case ClubAttackAction club -> target(out, club)
-                        .append(',').append(LeagueTreeClub.tree(club.getClub()) ? LeagueTreeClub.accepted(game, club)
+                        .append(',').append(LeagueTreeClub.found(club.getClub()) ? LeagueTreeClub.accepted(game, club)
                               : game.getEntity(club.getEntityId()).getEquipmentNum(club.getClub()))
                         .append(',').append(club.isZweihandering());
                 case FindClubAction ignored -> {

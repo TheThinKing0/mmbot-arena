@@ -36,16 +36,54 @@ pub const fn consciousness_tn(total_hits: u8) -> u8 {
     escalating_failure_tn(total_hits)
 }
 
-/// Core p.200: true if `pos` is within 6 hexes of a living enemy with active ECM.
-pub fn is_under_enemy_ecm(mechs: &[Mech], friendly_team: u8, pos: Coord) -> bool {
-    for m in mechs {
-        if m.alive && m.team != friendly_team && m.has_ecm && !m.shutdown && !m.pilot_unconscious {
-            if m.pos.distance(pos) <= 6 {
-                return true;
-            }
+/// Core p.200: true if `pos` lies within 6 hexes of a working enemy ECM suite. A knocked-out pilot does not stop it (Core
+/// p.117 names moves, fire and actions). Core p.196: a suite under water does not reach a 'Mech above the surface, nor one
+/// above it a submerged 'Mech. A 'Mech standing in Depth 1 is reached from both sides, as in MegaMek.
+pub fn is_under_enemy_ecm(board: &Board, mechs: &[Mech], friendly_team: u8, pos: Coord) -> bool {
+    mechs.iter().any(|m| {
+        m.has_ecm && m.alive && m.team != friendly_team && !m.shutdown && m.walk_on == 0
+            && m.pos.distance(pos) <= 6
+            && suite_place(board, m).is_some_and(|under| match board.get(pos).water {
+                0 => !under,
+                1 => true,
+                _ => under,
+            })
+    })
+}
+
+/// Whether the ECM suite is under water; `None` if its location is flooded.
+fn suite_place(board: &Board, m: &Mech) -> Option<bool> {
+    let leg = [LOC_LL, LOC_RL].into_iter().find(|&l| m.crits[l].contains(&CritSlot::ECM));
+    if leg.is_some_and(|l| m.leg_flooded(l)) {
+        return None;
+    }
+    let depth = water_under(board, m);
+    Some(depth >= 2 || depth == 1 && (m.prone || leg.is_some()))
+}
+
+/// A virtual reality piloting pod under hostile ECM allows no weapon attacks (Interstellar Operations: Alternate Eras p.63).
+pub fn pod_blinded(board: &Board, mechs: &[Mech], m: &Mech) -> bool {
+    m.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) && is_under_enemy_ecm(board, mechs, m.team, m.pos)
+}
+
+/// Marks the units whose piloting pod is blinded where they stand. Call after a change of position or of a suite that a
+/// piloting roll may follow.
+pub fn refresh_pods(board: &Board, mechs: &mut [Mech]) {
+    for i in 0..mechs.len() {
+        if mechs[i].vr_pod {
+            mechs[i].pod_blind = pod_blinded(board, mechs, &mechs[i]);
         }
     }
-    false
+}
+
+/// `psr_forecast_mod` of `m`, a copy of a unit of `mechs` at a hex it may move to.
+pub fn psr_forecast_at(board: &Board, mechs: &[Mech], m: &Mech) -> i32 {
+    if !m.vr_pod {
+        return m.psr_forecast_mod();
+    }
+    let mut there = *m;
+    there.pod_blind = pod_blinded(board, mechs, m);
+    there.psr_forecast_mod()
 }
 
 /// Movement modifier of the best living friendly spotter with line of sight to `target` (indirect LRM fire).
@@ -59,7 +97,8 @@ pub fn find_indirect_spotter_mod(
     let tgt = &mechs[target_idx];
     let mut best_mod: Option<i32> = None;
     for (i, m) in mechs.iter().enumerate() {
-        if i == attacker_idx || !m.alive || m.team != att.team || m.shutdown || m.pilot_unconscious || m.charge.is_some() {
+        if i == attacker_idx || !m.alive || m.team != att.team || m.shutdown || m.pilot_unconscious || m.charge.is_some()
+            || m.tagged.is_some_and(|t| t != target_idx) {
             continue;
         }
         let los = crate::los::combat_los(board, m, tgt);
@@ -68,7 +107,7 @@ pub fn find_indirect_spotter_mod(
             // by weapon_to_hit_precomputed.
             let mut smod = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover);
             // Core p.70: +1 for a spotter that is expected to attack.
-            if crate::game_rules::on(crate::game_rules::SPOTTER_CHOICE) && !crate::equipment_rules::console_active(m) // Core p.203
+            if crate::game_rules::on(crate::game_rules::SPOTTER_CHOICE) && m.tagged.is_none() && !crate::equipment_rules::console_active(m) // Core p.203
                 && mechs.iter().any(|e| e.alive && e.team != m.team && crate::los::combat_los(board, m, e).has_los) {
                 smod += 1;
             }
@@ -347,6 +386,7 @@ pub fn apply_move_recorded(
     rng: &mut Rng,
     paid: &mut u8,
 ) {
+    refresh_pods(board, mechs);
     if mechs[mech_idx].walk_on != 0 {
         crate::map_entry::commit(board, mechs, mech_idx, mv, rng, paid); // Core p.39
     } else if mv.run_path.attack().is_some() && crate::attack_rules::on(crate::attack_rules::CHARGES | crate::attack_rules::DFA) {
@@ -356,6 +396,7 @@ pub fn apply_move_recorded(
     } else {
         crate::move_window::apply(board, mechs, mech_idx, mv, rng, paid);
     }
+    refresh_pods(board, mechs);
 }
 
 /// One segment of a move. In an open window the MP, hexes and last step direction carry over (Core p.63).
@@ -382,6 +423,14 @@ fn run_move_segment(
     paid: &mut u8,
 ) {
     *paid = mv.mp_spent;
+    let pod = mechs[mech_idx].vr_pod.then(|| mechs.to_vec());
+    let enter = |m: &mut Mech, at: Coord| {
+        if let Some(all) = &pod {
+            let mut there = *m;
+            there.pos = at;
+            m.pod_blind = pod_blinded(board, all, &there);
+        }
+    };
     let mech = &mut mechs[mech_idx];
     if !mech.alive || mech.charge.is_some() {
         return;
@@ -452,6 +501,7 @@ fn run_move_segment(
             let start = a.floor_elevation();
             let finish = b.floor_elevation();
             let traversed = if back == reversed { distance + 1 } else { 1 };
+            enter(mech, next);
             if back && start != finish && !roll_psr_at(board, mech, next, 0, rng) {
                 *paid = before + crate::movement::step_mp_cost(a, b, 2).expect("validated ground step");
                 mech.pos = if finish > start { prior } else { next };
@@ -496,6 +546,7 @@ fn run_move_segment(
             distance += 1;
             let from = board.get(previous);
             previous = pos;
+            enter(mech, pos);
             if board.get(pos).water > 0 && !roll_psr_at(board, mech, pos, 0, rng) {
                 *paid = before + crate::movement::step_mp_cost(from, board.get(pos), 2)
                     .expect("validated water entry");
@@ -530,6 +581,7 @@ fn run_move_segment(
         debug_assert_eq!(distance, mv.hexes_moved, "incomplete run path");
     }
     mech.pos = mv.dest;
+    enter(mech, mv.dest);
     mech.facing = mv.facing;
     mech.hexes_moved = mv.hexes_moved;
     if drop {
@@ -1586,7 +1638,7 @@ pub fn weapon_to_hit_precomputed(
     }
     // Core p.67. One arm must prop a prone attacker.
     if attacker.prone {
-        let loc = w.loc as usize;
+        let loc = w.limb();
         if matches!(loc, LOC_LL | LOC_RL)
             || (attacker.internal[LOC_LA] == 0 || attacker.hull_breached(LOC_LA) || loc == LOC_LA)
             && (attacker.internal[LOC_RA] == 0 || attacker.hull_breached(LOC_RA) || loc == LOC_RA)
@@ -1613,20 +1665,23 @@ pub fn weapon_to_hit_precomputed(
     }
 
     // Underwater ranges (Core p.127)
-    let a_sub = board.get(attacker.pos).water >= 2 || (attacker.prone && board.get(attacker.pos).water >= 1);
+    let wet = is_location_submerged(board, attacker, w.loc as usize);
     let t_water = water_under(board, target);
     let t_sub = t_water >= 2 || (target.prone && t_water >= 1);
-    let wet_legs = a_sub && !target.prone && t_water==1;
-    if a_sub != t_sub && !wet_legs {
+    // A shot stays on its side of the surface; from below it also reaches the legs of a 'Mech standing in Depth 1.
+    if if wet { t_water == 0 } else { t_sub } {
         return None;
     }
-    let range_mod = w.wtype.range_modifier_env(dist, a_sub)?;
+    let range_mod = w.wtype.range_modifier_env(dist, wet)?;
 
-    let (terrain_mod, partial_cover, is_indirect) = if los.has_los {
+    let (terrain_mod, partial_cover, is_indirect) = if los.has_los && strikes_wet_legs(board, attacker, target, w_idx) {
+        // Core p.67: partial cover does not apply.
+        (los.modifier - i32::from(los.partial_cover), false, false)
+    } else if los.has_los {
         (los.modifier, los.partial_cover, false)
     } else if spec.is_lrm {
         let spot_mod = indirect_spotter_mod?;
-        let tgt_woods = board.get(target.pos).cover() as i32;
+        let tgt_woods = if crate::charge_dfa::airborne(target) { 0 } else { board.get(target.pos).cover() as i32 };
         // Core p.66: indirect fire ignores partial cover, except from water or a building.
         let water_cover = crate::move_rules::on(crate::move_rules::INDIRECT_WATER_COVER) && !target.prone && water_under(board, target) == 1;
         (1 + spot_mod + tgt_woods + i32::from(water_cover), water_cover, true)
@@ -1676,7 +1731,7 @@ pub fn weapon_to_hit_precomputed(
         + terrain_mod
         + attacker.heat_fire_mod()
         + attacker.sensor_fire_mod() // Core p.203
-        + attacker.arm_fire_mod(w.loc as usize)
+        + attacker.arm_fire_mod(w.limb())
         + (if is_secondary_non_front { 1 } else { 0 })
         + (spec.to_hit_mod as i32)
         + tc_mod
@@ -1707,7 +1762,7 @@ pub fn weapon_to_hit_full(
     if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious {
         return None;
     }
-    if attacker.sensors_blind() || !attacker.weapon_ready(w_idx) {
+    if attacker.sensors_blind() || !attacker.weapon_ready(w_idx) || pod_blinded(board, mechs, attacker) {
         return None;
     }
     let spec = attacker.weapons[w_idx].wtype.spec();
@@ -1718,7 +1773,7 @@ pub fn weapon_to_hit_full(
         None
     };
     let ecm = if target.narc_attached && (spec.is_lrm || spec.is_srm) {
-        is_under_enemy_ecm(mechs, attacker.team, target.pos)
+        is_under_enemy_ecm(board, mechs, attacker.team, target.pos)
     } else {
         false
     };
@@ -1817,14 +1872,14 @@ pub fn weapon_to_hit_planned(
     if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious {
         return None;
     }
-    if attacker.sensors_blind() || !attacker.weapon_ready(w_idx) {
+    if attacker.sensors_blind() || !attacker.weapon_ready(w_idx) || pod_blinded(board, mechs, attacker) {
         return None;
     }
     let spec = attacker.weapons[w_idx].wtype.spec();
     let los = crate::los::combat_los(board, attacker, target);
     let spot_mod = if !los.has_los && spec.is_lrm { plan.indirect_mod(attacker_idx, target_idx) } else { None };
     let ecm = if target.narc_attached && (spec.is_lrm || spec.is_srm) {
-        is_under_enemy_ecm(mechs, attacker.team, target.pos)
+        is_under_enemy_ecm(board, mechs, attacker.team, target.pos)
     } else {
         false
     };
@@ -1832,7 +1887,7 @@ pub fn weapon_to_hit_planned(
         board, attacker, target, w_idx, torso_twist, is_secondary_non_front, los, spot_mod, ecm,
     )?;
     // Core pp.70, 203: a spotter with an active command console takes no spotting modifier
-    let spotter = plan.spots[attacker_idx].is_some()
+    let spotter = plan.spots[attacker_idx].is_some() && attacker.tagged.is_none()
         && !(crate::game_rules::on(crate::game_rules::CONSOLE_SPOTTER) && crate::equipment_rules::console_active(attacker));
     Some((tn + i32::from(spotter), cover, indirect))
 }
@@ -1919,6 +1974,12 @@ pub fn is_rapid_fire(spec: &crate::mech::WeaponSpec) -> bool {
     spec.max_shots == 2 && spec.cluster_rack == 0
 }
 
+/// Distance to `target` for the damage of weapon `w`: a snub-nose PPC under water counts the next bracket (Core p.127).
+pub fn damage_distance(board: &Board, attacker: &Mech, w: usize, target: &Mech) -> i32 {
+    let gun = attacker.weapons[w];
+    gun.wtype.damage_distance(attacker.pos.distance(target.pos), is_location_submerged(board, attacker, gun.loc as usize))
+}
+
 /// Shots a rapid-fire weapon fires: the declared rate, or one if a single round is left. Heat and ammunition are
 /// charged per shot (Core p.182).
 #[inline]
@@ -1942,8 +2003,13 @@ pub enum AimedShot {
     Impossible,
 }
 
-/// Core p.70: an aimed shot needs an immobile target, direct fire, a single shot and no cluster weapon. Not at a
-/// location behind partial cover, nor at the head with a targeting computer. Not at wet legs from underwater.
+/// Core pp.67, 127: shots from under water at a 'Mech that stands in Depth 1 strike its legs only.
+pub fn strikes_wet_legs(board: &Board, attacker: &Mech, target: &Mech, w_idx: usize) -> bool {
+    is_location_submerged(board, attacker, attacker.weapons[w_idx].loc as usize) && !target.prone && water_under(board, target) == 1
+}
+
+/// Whether a bot may aim weapon `w_idx` at `loc` (Core pp.67, 70, 200): an immobile target or a targeting computer, direct
+/// fire, a single shot, no cluster weapon, a location that the shot can reach and that is still there.
 #[allow(clippy::too_many_arguments)]
 pub fn aim_legal(
     board: &Board,
@@ -1955,29 +2021,16 @@ pub fn aim_legal(
     partial_cover: bool,
     is_indirect: bool,
 ) -> bool {
-    if loc > LOC_RL || !target.alive || !target.is_immobile() || is_indirect || shots != 1 {
-        return false;
-    }
-    let w = attacker.weapons[w_idx];
-    let spec = w.wtype.spec();
-    if spec.cluster_rack > 0
-        || spec.is_streak
-        || matches!(w.wtype, WeaponType::NarcBeacon | WeaponType::ClanNarcBeacon | WeaponType::TAG)
-    {
-        return false;
-    }
-    if target.internal[loc] == 0
-        || (partial_cover && matches!(loc, LOC_LL | LOC_RL))
-        || (attacker.has_targeting_computer && loc == LOC_HD)
-    {
-        return false;
-    }
-    let submerged = board.get(attacker.pos).water >= 2 || (attacker.prone && board.get(attacker.pos).water == 1);
-    !(submerged && board.get(target.pos).water == 1 && !target.prone)
+    let leg = matches!(loc, LOC_LL | LOC_RL);
+    loc <= LOC_RL
+        && target.internal[loc] > 0
+        && crate::aiming::aimable(attacker, target, w_idx, loc)
+        && !(partial_cover && leg)
+        && (leg || !strikes_wet_legs(board, attacker, target, w_idx))
+        && declared_aim(board, attacker, target, w_idx, loc as u8, shots, 0, partial_cover, is_indirect) != AimedShot::None
 }
 
-/// Target number of an aimed shot (Core p.70). `tn` already holds the -4 for an immobile target; the head replaces it
-/// by +3. Partial cover does not apply.
+/// Target number of a bot's aimed shot (Core p.70); `None` where it may not aim.
 #[allow(clippy::too_many_arguments)]
 pub fn aimed_shot(
     board: &Board,
@@ -1993,26 +2046,66 @@ pub fn aimed_shot(
     if aim == AIM_NONE || !aim_legal(board, attacker, target, w_idx, aim as usize, shots, partial_cover, is_indirect) {
         return AimedShot::None;
     }
-    let mut tn = tn - i32::from(partial_cover);
-    if aim as usize == LOC_HD {
-        tn += 4 + 3;
+    declared_aim(board, attacker, target, w_idx, aim, shots, tn, partial_cover, is_indirect)
+}
+
+/// An aimed shot as MegaMek's server takes it, whoever declares it. It allows a destroyed location, from which the damage
+/// goes inward. For a weapon under water it does not ask where the aim goes, and partial cover keeps its modifier. `tn`
+/// already holds the -4 for an immobile target; the head replaces it by +3.
+#[allow(clippy::too_many_arguments)]
+pub fn declared_aim(
+    board: &Board,
+    attacker: &Mech,
+    target: &Mech,
+    w_idx: usize,
+    aim: u8,
+    shots: u8,
+    tn: i32,
+    partial_cover: bool,
+    is_indirect: bool,
+) -> AimedShot {
+    let loc = aim as usize;
+    let w = attacker.weapons[w_idx];
+    let spec = w.wtype.spec();
+    if loc > LOC_RL
+        || !target.alive
+        || is_indirect
+        || shots != 1
+        || spec.cluster_rack > 0
+        || spec.is_streak
+        || matches!(w.wtype, WeaponType::NarcBeacon | WeaponType::ClanNarcBeacon | WeaponType::TAG)
+    {
+        return AimedShot::None;
     }
+    let wet = is_location_submerged(board, attacker, w.loc as usize);
+    let allowed = if wet {
+        target.is_immobile() || attacker.has_targeting_computer
+    } else {
+        crate::aiming::aimable(attacker, target, w_idx, loc) && !(partial_cover && matches!(loc, LOC_LL | LOC_RL))
+    };
+    if !allowed {
+        return AimedShot::None;
+    }
+    let tn = tn - i32::from(partial_cover && !wet) + crate::aiming::aim_mod(attacker, target, w_idx, loc);
     if tn > 12 {
         AimedShot::Impossible
     } else {
-        AimedShot::At(aim as usize, tn)
+        AimedShot::At(loc, tn)
     }
 }
 
-/// Location of an aimed shot that hit: the named one on 4+ on 1d6, else the ordinary table. Behind partial cover a
-/// leg result is rolled again (Core p.70).
-pub fn roll_aimed_location(arc: Arc, aim: usize, partial_cover: bool, rng: &mut Rng) -> (usize, bool, bool) {
+/// Location of an aimed shot that hit: the named one on 4+ on 1d6, else the ordinary table, or that of a kick if the shot
+/// reaches the legs only. Behind partial cover a leg result is rolled again (Core p.70), unless the aim was at a leg.
+pub fn roll_aimed_location(arc: Arc, aim: usize, partial_cover: bool, legs_only: bool, rng: &mut Rng) -> (usize, bool, bool) {
     if rng.d6() >= 4 {
         return (aim, arc == Arc::Rear, false);
     }
+    if legs_only {
+        return (roll_kick_location(arc, rng), arc == Arc::Rear, false);
+    }
     loop {
         let hit = roll_hit_location(arc, rng);
-        if !(partial_cover && matches!(hit.0, LOC_LL | LOC_RL)) {
+        if !(partial_cover && matches!(hit.0, LOC_LL | LOC_RL)) || matches!(aim, LOC_LL | LOC_RL) {
             return hit;
         }
     }
@@ -2168,6 +2261,7 @@ pub fn resolve_declared_weapon_phase(
 fn resolve_fire(
     board: &Board, mechs: &mut [Mech], decls: &[WeaponDeclaration], rng: &mut Rng, committed: bool,
 ) {
+    refresh_pods(board, mechs);
     let snapshot: Vec<Mech> = mechs.to_vec();
     // Core pp.62, 70: a declaration that names no spotter is completed by `spotter_plan::assign`.
     let named: Vec<WeaponDeclaration>;
@@ -2219,7 +2313,7 @@ fn resolve_fire(
 
     let spot_plan = if crate::game_rules::on(crate::game_rules::SPOTTER_CHOICE) {
         let p = if committed {
-            crate::spotter_plan::plan_with_hex(board, &snapshot, decls, &hex_attacks)
+            crate::spotter_plan::plan_with_hex(board, &snapshot, decls, &hex_attacks, &crate::alternating_turns::spot_orders())
         } else { crate::spotter_plan::plan(board, &snapshot, decls) };
         for _ in &p.pairs {
             crate::game_rules::count(crate::game_rules::C_INDIRECT_NAMED);
@@ -2306,23 +2400,23 @@ fn resolve_fire(
 
             let arc = crate::los::combat_arc(board,att_snap,tgt_snap);
             let dist = att_snap.pos.distance(tgt_snap.pos);
-            let enemy_ecm = is_under_enemy_ecm(&snapshot, att_snap.team, tgt_snap.pos)
-                || is_under_enemy_ecm(&snapshot, att_snap.team, att_snap.pos);
+            let enemy_ecm = is_under_enemy_ecm(board, &snapshot, att_snap.team, tgt_snap.pos)
+                || is_under_enemy_ecm(board, &snapshot, att_snap.team, att_snap.pos);
 
             for w_idx in 0..(att_snap.num_weapons as usize) {
                 if (cur_mask & (1u32 << w_idx)) == 0 {
                     continue;
                 }
                 let w = att_snap.weapons[w_idx];
-                if att_snap.prone && (w.loc as usize == LOC_LA || w.loc as usize == LOC_RA) {
+                if att_snap.prone && w.arm().is_some() {
                     match prone_arm_used {
                         None => {
-                            prone_arm_used = Some(w.loc as usize);
+                            prone_arm_used = w.arm();
                             if crate::game_rules::on(crate::game_rules::PROP_ARM_CHOICE) {
                                 crate::game_rules::count(crate::game_rules::C_PROP_ARM);
                             }
                         }
-                        Some(prev) if prev != w.loc as usize => continue,
+                        Some(prev) if prev != w.limb() => continue,
                         _ => {}
                     }
                 }
@@ -2344,14 +2438,15 @@ fn resolve_fire(
                 let spec = w.wtype.spec();
                 let single = decl.single_mask & (1u32 << w_idx) != 0;
                 let shots_to_fire: u8 = rapid_fire_shots(&mechs[decl.attacker_idx], w_idx, single);
-                let aimed = if auto_miss { AimedShot::None } else { aimed_shot(board, att_snap, tgt_snap, w_idx, decl.aim[w_idx],
+                let aimed = if auto_miss { AimedShot::None } else { declared_aim(board, att_snap, tgt_snap, w_idx, decl.aim[w_idx],
                     shots_to_fire, tn, partial_cover, is_indirect) };
                 let late = committed && misses_past_twelve && (auto_miss || aimed == AimedShot::Impossible) && {
                     let k = decls.iter().position(|d| std::ptr::eq(d, decl)).unwrap();
                     let prefix = &decls[..=k];
                     let prior_hex: Vec<_> = hex_attacks.iter().copied()
                         .filter(|a| prefix.iter().any(|d| d.attacker_idx == a.attacker)).collect();
-                    let prior = crate::spotter_plan::plan_with_hex(board, &snapshot, prefix, &prior_hex);
+                    let prior = crate::spotter_plan::plan_with_hex(board, &snapshot, prefix, &prior_hex,
+                        &crate::alternating_turns::spot_orders());
                     // Adjusts only for the attacker's own spotting and for the named spotter attacking.
                     match weapon_to_hit_planned(board, &snapshot, decl.attacker_idx,
                             cur_target_idx, w_idx, hit_twist, is_secondary, &prior) {
@@ -2360,7 +2455,7 @@ fn resolve_fire(
                             if decl.aim[w_idx] == AIM_NONE {
                                 old_tn == 12
                             } else {
-                                matches!(aimed_shot(board, att_snap, tgt_snap, w_idx,
+                                matches!(declared_aim(board, att_snap, tgt_snap, w_idx,
                                     decl.aim[w_idx], shots_to_fire, old_tn, cover, indirect),
                                     AimedShot::At(_, 12))
                             }
@@ -2382,7 +2477,7 @@ fn resolve_fire(
                 let hit_roll = if auto_miss && !late { 0 } else { rng.roll_2d6() as i32 };
                 if spec.is_streak {
                     if hit_roll < tn {
-                        streak_unlocked(&mut mechs[decl.attacker_idx], w.loc as usize); // no lock: no heat, no ammunition
+                        streak_unlocked(&mut mechs[decl.attacker_idx], w.limb()); // no lock: no heat, no ammunition
                         continue;
                     }
                     if spec.uses_ammo && !consume_declared(&mut mechs[decl.attacker_idx],att_snap,w.wtype,decl.bin[w_idx],committed) {
@@ -2410,9 +2505,9 @@ fn resolve_fire(
                     }
                 }
 
-                if w.loc as usize == LOC_LA {
+                if w.limb() == LOC_LA {
                     mechs[decl.attacker_idx].arm_fired_this_turn[0] = true;
-                } else if w.loc as usize == LOC_RA {
+                } else if w.limb() == LOC_RA {
                     mechs[decl.attacker_idx].arm_fired_this_turn[1] = true;
                 } else if matches!(w.loc as usize,LOC_LL|LOC_RL) {
                     let side=usize::from(w.loc as usize==LOC_RL);
@@ -2467,7 +2562,8 @@ fn resolve_fire(
         let apply_damage = apply_committed_hit;
         let target = &mut mechs[cur_target_idx];
         let dmg_before = target.damage_taken_this_phase;
-        let per_hit_dmg = w.wtype.damage_at_range(dist) as u32;
+        let wet = is_location_submerged(board, att_snap, w.loc as usize);
+        let per_hit_dmg = w.wtype.damage_from(dist, wet) as u32;
 
         if spec.cluster_rack > 0 {
             // Cluster modifier: MRM -1, ATM +2, Apollo +1, Artemis IV +2, Narc +2 (the last two not under enemy ECM)
@@ -2536,18 +2632,16 @@ fn resolve_fire(
             for _ in 0..shots_hit {
                 // A single shot may be aimed, two may not (Core p.70).
                 let ((loc, is_rear, tac), cover) = match aim {
-                    Some(a) => { crate::los::count_rule(crate::los::RULE_AIMED_SHOT); (roll_aimed_location(arc, a, partial_cover, rng), false) }
+                    Some(a) => { crate::los::count_rule(crate::los::RULE_AIMED_SHOT); (roll_aimed_location(arc, a, partial_cover, false, rng), partial_cover && matches!(a, LOC_LL | LOC_RL)) }
                     None => (roll_hit_location(arc, rng), partial_cover),
                 };
                 apply_damage(board, target, loc, is_rear, per_hit_dmg, tac, cover, false, rng);
             }
         } else {
-            let wet_leg_target = (board.get(att_snap.pos).water>=2 ||
-                (att_snap.prone && board.get(att_snap.pos).water==1)) &&
-                board.get(target.pos).water==1 && !target.prone;
+            let wet_leg_target = wet && board.get(target.pos).water==1 && !target.prone;
             let ((loc,is_rear,tac),cover)=if let Some(a)=aim {
                 crate::los::count_rule(crate::los::RULE_AIMED_SHOT);
-                (roll_aimed_location(arc,a,partial_cover,rng),false)
+                (roll_aimed_location(arc,a,partial_cover,wet_leg_target,rng),partial_cover&&matches!(a,LOC_LL|LOC_RL))
             } else if wet_leg_target {
                 ((roll_kick_location(arc,rng),arc==Arc::Rear,false),partial_cover)
             } else {
@@ -2588,6 +2682,10 @@ fn resolve_fire(
     }
     if crate::attack_rules::on(crate::attack_rules::DFA) {
         crate::charge_dfa::settle_before_physical(board, mechs, rng); // Core p.80
+        // A fall on that landing may have hurt a pilot.
+        for m in mechs.iter_mut() {
+            resolve_deferred_consciousness(m, rng);
+        }
     }
     if !remove_first {
         remove_disarmed_immobile(mechs); // Core p.99
@@ -2985,6 +3083,7 @@ fn physical_inner(
     rng: &mut Rng,
     committed: bool,
 ) {
+    refresh_pods(board, mechs);
     let snapshot: Vec<Mech> = if committed {crate::phase_history::cd_physical_roster(mechs)} else {mechs.to_vec()};
     let mut checks = vec![PhysicalChecks::default(); mechs.len()];
     let mut displacements = Vec::new();
@@ -3659,6 +3758,7 @@ fn clear_completed_round(mech:&mut Mech) {
     mech.twisted_in_weapon_phase = false;
     mech.arm_fired_this_turn = [false; 2];
     mech.leg_fired_this_turn = [false; 2];
+    mech.tagged = None;
 }
 /// Recovery rolls come in the End Phase, before the victory check.
 pub(crate) fn recover_end_pilots(mechs:&mut[Mech],rng:&mut Rng) {
@@ -3676,6 +3776,7 @@ pub(crate) fn begin_ordinary_round(mechs:&mut[Mech]) {
 }
 
 pub(crate) fn heat_before_suffocation(board: &Board, mechs: &mut [Mech], rng: &mut Rng, clear_round_now: bool) {
+    refresh_pods(board, mechs);
     let independent_dry_crew = mechs.iter().filter(|m| m.alive).all(|m| {
         !m.pilot_unconscious && !m.pending_con_roll && board.get(m.pos).water == 0
     });

@@ -14,7 +14,7 @@ struct Shooter {
     tc: bool,
     modifiers: [i32; 4],
     cooling: u64,
-    mounts: Vec<(WeaponType, u8, bool, bool, u16)>,
+    mounts: Vec<(WeaponType, u8, bool, bool, u16, bool)>,
 }
 impl Shooter {
     fn new(a: &Mech, net: f64) -> Self {
@@ -27,6 +27,7 @@ impl Shooter {
                     w.rear_mounted,
                     a.weapon_ready(i),
                     a.ammo_for(w.wtype),
+                    w.guided(),
                 )
             })
             .collect();
@@ -61,9 +62,10 @@ pub(super) struct Target {
     los: LosResult,
     spot: Option<i32>,
     ecm: bool,
+    guided: bool,
 }
 impl Target {
-    pub(super) fn new(b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool) -> Self {
+    pub(super) fn new(b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
         Self {
             pos: b.pos,
             prone: b.prone,
@@ -74,6 +76,7 @@ impl Target {
             los,
             spot,
             ecm,
+            guided,
         }
     }
 }

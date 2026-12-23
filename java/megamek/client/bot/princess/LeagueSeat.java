@@ -17,8 +17,8 @@ final class LeagueSeat {
 
     /** SHA-256 of each bot program this build accepts. */
     static final Map<String, String> VERIFIED_EXE_SHA256 = Map.of(
-          "queen", "1c73e31f61ee4d17071f7bcde2bb334169f8d51638e1d5e1c5a5eb18dc0fbe8e",
-          "council", "2086912bd206f0b8ce4a585255f4c853dc097b38d51d570d0e42ff5f7b48c440"
+          "queen", "ad123cd24f996b224d2f2c01eef0491559d87033d3f8afb7515ecc90d03653ad",
+          "council", "52c6014314f8bb2b5a69a0aca3df18546e084aeb234671435e10e27cc2041f3b"
     );
 
     private static final ThreadLocal<UnifiedNativeBot> CURRENT = new ThreadLocal<>();

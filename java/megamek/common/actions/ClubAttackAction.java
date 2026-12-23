@@ -482,10 +482,11 @@ public class ClubAttackAction extends PhysicalAttackAction {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Attacker is prone");
         }
 
-        // Core p.77
-        if ((target instanceof Mek submerged) && submerged.isUnderwater()
-              && (ae.getLocationStatus(club.getLocation()) != ILocationExposureStatus.WET)
-              && Game.rulesManager.getRulesPhysical().isClubAgainstSubmergedMekFromAboveBarred()) {
+        // Core p.77. A picked-up club doesn't have a location: use the right arm, as getDamageFor does
+        int limb = (club.getLocation() == Entity.LOC_NONE) ? Mek.LOC_RIGHT_ARM : club.getLocation();
+        if (Game.rulesManager.getRulesPhysical().isClubAgainstSubmergedMekFromAboveBarred()
+              && (target instanceof Mek submerged) && submerged.isUnderwater()
+              && (ae.getLocationStatus(limb) != ILocationExposureStatus.WET)) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
         }
 

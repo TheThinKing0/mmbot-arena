@@ -117,14 +117,15 @@ pub fn fire_los(board: &Board, a: &crate::mech::Mech, t: &crate::mech::Mech) -> 
 }
 
 pub fn combat_los(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech)->LosResult {
-    if crate::attack_rules::on(crate::attack_rules::AIRBORNE_IS_DRY) && crate::charge_dfa::airborne(b) {
-        return sight_x(board,a.pos,a.prone,b.pos,b.prone,a.id < b.id,&mut None,true);
-    }
-    sight(board,a.pos,a.prone,b.pos,b.prone,a.id < b.id,&mut None)
+    unit_sight(board,a,b,&mut None)
+}
+fn unit_sight(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech,last_split:&mut Option<Coord>)->LosResult {
+    let air=crate::charge_dfa::air_level(board,b).filter(|_|crate::attack_rules::on(crate::attack_rules::AIRBORNE_IS_DRY));
+    sight_x(board,a.pos,a.prone,b.pos,b.prone && air.is_none(),a.id < b.id,last_split,air)
 }
 pub fn combat_arc_candidate(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech)->Arc {
     let mut final_split=None;
-    sight(board,a.pos,a.prone,b.pos,b.prone,a.id < b.id,&mut final_split);
+    unit_sight(board,a,b,&mut final_split);
     // Core p.73. The last hexside the attack crosses, whatever the torso twist.
     let incoming=final_split.unwrap_or_else(||b.pos.neighbor(b.pos.direction_to(a.pos)));
     relative_arc(b.pos,b.facing,incoming)
@@ -138,7 +139,7 @@ pub fn combat_arc(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech)->Arc {
     // Core pp.56, 73: on a border the sight line chosen for the attack fixes its direction too.
     if crate::move_rules::on(crate::move_rules::BORDER_HIT_ZONE) && zone_border(rel) {
         let mut split=None;
-        sight(board,a.pos,a.prone,b.pos,b.prone,a.id < b.id,&mut split);
+        unit_sight(board,a,b,&mut split);
         if let Some(incoming)=split {
             return relative_arc(b.pos,b.facing,incoming);
         }
@@ -220,13 +221,13 @@ pub fn left_better(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,
 }
 fn sight(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_prone:bool,
          prefer_left:bool,last_split:&mut Option<Coord>)->LosResult{
-    sight_x(board,attacker,attacker_prone,target,target_prone,prefer_left,last_split,false)
+    sight_x(board,attacker,attacker_prone,target,target_prone,prefer_left,last_split,None)
 }
 
-/// As `sight`; with `t_dry` the target's water is ignored.
+/// As `sight`; `air` is the level of a target in the air. No terrain of its hex covers it.
 #[allow(clippy::too_many_arguments)]
 fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_prone:bool,
-         prefer_left:bool,last_split:&mut Option<Coord>,t_dry:bool)->LosResult{
+         prefer_left:bool,last_split:&mut Option<Coord>,air:Option<i8>)->LosResult{
     if attacker == target {
         return LosResult {
             has_los: true,
@@ -237,14 +238,14 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
     let a_hex = board.get(attacker);
     let t_hex = board.get(target);
     let a_floor = a_hex.floor_elevation();
-    let t_floor = if t_dry { t_hex.elevation } else { t_hex.floor_elevation() };
+    let t_floor = air.unwrap_or(t_hex.floor_elevation());
     let a_height: i8 = if attacker_prone { 1 } else { 2 };
     let t_height: i8 = if target_prone { 1 } else { 2 };
     let a_top = a_floor + a_height;
     let t_top = t_floor + t_height;
 
     let a_submerged = a_hex.water >= 2 || (attacker_prone && a_hex.water >= 1);
-    let t_water = if t_dry { 0 } else { t_hex.water };
+    let t_water = if air.is_some() { 0 } else { t_hex.water };
     let t_submerged = t_water >= 2 || (target_prone && t_water >= 1);
     // An underwater line may join a submerged biped and a standing one's wet legs, but not a dry endpoint.
     let underwater_combat = a_submerged || t_submerged;
@@ -350,7 +351,7 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
     let partial_cover = total.hill_cover || water_partial_cover;
 
     // The target hex's woods do not count toward the 3 points that block.
-    let target_woods = if underwater_combat { 0 } else { t_hex.cover() };
+    let target_woods = if underwater_combat || air.is_some() { 0 } else { t_hex.cover() };
 
     let modifier = (intervening_woods_mod as i32)
         + (target_woods as i32)

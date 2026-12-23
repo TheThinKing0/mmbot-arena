@@ -8,6 +8,7 @@ The simulator and move search of the three bot programs. It needs no other crate
 | `sim/` | The rules simulator |
 | `move-planner/` | The public battlefield state, move proposals and their evaluation |
 | `position-eval/` | The same evaluation, faster for many samples of one position |
+| `play/` | Games between two bots without MegaMek, and a starter bot. [How to](play/README.md) |
 
 In `src/main.rs`, `pretender_turn`, `queen_turn` and `council_turn` make each bot's decisions. Pretender scores its
 own next move. Queen also looks at the enemy's reply (`queen_scored.rs`). Council takes candidate moves from a vote
@@ -21,9 +22,9 @@ The tree as it stands builds Queen. The other two differ in two strings of `src/
 
 | Program | Role in `fn role` | `--identity` line |
 |---|---|---|
-| `queen.exe` | `"queen" => Ok(12),` | `Queen v0.1` |
-| `pretender.exe` | `"pretender" => Ok(1),` | `Pretender v0.1` |
-| `council.exe` | `"council" => Ok(17),` | `Council v0.1` |
+| `queen.exe` | `"queen" => Ok(12),` | `Queen v0.1.1` |
+| `pretender.exe` | `"pretender" => Ok(1),` | `Pretender v0.1.1` |
+| `council.exe` | `"council" => Ok(17),` | `Council v0.1.1` |
 
 ## Build
 

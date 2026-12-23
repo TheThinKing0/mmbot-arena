@@ -1,0 +1,10 @@
+board boards/GrassLands/16x17 Grasslands Rolling Hills 3.board
+
+unit 1  hex 0302  facing S  gunnery 4  piloting 5  bv 1358  file mekfiles/meks/3039u/Catapult CPLT-C4.mtf
+unit 1  hex 0602  facing S  gunnery 4  piloting 5  bv 1032  file mekfiles/meks/3039u/Enforcer ENF-4R.mtf
+unit 1  hex 1002  facing S  gunnery 4  piloting 5  bv 1011  file mekfiles/meks/3039u/Jenner JR7-F.mtf
+unit 1  hex 1302  facing S  gunnery 4  piloting 5  bv 1414  file mekfiles/meks/3039u/Thunderbolt TDR-5SE.mtf
+unit 2  hex 0316  facing N  gunnery 4  piloting 5  bv 1344  file mekfiles/meks/3039u/Cataphract CTF-2X.mtf
+unit 2  hex 0616  facing N  gunnery 4  piloting 5  bv 1039  file mekfiles/meks/3039u/Rifleman RFL-3N.mtf
+unit 2  hex 1016  facing N  gunnery 4  piloting 5  bv 1043  file mekfiles/meks/3039u/Hunchback HBK-4SP.mtf
+unit 2  hex 1316  facing N  gunnery 4  piloting 5  bv 1369  file mekfiles/meks/3039u/Marauder MAD-3L.mtf

@@ -1,0 +1,268 @@
+--- a/megamek/src/megamek/common/compute/ComputeECM.java
++++ b/megamek/src/megamek/common/compute/ComputeECM.java
+@@ -594,6 +594,12 @@
+         return stopped;
+     }
+ 
++    private static boolean isBlownOffThisPhaseOnly(Entity entity, MiscMounted suite) {
++        return (entity instanceof Mek) && suite.isMissing() && !suite.isDestroyed() && !suite.isBreached()
++              && entity.isLocationBlownOffThisPhase(suite.getLocation())
++              && Game.rulesManager.getRulesTarget().isBlownOffSuiteWorkingUntilPhaseEnd();
++    }
++
+     private static boolean isLocationSubmerged(Entity entity, int location) {
+         if (!(entity instanceof Mek) || !entity.hasOccupiedHex()) {
+             return false;
+@@ -666,7 +672,7 @@
+         ecmComparator = new ECCMComparator();
+         for (MiscMounted m : entity.getMisc()) {
+             // Ignore if inoperable
+-            if (m.isInoperable()) {
++            if (m.isInoperable() && !isBlownOffThisPhaseOnly(entity, m)) {
+                 continue;
+             }
+             ECMInfo newInfo = null;
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -186,6 +186,11 @@
+     /** The intervening smoke modifier that the working probe of the firing unit ignores (Core p.124). */
+     public int getProbeSmokeReduction(Entity attacker, LosEffects los, boolean underWater) {
+         return getBAPSmokeReduction(los);
++    }
++
++    /** Whether an ECM suite in a location blown off this phase works until the phase ends (Core p.86). */
++    public boolean isBlownOffSuiteWorkingUntilPhaseEnd() {
++        return false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -162,6 +162,12 @@
+         return 0;
+     }
+ 
++    /** Core p.86 */
++    @Override
++    public boolean isBlownOffSuiteWorkingUntilPhaseEnd() {
++        return true;
++    }
++
+     /** {@inheritDoc} */
+     @Override
+     public boolean adjustsComputerAimByTarget() {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/EcmSuiteLostThisPhaseTest.java
+@@ -0,0 +1,212 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.CriticalSlot;
++import megamek.common.HitData;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.compute.ComputeECM;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.86, 95: an ECM suite lost to an attack works until the phase ends. */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class EcmSuiteLostThisPhaseTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final class LowDice extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return 0;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Mek carrier;
++    private Entity receiver;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++        Compute.setRNG(new LowDice());
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, int location) throws Exception {
++        gameManager = new OfflineGameManager();
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard(
++              "size 1 3\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nhex 0103 0 \"\" \"\"\nend"));
++        carrier = (Mek) unit(game, "Archer ARC-2R", 1);
++        receiver = unit(game, "Wolverine WVR-6R", 2);
++        carrier.addEquipment(EquipmentType.get("ISGuardianECMSuite"), location);
++        carrier.setAutoEject(false);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        assertTrue(isJammed(), "before the damage");
++    }
++
++    private static Entity unit(Game game, String name, int id) {
++        Player player = new Player(id, name);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, (id - 1) * 2));
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private boolean isJammed() {
++        return ComputeECM.isAffectedByECM(receiver, receiver.getPosition(), receiver.getPosition());
++    }
++
++    private void assertLostAtTheEndOfThePhase() {
++        assertTrue(isJammed(), "the suite works until the phase ends");
++        carrier.applyDamage();
++        assertFalse(isJammed(), "it is gone in the next phase");
++    }
++
++    @Test
++    void aSuiteWithACriticalHitWorksUntilThePhaseEnds() throws Exception {
++        place(OptionsConstants.RULES_CORE, Mek.LOC_LEFT_ARM);
++        for (int i = 0; i < carrier.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); i++) {
++            CriticalSlot slot = carrier.getCritical(Mek.LOC_LEFT_ARM, i);
++            if ((slot != null) && (slot.getMount() != null) && slot.getMount().getName().contains("ECM")) {
++                gameManager.applyCriticalHit(carrier, Mek.LOC_LEFT_ARM, slot, true, 0, false);
++                break;
++            }
++        }
++        assertLostAtTheEndOfThePhase();
++    }
++
++    @Test
++    void aSuiteInADestroyedTorsoWorksUntilThePhaseEnds() throws Exception {
++        place(OptionsConstants.RULES_CORE, Mek.LOC_LEFT_TORSO);
++        destroyTheLeftTorso();
++        assertLostAtTheEndOfThePhase();
++    }
++
++    @Test
++    void aSuiteInAnArmLostWithItsTorsoWorksUntilThePhaseEnds() throws Exception {
++        place(OptionsConstants.RULES_CORE, Mek.LOC_LEFT_ARM);
++        destroyTheLeftTorso();
++        assertTrue(carrier.isLocationBlownOffThisPhase(Mek.LOC_LEFT_ARM));
++        assertLostAtTheEndOfThePhase();
++    }
++
++    @Test
++    void aSuiteInABlownOffArmWorksUntilThePhaseEnds() throws Exception {
++        place(OptionsConstants.RULES_CORE, Mek.LOC_LEFT_ARM);
++        carrier.destroyLocation(Mek.LOC_LEFT_ARM, true);
++        assertLostAtTheEndOfThePhase();
++    }
++
++    @Test
++    void aSuiteDestroyedInAnEarlierPhaseStaysDead() throws Exception {
++        place(OptionsConstants.RULES_CORE, Mek.LOC_LEFT_ARM);
++        carrier.getMisc().stream().filter(m -> m.getName().contains("ECM")).forEach(m -> m.setDestroyed(true));
++        carrier.destroyLocation(Mek.LOC_LEFT_ARM, true);
++        assertFalse(isJammed());
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() throws Exception {
++        place(OptionsConstants.RULES_TW, Mek.LOC_LEFT_ARM);
++        carrier.destroyLocation(Mek.LOC_LEFT_ARM, true);
++        assertFalse(isJammed());
++    }
++
++    private void destroyTheLeftTorso() {
++        carrier.setArmor(0, Mek.LOC_LEFT_TORSO);
++        carrier.setInternal(1, Mek.LOC_LEFT_TORSO);
++        gameManager.damageEntity(carrier, new HitData(Mek.LOC_LEFT_TORSO), 1);
++        assertEquals(0, Math.max(0, carrier.getInternal(Mek.LOC_LEFT_TORSO)), "the torso is destroyed");
++    }
++}

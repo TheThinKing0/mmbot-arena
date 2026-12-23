@@ -1,0 +1,243 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -244,6 +244,9 @@
+ 
+     private final List<DemolitionCharge> explodingCharges = new ArrayList<>();
+ 
++    /** True from {@link #setGame(IGame)} until the first player is sent the game. */
++    private boolean gameJustLoaded = false;
++
+     private final GhostTargetHelper ghostTargetHelper = new GhostTargetHelper(this);
+ 
+     /**
+@@ -507,6 +510,7 @@
+             return;
+         }
+         this.game = (Game) game;
++        gameJustLoaded = true;
+         lobbyBoardHandler().restoreFromGame(this.game);
+ 
+         List<Integer> orphanEntities = new ArrayList<>();
+@@ -1039,6 +1043,8 @@
+ 
+         Player player = getGame().getPlayer(connectionId);
+         if (player != null) {
++            boolean firstAfterLoading = gameJustLoaded;
++            gameJustLoaded = false;
+             send(connectionId, new Packet(PacketCommand.SENDING_MINEFIELDS, player.getMinefields()));
+ 
+             if (getGame().getPhase().isLounge()) {
+@@ -1067,6 +1073,8 @@
+                 }
+ 
+                 setPlayerDone(player, getGame().getEntitiesOwnedBy(player) <= 0);
++                // Before the phase: the report display enables its Done button only for a player who is not done
++                send(new Packet(PacketCommand.PLAYER_READY, connectionId, player.isDone()));
+                 send(connectionId, packetHelper.createPhaseChangePacket());
+             }
+ 
+@@ -1101,7 +1109,11 @@
+                     send(connectionId, packetHelper.createTurnListPacket());
+                 }
+                 send(connectionId, packetHelper.createTurnIndexPacket(connectionId));
+-            } else if (!getGame().getPhase().isLounge() && !getGame().getPhase().isStartingScenario()) {
++            } else if (firstAfterLoading
++                  && (getGame().getPhase().usesTurns() || getGame().shouldSkipCurrentPhase())) {
++                // The game was saved while the server worked through this phase, and no player can end it. In a
++                // running game a player who joins never ends a phase: the others may be reading a report, or the
++                // server may be about to hand out the turns
+                 endCurrentPhase();
+             }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/JoinDuringPhaseTest.java
+@@ -0,0 +1,189 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.EnumSource;
++
++/** What the server does with the current phase when a player joins or returns, in a running game and in a loaded one. */
++class JoinDuringPhaseTest {
++
++    private static final int OWNER = 0;
++    private static final int OBSERVER = 1;
++
++    private static final class OfflineGameManager extends TWGameManager {
++        private final List<Packet> sent = new ArrayList<>();
++        private int phasesEnded = 0;
++
++        @Override
++        public void send(Packet packet) {
++            sent.add(packet);
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++            sent.add(packet);
++        }
++
++        @Override
++        protected void endCurrentPhase() {
++            phasesEnded++;
++        }
++
++        private int indexOf(PacketCommand command) {
++            return sent.stream().map(Packet::command).toList().indexOf(command);
++        }
++    }
++
++    private OfflineGameManager gameManager;
++    private Game game;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void setUp() {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.addPlayer(OWNER, new Player(OWNER, "Owner"));
++        game.addPlayer(OBSERVER, new Player(OBSERVER, "Observer"));
++        game.getPlayer(OBSERVER).setObserver(true);
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(game.getPlayer(OWNER));
++        game.addEntity(mek);
++    }
++
++    /** The turn order of a phase with one turn. At index 0 that turn is being played, at index 1 it is over. */
++    private void turns(int index) {
++        game.setTurnVector(List.of(new GameTurn(OWNER)));
++        game.setTurnIndex(index, Player.PLAYER_NONE);
++    }
++
++    @ParameterizedTest
++    @EnumSource(value = GamePhase.class, names = { "INITIATIVE", "INITIATIVE_REPORT", "TARGETING_REPORT",
++                                                   "MOVEMENT_REPORT", "OFFBOARD_REPORT", "FIRING_REPORT",
++                                                   "PHYSICAL_REPORT", "END", "END_REPORT", "VICTORY" })
++    void joiningDoesNotEndAPhaseWithoutTurns(GamePhase phase) {
++        game.setPhase(phase);
++        gameManager.sendCurrentInfo(OBSERVER);
++        gameManager.sendCurrentInfo(OWNER);
++        assertEquals(0, gameManager.phasesEnded);
++    }
++
++    /** The phase is set before its turn order is made: until then the used-up order of the phase before it stands. */
++    @ParameterizedTest
++    @EnumSource(value = GamePhase.class, names = { "MOVEMENT", "FIRING", "PHYSICAL" })
++    void joiningDoesNotEndAPhaseWhoseTurnsAreNotOutYet(GamePhase phase) {
++        turns(1);
++        game.setPhase(phase);
++        gameManager.sendCurrentInfo(OBSERVER);
++        assertEquals(0, gameManager.phasesEnded);
++    }
++
++    @Test
++    void joiningDuringATurnSendsTheTurnOrder() {
++        turns(0);
++        game.setPhase(GamePhase.MOVEMENT);
++        gameManager.sendCurrentInfo(OBSERVER);
++        assertEquals(0, gameManager.phasesEnded);
++        assertTrue(gameManager.indexOf(PacketCommand.SENDING_TURNS) >= 0);
++        assertTrue(gameManager.indexOf(PacketCommand.TURN) >= 0);
++    }
++
++    /** A player who left counts as done. The report display needs to know that this is over before it opens. */
++    @Test
++    void aReturningPlayerCanPressDoneInAReportPhase() throws Exception {
++        game.getPlayer(OWNER).setDone(true);
++        game.setPhase(GamePhase.MOVEMENT_REPORT);
++        gameManager.sendCurrentInfo(OWNER);
++        int status = gameManager.indexOf(PacketCommand.PLAYER_READY);
++        assertTrue(status >= 0, "the status is sent");
++        assertEquals(OWNER, gameManager.sent.get(status).getIntValue(0));
++        assertFalse(gameManager.sent.get(status).getBooleanValue(1));
++        assertTrue(status < gameManager.indexOf(PacketCommand.PHASE_CHANGE), "before the phase");
++    }
++
++    /** The round autosave is written in the Initiative Phase, which no player can end. */
++    @Test
++    void aGameLoadedInTheInitiativePhaseGoesOnOnce() {
++        game.setPhase(GamePhase.INITIATIVE);
++        gameManager.setGame(game);
++        gameManager.sendCurrentInfo(OWNER);
++        assertEquals(1, gameManager.phasesEnded, "the first player to connect");
++        gameManager.sendCurrentInfo(OBSERVER);
++        assertEquals(1, gameManager.phasesEnded, "the second player to connect");
++    }
++
++    @Test
++    void aGameLoadedWithoutATurnLeftGoesOn() {
++        turns(1);
++        game.setPhase(GamePhase.MOVEMENT);
++        gameManager.setGame(game);
++        gameManager.sendCurrentInfo(OWNER);
++        assertEquals(1, gameManager.phasesEnded);
++    }
++
++    @ParameterizedTest
++    @EnumSource(value = GamePhase.class, names = { "INITIATIVE_REPORT", "END_REPORT", "STARTING_SCENARIO" })
++    void aLoadedGameWaitsForThePlayersWhoCanEndThePhase(GamePhase phase) {
++        game.setPhase(phase);
++        gameManager.setGame(game);
++        gameManager.sendCurrentInfo(OWNER);
++        gameManager.sendCurrentInfo(OBSERVER);
++        assertEquals(0, gameManager.phasesEnded);
++    }
++}

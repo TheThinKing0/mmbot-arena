@@ -57,6 +57,7 @@ import megamek.common.Player;
 import megamek.common.board.Board;
 import megamek.common.board.Coords;
 import megamek.common.enums.GamePhase;
+import megamek.common.equipment.AmmoType;
 import megamek.common.equipment.EquipmentType;
 import megamek.common.event.GameListenerAdapter;
 import megamek.common.event.player.GamePlayerChatEvent;
@@ -78,6 +79,7 @@ import megamek.server.totalWarfare.TWGameManager;
 public final class UnifiedLobbyFixture {
     private static final String CLEAN_BOARD = "GrassLands/16x17 Grasslands Open Terrain 2";
     private static final String QKD_4G_REL = "mekfiles/meks/3039u/Quickdraw QKD-4G.mtf";
+    private static final String HBK_4G_REL = "mekfiles/meks/3039u/Hunchback HBK-4G.mtf";
     private static final String RAVEN_1X_REL = "mekfiles/meks/3039u/Raven RVN-1X.mtf";
     private static final String DAISHI_B_REL = "mekfiles/meks/3050U/Daishi (Dire Wolf) B.mtf";
     private static final String SCORPION_1N_REL = "mekfiles/meks/3039u/Scorpion SCP-1N.mtf";
@@ -130,14 +132,14 @@ public final class UnifiedLobbyFixture {
             require(row[3].equals(threads.invoke(null, row[0], row[1], row[2])), "bot threads for " + java.util.Arrays.toString(row));
         }
         require(AIType.OFFERED.equals(List.of(AIType.QUEEN, AIType.COUNCIL)), "Expected Queen and Council in the Add Bot window");
-        require("Queen v0.1".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
-        require("Queen v0.1 (Fast)".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
-        require("Queen v0.1".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
+        require("Queen v0.1.1".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
+        require("Queen v0.1.1 (Fast)".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
+        require("Queen v0.1.1".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
         require(AIType.QUEEN.isNativeBot(), "QUEEN must be native");
 
-        require("Council v0.1".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
-        require("Council v0.1 (Stronger, slower)".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
-        require("Council v0.1".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
+        require("Council v0.1.1".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
+        require("Council v0.1.1 (Stronger, slower)".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
+        require("Council v0.1.1".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
         require(AIType.COUNCIL.isNativeBot(), "COUNCIL must be native");
 
         require("Caspar".equals(AIType.CASPAR.displayName()), "CASPAR displayName mismatch");
@@ -559,6 +561,9 @@ public final class UnifiedLobbyFixture {
         Game cleanGame = newCoreGame();
         Player p1 = new Player(1, "Human");
         Player p2 = new Player(2, "Bot");
+        p1.setTeam(1);
+        p2.setTeam(2);
+        p2.setBot(true);
         cleanGame.addPlayer(1, p1);
         cleanGame.addPlayer(2, p2);
         cleanGame.addEntity(loadEntity(dataDir, QKD_4G_REL, 1, p1));
@@ -647,7 +652,63 @@ public final class UnifiedLobbyFixture {
               "Hidden unit warning must not leak unit identity: " + hiddenIssues);
         assertSoftWording(hiddenIssues);
 
-        System.out.println("CHECK-3-OK compatibility=clean+raven+daishi+nonBiped+options+terrain+hiddenAnon+softWording");
+        // No Team
+        p1.setTeam(Player.TEAM_NONE);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
+              "A player has \"No Team\": Princess Fixed plays the movement and physical turns for the new bots.");
+        p2.setTeam(Player.TEAM_NONE);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
+              "Both players have \"No Team\": Princess Fixed plays the turns for the new bots.");
+        p1.setTeam(1);
+        p2.setTeam(2);
+
+        // Walking on from an edge
+        String edge = " and Princess Fixed plays the movement and firing of the first round for the new bots.";
+        p1.setStartingPos(Board.START_N);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), "An opponent starts at the map's edge: their units walk on," + edge);
+        p2.setStartingPos(Board.START_S);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), "A bot starts at the map's edge: its units walk on," + edge);
+        p1.setStartingPos(Board.START_ANY);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), "A bot starts at the map's edge: its units walk on," + edge);
+        p2.setStartingPos(Board.START_ANY);
+
+        // Map size
+        MapSettings sized = groundMap(CLEAN_BOARD);
+        sized.setBoardSize(64, 64);
+        sized.setMapSize(2, 2);
+        sized.setBoardsSelectedVector(Collections.nCopies(4, CLEAN_BOARD));
+        requireOnly(LobbyCompatibility.issues(cleanGame, sized));
+        sized.setBoardSize(64, 65);
+        requireOnly(LobbyCompatibility.issues(cleanGame, sized),
+              "This map has 16,640 hexes. The new bots play maps with up to 16,384. Princess Fixed plays the turns for the new bots.");
+
+        // Ammunition
+        Entity hunchback = loadEntity(dataDir, HBK_4G_REL, 3, p1);
+        cleanGame.addEntity(hunchback);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
+        load(hunchback, AmmoType.Munitions.M_PRECISION);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
+              hunchback.getDisplayName() + ": has special ammunition. The new bots take it for standard ammunition.");
+        load(hunchback, AmmoType.Munitions.M_CASELESS);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
+              hunchback.getDisplayName() + ": has caseless ammunition. Princess Fixed plays the turns for the new bots.");
+        load(hunchback, AmmoType.Munitions.M_STANDARD);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
+
+        System.out.println("CHECK-3-OK compatibility=clean+raven+daishi+nonBiped+options+terrain+hiddenAnon+noTeam+edge+mapSize+ammunition+softWording");
+    }
+
+    /** Puts the munition in the unit's first bin, as the lobby's unit window does. */
+    private static void load(Entity unit, AmmoType.Munitions munition) {
+        var bin = unit.getAmmo().get(0);
+        bin.changeAmmoType(AmmoType.getMunitionsFor(bin.getType().getAmmoType()).stream()
+              .filter(type -> type.getRackSize() == bin.getType().getRackSize() && type.getMunitionType().contains(munition))
+              .findFirst().orElseThrow());
+    }
+
+    private static void requireOnly(List<String> issues, String... expected) {
+        require(issues.equals(List.of(expected)), "Expected " + List.of(expected) + ", got: " + issues);
+        assertSoftWording(issues);
     }
 
     private static void assertSoftWording(List<String> issues) {

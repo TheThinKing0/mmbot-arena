@@ -27,6 +27,8 @@ pub enum ChargeError {
 pub struct ChargeOrder {
     pub target_idx: usize,
     pub target_pos: Coord,
+    /// The target lay prone at the declaration.
+    pub target_prone: bool,
     pub mp_spent: u8,
     pub(crate) target_id: u8,
     pub(crate) resolved: bool,
@@ -147,6 +149,7 @@ impl GameState {
             target_idx,
             target_id: t.id,
             target_pos: t.pos,
+            target_prone: false,
             mp_spent: mp as u8,
             resolved: false,
             dfa: false,

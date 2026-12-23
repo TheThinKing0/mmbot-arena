@@ -1,0 +1,6 @@
+board boards/Deserts/16x17 Mines 1.board
+
+unit 1  hex 0602  facing S  gunnery 4  piloting 5  bv 1338  file mekfiles/meks/3039u/Archer ARC-2W.mtf
+unit 1  hex 1102  facing S  gunnery 4  piloting 5  bv 945  file mekfiles/meks/3039u/Centurion CN9-A.mtf
+unit 2  hex 0616  facing N  gunnery 4  piloting 5  bv 1335  file mekfiles/meks/3039u/Marauder MAD-3M.mtf
+unit 2  hex 1116  facing N  gunnery 4  piloting 5  bv 964  file mekfiles/meks/3039u/Blackjack BJ-1X.mtf

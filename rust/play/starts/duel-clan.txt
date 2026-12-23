@@ -1,0 +1,4 @@
+board boards/GrassLands/16x17 Grasslands Lakes.board
+
+unit 1  hex 0802  facing S  gunnery 4  piloting 5  bv 1832  file mekfiles/meks/3050U/Black Hawk (Nova) H.mtf
+unit 2  hex 0816  facing N  gunnery 4  piloting 5  bv 1833  file mekfiles/meks/3050U/Caesar CES-3R Gertrude.mtf

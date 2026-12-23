@@ -328,11 +328,13 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
 /// The club a unit can find in its hex (Core p.79): a girder in rubble, else a tree in woods or jungle. Needs working
 /// shoulders and hands, power, a conscious crew and no other physical weapon.
 pub fn findable_club(board: &crate::hex::Board, m: &Mech) -> Option<crate::mech::MeleeWeapon> {
+    can_take_club(m).then(|| terrain_club(board, m.pos)).flatten()
+}
+
+/// The club that lies or grows in a hex, limbs left out.
+pub(crate) fn terrain_club(board: &crate::hex::Board, hex: crate::hex::Coord) -> Option<crate::mech::MeleeWeapon> {
     use crate::mech::MeleeWeapon;
-    if !can_take_club(m) {
-        return None;
-    }
-    let h = board.get(m.pos);
+    let h = board.get(hex);
     if h.rubble {
         Some(MeleeWeapon::Club)
     } else if h.woods > 0 {
@@ -455,11 +457,6 @@ pub fn advance_excluded(n: crate::hex::Coord) -> bool {
 /// Core p.72: a shot may draw from any bin. Default choice: a bin in a torso location without armour first, then the
 /// one with the fewest shots, ties in equipment order.
 pub fn choose_bin(m: &Mech, wtype: crate::mech::WeaponType) -> Option<Option<usize>> {
-    choose_bin_of(m, wtype, crate::mech::Munition::Standard)
-}
-
-/// `choose_bin` among the bins loaded with `munition`.
-pub fn choose_bin_of(m: &Mech, wtype: crate::mech::WeaponType, munition: crate::mech::Munition) -> Option<Option<usize>> {
     use crate::mech::{LOC_CT, LOC_LT, LOC_RT};
     if !game_rules::on(game_rules::PLAYER_CHOICES) {
         return None;
@@ -469,7 +466,7 @@ pub fn choose_bin_of(m: &Mech, wtype: crate::mech::WeaponType, munition: crate::
     for i in 0..m.num_ammo as usize {
         let b = m.ammo[i];
         let loc = b.loc as usize;
-        if b.destroyed || b.wtype != wtype || b.munition != munition || b.shots == 0 || m.hull_breached(loc) {
+        if b.destroyed || b.wtype != wtype || b.shots == 0 || m.hull_breached(loc) {
             continue;
         }
         let exposed = matches!(loc, LOC_CT | LOC_LT | LOC_RT) && (m.armor[loc] == 0 || m.armor[loc + 7] == 0);

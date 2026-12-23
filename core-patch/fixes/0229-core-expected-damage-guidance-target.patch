@@ -1,0 +1,185 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3988,11 +3988,10 @@
+             // If there is no ECM coverage to the target, guidance systems are
+             // good for another 1.20x damage on missile weapons
+ 
+-            Entity weaponTarget = game.getEntity(weaponAttackAction.getWeaponId());
+-            if ((weaponTarget != null) &&
++            if ((target != null) &&
+                   (!ComputeECM.isAffectedByECM(attacker,
+                         attacker.getPosition(),
+-                        weaponTarget.getPosition(),
++                        target.getPosition(),
+                         allECMInfo))
+                   && (wt.getDamage() == WeaponType.DAMAGE_BY_CLUSTER_TABLE)
+                 && (wt.hasFlag(WeaponType.F_MISSILE)) && at != null) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/compute/ExpectedDamageGuidanceTargetTest.java
+@@ -0,0 +1,166 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertSame;
++
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Artemis raises a salvo's expected damage unless hostile ECM reaches the target (Core pp.192, 200). */
++class ExpectedDamageGuidanceTargetTest {
++
++    private RulesManager previousRulesManager;
++    private Game game;
++    private Entity archer;
++    private Entity atlas;
++    private WeaponAttackAction plain;
++    private WeaponAttackAction guided;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Entity place(String name, int id, Player owner, int row) {
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setGameOptions();
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(row == 0 ? 3 : 0);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void prepare(String rules, int firstId) throws Exception {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 12\n");
++        for (int row = 1; row <= 12; row++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"%n", row));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        Player one = new Player(0, "A");
++        one.setTeam(1);
++        game.addPlayer(0, one);
++        Player two = new Player(1, "B");
++        two.setTeam(2);
++        game.addPlayer(1, two);
++        archer = place("Archer ARC-2R", firstId, one, 4);
++        atlas = place("Atlas AS7-D", firstId + 1, two, 0);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        List<WeaponMounted> launchers = archer.getWeaponList().stream()
++              .filter(w -> w.getType().getAmmoType() == AmmoType.AmmoTypeEnum.LRM).toList();
++        assertEquals(2, launchers.size());
++        AmmoType artemisAmmo = AmmoType.getMunitionsFor(AmmoType.AmmoTypeEnum.LRM).stream()
++              .filter(a -> (a.getRackSize() == 20) && !a.isClan()
++                    && a.getMunitionType().contains(AmmoType.Munitions.M_ARTEMIS_CAPABLE)).findFirst().orElseThrow();
++        launchers.get(0).setLinked(archer.addEquipment(EquipmentType.get("IS Ammo LRM-20"), Mek.LOC_LEFT_LEG));
++        launchers.get(1).setLinked(archer.addEquipment(artemisAmmo, Mek.LOC_RIGHT_LEG));
++        Mounted<?> artemis = archer.addEquipment(EquipmentType.get("ISArtemisIV"), launchers.get(1).getLocation());
++        artemis.setLinked(launchers.get(1));
++        plain = attack(launchers.get(0));
++        guided = attack(launchers.get(1));
++    }
++
++    private WeaponAttackAction attack(WeaponMounted launcher) {
++        return new WeaponAttackAction(archer.getId(), atlas.getId(), archer.getEquipmentNum(launcher));
++    }
++
++    private float factor() {
++        return Compute.getExpectedDamage(game, guided, true) / Compute.getExpectedDamage(game, plain, true);
++    }
++
++    /** With low unit ids a weapon number can be a unit's id, with high ones it never is. */
++    @ParameterizedTest(name = "unit ids from {0}")
++    @ValueSource(ints = { 0, 1, 5, 100 })
++    void artemisCountsWithoutHostileEcm(int firstId) throws Exception {
++        prepare(OptionsConstants.RULES_CORE, firstId);
++        assertEquals(1.2f, factor(), 0.001f);
++        assertSame(guided, Compute.getHighestExpectedDamage(game, List.of(plain, guided), true));
++    }
++
++    @ParameterizedTest(name = "unit ids from {0}")
++    @ValueSource(ints = { 0, 1, 5, 100 })
++    void hostileEcmAtTheTargetRemovesIt(int firstId) throws Exception {
++        prepare(OptionsConstants.RULES_CORE, firstId);
++        atlas.addEquipment(EquipmentType.get("ISGuardianECMSuite"), Mek.LOC_LEFT_ARM);
++        assertEquals(1f, factor(), 0.001f);
++        assertSame(plain, Compute.getHighestExpectedDamage(game, List.of(plain, guided), true));
++    }
++
++    /** The lookup is the same in every rule set. */
++    @Test
++    void totalWarfareUsesTheSameTarget() throws Exception {
++        prepare(OptionsConstants.RULES_TW, 100);
++        assertEquals(1.2f, factor(), 0.001f);
++    }
++}

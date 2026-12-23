@@ -10,7 +10,7 @@ import megamek.common.units.Entity;
 import megamek.common.units.Mek;
 import megamek.common.units.Targetable;
 
-/** One uprooted tree with an ordinary swing: no aim, no zweihander, no new torso twist. */
+/** A tree or limb found on the field, with an ordinary swing: no aim, no zweihander. */
 final class LeagueTreeClub {
     private LeagueTreeClub() {}
 
@@ -18,15 +18,16 @@ final class LeagueTreeClub {
         if (!okay) throw new IllegalArgumentException(problem);
     }
 
-    static boolean tree(MiscMounted club) {
-        return club != null && EquipmentTypeLookup.TREE_CLUB.equals(club.getType().getInternalName());
+    static boolean found(MiscMounted club) {
+        return club != null && (EquipmentTypeLookup.TREE_CLUB.equals(club.getType().getInternalName())
+                || EquipmentTypeLookup.LIMB_CLUB.equals(club.getType().getInternalName()));
     }
 
     private static MiscMounted held(Entity actor) {
-        var clubs = actor.getClubs().stream().filter(LeagueTreeClub::tree).toList();
+        var clubs = actor.getClubs().stream().filter(LeagueTreeClub::found).toList();
         require(clubs.size() == 1 && clubs.getFirst().getLocation() == Entity.LOC_NONE
                 && !clubs.getFirst().isInoperable() && actor.getEquipmentNum(clubs.getFirst()) >= 0,
-                "missing or ambiguous acquired tree");
+                "missing or ambiguous club");
         return clubs.getFirst();
     }
 
@@ -37,11 +38,11 @@ final class LeagueTreeClub {
         require(game.getPhase().isPhysical() && actor instanceof Mek && target instanceof Mek
                 && actor.isEnemyOf(target) && action.getTargetType() == Targetable.TYPE_ENTITY
                 && !action.isZweihandering() && action.getLeagueAimingTable() == ToHitData.HIT_NORMAL
-                && tree(mount) && mount.getLocation() == Entity.LOC_NONE && !mount.isInoperable()
-                && mount.getEntity().getId() == actor.getId(), "unsupported acquired-tree attack");
+                && found(mount) && mount.getLocation() == Entity.LOC_NONE && !mount.isInoperable()
+                && mount.getEntity().getId() == actor.getId(), "unsupported club attack");
         var live = held(actor);
         int equipment = actor.getEquipmentNum(live);
-        require(equipment == mount.getEquipmentNum(), "acquired-tree equipment identity differs");
+        require(equipment == mount.getEquipmentNum(), "club equipment identity differs");
         return equipment;
     }
 
@@ -50,14 +51,14 @@ final class LeagueTreeClub {
         var target = game.getEntity(targetId);
         require(game.getPhase().isPhysical() && actor instanceof Mek && target instanceof Mek
                 && actor.isEnemyOf(target) && !target.isDestroyed() && !target.isDoomed(),
-                "unsupported acquired-tree target");
+                "unsupported club target");
         var club = held(actor);
         var action = new ClubAttackAction(actorId, Targetable.TYPE_ENTITY, targetId, club, ToHitData.HIT_NORMAL, false);
         int tn = action.toHit(game).getValue();
-        require(tn != TargetRoll.CHECK_FALSE && tn <= 12, "acquired tree is unusable");
+        require(tn != TargetRoll.CHECK_FALSE && tn <= 12, "the club is unusable");
         if (expectedTn >= 0) {
             require(tn == expectedTn && ClubAttackAction.getDamageFor(actor, club, false, false) == expectedDamage,
-                    "native tree swing differs from Java");
+                    "native club swing differs from Java");
         }
         return action;
     }

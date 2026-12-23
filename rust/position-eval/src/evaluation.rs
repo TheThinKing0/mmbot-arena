@@ -113,7 +113,7 @@ pub fn direct_packets(state: &PublicState, orders: &ShotOrders) -> Option<Vec<Pa
                     target: j,
                     phase: Phase::Ranged,
                     arc: hit_arc(b.pos, b.facing, a.pos),
-                    damage: kind.damage_at_range(a.pos.distance(b.pos)),
+                    damage: kind.damage_at_range(bot_sim::combat::damage_distance(&state.board, a, i, b)),
                     tn,
                 });
             }
@@ -278,9 +278,10 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
         if !los.has_los && spot.is_none() {
             continue;
         }
-        let ecm = b.narc_attached && is_under_enemy_ecm(mechs, a.team, b.pos);
+        let ecm = b.narc_attached && is_under_enemy_ecm(board, mechs, a.team, b.pos);
+        let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
 
-                let key = volley::Target::new(b,los,spot,ecm);
+                let key = volley::Target::new(b,los,spot,ecm,guided);
                 if let Some((old,power)) = volley.targets[j] {
                     if old == key {
                         best = best.max(armor * power);
@@ -299,7 +300,7 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
                     continue;
                 };
                 let weapon = a.weapons[w];
-                let loc = weapon.loc as usize;
+                let loc = weapon.limb();
                 if a.prone
                     && (loc == LOC_LA || loc == LOC_RA)
                     && *prone_arm.get_or_insert(loc) != loc
@@ -326,7 +327,8 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
                     };
                     hits * kind.damage_at_range(dist) as f32
                 } else {
-                    kind.expected_damage_on_hit_with_mod(dist, spec.cluster_mod as i32)
+                    let hits = if guided { weapon.clear_cluster_mod() } else { spec.cluster_mod as i32 };
+                    kind.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, w, b), hits)
                 };
                 let success = prob_2d6(tn) as f64;
                 let value = damage as f64 * success;
@@ -456,7 +458,8 @@ fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
         if !los.has_los && spot.is_none() {
             continue;
         }
-        let ecm = b.narc_attached && is_under_enemy_ecm(mechs, a.team, b.pos);
+        let ecm = b.narc_attached && is_under_enemy_ecm(board, mechs, a.team, b.pos);
+        let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
         for twist in -1..=1 {
             let (mut heat, mut free, mut hot) = (0f64, 0f64, 0f64);
             let mut prone_arm = None;
@@ -468,7 +471,7 @@ fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
                     continue;
                 };
                 let weapon = a.weapons[w];
-                let loc = weapon.loc as usize;
+                let loc = weapon.limb();
                 if a.prone
                     && (loc == LOC_LA || loc == LOC_RA)
                     && *prone_arm.get_or_insert(loc) != loc
@@ -495,7 +498,8 @@ fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
                     };
                     hits * kind.damage_at_range(dist) as f32
                 } else {
-                    kind.expected_damage_on_hit_with_mod(dist, spec.cluster_mod as i32)
+                    let hits = if guided { weapon.clear_cluster_mod() } else { spec.cluster_mod as i32 };
+                    kind.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, w, b), hits)
                 };
                 let success = prob_2d6(tn) as f64;
                 let value = damage as f64 * success;

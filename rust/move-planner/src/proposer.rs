@@ -82,7 +82,7 @@ fn envelope(board: &Board, a: &Mech, t: &Mech) -> f32 {
                 let weapon = a.weapons[i].wtype;
                 x += prob_2d6(tn)
                     * weapon
-                        .expected_damage_on_hit_with_mod(dist, weapon.spec().cluster_mod as i32)
+                        .expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, i, t), a.weapons[i].clear_cluster_mod())
                     * (1. - covered);
             }
         }
