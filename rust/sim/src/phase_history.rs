@@ -29,6 +29,7 @@ pub fn publish(board: &Board, mechs: &mut [Mech], proposal: Shot, plan: &[Shot],
     let team = mechs[i].team;
     assert!(plan.iter().all(|p| mechs[p.attacker_idx].team == team), "foreign forecast");
     check_volley(&mechs[i],&proposal,&[]).expect("invalid pending volley");
+    let proposal = crate::lbx::commit(mechs, proposal);
     let prefix = alternating_turns::declared();
     assert!(alternating_turns::fire_pool(mechs, team, &prefix).contains(&i), "invalid or repeated actor");
     let mut side: Vec<_> = prefix.iter().copied().filter(|p| mechs[p.attacker_idx].team == team).collect();
@@ -324,6 +325,8 @@ pub enum Finder {
     Tree(usize),
     /// A severed limb.
     Limb(usize),
+    /// A girder from rubble.
+    Girder(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -364,9 +367,9 @@ fn public_roster(m: &Mech) -> String {
         (((m.base_walk,m.base_jump,m.active_heat_sinks,m.active_jump_jets,m.charge.filter(|_|live_cd(m)).map(|o|(o.target_idx,o.target_pos,o.from,o.dfa,o.mp_spent)),m.limbs_left,
          &m.ammo[..m.num_ammo as usize],(m.crew2.hits,m.crew2.unconscious,m.crew2.ko_this_round),m.leg_breached,m.torso_twist,m.arms_reversed),
          (m.crit_hit,m.outside_heat,m.leg_hip_hit,m.leg_upper_lower_hits,m.leg_foot_hit,m.walk_on,m.twisted_in_weapon_phase),
-         (m.max_armor,m.max_internal,m.leg_heat_sinks,m.masc_consecutive,m.used_masc_this_turn,
+         (m.max_armor,m.max_internal,m.leg_heat_sinks,m.boosters,
           m.used_minimum_movement,m.life_support_hit,m.pilot_ko_this_round,m.mwin),
-         (m.has_ams,m.ams_ammo,m.ams_shots_this_turn,m.has_masc,m.has_tsm,m.has_ecm,m.has_bap,
+         (m.has_ams,m.ams_ammo,m.ams_shots_this_turn,m.has_tsm,m.has_ecm,m.has_bap,
           m.has_stealth_armor,m.stealth_active,m.has_targeting_computer,m.narc_attached,m.has_tag),
          (m.engine_type,m.double_heat_sinks,m.has_case,m.has_case_ii,m.vr_pod,m.console_seat,
           m.leg_fired_this_turn,m.arm_fired_this_turn,m.weapon_heat_this_turn,m.damage_taken_this_phase))))
@@ -375,7 +378,7 @@ fn public_roster(m: &Mech) -> String {
 pub fn bind_public(board:&Board, mechs:&[Mech], h:PublicHistory<'_>) -> Result<PublicBinding,&'static str> {
     let n=mechs.len();
     check_boundary(mechs)?;
-    if n==0 || n>8 || h.actor_ids.len()!=n || h.phase.observer>1 || h.phase.loser>1
+    if n==0 || n>crate::mech::MOST_UNITS || h.actor_ids.len()!=n || h.phase.observer>1 || h.phase.loser>1
         || h.phase.round==0 || h.shots.len()>n || h.finders.len()>n || h.standalone.len()>n
         || h.hex.len()>n*crate::mech::MAX_WEAPONS || h.phase.used.iter().any(|&x|x>n)
         || board.width<=0 || board.height<=0 || board.hexes.len()!=board.width as usize*board.height as usize {
@@ -462,7 +465,11 @@ fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smok
         }
         mounts |= 1<<x.w_idx;
     }
-    check_volley(a,d,hex)?;
+    // MegaMek lets a player declare more shots than there are rounds; those without a round are not resolved.
+    match check_volley(a,d,hex) {
+        Err(e) if e!=OVERCOMMITTED => return Err(e),
+        _ => {}
+    }
     let indirect=spotter_plan::indirect_volleys(board,ms,d);
     let plan=spotter_plan::plan_with_hex(board,ms,prior,hex,orders);
     // Earlier spotting affects admission. Later naming affects only execution; the committed attack, heat and arm use
@@ -529,7 +536,7 @@ pub fn import_public(board:&Board, mechs:&mut [Mech], expected:&PublicBinding, h
             if plan.spots[i].is_some_and(|t|t!=target) {return Err("spotter already has another target");}
             ns+=1;
         }
-        let found=h.finders.get(clubs.len()).filter(|&&f|matches!(f,Finder::Tree(k)|Finder::Limb(k) if k==i));
+        let found=h.finders.get(clubs.len()).filter(|&&f|matches!(f,Finder::Tree(k)|Finder::Limb(k)|Finder::Girder(k) if k==i));
         if spot || found.is_some() {
             if found.is_some() && (spot || begin!=end || *d!=Shot::hold(i)) {return Err("conflicting extras");}
         } else if scratch[i].team!=h.phase.observer && begin==end && d.weapon_mask==0
@@ -538,17 +545,18 @@ pub fn import_public(board:&Board, mechs:&mut [Mech], expected:&PublicBinding, h
         }
         if let Some(&source)=found {
             use crate::mech::MeleeWeapon::{Club, None as Unarmed, TreeClub};
-            // MegaMek takes a limb before a tree. It also let a 'Mech that lost an arm take one, against Core p.79; no
+            // MegaMek takes a limb before a girder, and a girder before a tree. It also let a 'Mech that lost an arm take one, against Core p.79; no
             // swing is possible with it.
             let limb=equipment_rules::limb_in_hex(&scratch,scratch[i].pos);
-            let tree=equipment_rules::terrain_club(board,scratch[i].pos)==Some(TreeClub);
+            let ground=equipment_rules::terrain_club(board,scratch[i].pos);
             scratch[i].melee_weapon[1]=match (source,limb) {
                 _ if scratch[i].melee_weapon!=[Unarmed;2] => return Err("the unit already has a club"),
                 (Finder::Limb(_),Some((unit,k))) => {
                     scratch[unit].limbs_left[k]=None;
                     Club
                 }
-                (Finder::Tree(_),None) if tree => TreeClub,
+                (Finder::Tree(_),None) if ground==Some(TreeClub) => TreeClub,
+                (Finder::Girder(_),None) if ground==Some(Club) => Club,
                 _ => return Err("no such club in the hex"),
             };
             clubs.push(i);
@@ -686,7 +694,9 @@ const OVERCOMMITTED:&str="shared ammunition overcommitted";
 /// Cut an open proposal down to the rounds left (Core p.72): fire a rapid-fire weapon at one shot or withdraw a
 /// weapon, whichever keeps the most expected damage. A proposal that fits is returned unchanged.
 pub fn fit_ammo(board:&Board, ms:&[Mech], mut d:Shot) -> Shot {
-    let Some(a)=ms.get(d.attacker_idx) else {return d};
+    if ms.get(d.attacker_idx).is_none() {return d;}
+    let loaded=crate::lbx::switched(ms,d.attacker_idx,d.other_load);
+    let a=&loaded[d.attacker_idx];
     while check_volley(a,&d,&[])==Err(OVERCOMMITTED) {
         let fired=d.weapon_mask|d.secondary_weapon_mask;
         let asks=|w:usize|if fired>>w&1==0 || !a.weapons[w].wtype.spec().uses_ammo {0}
@@ -720,6 +730,8 @@ pub fn fit_ammo(board:&Board, ms:&[Mech], mut d:Shot) -> Shot {
 /// Checks the rounds of all declared shots together, against the state before any is spent. A Streak that may fail to
 /// lock still counts.
 pub fn check_volley(a:&Mech, d:&Shot, hex:&[fire_smoke::HexAttack]) -> Result<(),&'static str> {
+    let loaded=crate::lbx::switched(std::slice::from_ref(a),0,d.other_load);
+    let a=&loaded[0];
     check_posture(a,d.torso_twist)?;
     let mut mounts=d.weapon_mask|d.secondary_weapon_mask;
     if a.num_weapons as usize>a.weapons.len() || a.num_ammo as usize>a.ammo.len()
@@ -915,7 +927,7 @@ fn physical_frame(board:&Board,ms:&[Mech],observer:u8,loser:u8)->Result<Vec<u8>,
     if game_rules::physical_no_cap() || crate::attack_rules::no_cap() {
         return Err("uncapped eligibility context outside physical turn enumeration");
     }
-    if observer>1 || loser>1 || ms.is_empty() || ms.len()>8 || !active(history_off()?)
+    if observer>1 || loser>1 || ms.is_empty() || ms.len()>crate::mech::MOST_UNITS || !active(history_off()?)
         || board.width<=0 || board.height<=0 || board.hexes.len()!=board.width as usize*board.height as usize {
         return Err("invalid physical frame");
     }
@@ -1162,7 +1174,7 @@ pub struct PublicCd {
 }
 
 fn validate_links(ms:&[Mech])->Result<(),&'static str>{
-    if ms.is_empty() || ms.len()>8 {return Err("invalid displacement roster");}
+    if ms.is_empty() || ms.len()>crate::mech::MOST_UNITS {return Err("invalid displacement roster");}
     for (i,a) in ms.iter().enumerate(){
         if a.team>1 || ms[..i].iter().any(|m|m.id==a.id) {return Err("invalid displacement mapping");}
         let Some(o)=a.charge else {continue;};
@@ -1229,10 +1241,10 @@ pub fn apply_cd_move(board:&Board,ms:&mut [Mech],order:&mut Vec<usize>,actor:usi
     }
     if order.iter().enumerate().any(|(k,&i)|i>=ms.len() || order[..k].contains(&i)
         || !ms[i].alive || ms[i].is_immobile() || ms[i].charge.is_some()
-        || (ms[i].moved_this_turn && ms[i].mwin.is_none())) {
+        || (ms[i].moved_this_turn && !ms[i].mid_move())) {
         return Err("invalid remaining movement slots");
     }
-    if ms.iter().enumerate().any(|(i,m)|m.alive && (m.mwin.is_some()
+    if ms.iter().enumerate().any(|(i,m)|m.alive && (m.mwin.is_some() || m.run_only && i != actor
         || (!m.moved_this_turn && !m.is_immobile() && !order.contains(&i)))) {
         return Err("missing movement slot or open window");
     }
@@ -1247,15 +1259,11 @@ pub fn apply_cd_move(board:&Board,ms:&mut [Mech],order:&mut Vec<usize>,actor:usi
     if legal.iter().filter(|&&candidate|candidate==mv).count()!=1 {
         return Err("unknown or ambiguous displacement path");
     }
-    if kind==crate::charge_dfa::CHARGE && mv.run_path.steps(ms[actor].pos,ms[actor].facing,mv.attempt_stand)
-        .any(|(pos,_,_,_)|board.get(pos).rubble) {
-        return Err("unsupported rubble charge approach");
-    }
     let mut units=ms.to_vec();
     let mut dice=*rng;
     let mut slots=order.clone();
     combat::apply_move(board,&mut units,actor,mv,&mut dice);
-    if units[actor].mwin.is_none(){slots.remove(0);}
+    if !units[actor].mid_move(){slots.remove(0);}
     slots.retain(|&i|units[i].alive);
     if slots.is_empty(){combat::remove_disarmed_immobile(&mut units);}
     check_cd_state(board,&units)?;

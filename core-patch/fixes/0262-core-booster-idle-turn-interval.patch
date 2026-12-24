@@ -1,0 +1,217 @@
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -265,4 +265,9 @@ public abstract class RulesEquipment {
+ 
+     /** Whether the Watchdog carries the Clan light active probe instead of the standard Clan probe. */
+     public abstract boolean watchdogUsesLightProbe();
++
++    /** How far a turn without MASC or a supercharger lowers its count of consecutive turns of use. */
++    public int getBoosterIdleTurnDecrease(Entity unit, boolean usedTurnBefore) {
++        return usedTurnBefore ? 2 : 1;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -274,4 +274,10 @@ public class CoreRulesEquipment extends RulesEquipment {
+     public boolean watchdogUsesLightProbe() {
+         return false;
+     }
++
++    /** {@inheritDoc} Core p.180 */
++    @Override
++    public int getBoosterIdleTurnDecrease(Entity unit, boolean usedTurnBefore) {
++        return (unit instanceof Mek) ? 1 : super.getBoosterIdleTurnDecrease(unit, usedTurnBefore);
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -16636,11 +16636,9 @@ public abstract class Entity extends TurnOrdered
+             nMASCLevel++;
+             bMASCWentUp = true;
+         } else {
+-            nMASCLevel = Math.max(0, nMASCLevel - 1);
+-            if (bMASCWentUp) {
+-                nMASCLevel = Math.max(0, nMASCLevel - 1);
+-                bMASCWentUp = false;
+-            }
++            nMASCLevel = Math.max(0, nMASCLevel
++                  - Game.rulesManager.getRulesEquipment().getBoosterIdleTurnDecrease(this, bMASCWentUp));
++            bMASCWentUp = false;
+         }
+         usedMASC = false;
+ 
+@@ -16649,11 +16647,9 @@ public abstract class Entity extends TurnOrdered
+             nSuperchargerLevel++;
+             bSuperchargerWentUp = true;
+         } else {
+-            nSuperchargerLevel = Math.max(0, nSuperchargerLevel - 1);
+-            if (bSuperchargerWentUp) {
+-                nSuperchargerLevel = Math.max(0, nSuperchargerLevel - 1);
+-                bSuperchargerWentUp = false;
+-            }
++            nSuperchargerLevel = Math.max(0, nSuperchargerLevel
++                  - Game.rulesManager.getRulesEquipment().getBoosterIdleTurnDecrease(this, bSuperchargerWentUp));
++            bSuperchargerWentUp = false;
+         }
+         usedSupercharger = false;
+         failedMASC = false;
+--- /dev/null
++++ b/megamek/unittests/megamek/common/units/BoosterIdleTurnTest.java
+@@ -0,0 +1,157 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.units;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Core p.180, Escalating Failure */
++class BoosterIdleTurnTest {
++
++    private static final String BIPED = "Devastator DVS-X10 MUSE EARTH";
++    private static final String QUAD = "Great Turtle GTR-1";
++    private static final String TANK = "Vedette Medium Tank";
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private Entity unit;
++    private int round = 1;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private void place(String rules, String name) {
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        unit = MMTestUtilities.getEntityForUnitTesting(name, name.equals(TANK));
++        assertNotNull(unit, name + " could not be loaded");
++        unit.setId(1);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++    }
++
++    private void play(String turns) {
++        for (char turn : turns.toCharArray()) {
++            unit.setMASCUsed(turn == 'u');
++            unit.setSuperchargerUsed(turn == 'u');
++            unit.newRound(++round);
++        }
++    }
++
++    private void expect(int masc, int supercharger) {
++        assertEquals(masc, unit.getMASCTarget(), "MASC avoid number");
++        assertEquals(supercharger, unit.getSuperchargerTarget(), "Supercharger avoid number");
++    }
++
++    @ParameterizedTest
++    @ValueSource(strings = { BIPED, QUAD })
++    void coreOneIdleTurnLowersTheIntervalByOne(String name) {
++        place(OptionsConstants.RULES_CORE, name);
++        play("uu-");
++        expect(5, 5);
++    }
++
++    @Test
++    void coreEveryIdleTurnLowersItByOne() {
++        place(OptionsConstants.RULES_CORE, BIPED);
++        play("uuuu");
++        expect(11, 11);
++        play("-");
++        expect(10, 10);
++        play("-");
++        expect(7, 7);
++        play("-");
++        expect(5, 5);
++        play("--");
++        expect(3, 3);
++    }
++
++    @Test
++    void coreUseAfterAnIdleTurnCountsOnFromTheLoweredInterval() {
++        place(OptionsConstants.RULES_CORE, BIPED);
++        play("uu-u");
++        expect(7, 7);
++        play("-u");
++        expect(7, 7);
++    }
++
++    @Test
++    void coreEachBoosterKeepsItsOwnInterval() {
++        place(OptionsConstants.RULES_CORE, BIPED);
++        play("uu");
++        unit.setSuperchargerUsed(true);
++        unit.newRound(++round);
++        expect(5, 10);
++    }
++
++    @Test
++    void coreConsecutiveUseIsUnchanged() {
++        place(OptionsConstants.RULES_CORE, BIPED);
++        int[] avoid = { 3, 5, 7, 10, 11, 11 };
++        for (int number : avoid) {
++            expect(number, number);
++            play("u");
++        }
++    }
++
++    @Test
++    void totalWarfareLowersTheFirstIdleTurnByTwo() {
++        place(OptionsConstants.RULES_TW, BIPED);
++        play("uuuu-");
++        assertEquals(2, unit.getMASCTurns(), "Total Warfare control: two for the first idle turn");
++        assertEquals(2, unit.getSuperchargerTurns(), "Total Warfare control: two for the first idle turn");
++        play("-");
++        assertEquals(1, unit.getMASCTurns(), "Total Warfare control: one for each later idle turn");
++        assertEquals(1, unit.getSuperchargerTurns(), "Total Warfare control: one for each later idle turn");
++    }
++
++    @Test
++    void vehicleKeepsItsCount() {
++        place(OptionsConstants.RULES_CORE, TANK);
++        play("uuuu-");
++        assertEquals(2, unit.getSuperchargerTurns(), "Vehicle control: Total Warfare count");
++    }
++}

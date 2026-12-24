@@ -1,0 +1,174 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -434,6 +434,11 @@
+             }
+         }
+ 
++        if ((bothArms || armMounted) && ae.getArmsFlipped()
++              && Game.rulesManager.getRulesPhysical().isClubBarredWithReversedArms()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arms are flipped to the rear");
++        }
++
+         // check for no/minimal arms quirk
+         if (armMounted && ae.hasQuirk(OptionsConstants.QUIRK_NEG_NO_ARMS)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No/minimal arms");
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -442,6 +442,11 @@
+         return false;
+     }
+ 
++    /** Whether reversed arms cannot make a club or physical weapon attack (Core p.62). */
++    public boolean isClubBarredWithReversedArms() {
++        return false;
++    }
++
+     /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -520,6 +520,12 @@
+         return true;
+     }
+ 
++    /** Core p.62 */
++    @Override
++    public boolean isClubBarredWithReversedArms() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/ReversedArmsPhysicalWeaponTest.java
+@@ -0,0 +1,128 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.62: a Mek with reversed arms cannot use an arm-mounted physical weapon. */
++class ReversedArmsPhysicalWeaponTest {
++
++    private RulesManager previousRules;
++    private Game game;
++    private Mek attacker;
++    private Entity target;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity unit(String name, int id, int row, int facing) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static String rules(String name) {
++        return name.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE;
++    }
++
++    /** The attacker stands on level 0, facing the target in the next hex. */
++    private void place(String rules, String attackerName, String targetName, int targetLevel) {
++        game = new Game();
++        game.initializeRulesManager(rules(rules));
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 " + targetLevel
++              + " \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = (Mek) unit(attackerName, 1, 1, 0);
++        target = unit(targetName, 2, 0, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker.getCrew().setPiloting(5, 0);
++    }
++
++    private MiscMounted mount(String equipment, int location) throws Exception {
++        assertNotNull(EquipmentType.get(equipment), equipment);
++        MiscMounted mounted = (MiscMounted) attacker.addEquipment(EquipmentType.get(equipment), Entity.LOC_NONE);
++        mounted.setLocation(location);
++        return mounted;
++    }
++
++    private boolean isLegal(MiscMounted weapon) {
++        ToHitData toHit = ClubAttackAction.toHit(game, 1, target, weapon, ToHitData.HIT_NORMAL, false);
++        return toHit.getValue() != TargetRoll.IMPOSSIBLE;
++    }
++
++    @ParameterizedTest(name = "{0}: reversed {1}: {2}")
++    @CsvSource({ "CORE, false, true", "CORE, true, false", "TW, true, true" })
++    void reversedArmsBarTheWeapon(String rules, boolean reversed, boolean legal) throws Exception {
++        place(rules, "Archer ARC-2R", "Atlas AS7-D", 0);
++        MiscMounted hatchet = mount("Hatchet", Mek.LOC_RIGHT_ARM);
++        attacker.setArmsFlipped(reversed);
++        assertEquals(legal, isLegal(hatchet));
++    }
++}

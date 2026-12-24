@@ -1,0 +1,335 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -192,4 +192,10 @@
+     public boolean isMagmaAsPrinted() {
+         return false;
+     }
++
++    /** Whether a Mek that fell in liquid magma needs three rolls to get out: free from the prone hold, stand up, free
++     * from the hex. Tactical Operations: Advanced Rules p.60. */
++    public boolean isThreeRollsOutOfMagmaWhenProne() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -183,4 +183,10 @@
+     public boolean isMagmaAsPrinted() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.202, 231 leave magma to other books */
++    @Override
++    public boolean isThreeRollsOutOfMagmaWhenProne() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -468,6 +468,8 @@
+     protected boolean eiShutdown = false;
+     protected boolean stuckInSwamp = false;
+     protected boolean canUnstickByJumping = false;
++    /** Fell in liquid magma: once free and on its feet it is stuck again (TO:AR p.60). */
++    private boolean heldAgainOnStanding = false;
+     /** Passed the sensor check against Low Visibility this turn (Core p.121). */
+     private boolean ignoringLowVisibility = false;
+     protected int taggedBy = -1;
+@@ -12734,6 +12736,14 @@
+     /**
+      * Is the Entity stuck in a swamp?
+      */
++    public boolean isHeldAgainOnStanding() {
++        return heldAgainOnStanding;
++    }
++
++    public void setHeldAgainOnStanding(boolean heldAgainOnStanding) {
++        this.heldAgainOnStanding = heldAgainOnStanding;
++    }
++
+     public boolean isIgnoringLowVisibility() {
+         return ignoringLowVisibility;
+     }
+@@ -14114,6 +14124,7 @@
+         setProne(false);
+         setHullDown(false);
+         setStuck(false);
++        setHeldAgainOnStanding(false);
+         setIgnoringLowVisibility(false);
+         heatFromMagma = 0;
+         setConversionMode(0);
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3265,6 +3265,20 @@
+                 }
+             } else if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+                 entity.setHullDown(false);
++                if (entity.isHeldAgainOnStanding()) {
++                    // On its feet, but not yet out of the magma: its movement ends
++                    entity.setHeldAgainOnStanding(false);
++                    entity.setStuck(true);
++                    report = new Report(2081);
++                    report.add(entity.getDisplayName());
++                    report.subject = entity.getId();
++                    addReport(report);
++                    moveType = stepMoveType;
++                    curFacing = entity.getFacing();
++                    curPos = entity.getPosition();
++                    mpUsed = step.getMpUsed();
++                    break;
++                }
+             }
+ 
+             if (step.getType() == MoveStepType.UNJAM_RAC) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10200,6 +10200,7 @@
+         // unstick the entity if it was stuck in swamp
+         boolean wasStuck = entity.isStuck();
+         entity.setStuck(false);
++        entity.setHeldAgainOnStanding(false);
+         int oldElev = entity.getElevation();
+         // move the entity into the new location gently
+         entity.setPosition(dest);
+@@ -26286,6 +26287,11 @@
+             vPhaseReport.addAll(doSetLocationsExposure(entity, fallHex, false, newElevation));
+         }
+ 
++        if ((entity instanceof Mek) && (entity.getElevation() == 0) && (fallHex.terrainLevel(Terrains.MAGMA) == 2)
++              && Game.rulesManager.getRulesTerrain().isThreeRollsOutOfMagmaWhenProne()) {
++            entity.setHeldAgainOnStanding(true);
++        }
++
+         // if falling into a bog-down hex, the entity automatically gets stuck (except
+         // when on a bridge or building)
+         // but avoid reporting this twice in the case of DFAs
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ProneInMagmaThreeRollsTest.java
+@@ -0,0 +1,227 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Tactical Operations: Advanced Rules p.60, Bog Down Rules: free from the prone hold, stand up, free from the hex. */
++class ProneInMagmaThreeRollsTest {
++
++    /** Piloting rolls show the given face twice, consciousness rolls a 12; every other die shows a 1. */
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            List<String> callers = StackWalker.getInstance()
++                  .walk(frames -> frames.map(StackWalker.StackFrame::getMethodName).toList());
++            if (callers.contains("rollPilotingSkill")) {
++                return Math.min(face, maxValue) - 1;
++            }
++            return callers.contains("resolveCrewDamage") ? (maxValue - 1) : 0;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** The Mek at the south end of a 1 x 8 strip, facing north; its next hex has the given terrain. */
++    private void place(String rules, String name, String terrain) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"\n", y, (y == 7) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    private void move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        Compute.setRNG(new FixedDice(face));
++        new MovePathHandler(manager, mek, path, null).processMovement();
++    }
++
++    private void fallInMagma(String rules) {
++        place(rules, "Archer ARC-2R", "magma:2");
++        mek.setPosition(new Coords(0, 6));
++        Compute.setRNG(new FixedDice(6));
++        manager.addReport(manager.doEntityFallsInto(mek, mek.getPosition(), new PilotingRollData(1, 5, "test"), false));
++        assertTrue(mek.isProne() && mek.isStuck(), "Control: it lies there, stuck");
++    }
++
++    /** The roll at the start of a Movement Phase. */
++    private void breakFree(int face) {
++        Compute.setRNG(new FixedDice(face));
++        manager.doTryUnstuck();
++    }
++
++    private void newTurn() {
++        mek.setDone(false);
++        mek.mpUsed = 0;
++        mek.moved = EntityMovementType.MOVE_NONE;
++        mek.delta_distance = 0;
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    @Test
++    void coreThreeRolls() {
++        fallInMagma(OptionsConstants.RULES_CORE);
++        assertFalse(path(MoveStepType.GET_UP).isMoveLegal(), "stuck: it cannot try to stand");
++        breakFree(1);
++        assertTrue(mek.isStuck(), "a failed roll changes nothing");
++        breakFree(6);
++        assertFalse(mek.isStuck());
++        assertTrue(mek.isProne());
++        // it stands up; the steps after that are not made
++        move(6, path(MoveStepType.GET_UP, MoveStepType.FORWARDS));
++        assertFalse(mek.isProne());
++        assertTrue(mek.isStuck());
++        assertEquals(new Coords(0, 6), mek.getPosition());
++        newTurn();
++        assertFalse(path(MoveStepType.FORWARDS).isMoveLegal());
++        breakFree(6);
++        move(6, path(MoveStepType.FORWARDS));
++        assertEquals(new Coords(0, 5), mek.getPosition());
++        assertFalse(mek.isStuck());
++    }
++
++    @Test
++    void coreAFailedStandIsAnotherFall() {
++        fallInMagma(OptionsConstants.RULES_CORE);
++        breakFree(6);
++        move(1, path(MoveStepType.GET_UP));
++        assertTrue(mek.isProne() && mek.isStuck());
++        assertTrue(mek.isHeldAgainOnStanding());
++    }
++
++    @Test
++    void coreOutsideMagmaAMekStandsAndWalks() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "");
++        mek.setPosition(new Coords(0, 6));
++        Compute.setRNG(new FixedDice(6));
++        manager.addReport(manager.doEntityFallsInto(mek, mek.getPosition(), new PilotingRollData(1, 5, "test"), false));
++        move(6, path(MoveStepType.GET_UP, MoveStepType.FORWARDS));
++        assertEquals(new Coords(0, 5), mek.getPosition());
++    }
++
++    @Test
++    void totalWarfareNeedsTwo() {
++        fallInMagma(OptionsConstants.RULES_TW);
++        breakFree(6);
++        move(6, path(MoveStepType.GET_UP, MoveStepType.FORWARDS));
++        assertEquals(new Coords(0, 5), mek.getPosition());
++    }
++}

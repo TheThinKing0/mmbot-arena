@@ -158,7 +158,7 @@ pub fn expected_unmoved_posture(m: &Mech) -> Mech {
     } else if eff_jump >= 4 && jump_tmm > run_tmm {
         copy.move_mode = MoveMode::Jump;
         copy.hexes_moved = eff_jump;
-        copy.movement_heat = eff_jump.max(3);
+        copy.movement_heat = m.jump_heat(eff_jump);
     } else {
         copy.move_mode = MoveMode::Run;
         copy.hexes_moved = run_hexes;
@@ -203,6 +203,8 @@ pub struct Salvo {
     pub heat: u8,
     pub twist: i8,
     pub single_mask: u32,
+    /// LB-X autocannons of `mask` that fire their other load.
+    pub other_load: u32,
 }
 
 /// Ammunition is scarce below this many two-shot volleys of every ready gun of the type.
@@ -274,6 +276,8 @@ pub fn best_salvo_vs_target_precomputed_ex(
     let mut best_heat = 0u8;
     let mut best_twist = 0i8;
     let mut best_single = 0u32;
+    let mut best_other = 0u32;
+    let other_loads = crate::lbx::other_loads(attacker, target, tgt_hit_arc);
 
     // Item ids: weapon index, or weapon index + MAX_WEAPONS for the second shot.
     let mut items = [(0usize, 0.0f32, 0u8, 0.0f32); 2 * MAX_WEAPONS];
@@ -286,21 +290,16 @@ pub fn best_salvo_vs_target_precomputed_ex(
     };
     for &twist in twists { for &propped in prop {
         let mut n = 0usize;
+        let mut other = 0u32;
         for w_idx in 0..(attacker.num_weapons as usize) {
             if propped.is_some_and(|a| attacker.weapons[w_idx].limb() == a) {
                 continue;
             }
-            if let Some((tn, pc, is_indirect)) = weapon_to_hit_precomputed(
-                board,
-                attacker,
-                target,
-                w_idx,
-                twist,
-                false,
-                los,
-                indirect_spotter_mod,
-                enemy_ecm_affects,
-            ) {
+            let (attacker, shot, switched) = crate::lbx::better_load(attacker, &other_loads, w_idx, |a| {
+                weapon_to_hit_precomputed(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, enemy_ecm_affects)
+            });
+            other |= switched;
+            if let Some((tn, pc, is_indirect)) = shot {
                 let p = prob_2d6(tn);
                 if p <= 0.0 {
                     continue;
@@ -403,13 +402,14 @@ pub fn best_salvo_vs_target_precomputed_ex(
             best_heat = heat_sum as u8;
             best_twist = twist;
             best_single = rapid & !second;
+            best_other = other & mask;
         }
     } }
 
     if best_dmg < 0.0 {
         Salvo::default()
     } else {
-        Salvo { edmg: best_dmg, mask: best_mask, heat: best_heat, twist: best_twist, single_mask: best_single }
+        Salvo { edmg: best_dmg, mask: best_mask, heat: best_heat, twist: best_twist, single_mask: best_single, other_load: best_other }
     }
 }
 
@@ -427,10 +427,13 @@ pub struct AimPlan {
     pub kill_bonus: f32,
     /// Heat saved by Ultra autocannons switched to one shot.
     pub heat_saved: u8,
+    /// LB-X autocannons that change the load they were planned with.
+    pub switched: u32,
 }
 
-/// The aim against an immobile target (Core p.70), or None; `aiming::plan_aim` is the choice that also
-/// aims at targets that can move. Options: every aimable weapon at the centre torso, at a
+/// The aim against an immobile target (Core p.70), or None; `aiming::plan_aim` is the choice that also aims at targets that
+/// can move, `aim_plan::plan` the one by the chance of a kill. What follows here is the choice of release 0.1
+/// (BOT_AIM_CHOICE=0). Options: every aimable weapon at the centre torso, at a
 /// side torso whose loss kills the engine, or at the head, each also with Ultra autocannons cut to one shot. Value:
 /// `k` x expected damage + kill bonus. An aim is declared only if it beats the unaimed shots.
 #[allow(clippy::too_many_arguments)]
@@ -449,6 +452,9 @@ pub fn plan_aim(
     let (a, t) = (&mechs[a_idx], &mechs[t_idx]);
     if a.has_targeting_computer && crate::aiming::at_mobile_targets() {
         return crate::aiming::plan_aim(board, mechs, a_idx, t_idx, twist, secondary, mask, single_mask, k);
+    }
+    if crate::aim_plan::on() {
+        return crate::aim_plan::plan(board, mechs, a_idx, t_idx, twist, secondary, mask, single_mask, k);
     }
     if mask == 0 || !t.alive || !t.is_immobile() {
         return None;
@@ -579,7 +585,7 @@ pub fn plan_aim(
         return None;
     }
     crate::los::count_rule(crate::los::RULE_AIMED_SHOT);
-    Some(AimPlan { aim: best.3, single_mask: best.4, edmg_delta: best.1 - base.1, kill_bonus: best.2, heat_saved: best.5 })
+    Some(AimPlan { aim: best.3, single_mask: best.4, edmg_delta: best.1 - base.1, kill_bonus: best.2, heat_saved: best.5, switched: 0 })
 }
 
 /// Best direct-fire salvo under a heat cap. Returns `(expected_damage, weapon_mask, weapon_heat, best_torso_twist)`.
@@ -711,7 +717,8 @@ pub fn choose_weapon_declaration(
             continue;
         }
         let focus_mult = 1.0 + (1.0 - target.health_frac()) * 0.5;
-        let plan = plan_aim(board, mechs, mech_idx, t_idx, twist, false, mask, salvo.single_mask, focus_mult);
+        let loaded = crate::lbx::switched(mechs, mech_idx, salvo.other_load);
+        let plan = plan_aim(board, &loaded, mech_idx, t_idx, twist, false, mask, salvo.single_mask, focus_mult);
         if let Some(p) = &plan {
             edmg += crate::aiming::score_delta(attacker, p);
         }
@@ -728,6 +735,7 @@ pub fn choose_weapon_declaration(
                 aim: plan.map_or(NO_AIM, |p| p.aim),
                 single_mask: plan.map_or(salvo.single_mask, |p| p.single_mask),
                 bin: crate::combat::NO_BIN,
+                other_load: salvo.other_load ^ plan.map_or(0, |p| p.switched),
             };
         }
     }
@@ -880,6 +888,8 @@ pub fn free_arms_for_physical(board: &Board, mechs: &[Mech], decl: &mut WeaponDe
         return;
     }
     let i = decl.attacker_idx;
+    let loaded = crate::lbx::switched(mechs, i, decl.other_load);
+    let mechs = &loaded[..];
     let a = &mechs[i];
     if !a.alive || a.prone || a.shutdown || a.pilot_unconscious {
         return;
@@ -921,6 +931,7 @@ pub fn free_arms_for_physical(board: &Board, mechs: &[Mech], decl: &mut WeaponDe
         decl.weapon_mask &= !arm_mask;
         decl.secondary_weapon_mask &= !arm_mask;
         decl.single_mask &= !arm_mask;
+        decl.other_load &= !arm_mask;
         for w in 0..MAX_WEAPONS {
             if arm_mask & (1 << w) != 0 {
                 decl.aim[w] = crate::combat::AIM_NONE;
@@ -984,9 +995,9 @@ pub fn score_move_candidate(
     let mut hyp = mechs[mech_idx];
     let mut los_cache = LosCache::default();
     los_cache.reset(board, mechs.len());
-    let mut out_spotters = [None; 8];
+    let mut out_spotters = [None; crate::mech::MOST_UNITS];
     let my_team = hyp.team;
-    for (e_idx, enemy) in mechs.iter().enumerate().take(8) {
+    for (e_idx, enemy) in mechs.iter().enumerate().take(crate::mech::MOST_UNITS) {
         if e_idx != mech_idx && enemy.alive && enemy.team != my_team {
             out_spotters[e_idx] = find_indirect_spotter_mod(board, mechs, mech_idx, e_idx);
         }
@@ -1009,7 +1020,7 @@ pub fn score_move_candidate_with_ctx(
     cand: &MoveCandidate,
     hyp: &mut Mech,
     los_cache: &mut LosCache,
-    out_spotters: &[Option<i32>; 8],
+    out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
 ) -> f32 {
     let orig = &mechs[mech_idx];
     hyp.pos = cand.dest;
@@ -1042,7 +1053,7 @@ pub fn score_move_candidate_with_ctx(
         }
 
         let los_out = los_cache.get_out(board, cand.dest, cand.end_prone, e_idx, enemy.pos, enemy.prone);
-        let spot_out = if !los_out.has_los && e_idx < 8 {
+        let spot_out = if !los_out.has_los && e_idx < crate::mech::MOST_UNITS {
             out_spotters[e_idx]
         } else {
             None
@@ -1122,9 +1133,9 @@ pub fn score_move_candidate_with_ctx(
         score -= range_err * if any_los { 0.35 } else { 1.2 };
     }
 
-    if dest_hex.cover() == 1 {
+    if dest_hex.shelter(hyp.prone) == 1 {
         score += 1.0;
-    } else if dest_hex.cover() >= 2 {
+    } else if dest_hex.shelter(hyp.prone) >= 2 {
         score += 1.8;
     }
     score += (dest_hex.elevation as f32) * 0.45;
@@ -1143,6 +1154,7 @@ pub fn score_move_candidate_with_ctx(
     if cand.mode == crate::mech::MoveMode::Run && cand.entered_water {
         score -= 2.0; // Core pp.45, 51: running into water forces a roll
     }
+    score -= 2.0 * f32::from(crate::ground::count(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand)); // Core p.122
     if cand.mode == crate::mech::MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= 3.0;
     }
@@ -1180,7 +1192,7 @@ pub fn choose_move(
             end_prone: m.prone,
             entered_water: false,
             run_path: Default::default(),
-            used_masc: false,
+            boost: 0,
         };
     }
     if cand_buf.len() == 1 {
@@ -1189,9 +1201,9 @@ pub fn choose_move(
 
     let mut los_cache = LosCache::default();
     los_cache.reset(board, mechs.len());
-    let mut out_spotters = [None; 8];
+    let mut out_spotters = [None; crate::mech::MOST_UNITS];
     let my_team = mechs[mech_idx].team;
-    for (e_idx, enemy) in mechs.iter().enumerate().take(8) {
+    for (e_idx, enemy) in mechs.iter().enumerate().take(crate::mech::MOST_UNITS) {
         if e_idx != mech_idx && enemy.alive && enemy.team != my_team {
             out_spotters[e_idx] = find_indirect_spotter_mod(board, mechs, mech_idx, e_idx);
         }
@@ -1199,6 +1211,7 @@ pub fn choose_move(
 
     let mut best_idx = 0usize;
     let mut best_score = f32::NEG_INFINITY;
+    let mut scored = Vec::with_capacity(cand_buf.len());
     let mut hyp = mechs[mech_idx];
     for (i, cand) in cand_buf.iter().enumerate() {
         // The Pretender never chooses a charge or DFA.
@@ -1214,6 +1227,10 @@ pub fn choose_move(
             &mut los_cache,
             &out_spotters,
         );
+        scored.push((s, i));
+    }
+    crate::boosters::weigh(&mechs[mech_idx], cand_buf, &mut scored, None, 1.05, |v| v as f32);
+    for (s, i) in scored {
         if s > best_score {
             best_score = s;
             best_idx = i;
@@ -1314,6 +1331,7 @@ let before=state.mechs[idx];
     crate::combat::queue_submerged_injury(&state.board,&mut state.mechs,&mut state.rng);
     crate::combat::recover_end_pilots(&mut state.mechs,&mut state.rng);
     crate::combat::after_wake_checks(&mut state.mechs,&mut state.rng);
+    crate::ground::next_round(&state.board, &mut state.mechs, &mut state.rng);
 }
 
 /// A game of up to `max_turns` turns. Returns `(winner, turns_played)`.

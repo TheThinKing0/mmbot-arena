@@ -138,6 +138,8 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
     }
     let mut by_arc: Vec<(crate::los::Arc, f32)> = vec![];
     for d in declared {
+        let loaded = crate::lbx::switched(mechs, d.attacker_idx, d.other_load);
+        let mechs = &loaded[..];
         let a = &mechs[d.attacker_idx];
         for (target, mask, sec) in [(Some(d.target_idx), d.weapon_mask, false), (d.secondary_target_idx, d.secondary_weapon_mask, true)] {
             if target != Some(unit) || mask == 0 {
@@ -266,6 +268,9 @@ pub fn key(d: &WeaponDeclaration) -> String {
     if !bins.is_empty() {
         k.push_str(" b");
         k.push_str(&bins.join(","));
+    }
+    if d.other_load != 0 {
+        k.push_str(&format!(" l{}", d.other_load));
     }
     k
 }

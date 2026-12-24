@@ -20,7 +20,7 @@ needs 10; 17 needs 02 and 08; 18 and 23 need 15; 24 needs 06; 30 needs 28. Fix 2
 - 02: She repeats the same sight lines, piloting rolls and target values while ranking one unit's moves. They are
   kept for the ranking pass. `FireControl`, `PathRanker` ([#10007](https://github.com/MegaMek/megamek/issues/10007))
 - 03: Before each move she checks on her background thread every 100 ms. The thread now wakes her when it is ready.
-  `Precognition` ([#10008](https://github.com/MegaMek/megamek/issues/10008))
+  `Precognition`
 - 14: Before each move she plans a volley for every pair of enemy and friendly units and does not use the result.
   That work is removed. `BasicPathRanker`
 - 22: The odds of a path are looked up with a copy of it, which no longer finds them once fix 07 stores them by route.
@@ -29,9 +29,9 @@ needs 10; 17 needs 02 and 08; 18 and 23 need 15; 24 needs 06; 30 needs 28. Fix 2
 ### Calculations and timing
 
 - 04: She plans attacks on moving units as if they were immobile and facing north. Targets keep their own state.
-  `EntityState` ([#10009](https://github.com/MegaMek/megamek/issues/10009))
+  `EntityState` ([#10008](https://github.com/MegaMek/megamek/issues/10008))
 - 05: She scores weapons without ammunition from the hex she is leaving. The planned hex is used, and torso twists
-  are tried on the planned state. `FireControl`
+  are tried on the planned state. `FireControl` ([#10009](https://github.com/MegaMek/megamek/issues/10009))
 - 06: Woods and smoke between two units count twice in the to-hit estimate. They count once. The patch updates
   MegaMek's `FireControlTest.testGuessToHitModifierHelperForAnyAttack` to the new value. `FireControl`
 - 07: Piloting-roll odds are stored by end hex and facing, so a safe route can get the odds of a risky one. They are

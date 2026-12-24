@@ -66,9 +66,10 @@ pub fn pod_blinded(board: &Board, mechs: &[Mech], m: &Mech) -> bool {
     m.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) && is_under_enemy_ecm(board, mechs, m.team, m.pos)
 }
 
-/// Marks the units whose piloting pod is blinded where they stand. Call after a change of position or of a suite that a
+/// Marks the units whose piloting pod is blinded or whose active probe is jammed where they stand. Call after a change of position or of a suite that a
 /// piloting roll may follow.
 pub fn refresh_pods(board: &Board, mechs: &mut [Mech]) {
+    crate::probe::refresh(board, mechs);
     for i in 0..mechs.len() {
         if mechs[i].vr_pod {
             mechs[i].pod_blind = pod_blinded(board, mechs, &mechs[i]);
@@ -105,7 +106,8 @@ pub fn find_indirect_spotter_mod(
         if los.has_los {
             // Core p.70: spotter movement plus the intervening terrain on its line of sight; the target hex is added
             // by weapon_to_hit_precomputed.
-            let mut smod = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover);
+            let mut smod = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
+                - crate::probe::spotter_relief(board, att, m, tgt);
             // Core p.70: +1 for a spotter that is expected to attack.
             if crate::game_rules::on(crate::game_rules::SPOTTER_CHOICE) && m.tagged.is_none() && !crate::equipment_rules::console_active(m) // Core p.203
                 && mechs.iter().any(|e| e.alive && e.team != m.team && crate::los::combat_los(board, m, e).has_los) {
@@ -322,6 +324,9 @@ pub(crate) fn apply_fall_arc(
     mech.prone = true;
 
     let hex = board.get(mech.pos);
+    if crate::ground::magma(board, mech, mech.pos) == 2 {
+        (mech.stuck, mech.held_prone) = (true, true);
+    }
     let base_dmg = (mech.fall_damage() as u32) * ((fall_height as u32) + 1);
     let total_dmg = if hex.water > 0 { base_dmg / 2 } else { base_dmg };
 
@@ -364,7 +369,7 @@ pub(crate) fn apply_fall_arc(
     }
 }
 
-/// Execute `MoveCandidate` for `mechs[mech_idx]`, with MASC and piloting rolls.
+/// Execute `MoveCandidate` for `mechs[mech_idx]`, with booster and piloting rolls.
 pub fn apply_move(
     board: &Board,
     mechs: &mut [Mech],
@@ -387,14 +392,22 @@ pub fn apply_move_recorded(
     paid: &mut u8,
 ) {
     refresh_pods(board, mechs);
+    let m = &mut mechs[mech_idx];
+    if mv.boost != 0 && m.alive && m.charge.is_none() && !crate::boosters::activate(m, mv.boost, rng) {
+        *paid = 0;
+        return;
+    }
     if mechs[mech_idx].walk_on != 0 {
-        crate::map_entry::commit(board, mechs, mech_idx, mv, rng, paid); // Core p.39
+        crate::map_entry::commit(board, mechs, mech_idx, mv, rng, paid); // Core p.37
     } else if mv.run_path.attack().is_some() && crate::attack_rules::on(crate::attack_rules::CHARGES | crate::attack_rules::DFA) {
         crate::charge_dfa::declare(board, mechs, mech_idx, mv, rng, paid); // Core pp.78-79
     } else if !crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) {
         apply_move_segment(board, mechs, mech_idx, mv, rng, paid);
     } else {
         crate::move_window::apply(board, mechs, mech_idx, mv, rng, paid);
+    }
+    if !mechs[mech_idx].mid_move() {
+        crate::boosters::settle(board, &mut mechs[mech_idx], rng);
     }
     refresh_pods(board, mechs);
 }
@@ -410,8 +423,26 @@ pub(crate) fn apply_move_segment(
 ) {
     // Core p.102: burning hexes entered are outside heat, not movement heat
     let before = mechs[mech_idx];
+    let moves = before.alive && before.charge.is_none();
+    let liquid = moves && crate::ground::start(board, &mut mechs[mech_idx], rng);
     run_move_segment(board, mechs, mech_idx, mv, rng, paid);
-    crate::fire_smoke::settle_move(board, &before, &mut mechs[mech_idx], &mv, *paid);
+    let mech = &mut mechs[mech_idx];
+    if moves && mv.mode == MoveMode::Jump && mv.run_path.attack().is_none() && mech.move_mode == MoveMode::Jump {
+        crate::ground::land(board, mech, rng);
+    }
+    if liquid {
+        crate::ground::stay(board, mech, rng);
+    }
+    if moves && (liquid || board.in_bounds(before.pos) && board.get(before.pos).acid || crate::ground::harm(board, &before, &mv) > 0) {
+        // The checks of this damage, made at the end of the phase
+        let standing = !mech.prone;
+        resolve_attack_checks(board, mech, &before, PhysicalChecks::default(), rng);
+        mech.damage_taken_this_phase = before.damage_taken_this_phase;
+        if standing && mech.prone {
+            crate::move_window::mark_end_of_move_fall();
+        }
+    }
+    crate::fire_smoke::settle_move(board, &before, mech, &mv, *paid);
 }
 
 fn run_move_segment(
@@ -437,42 +468,20 @@ fn run_move_segment(
     }
     let (seed_hexes, seed_back) = mech.mwin.map_or((0, false), |w| (mech.hexes_moved, w.backward));
     mech.moved_this_turn = true;
-    // p.204: a continuation inside boosters engaged before the move is not minimum movement
-    let boosted = mech.used_masc_this_turn && mech.mwin.is_some() && crate::game_rules::on(crate::game_rules::COCKPITS_AND_BOOSTERS);
-    mech.used_minimum_movement = mv.mode == MoveMode::Run
-        && !mv.used_masc && !boosted && mv.mp_spent > mech.effective_run_mp();
-
-    // MASC failure check (Core pp.180, 204)
-    if mv.used_masc && mech.has_masc {
-        let tn = escalating_failure_tn(mech.masc_consecutive.saturating_add(1));
-        mech.used_masc_this_turn = true;
-        mech.masc_consecutive = mech.masc_consecutive.saturating_add(1);
-        if rng.roll_2d6() < tn {
-            // Leg criticals on 2d6: <=7 none, 8-9 one, 10-11 two, 12 three
-            let crits = match rng.roll_2d6() {
-                2..=7 => 0,
-                8..=9 => 1,
-                10..=11 => 2,
-                _ => 3,
-            };
-            let leg = if rng.d6() <= 3 { LOC_LL } else { LOC_RL };
-            for _ in 0..crits {
-                apply_random_crit_in_loc(board, mech, leg, true, rng);
-            }
-            mech.move_mode = MoveMode::Stationary;
-            mech.hexes_moved = 0;
-            mech.movement_heat = 0;
-            return;
-        }
-    } else if mech.masc_consecutive > 0 && !(mech.mwin.is_some() && crate::move_rules::on(crate::move_rules::CONTINUED_MOVE)) {
-        // Core pp.180, 204: the count falls once per turn without MASC, not once per segment.
-        mech.masc_consecutive -= 1;
-    }
+    mech.run_only = false;
+    mech.used_minimum_movement = mv.mode == MoveMode::Run && mv.mp_spent > crate::boosters::run_limit(mech);
 
     // Core pp.44, 51, 102. A failed stand still uses the declared movement mode.
     if mv.attempt_stand {
         if roll_psr_at(board, mech, mech.pos, -1, rng) {
             mech.prone = false;
+            if mech.held_prone {
+                // On its feet, but not yet out of the magma: its movement ends
+                (mech.held_prone, mech.stuck) = (false, true);
+                *paid = 2;
+                (mech.move_mode, mech.hexes_moved, mech.movement_heat) = (mv.mode, seed_hexes, mv.heat);
+                return;
+            }
         } else {
             *paid = 2;
             mech.move_mode = mv.mode;
@@ -510,6 +519,15 @@ fn run_move_segment(
                 apply_fall(board, mech, 0, true, rng);
                 return;
             }
+            // Core pp.46, 113, 122: rubble and sand roll at their own step.
+            if (0..crate::ground::step_rolls(a, b)).any(|_| !roll_psr_at(board, mech, next, 0, rng)) {
+                *paid = before + crate::movement::step_mp_cost(a, b, 2).expect("validated ground step");
+                mech.pos = next;
+                mech.facing = facing;
+                mech.hexes_moved = traversed;
+                apply_fall(board, mech, 0, true, rng);
+                return;
+            }
             if deep_entry(board, mech, next) {
                 *paid = before + crate::movement::step_mp_cost(a, b, 2).expect("validated step");
                 mech.facing = facing;
@@ -531,29 +549,51 @@ fn run_move_segment(
                 apply_fall(board, mech, 0, true, rng);
                 return;
             }
+            crate::ground::enter(board, mech, next, 6, true, rng);
+            if !mech.alive {
+                *paid = before + crate::movement::step_mp_cost(a, b, 2).expect("validated ground step");
+                mech.hexes_moved = traversed;
+                return;
+            }
             distance = traversed;
             prior = next;
             reversed = back;
         }
     }
 
-    // Core pp.45, 51, 113. Each water entry of a declared run rolls at its own step.
-    if !mech.prone && mv.mode == MoveMode::Run && mv.entered_water {
+    // Core pp.45, 51, 113, 122, 124. Each water, rubble or sand entry of a declared run rolls at its own step, each change of
+    // facing in mud after it.
+    if !mech.prone && mv.mode == MoveMode::Run && (mv.entered_water || crate::ground::count(board, mech, &mv) > 0 || crate::ground::harm(board, mech, &mv) > 0) {
         let entries = mv.run_path.steps(mech.pos, mech.facing, mv.attempt_stand);
         let mut distance = seed_hexes;
         let mut previous = mech.pos;
+        let mut turns = mv.run_path.turns(mech.pos, mech.facing, mv.attempt_stand).peekable();
         for (pos, facing, _, before) in entries {
+            while let Some((at, to, spent)) = turns.next_if(|t| t.2 <= before) {
+                if crate::ground::muddy(board.get(at)) && !roll_psr_at(board, mech, at, crate::ground::MUD_ROLL, rng) {
+                    (*paid, mech.pos, mech.facing, mech.hexes_moved) = (spent, at, to, distance);
+                    apply_fall(board, mech, 0, true, rng);
+                    return;
+                }
+            }
             distance += 1;
             let from = board.get(previous);
             previous = pos;
             enter(mech, pos);
-            if board.get(pos).water > 0 && !roll_psr_at(board, mech, pos, 0, rng) {
+            let rolls = u8::from(board.get(pos).water > 0) + crate::ground::step_rolls(from, board.get(pos));
+            if (0..rolls).any(|_| !roll_psr_at(board, mech, pos, 0, rng)) {
                 *paid = before + crate::movement::step_mp_cost(from, board.get(pos), 2)
-                    .expect("validated water entry");
+                    .expect("validated entry");
                 mech.pos = pos;
                 mech.facing = facing;
                 mech.hexes_moved = distance;
                 apply_fall(board, mech, 0, true, rng);
+                return;
+            }
+            crate::ground::enter(board, mech, pos, 6, true, rng);
+            if !mech.alive {
+                *paid = before + crate::movement::step_mp_cost(from, board.get(pos), 2).expect("validated step");
+                mech.hexes_moved = distance;
                 return;
             }
             if deep_entry(board, mech, pos) {
@@ -574,6 +614,13 @@ fn run_move_segment(
                 mech.pos = pos;
                 mech.facing = facing;
                 mech.hexes_moved = distance;
+                apply_fall(board, mech, 0, true, rng);
+                return;
+            }
+        }
+        for (at, to, spent) in turns {
+            if crate::ground::muddy(board.get(at)) && !roll_psr_at(board, mech, at, crate::ground::MUD_ROLL, rng) {
+                (*paid, mech.pos, mech.facing, mech.hexes_moved) = (spent, at, to, distance);
                 apply_fall(board, mech, 0, true, rng);
                 return;
             }
@@ -634,6 +681,11 @@ fn run_move_segment(
                 apply_fall(board, mech, 0, true, rng);
                 return;
             }
+        }
+        // Core pp.50, 122
+        if crate::ground::landing_rolls(board.get(mech.pos), mv.hexes_moved) && !roll_psr_at(board, mech, mech.pos, 0, rng) {
+            apply_fall(board, mech, 0, true, rng);
+            return;
         }
         // Core p.50: only the landing hex matters. A failed entry falls the full depth to the bottom before the water
         // reduction.
@@ -870,13 +922,12 @@ pub fn destroy_location(mech: &mut Mech, loc: usize) {
 }
 
 fn disable_location_equipment(mech: &mut Mech, loc: usize) {
-    if mech.leg_flooded(loc) { return; }
     let count = mech.crit_counts[loc] as usize;
     for s in 0..count {
         if mech.crit_hit[loc][s] {
             continue;
         }
-        if mech.hull_breached(loc) {
+        if mech.bins_flooded(loc) {
             // A location already disabled must not lose its sinks or jets a second time.
             match mech.crits[loc][s] {
                 CritSlot::Weapon(idx) => mech.weapons[idx as usize].destroyed = true,
@@ -897,9 +948,7 @@ fn disable_location_equipment(mech: &mut Mech, loc: usize) {
         match mech.crits[loc][s] {
             // Core p.203: a torso-mounted cockpit's head sensors count as hit once the head is gone.
             CritSlot::Sensors if crate::game_rules::on(crate::game_rules::TORSO_COCKPIT) => mech.sensor_hits = mech.sensor_hits.saturating_add(1),
-            CritSlot::JumpJet => {
-                mech.active_jump_jets = mech.active_jump_jets.saturating_sub(1);
-            }
+            CritSlot::JumpJet => mech.hit_jet_slot(loc, s),
             CritSlot::Weapon(w_idx) => {
                 mech.weapons[w_idx as usize].destroyed = true;
             }
@@ -914,11 +963,13 @@ fn disable_location_equipment(mech: &mut Mech, loc: usize) {
             CritSlot::ECM => {
                 mech.has_ecm = false;
                 mech.stealth_active = false;
+                mech.has_bap &= !mech.probe_in_suite;
             }
             CritSlot::BAP => mech.has_bap = false,
             CritSlot::AMS => mech.has_ams = false,
             CritSlot::ArtemisIV(i) => mech.weapons[i as usize].has_artemis_iv = false,
-            CritSlot::MASC => mech.has_masc = false,
+            CritSlot::MASC => mech.boosters[0].works = false,
+            CritSlot::Supercharger => mech.boosters[1].works = false,
             CritSlot::TargetingComputer => mech.has_targeting_computer = false,
             CritSlot::Melee(arm) => mech.melee_weapon[arm as usize] = MeleeWeapon::None,
             _ => {}
@@ -926,7 +977,7 @@ fn disable_location_equipment(mech: &mut Mech, loc: usize) {
     }
 }
 
-fn apply_random_crit_in_loc(
+pub(crate) fn apply_random_crit_in_loc(
     board: &Board,
     mech: &mut Mech,
     loc: usize,
@@ -1041,7 +1092,7 @@ fn roll_critical_check(
     roll_critical_check_mod(board, mech, loc, 0, immediate_con_roll, rng);
 }
 
-fn apply_single_crit(
+pub(crate) fn apply_single_crit(
     board: &Board,
     mech: &mut Mech,
     loc: usize,
@@ -1118,17 +1169,17 @@ fn apply_single_crit(
             let leg = if loc == LOC_LL { 0 } else { 1 };
             mech.leg_foot_hit[leg] = true;
         }
-        CritSlot::JumpJet => {
-            mech.active_jump_jets = mech.active_jump_jets.saturating_sub(1);
-        }
+        CritSlot::JumpJet => mech.hit_jet_slot(loc, slot_idx),
         CritSlot::ECM => {
             mech.has_ecm = false;
             mech.stealth_active = false;
+            mech.has_bap &= !mech.probe_in_suite;
         }
         CritSlot::BAP => mech.has_bap = false,
         CritSlot::AMS => mech.has_ams = false,
         CritSlot::ArtemisIV(i) => mech.weapons[i as usize].has_artemis_iv = false,
-        CritSlot::MASC => mech.has_masc = false,
+        CritSlot::MASC => mech.boosters[0].works = false,
+            CritSlot::Supercharger => mech.boosters[1].works = false,
         CritSlot::TargetingComputer => mech.has_targeting_computer = false,
         CritSlot::Melee(arm) => mech.melee_weapon[arm as usize] = MeleeWeapon::None,
         CritSlot::Weapon(w_idx) => {
@@ -1208,6 +1259,8 @@ fn apply_blast_damage(
     };
 
     if is_case_ii || is_case {
+        // Core p.97: checks caused by an explosion in a location with CASE II, its destruction included
+        let crit_mod = if is_case_ii { -1 } else { 0 };
         let is_hp = mech.internal[loc] as u32;
         if capped_dmg < is_hp {
             mech.internal[loc] -= capped_dmg as u8;
@@ -1219,12 +1272,11 @@ fn apply_blast_damage(
                     immerse(board, mech); // p.127: a vented facing under water floods
                 }
             }
-            let crit_mod = if is_case_ii { -1 } else { 0 };
             roll_critical_check_mod(board, mech, loc, crit_mod, immediate_con_roll, rng);
         } else {
             mech.damage_taken_this_phase = mech.damage_taken_this_phase.saturating_add(is_hp as u16);
             if is_hp > 0 {
-                loss_check(board, mech, loc, immediate_con_roll, rng);
+                check_lost_section(board, mech, loc, immediate_con_roll, rng, false, crit_mod);
             }
             destroy_location(mech, loc);
         }
@@ -1281,6 +1333,7 @@ pub fn trigger_ammo_explosion(
     immediate_con_roll: bool,
     rng: &mut Rng,
 ) {
+    let flooded = mech.bins_flooded(mech.ammo[ammo_idx].loc as usize);
     let bin = &mut mech.ammo[ammo_idx];
     if bin.destroyed || bin.shots == 0 {
         bin.destroyed = true;
@@ -1293,7 +1346,8 @@ pub fn trigger_ammo_explosion(
             mech.crit_hit[loc][k] = true;
         }
     }
-    if bin.wtype.is_ams_ammo() {
+    // Rounds in a flooded location were taken off when it flooded.
+    if bin.wtype.is_ams_ammo() && !flooded {
         mech.ams_ammo = mech.ams_ammo.saturating_sub(bin.shots);
     }
     let uncapped = (bin.shots as u32) * bin.wtype.ammo_explosion_dmg_per_shot();
@@ -1332,8 +1386,11 @@ fn flood_leg(mech: &mut Mech, loc: usize) {
     for slot in 0..usize::from(mech.crit_counts[loc]) {
         if previous[slot] { continue; }
         match mech.crits[loc][slot] {
-            CritSlot::JumpJet => mech.active_jump_jets = mech.active_jump_jets.saturating_sub(1),
+            CritSlot::JumpJet => mech.hit_jet_slot(loc, slot),
             CritSlot::HeatSink => mech.hit_sink_slot(loc, slot),
+            CritSlot::Ammo(i) if mech.ammo[i as usize].wtype.is_ams_ammo() => {
+                mech.ams_ammo = mech.ams_ammo.saturating_sub(mech.ammo[i as usize].shots);
+            }
             _ => {}
         }
     }
@@ -1353,11 +1410,11 @@ fn leg_exposure(board: &Board, mech: &mut Mech, loc: usize, rng: &mut Rng) {
 // Core pp.88, 91, 95. After a direct hit destroys the structure, choose among the original slots; only explosive ones
 // have an effect. Excess criticals do not transfer.
 fn loss_check(board: &Board, mech: &mut Mech, loc: usize, immediate: bool, rng: &mut Rng) {
-    check_lost_section(board, mech, loc, immediate, rng, false);
+    check_lost_section(board, mech, loc, immediate, rng, false, 0);
 }
 
 fn check_lost_section(
-    board: &Board, mech: &mut Mech, loc: usize, immediate: bool, rng: &mut Rng, tac: bool,
+    board: &Board, mech: &mut Mech, loc: usize, immediate: bool, rng: &mut Rng, tac: bool, crit_mod: i32,
 ) {
     let explosive = |m: &Mech, k: usize| {
         if m.crit_hit[loc][k] { return false; }
@@ -1375,8 +1432,8 @@ fn check_lost_section(
     };
     let count = mech.crit_counts[loc] as usize;
     if !tac && !(0..count).any(|k| explosive(mech, k)) { return; }
-    let number = match rng.roll_2d6() {
-        0..=7 => return,
+    let number = match i32::from(rng.roll_2d6()) + crit_mod {
+        ..=7 => return,
         8..=9 => 1,
         10..=11 => 2,
         _ if matches!(loc, LOC_HD | LOC_LA | LOC_RA | LOC_LL | LOC_RL) => return,
@@ -1573,7 +1630,7 @@ pub fn apply_damage(
             // Core p.91. The check from the location table is separate from the penetration check. Only excess damage
             // transfers inward.
             if pending_tac {
-                check_lost_section(board, mech, loc, immediate_con_roll, rng, true);
+                check_lost_section(board, mech, loc, immediate_con_roll, rng, true, 0);
                 pending_tac = false;
             }
             loss_check(board, mech, loc, immediate_con_roll, rng);
@@ -1681,13 +1738,16 @@ pub fn weapon_to_hit_precomputed(
         (los.modifier, los.partial_cover, false)
     } else if spec.is_lrm {
         let spot_mod = indirect_spotter_mod?;
-        let tgt_woods = if crate::charge_dfa::airborne(target) { 0 } else { board.get(target.pos).cover() as i32 };
+        let tgt_woods = if crate::charge_dfa::airborne(target) { 0 } else { board.get(target.pos).shelter(target.prone) as i32 };
         // Core p.66: indirect fire ignores partial cover, except from water or a building.
         let water_cover = crate::move_rules::on(crate::move_rules::INDIRECT_WATER_COVER) && !target.prone && water_under(board, target) == 1;
         (1 + spot_mod + tgt_woods + i32::from(water_cover), water_cover, true)
     } else {
         return None;
     };
+
+    // Core p.124: an active probe ignores smoke within its range.
+    let terrain_mod = terrain_mod - if wet { 0 } else { crate::probe::relief(board, attacker, target, &los, is_indirect) };
 
     // Core pp.63, 66. Movement, immobility and prone modifiers are cumulative.
     let target_mod = target.tmm() + if target.prone {
@@ -1729,6 +1789,8 @@ pub fn weapon_to_hit_precomputed(
         + attacker.attacker_move_mod()
         + target_mod
         + terrain_mod
+        - 2 * i32::from(target.stuck && !crate::charge_dfa::airborne(target))
+        + crate::probe::low_visibility(attacker, dist)
         + attacker.heat_fire_mod()
         + attacker.sensor_fire_mod() // Core p.203
         + attacker.arm_fire_mod(w.limb())
@@ -1842,7 +1904,7 @@ pub fn plan_spotters(board: &Board, mechs: &[Mech], decls: &[WeaponDeclaration])
                     continue;
                 }
                 let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
-                    + i32::from(attacking[i]);
+                    - crate::probe::spotter_relief(board, a, m, tgt) + i32::from(attacking[i]);
                 if best.map_or(true, |b| cost < b.0) {
                     best = Some((cost, i));
                 }
@@ -1940,6 +2002,9 @@ pub struct WeaponDeclaration {
     /// Core p.72. Index into `Mech::ammo` of the bin each weapon draws from, or `BIN_AUTO`. Shots the bin cannot
     /// supply fall back to the default chooser.
     pub bin: [u8; crate::mech::MAX_WEAPONS],
+    /// Core p.72. LB-X autocannons that fire the load that is not in the gun. Only in proposals: publishing one puts the
+    /// load in the gun and clears its bit.
+    pub other_load: u32,
 }
 
 pub const AIM_NONE: u8 = u8::MAX;
@@ -1963,6 +2028,7 @@ impl WeaponDeclaration {
             aim: NO_AIM,
             single_mask: 0,
             bin: NO_BIN,
+            other_load: 0,
         }
     }
 }
@@ -2179,6 +2245,14 @@ fn resolve_attack_checks(
     }
 }
 
+/// The rolls for critical hits outside an attack phase, `before` being the unit without them.
+pub(crate) fn checks_after_hits(board: &Board, mech: &mut Mech, before: &Mech, rng: &mut Rng) {
+    let damage = std::mem::take(&mut mech.damage_taken_this_phase);
+    resolve_attack_checks(board, mech, before, PhysicalChecks::default(), rng);
+    mech.damage_taken_this_phase = damage.saturating_add(mech.damage_taken_this_phase);
+    resolve_deferred_consciousness(mech, rng); // the movement goes on with the next unit
+}
+
 /// Core p.79: a DFA attacker that fails a roll in the Ranged Attack Phase does not fall then; its DFA misses.
 fn fall_or_dfa_miss(board: &Board, mech: &mut Mech, rng: &mut Rng) {
     if crate::charge_dfa::airborne(mech) {
@@ -2205,6 +2279,9 @@ pub(crate) fn jump_landing(board: &Board, mech: &mut Mech, rng: &mut Rng) {
     let depth = board.get(mech.pos).water;
     if depth > 0 && !roll_psr_at(board, mech, mech.pos, 0, rng) {
         apply_fall(board, mech, depth, false, rng);
+    }
+    if !mech.prone && crate::ground::landing_rolls(board.get(mech.pos), 1) && !roll_psr_at(board, mech, mech.pos, 0, rng) {
+        apply_fall(board, mech, 0, false, rng);
     }
 }
 
@@ -2261,6 +2338,13 @@ pub fn resolve_declared_weapon_phase(
 fn resolve_fire(
     board: &Board, mechs: &mut [Mech], decls: &[WeaponDeclaration], rng: &mut Rng, committed: bool,
 ) {
+    let as_loaded: Vec<WeaponDeclaration>;
+    let decls: &[WeaponDeclaration] = if decls.iter().any(|d| d.other_load != 0) {
+        as_loaded = decls.iter().map(|d| crate::lbx::commit(mechs, *d)).collect();
+        &as_loaded
+    } else {
+        decls
+    };
     refresh_pods(board, mechs);
     let snapshot: Vec<Mech> = mechs.to_vec();
     // Core pp.62, 70: a declaration that names no spotter is completed by `spotter_plan::assign`.
@@ -2826,7 +2910,7 @@ pub fn kick_to_hit_with_leg(board:&Board,attacker:&Mech,target:&Mech,leg:usize)-
     {
         return None;
     }
-    if attacker.leg_unusable(LOC_LL) || attacker.leg_unusable(LOC_RL) {
+    if attacker.stuck || attacker.leg_unusable(LOC_LL) || attacker.leg_unusable(LOC_RL) {
         return None;
     }
     // Core p.81: both hips must be undamaged to kick.
@@ -2846,7 +2930,6 @@ pub fn kick_to_hit_with_leg(board:&Board,attacker:&Mech,target:&Mech,leg:usize)-
         return None;
     }
 
-    let t_hex = board.get(target.pos);
     let target_mod = target.tmm() - if target.prone { 2 } else { 0 };
 
     let tn = (attacker.piloting as i32) + attacker.sensor_physical_mod()
@@ -2857,7 +2940,7 @@ pub fn kick_to_hit_with_leg(board:&Board,attacker:&Mech,target:&Mech,leg:usize)-
         + attacker.leg_foot_hit.iter().filter(|&&x|x).count() as i32
         + target_mod
         + contact_modifier(board,attacker,target,Contact::Kick)?
-        + (t_hex.cover() as i32);
+        + crate::probe::target_cover(board, attacker, target);
 
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }
 }
@@ -2907,7 +2990,6 @@ pub fn punch_to_hit_with_twist(
         return None;
     }
 
-    let t_hex = board.get(target.pos);
     let target_mod = target.tmm() - if target.prone { 2 } else { 0 };
     let arm_pen = if !attacker.arm_has_lower[arm] { 2 } else { 0 }
         + if !attacker.arm_has_hand[arm] { 1 } else { 0 }
@@ -2919,7 +3001,7 @@ pub fn punch_to_hit_with_twist(
         + i32::from(attacker.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + target_mod
         + contact_modifier(board,attacker,target,Contact::Punch)?
-        + (t_hex.cover() as i32)
+        + crate::probe::target_cover(board, attacker, target)
         + arm_pen;
 
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }
@@ -2994,7 +3076,6 @@ pub fn melee_to_hit(
         MeleeWeapon::Mace => 1,
         MeleeWeapon::None | MeleeWeapon::Club | MeleeWeapon::TreeClub => 0,
     };
-    let t_hex = board.get(target.pos);
     let target_mod = target.tmm() - if target.prone { 2 } else { 0 };
 
     let tn = (attacker.piloting as i32) + attacker.sensor_physical_mod()
@@ -3003,7 +3084,7 @@ pub fn melee_to_hit(
         + i32::from(attacker.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + target_mod
         + contact_modifier(board,attacker,target,Contact::Weapon)?
-        + (t_hex.cover() as i32)
+        + crate::probe::target_cover(board, attacker, target)
         + if mw==MeleeWeapon::Hatchet {
             2*i32::from(attacker.arm_upper_hit[arm])+2*i32::from(!attacker.arm_has_lower[arm])
         } else {attacker.arm_fire_mod(loc)};
@@ -3023,7 +3104,7 @@ pub fn charge_to_hit(board: &Board, attacker: &Mech, target: &Mech) -> Option<i3
     let tgt_p = if target.is_immobile() { 4 } else { target.piloting as i32 };
     let pilot = i32::from(attacker.piloting);
     let tn = pilot + (pilot - tgt_p) + attacker.attacker_move_mod() + target.tmm() + attacker.sensor_physical_mod()
-        + i32::from(board.get(target.pos).cover());
+        + crate::probe::target_cover(board, attacker, target);
     if tn > 12 { None } else { Some(tn) }
 }
 
@@ -3621,12 +3702,17 @@ fn displace_cd(board: &Board, mechs: &mut [Mech], d: CdDisplacement, rng: &mut R
             let from_start = !crate::game_rules::on(crate::game_rules::ADVANCE_FROM_START_HEX) || mechs[a].pos == ah;
             if mechs[a].alive && from_start && !mechs.iter().enumerate().any(|(j, m)| j != a && m.alive && m.pos == old) {
                 mechs[a].pos = old;
+                crate::ground::shoved(board, &mut mechs[a], false, false, rng);
                 immerse(board, &mut mechs[a]);
                 // Core pp.45, 78: a charger that ran rolls when it advances into water; the displaced target does not
                 // (p.113)
                 let m = &mut mechs[a];
                 if crate::game_rules::on(crate::game_rules::CHARGE_DFA_ROLLS) && m.alive && !m.prone && m.move_mode == MoveMode::Run && board.get(old).water > 0
                     && !roll_psr_at(board, m, old, 0, rng) {
+                    apply_fall(board, m, 0, false, rng);
+                }
+                // Core pp.46, 122: so do rubble, and sand with a level change
+                if m.alive && !m.prone && (0..crate::ground::step_rolls(board.get(ah), board.get(old))).any(|_| !roll_psr_at(board, m, old, 0, rng)) {
                     apply_fall(board, m, 0, false, rng);
                 }
             }
@@ -3646,6 +3732,7 @@ fn displace_cd(board: &Board, mechs: &mut [Mech], d: CdDisplacement, rng: &mut R
                 }
             }
             cd_land(board, mechs, a, old, dir, rng);
+            crate::ground::shoved(board, &mut mechs[a], true, false, rng);
             if crate::game_rules::on(crate::game_rules::CHARGE_DFA_ROLLS) {
                 // Core pp.50, 79: the attacker lands by its own jump, so water needs the p.50 roll at once; the +2
                 // roll follows if it still stands
@@ -3653,6 +3740,9 @@ fn displace_cd(board: &Board, mechs: &mut [Mech], d: CdDisplacement, rng: &mut R
                 let depth = board.get(m.pos).water;
                 if m.alive && !m.prone && depth > 0 && !roll_psr_at(board, m, m.pos, 0, rng) {
                     apply_fall(board, m, depth, false, rng);
+                }
+                if m.alive && !m.prone && crate::ground::landing_rolls(board.get(m.pos), 1) && !roll_psr_at(board, m, m.pos, 0, rng) {
+                    apply_fall(board, m, 0, false, rng);
                 }
             }
         }
@@ -3903,7 +3993,8 @@ pub(crate) fn heat_before_suffocation(board: &Board, mechs: &mut [Mech], rng: &m
 
         mech.movement_heat = 0;
         mech.weapon_heat_this_turn = 0;
-        mech.used_masc_this_turn = false;
+        crate::boosters::next_turn(mech);
+        mech.run_only = false;
         if clear_round_now { clear_completed_round(mech); }
         mech.used_minimum_movement = false;
         mech.charge = None;
@@ -3962,6 +4053,7 @@ pub(crate) fn clear_phase_damage(units: &mut [Mech]) {
 // Core pp.49, 99: at the end of each phase a unit that is immobile and has no ranged weapon left is destroyed. A
 // weapon out of ammunition still counts.
 pub fn remove_disarmed_immobile(mechs: &mut [Mech]) {
+    mechs.iter_mut().for_each(Mech::settle_loads); // the phase's declared shots are over
     if !crate::move_rules::on(crate::move_rules::REMOVE_DISARMED) {
         return;
     }
@@ -4007,6 +4099,7 @@ pub fn resolve_end_phase(board: &Board, mechs: &mut [Mech], rng: &mut Rng) {
     queue_submerged_injury(board, mechs, rng);
     recover_end_pilots(mechs, rng);
     after_wake_checks(mechs, rng);
+    crate::ground::next_round(board, mechs, rng);
     remove_disarmed_immobile(mechs); // Core p.99
 }
 

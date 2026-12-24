@@ -1,0 +1,2636 @@
+3025 CCE/Assault/Atlas AS7-A.mtf	1787
+3025 CCE/Assault/Banshee BNC-3S-X.mtf	1731
+3025 CCE/Assault/Charger CGR-1A2.mtf	1588
+3025 CCE/Heavy/Archer ARC-2D.mtf	1290
+3025 CCE/Heavy/Archer ARC-2L.mtf	1483
+3025 CCE/Heavy/Grasshopper GHR-5S.mtf	1417
+3025 CCE/Heavy/JagerMech JM6-B.mtf	1248
+3025 CCE/Heavy/Marauder MAD-3J.mtf	1327
+3025 CCE/Heavy/Marauder MAD-3V.mtf	1461
+3025 CCE/Heavy/Orion ON1-KA.mtf	1429
+3025 CCE/Heavy/Ostroc OSR-2OWR.mtf	1181
+3025 CCE/Heavy/Quickdraw QKD-4R.mtf	1179
+3025 CCE/Heavy/Rifleman RFL-3K Cool Head.mtf	1133
+3025 CCE/Heavy/Thunderbolt TDR-5SS1.mtf	1332
+3025 CCE/Heavy/Warhammer WHM-6B.mtf	1266
+3025 CCE/Heavy/Warhammer WHM-6J.mtf	1365
+3025 CCE/Light/Jenner JR7-Y.mtf	861
+3025 CCE/Light/Locust LCT-1E2.mtf	584
+3025 CCE/Light/Locust LCT-1P.mtf	484
+3025 CCE/Light/Locust LCT-1Y.mtf	606
+3025 CCE/Light/Locust LCT-1Y2.mtf	617
+3025 CCE/Light/Stinger STG-3Y.mtf	426
+3025 CCE/Light/Stinger STG-3Y2.mtf	576
+3025 CCE/Light/UrbanMech UM-R60G.mtf	703
+3025 CCE/Light/UrbanMech UM-R60R.mtf	586
+3025 CCE/Light/UrbanMech UM-R61.mtf	509
+3025 CCE/Light/UrbanMech UM-R62.mtf	492
+3025 CCE/Light/Wasp WSP-1Y.mtf	497
+3025 CCE/Medium/Assassin ASN-22.mtf	796
+3025 CCE/Medium/Assassin ASN-SB.mtf	877
+3025 CCE/Medium/Centurion CN9-K.mtf	1055
+3025 CCE/Medium/Cicada CDA-2C.mtf	550
+3025 CCE/Medium/Dervish DV-7A.mtf	1130
+3025 CCE/Medium/Dervish DV-7S.mtf	1072
+3025 CCE/Medium/Enforcer ENF-5A Enforcer II.mtf	998
+3025 CCE/Medium/Griffin GRF-1M.mtf	1266
+3025 CCE/Medium/Hatchetman HCT-3FX.mtf	835
+3025 CCE/Medium/Vulcan VL-3T.mtf	727
+3025 CCE/Medium/Vulcan VL-3T2.mtf	734
+3025 CCE/Medium/Vulcan VL-4T.mtf	815
+3025 CCE/Medium/Wolverine WVR-3N.mtf	1153
+3025 CCE/Medium/Wolverine WVR-6D.mtf	1115
+3039u/Archer ARC-2K.mtf	1356
+3039u/Archer ARC-2R.mtf	1477
+3039u/Archer ARC-2S.mtf	1393
+3039u/Archer ARC-2W.mtf	1338
+3039u/Assassin ASN-101.mtf	757
+3039u/Assassin ASN-21.mtf	749
+3039u/Atlas AS7-D-DC.mtf	1858
+3039u/Atlas AS7-D.mtf	1897
+3039u/Atlas AS7-RS.mtf	1849
+3039u/Awesome AWS-8Q.mtf	1605
+3039u/Awesome AWS-8R.mtf	1470
+3039u/Awesome AWS-8T.mtf	1593
+3039u/Awesome AWS-8V.mtf	1510
+3039u/Banshee BNC-3E.mtf	1422
+3039u/Banshee BNC-3M.mtf	1595
+3039u/Banshee BNC-3MC.mtf	1487
+3039u/Banshee BNC-3Q.mtf	1394
+3039u/Banshee BNC-3S.mtf	1751
+3039u/BattleMaster BLR-1D.mtf	1522
+3039u/BattleMaster BLR-1G-DC.mtf	1494
+3039u/BattleMaster BLR-1G.mtf	1519
+3039u/BattleMaster BLR-1S.mtf	1507
+3039u/Black Knight BL-7-KNT-L.mtf	1409
+3039u/Black Knight BL-7-KNT.mtf	1443
+3039u/Blackjack BJ-1.mtf	949
+3039u/Blackjack BJ-1DB.mtf	1015
+3039u/Blackjack BJ-1DC.mtf	917
+3039u/Blackjack BJ-1X.mtf	964
+3039u/Bombardier BMB-10D.mtf	1340
+3039u/Cataphract CTF-1X.mtf	1316
+3039u/Cataphract CTF-2X.mtf	1344
+3039u/Catapult CPLT-A1.mtf	1285
+3039u/Catapult CPLT-C1 Jenny.mtf	1242
+3039u/Catapult CPLT-C1.mtf	1399
+3039u/Catapult CPLT-C1b.mtf	1570
+3039u/Catapult CPLT-C4.mtf	1358
+3039u/Catapult CPLT-K2.mtf	1319
+3039u/Centurion CN9-A.mtf	945
+3039u/Centurion CN9-AH.mtf	945
+3039u/Centurion CN9-AL.mtf	1057
+3039u/Champion CHP-1N2.mtf	1233
+3039u/Champion CHP-2N.mtf	1116
+3039u/Charger CGR-1A1.mtf	981
+3039u/Charger CGR-1A5.mtf	1468
+3039u/Charger CGR-1A9.mtf	1397
+3039u/Charger CGR-1L.mtf	980
+3039u/Charger CGR-SB.mtf	1604
+3039u/Cicada CDA-2A.mtf	659
+3039u/Cicada CDA-2B.mtf	626
+3039u/Cicada CDA-3C.mtf	771
+3039u/Clint CLNT-1-2R.mtf	707
+3039u/Clint CLNT-2-3T Denton.mtf	873
+3039u/Clint CLNT-2-3T.mtf	770
+3039u/Clint CLNT-2-4T.mtf	619
+3039u/Commando COM-1D.mtf	558
+3039u/Commando COM-2D.mtf	541
+3039u/Commando COM-3A.mtf	540
+3039u/Crab CRB-20.mtf	1143
+3039u/Crockett CRK-5003-0.mtf	1704
+3039u/Crusader CRD-3D.mtf	1338
+3039u/Crusader CRD-3K.mtf	1290
+3039u/Crusader CRD-3L.mtf	1297
+3039u/Crusader CRD-3R.mtf	1317
+3039u/Cyclops CP-10-Q.mtf	1584
+3039u/Cyclops CP-10-Z.mtf	1317
+3039u/Daboku DCMS-MX90-D.mtf	1290
+3039u/Dervish DV-6M.mtf	1146
+3039u/Dragon DRG-1C.mtf	1215
+3039u/Dragon DRG-1N.mtf	1125
+3039u/Enforcer ENF-4R.mtf	1032
+3039u/Falcon FLC-4N.mtf	610
+3039u/Firestarter FS9-A.mtf	773
+3039u/Firestarter FS9-H.mtf	694
+3039u/Firestarter FS9-K.mtf	763
+3039u/Firestarter FS9-M Mirage.mtf	798
+3039u/Flashman FLS-7K.mtf	1480
+3039u/Flea FLE-15.mtf	430
+3039u/Flea FLE-4.mtf	432
+3039u/Grand Dragon DRG-1G.mtf	1300
+3039u/Grasshopper GHR-5H.mtf	1427
+3039u/Griffin GRF-1E Sparky.mtf	1449
+3039u/Griffin GRF-1N.mtf	1272
+3039u/Griffin GRF-1S.mtf	1253
+3039u/Guillotine GLT-4L.mtf	1400
+3039u/Guillotine GLT-4P.mtf	1376
+3039u/Hatamoto-Chi HTM-26T.mtf	1536
+3039u/Hermes HER-1A.mtf	601
+3039u/Hermes HER-1B.mtf	687
+3039u/Hermes II HER-2M Mercury.mtf	910
+3039u/Hermes II HER-2S.mtf	784
+3039u/Hermes II HER-4K Hermes III.mtf	976
+3039u/Highlander HGN-733.mtf	1801
+3039u/Highlander HGN-733C.mtf	1857
+3039u/Highlander HGN-733P.mtf	1865
+3039u/Hornet HNT-151.mtf	488
+3039u/Hornet HNT-152.mtf	475
+3039u/Hunchback HBK-4G.mtf	1041
+3039u/Hunchback HBK-4H.mtf	1067
+3039u/Hunchback HBK-4J.mtf	1143
+3039u/Hunchback HBK-4N.mtf	1087
+3039u/Hunchback HBK-4P.mtf	1138
+3039u/Hunchback HBK-4SP.mtf	1043
+3039u/Hussar HSR-300-D.mtf	543
+3039u/Hussar HSR-350-D.mtf	731
+3039u/JagerMech JM6-A.mtf	1122
+3039u/JagerMech JM6-S.mtf	901
+3039u/Javelin JVN-10F Fire Javelin.mtf	835
+3039u/Javelin JVN-10N.mtf	594
+3039u/Jenner JR7-A.mtf	712
+3039u/Jenner JR7-D.mtf	875
+3039u/Jenner JR7-F.mtf	1011
+3039u/King Crab KGC-0000.mtf	1810
+3039u/King Crab KGC-010.mtf	2181
+3039u/Kintaro KTO-18.mtf	1187
+3039u/Lancelot LNC25-01X.mtf	1659
+3039u/Lancelot LNC25-02.mtf	1236
+3039u/Locust LCT-1E.mtf	553
+3039u/Locust LCT-1M.mtf	424
+3039u/Locust LCT-1S.mtf	440
+3039u/Locust LCT-1V.mtf	432
+3039u/Locust LCT-3V.mtf	490
+3039u/Longbow LGB-0W.mtf	1337
+3039u/Marauder II MAD-4A.mtf	2073
+3039u/Marauder MAD-3D.mtf	1470
+3039u/Marauder MAD-3L.mtf	1369
+3039u/Marauder MAD-3M.mtf	1335
+3039u/Marauder MAD-3R.mtf	1363
+3039u/Mercury MCY-98.mtf	553
+3039u/Mongoose MON-67.mtf	741
+3039u/Mongoose MON-68.mtf	676
+3039u/Orion ON1-K.mtf	1429
+3039u/Orion ON1-V-DC.mtf	1310
+3039u/Orion ON1-V.mtf	1298
+3039u/Orion ON1-VA.mtf	1328
+3039u/Ostroc OSR-2C.mtf	1228
+3039u/Ostroc OSR-2L.mtf	1233
+3039u/Ostroc OSR-2M.mtf	1239
+3039u/Ostroc OSR-3C.mtf	1288
+3039u/Ostscout OTT-7J.mtf	596
+3039u/Ostsol OTL-4D.mtf	1277
+3039u/Ostsol OTL-4F.mtf	1264
+3039u/Panther PNT-8Z.mtf	741
+3039u/Panther PNT-9R.mtf	769
+3039u/Phoenix Hawk PXH-1.mtf	1041
+3039u/Phoenix Hawk PXH-1D.mtf	1083
+3039u/Phoenix Hawk PXH-1K.mtf	1073
+3039u/Quickdraw QKD-4G.mtf	1192
+3039u/Quickdraw QKD-4H.mtf	1242
+3039u/Quickdraw QKD-5A.mtf	1196
+3039u/Raven RVN-2X.mtf	887
+3039u/Raven RVN-4X.mtf	820
+3039u/Rifleman RFL-3C.mtf	1066
+3039u/Rifleman RFL-3N.mtf	1039
+3039u/Rifleman RFL-4D.mtf	1173
+3039u/Sentinel STN-1S.mtf	632
+3039u/Sentinel STN-3K.mtf	652
+3039u/Sentinel STN-3KA.mtf	847
+3039u/Sentinel STN-3KB.mtf	823
+3039u/Shadow Hawk SHD-2D.mtf	899
+3039u/Shadow Hawk SHD-2H.mtf	1064
+3039u/Shadow Hawk SHD-2K.mtf	1147
+3039u/Spider SDR-5D.mtf	524
+3039u/Spider SDR-5K.mtf	503
+3039u/Spider SDR-5V.mtf	622
+3039u/Stalker STK-3F.mtf	1559
+3039u/Stalker STK-3H.mtf	1624
+3039u/Stalker STK-4N.mtf	1558
+3039u/Stalker STK-4P.mtf	1461
+3039u/Stinger STG-3G.mtf	497
+3039u/Stinger STG-3R.mtf	359
+3039u/Thorn THE-F.mtf	510
+3039u/Thorn THE-S.mtf	510
+3039u/Thorn THE-T.mtf	500
+3039u/Thug THG-10E.mtf	1501
+3039u/Thunderbolt TDR-5S.mtf	1335
+3039u/Thunderbolt TDR-5SE.mtf	1414
+3039u/Thunderbolt TDR-5SS.mtf	1337
+3039u/Trebuchet TBT-5J.mtf	1191
+3039u/Trebuchet TBT-5N.mtf	1191
+3039u/Trebuchet TBT-5S.mtf	984
+3039u/Trebuchet TBT-7K.mtf	996
+3039u/UrbanMech UM-R60.mtf	504
+3039u/UrbanMech UM-R60L.mtf	470
+3039u/Valkyrie VLK-QA.mtf	723
+3039u/Valkyrie VLK-QF.mtf	653
+3039u/Victor VTR-9A.mtf	1236
+3039u/Victor VTR-9A1.mtf	1302
+3039u/Victor VTR-9B.mtf	1378
+3039u/Victor VTR-9S.mtf	1360
+3039u/Vindicator VND-1AA Avenging Angel.mtf	966
+3039u/Vindicator VND-1R Vong.mtf	1024
+3039u/Vindicator VND-1R.mtf	1024
+3039u/Vindicator VND-1SIC.mtf	1020
+3039u/Vindicator VND-1X.mtf	1008
+3039u/Vulcan VL-2T.mtf	642
+3039u/Vulcan VL-5T.mtf	942
+3039u/Warhammer WHM-6D.mtf	1471
+3039u/Warhammer WHM-6K.mtf	1305
+3039u/Warhammer WHM-6L.mtf	1311
+3039u/Warhammer WHM-6R.mtf	1299
+3039u/Wasp WSP-1A.mtf	384
+3039u/Wasp WSP-1D.mtf	403
+3039u/Wasp WSP-1K.mtf	376
+3039u/Wasp WSP-1L.mtf	335
+3039u/Wasp WSP-1W.mtf	373
+3039u/Whitworth WTH-0.mtf	863
+3039u/Whitworth WTH-1.mtf	982
+3039u/Whitworth WTH-1S.mtf	917
+3039u/Wolfhound WLF-1.mtf	949
+3039u/Wolfhound WLF-1A.mtf	967
+3039u/Wolfhound WLF-1B.mtf	967
+3039u/Wolverine WVR-6K.mtf	1248
+3039u/Wolverine WVR-6M.mtf	1291
+3039u/Wolverine WVR-6R.mtf	1101
+3039u/Wyvern WVE-6N.mtf	1005
+3039u/Zeus ZEU-5S.mtf	1474
+3039u/Zeus ZEU-5T.mtf	1729
+3039u/Zeus ZEU-6S.mtf	1348
+3039u/Zeus ZEU-6T.mtf	1436
+3050U/Annihilator ANH-1A.mtf	1434
+3050U/Annihilator ANH-2A.mtf	1595
+3050U/Annihilator ANH-3A.mtf	1712
+3050U/Annihilator ANH-4A.mtf	1726
+3050U/Annihilator C.mtf	2520
+3050U/Assassin ASN-23.mtf	740
+3050U/Assassin ASN-30.mtf	925
+3050U/Atlas AS7-C.mtf	2163
+3050U/Atlas AS7-CM.mtf	2036
+3050U/Atlas AS7-K.mtf	2175
+3050U/Atlas AS7-S.mtf	1929
+3050U/Atlas AS7-S2.mtf	2378
+3050U/Awesome AWS-10KM.mtf	1961
+3050U/Awesome AWS-9M.mtf	1812
+3050U/Awesome AWS-9Q (Klatt).mtf	1805
+3050U/Awesome AWS-9Q.mtf	1875
+3050U/Banshee BNC-5S (Sawyer).mtf	2094
+3050U/Banshee BNC-5S (Vandergriff).mtf	1853
+3050U/Banshee BNC-5S.mtf	2065
+3050U/Banshee BNC-6S.mtf	1889
+3050U/Banshee BNC-7S.mtf	2126
+3050U/Black Hawk (Nova) A.mtf	2422
+3050U/Black Hawk (Nova) B.mtf	1543
+3050U/Black Hawk (Nova) C.mtf	1515
+3050U/Black Hawk (Nova) D.mtf	1450
+3050U/Black Hawk (Nova) H.mtf	1832
+3050U/Black Hawk (Nova) Prime.mtf	2663
+3050U/Black Hawk (Nova) S.mtf	2056
+3050U/Black Knight BL-12-KNT.mtf	1840
+3050U/Black Knight BL-6-KNT.mtf	1551
+3050U/Black Knight BL-6-RR.mtf	1954
+3050U/Black Knight BL6b-KNT.mtf	1627
+3050U/Blackjack BJ-2.mtf	1148
+3050U/Blackjack BJ-3.mtf	1271
+3050U/Blackjack BJ-4.mtf	1063
+3050U/Bombardier BMB-12D.mtf	1480
+3050U/Bombardier BMB-14C.mtf	1549
+3050U/Caesar CES-3R Archangel.mtf	2098
+3050U/Caesar CES-3R Gertrude.mtf	1833
+3050U/Caesar CES-3R.mtf	1578
+3050U/Caesar CES-3S.mtf	1909
+3050U/Caesar CES-4R.mtf	2024
+3050U/Caesar CES-4S.mtf	1739
+3050U/Cataphract CTF-3D.mtf	1325
+3050U/Cataphract CTF-3L.mtf	1545
+3050U/Cataphract CTF-4X.mtf	1216
+3050U/Catapult CPLT-C2.mtf	1346
+3050U/Catapult CPLT-C4C.mtf	1449
+3050U/Catapult CPLT-K2K.mtf	1716
+3050U/Catapult CPLT-K3.mtf	1437
+3050U/Catapult CPLT-K4.mtf	1880
+3050U/Catapult CPLT-K5.mtf	1457
+3050U/Centurion CN10-B.mtf	1243
+3050U/Centurion CN9-D.mtf	1130
+3050U/Centurion CN9-D3D.mtf	1373
+3050U/Centurion CN9-D4D.mtf	1369
+3050U/Centurion CN9-Da.mtf	1035
+3050U/Champion C.mtf	2191
+3050U/Champion CHP-1N.mtf	1233
+3050U/Champion CHP-3N.mtf	1400
+3050U/Charger CGR-3K.mtf	1656
+3050U/Charger CGR-C.mtf	1592
+3050U/Charger CGR-SA5.mtf	2105
+3050U/Cicada CDA-3F.mtf	1329
+3050U/Cicada CDA-3G.mtf	1270
+3050U/Cicada CDA-3M.mtf	812
+3050U/Cicada CDA-3MA.mtf	1158
+3050U/Cicada CDA-3P.mtf	1502
+3050U/Clint CLNT-2-3U.mtf	1081
+3050U/Clint CLNT-3-3T.mtf	901
+3050U/Clint CLNT-5U.mtf	1275
+3050U/Clint CLNT-6S.mtf	1334
+3050U/Commando COM-1B.mtf	616
+3050U/Commando COM-1C.mtf	458
+3050U/Commando COM-5S.mtf	557
+3050U/Commando COM-7B.mtf	602
+3050U/Commando COM-7S.mtf	658
+3050U/Crab CRB-27.mtf	1198
+3050U/Crab CRB-30.mtf	1509
+3050U/Crab CRB-45.mtf	1342
+3050U/Crab CRB-C.mtf	1135
+3050U/Crockett CRK-5003-1.mtf	1923
+3050U/Crockett CRK-5003-3.mtf	1989
+3050U/Crockett CRK-5004-1.mtf	1955
+3050U/Cyclops CP-11-A-DC.mtf	1507
+3050U/Cyclops CP-11-A.mtf	1547
+3050U/Cyclops CP-11-C.mtf	1553
+3050U/Cyclops CP-11-G.mtf	1981
+3050U/Cyclops CP-12-K.mtf	1699
+3050U/Daishi (Dire Wolf) A.mtf	2855
+3050U/Daishi (Dire Wolf) B.mtf	2609
+3050U/Daishi (Dire Wolf) H.mtf	2992
+3050U/Daishi (Dire Wolf) Hohiro.mtf	3048
+3050U/Daishi (Dire Wolf) Prime.mtf	2712
+3050U/Daishi (Dire Wolf) Prometheus.mtf	2900
+3050U/Daishi (Dire Wolf) S.mtf	2985
+3050U/Daishi (Dire Wolf) W.mtf	2951
+3050U/Daishi (Dire Wolf) Widowmaker.mtf	3041
+3050U/Dasher (Fire Moth) A.mtf	639
+3050U/Dasher (Fire Moth) B.mtf	1064
+3050U/Dasher (Fire Moth) C.mtf	741
+3050U/Dasher (Fire Moth) D.mtf	2307
+3050U/Dasher (Fire Moth) F.mtf	1461
+3050U/Dasher (Fire Moth) H.mtf	779
+3050U/Dasher (Fire Moth) Prime.mtf	1251
+3050U/Dervish DV-7D.mtf	1412
+3050U/Dervish DV-8D.mtf	1765
+3050U/Dragon DRG-5N.mtf	1223
+3050U/Dragon DRG-7N.mtf	1495
+3050U/Dragonfly (Viper) A.mtf	1989
+3050U/Dragonfly (Viper) B.mtf	1830
+3050U/Dragonfly (Viper) C.mtf	1344
+3050U/Dragonfly (Viper) D.mtf	1779
+3050U/Dragonfly (Viper) H.mtf	1732
+3050U/Dragonfly (Viper) Prime.mtf	1450
+3050U/Enforcer ENF-5D.mtf	1308
+3050U/Enforcer III ENF-6G.mtf	1858
+3050U/Enforcer III ENF-6H.mtf	1603
+3050U/Enforcer III ENF-6T.mtf	1720
+3050U/Exterminator EXT-4A.mtf	1372
+3050U/Exterminator EXT-4D.mtf	1385
+3050U/Falcon FLC-4P.mtf	649
+3050U/Falcon FLC-5P.mtf	945
+3050U/Falcon FLC-6C.mtf	1290
+3050U/Fenris (Ice Ferret) A.mtf	1323
+3050U/Fenris (Ice Ferret) B.mtf	1461
+3050U/Fenris (Ice Ferret) C.mtf	1211
+3050U/Fenris (Ice Ferret) D.mtf	1653
+3050U/Fenris (Ice Ferret) H.mtf	1619
+3050U/Fenris (Ice Ferret) Prime.mtf	1678
+3050U/Firefly C.mtf	1290
+3050U/Firefly FFL-4A.mtf	831
+3050U/Firefly FFL-4B.mtf	870
+3050U/Firefly FFL-4C.mtf	806
+3050U/Firefly FFL-4D.mtf	897
+3050U/Firefly FFL-4DA.mtf	921
+3050U/Firestarter FS9-B.mtf	668
+3050U/Firestarter FS9-P.mtf	775
+3050U/Firestarter FS9-S.mtf	754
+3050U/Firestarter FS9-S1.mtf	820
+3050U/Firestarter FS9-S2.mtf	842
+3050U/Firestarter FS9-S3.mtf	908
+3050U/Flashman FLS-8K.mtf	1779
+3050U/Flashman FLS-9B.mtf	1600
+3050U/Flashman FLS-9C.mtf	1779
+3050U/Flashman FLS-9M.mtf	1895
+3050U/Flashman FLS-C.mtf	1774
+3050U/Flea FLE-17.mtf	510
+3050U/Flea Fire Ant.mtf	332
+3050U/Gladiator (Executioner) A.mtf	3112
+3050U/Gladiator (Executioner) B.mtf	2940
+3050U/Gladiator (Executioner) C.mtf	2740
+3050U/Gladiator (Executioner) D.mtf	2698
+3050U/Gladiator (Executioner) H.mtf	3059
+3050U/Gladiator (Executioner) Prime.mtf	2749
+3050U/Grand Dragon DRG-5K-DC.mtf	1322
+3050U/Grand Dragon DRG-5K.mtf	1358
+3050U/Grand Dragon DRG-7K.mtf	1702
+3050U/Grand Dragon DRG-C.mtf	1322
+3050U/Grasshopper GHR-5J.mtf	1354
+3050U/Grasshopper GHR-5N.mtf	1511
+3050U/Grasshopper GHR-6K.mtf	1597
+3050U/Grasshopper GHR-7K.mtf	1806
+3050U/Grasshopper GHR-C.mtf	1366
+3050U/Guillotine GLT-3N.mtf	1418
+3050U/Guillotine GLT-5M.mtf	1472
+3050U/Guillotine GLT-6WB.mtf	1672
+3050U/Guillotine GLT-6WB2.mtf	1635
+3050U/Guillotine GLT-6WB3.mtf	1741
+3050U/Guillotine GLT-8D.mtf	1891
+3050U/Hatamoto-Chi HTM-27T.mtf	1607
+3050U/Hatamoto-Chi HTM-28T.mtf	2039
+3050U/Hatamoto-Hi HTM-27U.mtf	1627
+3050U/Hatamoto-Hi HTM-C.mtf	1627
+3050U/Hatamoto-Hi HTM-CM.mtf	1573
+3050U/Hatamoto-Kaze HTM-27V.mtf	1595
+3050U/Hatamoto-Ku HTM-27W.mtf	1563
+3050U/Hatamoto-Mizo HTM-27Y.mtf	1675
+3050U/Hermes HER-1S.mtf	716
+3050U/Hermes HER-3S.mtf	649
+3050U/Hermes HER-3S1.mtf	726
+3050U/Hermes HER-3S2.mtf	600
+3050U/Hermes HER-4K.mtf	1470
+3050U/Hermes HER-4M.mtf	1362
+3050U/Hermes HER-4S.mtf	1012
+3050U/Hermes II HER-5ME.mtf	847
+3050U/Hermes II HER-5S.mtf	857
+3050U/Hermes II HER-5SA.mtf	924
+3050U/Highlander HGN-694.mtf	2358
+3050U/Highlander HGN-732.mtf	2227
+3050U/Highlander HGN-734.mtf	2214
+3050U/Highlander HGN-736.mtf	2255
+3050U/Highlander HGN-738.mtf	2413
+3050U/Hoplite C.mtf	1736
+3050U/Hoplite HOP-4A.mtf	986
+3050U/Hoplite HOP-4B.mtf	1162
+3050U/Hoplite HOP-4C.mtf	986
+3050U/Hoplite HOP-4D.mtf	1022
+3050U/Hornet HNT-161.mtf	511
+3050U/Hornet HNT-171.mtf	535
+3050U/Hunchback HBK-5M.mtf	1056
+3050U/Hunchback HBK-5N.mtf	1041
+3050U/Hunchback HBK-5P.mtf	1340
+3050U/Hunchback HBK-5S.mtf	1350
+3050U/Hunchback HBK-6N.mtf	1130
+3050U/Hunchback HBK-6S.mtf	1380
+3050U/Hussar HSR-200-D.mtf	636
+3050U/Hussar HSR-400-D.mtf	611
+3050U/Hussar HSR-500-D.mtf	977
+3050U/Hussar HSR-900-D.mtf	551
+3050U/Hussar HSR-950-D.mtf	1131
+3050U/Imp C.mtf	3070
+3050U/Imp IMP-2E.mtf	1969
+3050U/Imp IMP-3E.mtf	1906
+3050U/Imp IMP-4E.mtf	2263
+3050U/JagerMech JM6-DD.mtf	965
+3050U/JagerMech JM6-DDa.mtf	911
+3050U/JagerMech JM6-DGr.mtf	1661
+3050U/JagerMech JM7-D.mtf	1500
+3050U/Jagermech JM6-DG.mtf	1625
+3050U/Javelin JVN-10P.mtf	590
+3050U/Javelin JVN-11A Fire Javelin.mtf	1073
+3050U/Javelin JVN-11B.mtf	678
+3050U/Javelin JVN-11D.mtf	1104
+3050U/Jenner JR7-C.mtf	832
+3050U/Jenner JR7-C3.mtf	1069
+3050U/Jenner JR7-K.mtf	889
+3050U/Katana (Crockett) CRK-5003-2.mtf	1629
+3050U/Katana (Crockett) CRK-5003-C.mtf	1618
+3050U/Katana (Crockett) CRK-5003-CJ.mtf	1844
+3050U/Katana (Crockett) CRK-5003-CM.mtf	1554
+3050U/King Crab KGC-000.mtf	1906
+3050U/King Crab KGC-001.mtf	2221
+3050U/King Crab KGC-005.mtf	2264
+3050U/Kintaro KTO-20.mtf	1357
+3050U/Kintaro KTO-C.mtf	1294
+3050U/Kintaro KTO-K.mtf	1571
+3050U/Koshi (Mist Lynx) A.mtf	608
+3050U/Koshi (Mist Lynx) B.mtf	1209
+3050U/Koshi (Mist Lynx) C.mtf	1320
+3050U/Koshi (Mist Lynx) D.mtf	842
+3050U/Koshi (Mist Lynx) H.mtf	982
+3050U/Koshi (Mist Lynx) P.mtf	1064
+3050U/Koshi (Mist Lynx) Prime.mtf	871
+3050U/Lancelot LNC25-01.mtf	1422
+3050U/Lancelot LNC25-03.mtf	1360
+3050U/Lancelot LNC25-04.mtf	1640
+3050U/Lancelot LNC25-05.mtf	1365
+3050U/Lancelot LNC25-06.mtf	1661
+3050U/Lancelot LNC25-08.mtf	1162
+3050U/Loki (Hellbringer) B.mtf	1592
+3050U/Loki (Hellbringer) F.mtf	1839
+3050U/Loki (Hellbringer) H.mtf	1952
+3050U/Loki (Hellbringer) Prime.mtf	2654
+3050U/Mad Cat (Timber Wolf) A.mtf	2854
+3050U/Mad Cat (Timber Wolf) B.mtf	2224
+3050U/Mad Cat (Timber Wolf) C.mtf	2500
+3050U/Mad Cat (Timber Wolf) D.mtf	2682
+3050U/Mad Cat (Timber Wolf) F.mtf	2764
+3050U/Mad Cat (Timber Wolf) H.mtf	2627
+3050U/Mad Cat (Timber Wolf) Prime.mtf	2737
+3050U/Mad Cat (Timber Wolf) Pryde.mtf	2900
+3050U/Mad Cat (Timber Wolf) S.mtf	2462
+3050U/Man O' War (Gargoyle) A.mtf	2689
+3050U/Man O' War (Gargoyle) B.mtf	1843
+3050U/Man O' War (Gargoyle) C.mtf	2417
+3050U/Man O' War (Gargoyle) D.mtf	2499
+3050U/Man O' War (Gargoyle) G.mtf	2156
+3050U/Man O' War (Gargoyle) H.mtf	2183
+3050U/Man O' War (Gargoyle) Prime.mtf	1537
+3050U/Masakari (Warhawk) A.mtf	2399
+3050U/Masakari (Warhawk) C.mtf	2998
+3050U/Masakari (Warhawk) H.mtf	2601
+3050U/Masakari (Warhawk) Prime.mtf	3194
+3050U/Mauler MAL-1K.mtf	1622
+3050U/Mauler MAL-1R.mtf	1460
+3050U/Mauler MAL-2R.mtf	1586
+3050U/Mauler MAL-3R.mtf	1877
+3050U/Mauler MAL-C.mtf	1473
+3050U/Mercury MCY-102.mtf	510
+3050U/Mercury MCY-104.mtf	683
+3050U/Mercury MCY-97.mtf	466
+3050U/Mercury MCY-99.mtf	586
+3050U/Mongoose MON-66.mtf	758
+3050U/Mongoose MON-69.mtf	737
+3050U/Mongoose MON-70.mtf	750
+3050U/Mongoose MON-76.mtf	894
+3050U/Orion ON1-MA.mtf	1501
+3050U/Orion ON1-MC.mtf	1501
+3050U/Orion ON2-M.mtf	1828
+3050U/Panther PNT-10K.mtf	838
+3050U/Panther PNT-10KA.mtf	797
+3050U/Panther PNT-12A.mtf	982
+3050U/Panther PNT-16K.mtf	988
+3050U/Panther PNT-C.mtf	833
+3050U/Panther PNT-CA.mtf	787
+3050U/Puma (Adder) A.mtf	1437
+3050U/Puma (Adder) B.mtf	1422
+3050U/Puma (Adder) D.mtf	1255
+3050U/Puma (Adder) H.mtf	1453
+3050U/Puma (Adder) Prime.mtf	2083
+3050U/Quickdraw QKD-5K.mtf	1265
+3050U/Quickdraw QKD-5K2.mtf	1312
+3050U/Quickdraw QKD-8K.mtf	1583
+3050U/Quickdraw QKD-C.mtf	1225
+3050U/Raven RVN-SS.mtf	904
+3050U/Ryoken (Stormcrow) (Kotare).mtf	2382
+3050U/Ryoken (Stormcrow) A.mtf	2319
+3050U/Ryoken (Stormcrow) B.mtf	2281
+3050U/Ryoken (Stormcrow) C.mtf	1881
+3050U/Ryoken (Stormcrow) H.mtf	2061
+3050U/Ryoken (Stormcrow) Prime.mtf	2073
+3050U/Sentinel STN-3L.mtf	717
+3050U/Sentinel STN-3M.mtf	758
+3050U/Sentinel STN-5WB.mtf	999
+3050U/Sentinel STN-C.mtf	689
+3050U/Shogun C.mtf	3032
+3050U/Shogun SHG-2E.mtf	1823
+3050U/Shogun SHG-2F (Trisha).mtf	1733
+3050U/Shogun SHG-2F.mtf	1804
+3050U/Spider SDR-7K.mtf	752
+3050U/Spider SDR-7K2.mtf	884
+3050U/Spider SDR-7KC.mtf	732
+3050U/Spider SDR-7M.mtf	621
+3050U/Spider SDR-8M.mtf	621
+3050U/Spider SDR-C.mtf	616
+3050U/Stalker STK-3F (Jamison).mtf	2707
+3050U/Stalker STK-5S.mtf	1423
+3050U/Stalker STK-6M.mtf	2029
+3050U/Stalker STK-7D.mtf	1872
+3050U/Stalker STK-8S.mtf	2020
+3050U/Thor (Summoner) A.mtf	2145
+3050U/Thor (Summoner) C.mtf	2379
+3050U/Thor (Summoner) D.mtf	2643
+3050U/Thor (Summoner) F.mtf	2186
+3050U/Thor (Summoner) G.mtf	2452
+3050U/Thor (Summoner) H.mtf	2536
+3050U/Thor (Summoner) M.mtf	2251
+3050U/Thor (Summoner) Prime.mtf	2298
+3050U/Thorn THE-N.mtf	546
+3050U/Thorn THE-N1.mtf	656
+3050U/Thug THG-11E (Reich).mtf	2612
+3050U/Thug THG-11E.mtf	1640
+3050U/Thug THG-12E.mtf	1751
+3050U/Thug THG-12K.mtf	1824
+3050U/Thug THG-13K.mtf	2086
+3050U/Trebuchet TBT-3C.mtf	1342
+3050U/Trebuchet TBT-9K.mtf	1329
+3050U/Uller (Kit Fox) A.mtf	1310
+3050U/Uller (Kit Fox) B.mtf	1087
+3050U/Uller (Kit Fox) C.mtf	1147
+3050U/Uller (Kit Fox) H.mtf	1214
+3050U/Uller (Kit Fox) Prime.mtf	1085
+3050U/Uller (Kit Fox) S.mtf	1342
+3050U/Uller (Kit Fox) W.mtf	1431
+3050U/UrbanMech UM-R63.mtf	540
+3050U/UrbanMech UM-R68.mtf	561
+3050U/Urbanmech UM-R69.mtf	589
+3050U/Victor VTR-10D.mtf	1894
+3050U/Victor VTR-10S.mtf	2034
+3050U/Victor VTR-9D.mtf	1717
+3050U/Victor VTR-9K.mtf	1717
+3050U/Victor VTR-C.mtf	1717
+3050U/Vindicator VND-3L.mtf	1105
+3050U/Vulcan VT-5M.mtf	811
+3050U/Vulcan VT-5S.mtf	883
+3050U/Vulcan VT-6M.mtf	959
+3050U/Vulture (Mad Dog) A.mtf	1923
+3050U/Vulture (Mad Dog) B.mtf	2284
+3050U/Vulture (Mad Dog) C.mtf	1892
+3050U/Vulture (Mad Dog) H.mtf	2097
+3050U/Vulture (Mad Dog) Prime.mtf	2351
+3050U/Whitworth WTH-2.mtf	936
+3050U/Whitworth WTH-2A.mtf	1055
+3050U/Whitworth WTH-3.mtf	861
+3050U/Wolf Trap (Tora) WFT-1.mtf	1070
+3050U/Wolf Trap (Tora) WFT-B.mtf	1021
+3050U/Wolf Trap (Tora) WFT-C.mtf	1001
+3050U/Wolfhound IIC.mtf	1579
+3050U/Wolfhound WLF-1 (Allard).mtf	1941
+3050U/Wolfhound WLF-2.mtf	1061
+3050U/Wolfhound WLF-3S.mtf	1176
+3050U/Wolfhound WLF-4W.mtf	1090
+3050U/Wyvern WVE-10N.mtf	1199
+3050U/Wyvern WVE-5N.mtf	1089
+3050U/Wyvern WVE-9N.mtf	1067
+3050U/Zeus X ZEU-9WD.mtf	1716
+3050U/Zeus ZEU-10WB.mtf	2075
+3050U/Zeus ZEU-9S-DC.mtf	1612
+3050U/Zeus ZEU-9S.mtf	1639
+3050U/Zeus ZEU-9S2.mtf	1769
+3050U/Zeus ZEU-9T.mtf	1832
+3055U/Albatross ALB-3U.mtf	1668
+3055U/Albatross ALB-4U.mtf	1907
+3055U/Anvil ANV-3M.mtf	1441
+3055U/Anvil ANV-3R.mtf	1496
+3055U/Anvil ANV-5M.mtf	1687
+3055U/Anvil ANV-5Q.mtf	1336
+3055U/Anvil ANV-6M.mtf	1366
+3055U/Apollo APL-1M.mtf	1207
+3055U/Apollo APL-1R.mtf	1148
+3055U/Apollo APL-2S.mtf	1283
+3055U/Apollo APL-3T.mtf	1240
+3055U/Baboon (Howler) 3.mtf	1277
+3055U/Baboon (Howler).mtf	645
+3055U/Bandersnatch BNDR-01A.mtf	1478
+3055U/Bandersnatch BNDR-01B.mtf	1630
+3055U/Battle Hawk BH-K305.mtf	771
+3055U/Battle Hawk BH-K306.mtf	926
+3055U/Behemoth (Stone Rhino) 2.mtf	3107
+3055U/Behemoth (Stone Rhino) 4.mtf	2601
+3055U/Behemoth (Stone Rhino) 5.mtf	2157
+3055U/Behemoth (Stone Rhino) 6.mtf	2981
+3055U/Behemoth (Stone Rhino).mtf	3001
+3055U/Bombard BMB-010.mtf	850
+3055U/Cerberus MR-5M.mtf	2057
+3055U/Cerberus MR-6B.mtf	2128
+3055U/Cerberus MR-V2.mtf	2001
+3055U/Cerberus MR-V3.mtf	2094
+3055U/Daedalus DAD-3C.mtf	1070
+3055U/Daedalus DAD-4B.mtf	1431
+3055U/Daikyu DAI-01.mtf	1603
+3055U/Daikyu DAI-02.mtf	1831
+3055U/Daikyu DAI-03.mtf	1692
+3055U/Daimyo DMO-1K.mtf	1148
+3055U/Daimyo DMO-2K.mtf	1057
+3055U/Daimyo DMO-4K.mtf	1150
+3055U/Daimyo DMO-5K.mtf	1087
+3055U/Dart DRT-3S.mtf	436
+3055U/Dart DRT-4S.mtf	656
+3055U/Dart DRT-6S.mtf	641
+3055U/Epimetheus Prime.mtf	2517
+3055U/Falconer FLC-8R.mtf	2231
+3055U/Fireball ALM-7D.mtf	385
+3055U/Fireball ALM-8D.mtf	574
+3055U/Fireball ALM-9D.mtf	527
+3055U/Flashfire FLS-P2.mtf	718
+3055U/Flashfire FLS-P4.mtf	712
+3055U/Galahad (Glass Spider) 3.mtf	2508
+3055U/Gallowglas GAL-1GLS.mtf	1695
+3055U/Gallowglas GAL-2GLS.mtf	1857
+3055U/Gallowglas GAL-4GLS.mtf	1944
+3055U/Gallowglas WD.mtf	2094
+3055U/Grand Crusader GRN-D-01.mtf	1758
+3055U/Grand Crusader GRN-D-02.mtf	1702
+3055U/Grand Titan T-IT-N10M.mtf	1817
+3055U/Grand Titan T-IT-N11M.mtf	2053
+3055U/Grim Reaper GRM-R-PR29.mtf	1469
+3055U/Gunslinger GUN-1ERD.mtf	2286
+3055U/Gunslinger GUN-2ERD.mtf	2423
+3055U/Hammer HMR-3C.mtf	976
+3055U/Hammer HMR-3M.mtf	787
+3055U/Hammer HMR-3P.mtf	827
+3055U/Hammer HMR-3S.mtf	638
+3055U/Hellhound (Conjurer) 3.mtf	1764
+3055U/Hellhound (Conjurer) 4.mtf	2164
+3055U/Hercules HRC-LS-9000.mtf	1561
+3055U/Hercules HRC-LS-9001.mtf	1566
+3055U/Hitman HM-1.mtf	925
+3055U/Hollander BZK-F3.mtf	953
+3055U/Hollander BZK-G1.mtf	873
+3055U/Hollander II BZK-F5.mtf	1214
+3055U/Hollander II BZK-F7.mtf	1192
+3055U/Huron Warrior HUR-WO-R4L.mtf	1530
+3055U/Huron Warrior HUR-WO-R4M.mtf	1556
+3055U/Huron Warrior HUR-WO-R4O.mtf	1585
+3055U/Jackal JA-KL-1532.mtf	918
+3055U/Jackal JA-KL-55.mtf	1034
+3055U/Komodo KIM-2.mtf	1533
+3055U/Komodo KIM-2A.mtf	1415
+3055U/Komodo KIM-2C.mtf	1533
+3055U/Komodo KIM-3C.mtf	1371
+3055U/Koto KT-P2.mtf	631
+3055U/Koto KTO-2A.mtf	977
+3055U/Koto KTO-3A.mtf	806
+3055U/Koto KTO-4A.mtf	1073
+3055U/Linebacker A.mtf	2264
+3055U/Linebacker B.mtf	2048
+3055U/Linebacker C.mtf	2075
+3055U/Linebacker D.mtf	2039
+3055U/Linebacker H.mtf	2097
+3055U/Linebacker Prime.mtf	2390
+3055U/Morpheus MR-P1.mtf	1340
+3055U/Naginata NG-C3A.mtf	1954
+3055U/Naginata NG-C3B.mtf	1943
+3055U/Naginata NG-C3C.mtf	2131
+3055U/Nexus II NXS2-A.mtf	702
+3055U/Nexus NXS1-A.mtf	643
+3055U/Nexus NXS1-B.mtf	715
+3055U/Onslaught SA-OS.mtf	1562
+3055U/Paladin PAL-1.mtf	1361
+3055U/Penetrator PTR-4D.mtf	1687
+3055U/Penetrator PTR-4F.mtf	1564
+3055U/Penetrator PTR-6M.mtf	1639
+3055U/Penetrator PTR-6S.mtf	1689
+3055U/Penetrator PTR-6T.mtf	1994
+3055U/Peregrine (Horned Owl) 5.mtf	1523
+3055U/Phantom A.mtf	1410
+3055U/Phantom B.mtf	1096
+3055U/Phantom C.mtf	1590
+3055U/Phantom D.mtf	1581
+3055U/Phantom H.mtf	1178
+3055U/Phantom Prime.mtf	1159
+3055U/Pouncer A.mtf	2081
+3055U/Pouncer B.mtf	1836
+3055U/Pouncer C.mtf	1653
+3055U/Pouncer D.mtf	2246
+3055U/Pouncer H.mtf	1784
+3055U/Pouncer Prime.mtf	2557
+3055U/Prometheus.mtf	2401
+3055U/Raijin RJN 101-A.mtf	1350
+3055U/Rakshasa MDG-1A.mtf	1795
+3055U/Rakshasa MDG-1B.mtf	1748
+3055U/Rifleman II RFL-3N-2 (Legend Killer).mtf	1768
+3055U/Rilfeman RFL-3N (Legend Killer 2).mtf	1209
+3055U/Salamander PPR-5S.mtf	1769
+3055U/Salamander PPR-5T.mtf	1589
+3055U/Salamander PPR-6S.mtf	1714
+3055U/Salamander PPR-6T.mtf	1681
+3055U/Salamander PPR-7S.mtf	2023
+3055U/Sasquatch SQS-TH-001.mtf	1940
+3055U/Snake SNK-1V.mtf	980
+3055U/Stealth STH-1D.mtf	1231
+3055U/Stealth STH-2D.mtf	1508
+3055U/Stealth STH-2D1.mtf	1339
+3055U/Stealth STH-2D2.mtf	1339
+3055U/Tempest TMP-3G.mtf	1810
+3055U/Tempest TMP-3M.mtf	1786
+3055U/Tempest TMP-3M2_Storm_Tempest.mtf	1642
+3055U/Tempest TMP-3MA.mtf	1425
+3055U/Thunder THR-1L.mtf	1471
+3055U/Tsunami TS-P1.mtf	933
+3055U/Venom SDR-9K.mtf	798
+3055U/Venom SDR-9KA.mtf	865
+3055U/Venom SDR-9KB.mtf	769
+3055U/Venom SDR-9KC.mtf	939
+3055U/Viper (Black Python) 3.mtf	2421
+3055U/Viper (Black Python) 4.mtf	2594
+3055U/Vixen (Incubus) 4.mtf	1581
+3055U/Vixen (Incubus).mtf	1596
+3055U/War Dog WR-DG-03FC.mtf	1962
+3055U/Watchman WTC-4DM.mtf	1225
+3055U/Watchman WTC-4M.mtf	1067
+3055U/Werewolf WER-LF-004.mtf	802
+3055U/Wildfire P1-WF.mtf	1713
+3055U/Wraith TR1.mtf	1287
+3055U/Wraith TR2.mtf	1485
+3055U/Wraith TR3.mtf	1310
+3058Uu/Avatar AV1-O.mtf	1395
+3058Uu/Avatar AV1-OA.mtf	1481
+3058Uu/Avatar AV1-OB.mtf	1496
+3058Uu/Avatar AV1-OC.mtf	1406
+3058Uu/Avatar AV1-OD.mtf	1475
+3058Uu/Avatar AV1-OE.mtf	1563
+3058Uu/Avatar AV1-OF.mtf	1667
+3058Uu/Avatar AV1-OG.mtf	1775
+3058Uu/Avatar AV1-OR.mtf	1833
+3058Uu/Battle Cobra A.mtf	1466
+3058Uu/Battle Cobra B.mtf	1892
+3058Uu/Battle Cobra BTL-C-2O.mtf	944
+3058Uu/Battle Cobra BTL-C-2OA.mtf	1113
+3058Uu/Battle Cobra BTL-C-2OB.mtf	895
+3058Uu/Battle Cobra BTL-C-2OD.mtf	1221
+3058Uu/Battle Cobra H.mtf	1592
+3058Uu/Battle Cobra Prime.mtf	1487
+3058Uu/Black Hawk-KU BHKU-O.mtf	1731
+3058Uu/Black Hawk-KU BHKU-OA.mtf	1770
+3058Uu/Black Hawk-KU BHKU-OB.mtf	1303
+3058Uu/Black Hawk-KU BHKU-OC.mtf	1597
+3058Uu/Black Hawk-KU BHKU-OD.mtf	1539
+3058Uu/Black Hawk-KU BHKU-OE.mtf	1982
+3058Uu/Black Hawk-KU BHKU-OF.mtf	1759
+3058Uu/Black Hawk-KU BHKU-OR.mtf	2193
+3058Uu/Black Lanner A.mtf	2308
+3058Uu/Black Lanner B.mtf	1961
+3058Uu/Black Lanner C.mtf	2523
+3058Uu/Black Lanner D.mtf	1809
+3058Uu/Black Lanner H.mtf	1928
+3058Uu/Black Lanner Prime.mtf	2268
+3058Uu/Blackjack BJ2-O.mtf	1201
+3058Uu/Blackjack BJ2-OA.mtf	1318
+3058Uu/Blackjack BJ2-OB.mtf	1323
+3058Uu/Blackjack BJ2-OC.mtf	1189
+3058Uu/Blackjack BJ2-OD.mtf	1375
+3058Uu/Blackjack BJ2-OE.mtf	1260
+3058Uu/Blackjack BJ2-OF.mtf	1405
+3058Uu/Blackjack BJ2-OR.mtf	2010
+3058Uu/Bushwacker BSW-L1.mtf	1513
+3058Uu/Bushwacker BSW-S2.mtf	1293
+3058Uu/Bushwacker BSW-X1.mtf	1223
+3058Uu/Bushwacker BSW-X2.mtf	1193
+3058Uu/Cauldron-Born (Ebon Jaguar) A.mtf	2429
+3058Uu/Cauldron-Born (Ebon Jaguar) B.mtf	2535
+3058Uu/Cauldron-Born (Ebon Jaguar) C.mtf	1831
+3058Uu/Cauldron-Born (Ebon Jaguar) D.mtf	2228
+3058Uu/Cauldron-Born (Ebon Jaguar) H.mtf	2359
+3058Uu/Cauldron-Born (Ebon Jaguar) Prime.mtf	1952
+3058Uu/Cestus CTS-6X.mtf	1424
+3058Uu/Cestus CTS-6Y.mtf	1701
+3058Uu/Cestus CTS-6Z.mtf	1560
+3058Uu/Cestus CTS-7A.mtf	1519
+3058Uu/Chameleon CLN-7V.mtf	1042
+3058Uu/Chameleon CLN-7W.mtf	1243
+3058Uu/Chameleon CLN-7Z.mtf	1527
+3058Uu/Crossbow A.mtf	1797
+3058Uu/Crossbow B.mtf	1687
+3058Uu/Crossbow H.mtf	1707
+3058Uu/Crossbow Prime.mtf	1829
+3058Uu/Devastator DVS-1D.mtf	1858
+3058Uu/Devastator DVS-2.mtf	2481
+3058Uu/Devastator DVS-3.mtf	2452
+3058Uu/Dragon Fire DGR-3F.mtf	1855
+3058Uu/Dragon Fire DGR-4F.mtf	1900
+3058Uu/Dragon Fire DGR-6FC.mtf	1858
+3058Uu/Emperor EMP-5A.mtf	1830
+3058Uu/Emperor EMP-6A.mtf	1969
+3058Uu/Emperor EMP-6S.mtf	2065
+3058Uu/Enfield END-6J.mtf	1417
+3058Uu/Enfield END-6Q.mtf	1248
+3058Uu/Enfield END-6S.mtf	1413
+3058Uu/Excalibur EXC-B1.mtf	1549
+3058Uu/Excalibur EXC-B2.mtf	1533
+3058Uu/Excalibur EXC-C1.mtf	1637
+3058Uu/Falcon Hawk FNHK-9K.mtf	1030
+3058Uu/Falcon Hawk FNHK-9K1A.mtf	1040
+3058Uu/Falcon Hawk FNHK-9K1B.mtf	1116
+3058Uu/Fire Falcon A.mtf	822
+3058Uu/Fire Falcon B.mtf	1570
+3058Uu/Fire Falcon C.mtf	1004
+3058Uu/Fire Falcon H.mtf	1162
+3058Uu/Fire Falcon Prime.mtf	1451
+3058Uu/Firestarter FS9-O.mtf	1144
+3058Uu/Firestarter FS9-OA.mtf	976
+3058Uu/Firestarter FS9-OB.mtf	1070
+3058Uu/Firestarter FS9-OC.mtf	1006
+3058Uu/Firestarter FS9-OD.mtf	1322
+3058Uu/Firestarter FS9-OF.mtf	1446
+3058Uu/Firestarter FS9-OG.mtf	1063
+3058Uu/Firestarter FS9-OH.mtf	1119
+3058Uu/Firestarter FS9-OR.mtf	1713
+3058Uu/Grendel (Mongrel) A.mtf	2031
+3058Uu/Grendel (Mongrel) B.mtf	1903
+3058Uu/Grendel (Mongrel) C.mtf	1465
+3058Uu/Grendel (Mongrel) D.mtf	2212
+3058Uu/Grendel (Mongrel) H.mtf	1965
+3058Uu/Grendel (Mongrel) Prime.mtf	2290
+3058Uu/Grizzly.mtf	2219
+3058Uu/Hankyu (Arctic Cheetah) A.mtf	1117
+3058Uu/Hankyu (Arctic Cheetah) B.mtf	1076
+3058Uu/Hankyu (Arctic Cheetah) C.mtf	1840
+3058Uu/Hankyu (Arctic Cheetah) D.mtf	1080
+3058Uu/Hankyu (Arctic Cheetah) H.mtf	1264
+3058Uu/Hankyu (Arctic Cheetah) Prime.mtf	1334
+3058Uu/Hunchback IIC 2.mtf	1869
+3058Uu/Hunchback IIC.mtf	1679
+3058Uu/Kingfisher A.mtf	2261
+3058Uu/Kingfisher B.mtf	2472
+3058Uu/Kingfisher C.mtf	2644
+3058Uu/Kingfisher D.mtf	2364
+3058Uu/Kingfisher H.mtf	2525
+3058Uu/Kingfisher Prime.mtf	2401
+3058Uu/Kodiak 2.mtf	2856
+3058Uu/Kodiak 3.mtf	2615
+3058Uu/Kodiak 4.mtf	2728
+3058Uu/Kodiak 5.mtf	3067
+3058Uu/Kodiak.mtf	2927
+3058Uu/Lineholder KW1-LH2.mtf	1280
+3058Uu/Lineholder KW1-LH3.mtf	1214
+3058Uu/Lineholder KW2-LHW.mtf	1484
+3058Uu/Longbow LGB-7Q.mtf	1618
+3058Uu/Longbow LGB-7V.mtf	1816
+3058Uu/Lynx LNX-8Q.mtf	1292
+3058Uu/Lynx LNX-9C.mtf	1630
+3058Uu/Lynx LNX-9Q.mtf	1725
+3058Uu/Lynx LNX-9R.mtf	1755
+3058Uu/Maelstrom MTR-5K.mtf	1694
+3058Uu/Maelstrom MTR-6E.mtf	1806
+3058Uu/Maelstrom MTR-6K.mtf	1678
+3058Uu/Merlin MLN-1A.mtf	1217
+3058Uu/Merlin MLN-1B.mtf	1228
+3058Uu/Merlin MLN-1C.mtf	1267
+3058Uu/Night Gyr A.mtf	2680
+3058Uu/Night Gyr B.mtf	2140
+3058Uu/Night Gyr C.mtf	2468
+3058Uu/Night Gyr D.mtf	2889
+3058Uu/Night Gyr H.mtf	2428
+3058Uu/Night Gyr Prime.mtf	2830
+3058Uu/Night Hawk NTK-2Q.mtf	997
+3058Uu/Night Hawk NTK-2S.mtf	1017
+3058Uu/Nightstar NSR-9FC.mtf	1929
+3058Uu/Nightstar NSR-9J.mtf	2399
+3058Uu/Nightstar NSR-9SS.mtf	2145
+3058Uu/Nobori-nin (Huntsman) A.mtf	2034
+3058Uu/Nobori-nin (Huntsman) B.mtf	2156
+3058Uu/Nobori-nin (Huntsman) C.mtf	2199
+3058Uu/Nobori-nin (Huntsman) H.mtf	2495
+3058Uu/Nobori-nin (Huntsman) Prime.mtf	2108
+3058Uu/O-Bakemono OBK-M11.mtf	1793
+3058Uu/O-Bakemono OBK-M12.mtf	1732
+3058Uu/Owens OW-1.mtf	839
+3058Uu/Owens OW-1A.mtf	680
+3058Uu/Owens OW-1B.mtf	752
+3058Uu/Owens OW-1C.mtf	964
+3058Uu/Owens OW-1E.mtf	833
+3058Uu/Owens OW-1F.mtf	933
+3058Uu/Owens OW-1R.mtf	1215
+3058Uu/Pillager PLG-1N.mtf	1812
+3058Uu/Pillager PLG-3Z.mtf	2697
+3058Uu/Piranha 2.mtf	853
+3058Uu/Piranha 3.mtf	1142
+3058Uu/Piranha.mtf	998
+3058Uu/Raptor RTX1-O.mtf	721
+3058Uu/Raptor RTX1-OA.mtf	783
+3058Uu/Raptor RTX1-OB.mtf	613
+3058Uu/Raptor RTX1-OC.mtf	870
+3058Uu/Raptor RTX1-OD.mtf	490
+3058Uu/Raptor RTX1-OE.mtf	597
+3058Uu/Raptor RTX1-OF.mtf	1029
+3058Uu/Raptor RTX1-OR.mtf	1393
+3058Uu/Shadow Cat A.mtf	2220
+3058Uu/Shadow Cat B.mtf	2420
+3058Uu/Shadow Cat H.mtf	2155
+3058Uu/Shadow Cat Prime.mtf	2156
+3058Uu/Shootist ST-8A.mtf	1507
+3058Uu/Shootist ST-8C.mtf	1528
+3058Uu/Shootist ST-9C.mtf	1727
+3058Uu/Spartan SPT-N1.mtf	1498
+3058Uu/Spartan SPT-N2.mtf	1605
+3058Uu/Spartan SPT-N3.mtf	1631
+3058Uu/Spartan SPT-NF.mtf	1605
+3058Uu/Spector SPR-5F.mtf	1183
+3058Uu/Starslayer STY-2C.mtf	1365
+3058Uu/Starslayer STY-3C.mtf	1508
+3058Uu/Starslayer STY-3D.mtf	1593
+3058Uu/Strider SR1-O.mtf	867
+3058Uu/Strider SR1-OB.mtf	910
+3058Uu/Strider SR1-OC.mtf	944
+3058Uu/Strider SR1-OD.mtf	873
+3058Uu/Strider SR1-OE.mtf	976
+3058Uu/Strider SR1-OF.mtf	1032
+3058Uu/Strider SR1-OR.mtf	1339
+3058Uu/Striker STC-2C.mtf	1488
+3058Uu/Striker STC-2D.mtf	1644
+3058Uu/Striker STC-2S.mtf	1466
+3058Uu/Sunder SD1-O.mtf	1747
+3058Uu/Sunder SD1-OA.mtf	2003
+3058Uu/Sunder SD1-OB.mtf	1597
+3058Uu/Sunder SD1-OC.mtf	1735
+3058Uu/Sunder SD1-OD.mtf	1947
+3058Uu/Sunder SD1-OE.mtf	1876
+3058Uu/Sunder SD1-OR.mtf	2462
+3058Uu/Sunder SD1-OX.mtf	1763
+3058Uu/Supernova 3.mtf	3448
+3058Uu/Supernova 4.mtf	3158
+3058Uu/Supernova.mtf	2801
+3058Uu/Talon TLN-5V.mtf	1075
+3058Uu/Talon TLN-5W.mtf	1175
+3058Uu/Talon TLN-5Z.mtf	1168
+3058Uu/Thresher 2.mtf	2337
+3058Uu/Thresher.mtf	2314
+3058Uu/Thunder Hawk TDK-7S.mtf	2440
+3058Uu/Thunder Hawk TDK-7X.mtf	2577
+3058Uu/Thunder Hawk TDK-7Y.mtf	2489
+3058Uu/Turkina A.mtf	2906
+3058Uu/Turkina B.mtf	3420
+3058Uu/Turkina C.mtf	2798
+3058Uu/Turkina H.mtf	2712
+3058Uu/Turkina Prime.mtf	2944
+3060u/Arctic Fox AF1.mtf	983
+3060u/Arctic Fox AF1A.mtf	858
+3060u/Arctic Fox AF1B.mtf	735
+3060u/Arctic Fox AF1C.mtf	948
+3060u/Arctic Fox AF1D.mtf	744
+3060u/Arctic Fox AF1E.mtf	1094
+3060u/Arctic Wolf A.mtf	1587
+3060u/Arctic Wolf Prime.mtf	1641
+3060u/Beowulf BEO-12.mtf	1319
+3060u/Black Watch BKW-7R.mtf	1998
+3060u/Blitzkrieg BTZ-3F.mtf	1273
+3060u/Blitzkrieg BTZ-4F.mtf	1740
+3060u/Canis.mtf	2498
+3060u/Clint IIC 2.mtf	1890
+3060u/Clint IIC.mtf	1395
+3060u/Cobra CBR-02.mtf	1128
+3060u/Cobra CBR-03.mtf	1324
+3060u/Commando IIC.mtf	978
+3060u/Corvis.mtf	1336
+3060u/Cossack C-SK1.mtf	465
+3060u/Cougar A.mtf	1697
+3060u/Cougar B.mtf	1774
+3060u/Cougar C.mtf	1785
+3060u/Cougar D.mtf	1309
+3060u/Cougar Prime.mtf	1485
+3060u/Duan Gung D9-G9.mtf	737
+3060u/Eagle EGL-1M.mtf	757
+3060u/Eagle EGL-2M.mtf	800
+3060u/Enforcer III ENF-6M.mtf	1460
+3060u/Garm GRM-01A.mtf	701
+3060u/Garm GRM-01B.mtf	934
+3060u/Great Wyrm.mtf	1331
+3060u/Guillotine IIC 2.mtf	2721
+3060u/Guillotine IIC.mtf	2377
+3060u/Ha Otoko HKO-1C.mtf	1288
+3060u/Ha Otoko.mtf	1873
+3060u/Hauptmann HA1-O.mtf	2157
+3060u/Hauptmann HA1-OA.mtf	2311
+3060u/Hauptmann HA1-OB.mtf	2208
+3060u/Hauptmann HA1-OC.mtf	2322
+3060u/Helios HEL-3D.mtf	1618
+3060u/Helios HEL-4A.mtf	1519
+3060u/Helios HEL-C.mtf	1533
+3060u/Highlander IIC.mtf	2979
+3060u/Icestorm.mtf	728
+3060u/Initiate INI-02.mtf	1036
+3060u/JagerMech III JM6-D3.mtf	1537
+3060u/JagerMech III JM6-D4.mtf	1831
+3060u/Jinggau JN-G8A.mtf	2072
+3060u/Kabuto KBO-7A.mtf	524
+3060u/Kabuto KBO-7B.mtf	635
+3060u/Mandrill.mtf	1209
+3060u/Marshal MHL-2L.mtf	1313
+3060u/Marshal MHL-X1.mtf	1163
+3060u/Matador.mtf	2006
+3060u/Men Shen MS1-O.mtf	1550
+3060u/Men Shen MS1-OA.mtf	1529
+3060u/Men Shen MS1-OB.mtf	1484
+3060u/Men Shen MS1-OC.mtf	1435
+3060u/Men Shen MS1-OD.mtf	1581
+3060u/Men Shen MS1-OF.mtf	1648
+3060u/Nova Cat A.mtf	2629
+3060u/Nova Cat B.mtf	2492
+3060u/Nova Cat C.mtf	1944
+3060u/Nova Cat D.mtf	2084
+3060u/Nova Cat F.mtf	2706
+3060u/Nova Cat G.mtf	2522
+3060u/Nova Cat Prime.mtf	2530
+3060u/Orion IIC.mtf	2392
+3060u/Pack Hunter 2.mtf	1598
+3060u/Pack Hunter 3.mtf	1747
+3060u/Pack Hunter 4.mtf	1257
+3060u/Pack Hunter.mtf	1369
+3060u/Predator.mtf	1754
+3060u/Sentry SNT-04.mtf	1069
+3060u/Shugenja SJA-7D.mtf	1656
+3060u/Shugenja SJA-8H.mtf	1692
+3060u/Star Adder (Blood Asp) A.mtf	3452
+3060u/Star Adder (Blood Asp) B.mtf	2885
+3060u/Star Adder (Blood Asp) C.mtf	2270
+3060u/Star Adder (Blood Asp) D.mtf	2396
+3060u/Star Adder (Blood Asp) Prime.mtf	2654
+3060u/Stooping Hawk A.mtf	2319
+3060u/Stooping Hawk B.mtf	2111
+3060u/Stooping Hawk C.mtf	2435
+3060u/Stooping Hawk D.mtf	1838
+3060u/Stooping Hawk F.mtf	1988
+3060u/Stooping Hawk Prime.mtf	2147
+3060u/Tai-sho TSH-7S.mtf	1774
+3060u/Toyama TYM-1A.mtf	1714
+3060u/Toyama TYM-1B.mtf	1788
+3060u/UrbanMech IIC.mtf	798
+3060u/Ursus.mtf	1778
+3060u/Viking VKG-2F.mtf	2079
+3060u/Viking VKG-2G.mtf	2152
+3060u/Wyvern IIC.mtf	1624
+3060u/Yeoman YMN-6Y.mtf	1344
+3060u/Yu Huang Y-H10G.mtf	2433
+3060u/Yu Huang Y-H9G.mtf	2074
+3060u/Yu Huang Y-H9GB.mtf	2039
+3060u/Yu Huang Y-H9GC.mtf	2017
+3067 Unabridged/Clan Meks/Arcas 3.mtf	2305
+3067 Unabridged/Clan Meks/Bowman 2.mtf	2567
+3067 Unabridged/Clan Meks/Crimson Langur E.mtf	2051
+3067 Unabridged/Clan Meks/Mad Cat Mk II 2.mtf	2822
+3067 Unabridged/Clan Meks/Pinion 3.mtf	1611
+3067 Unabridged/Clan Meks/Savage Coyote J.mtf	2554
+3067 Unabridged/Clan Meks/Solitaire 2.mtf	1471
+3067 Unabridged/IS Meks/Argus AGS-5D.mtf	2065
+3067 Unabridged/IS Meks/Argus AGS-6F.mtf	1524
+3067 Unabridged/IS Meks/Brigand LDT-X3.mtf	695
+3067 Unabridged/IS Meks/Fafnir FNR-6U.mtf	2234
+3067 Unabridged/IS Meks/Hellspawn HSN-10SR.mtf	1411
+3067 Unabridged/IS Meks/Legacy LGC-03.mtf	2121
+3067 Unabridged/IS Meks/Ninja-To NJT-4.mtf	1762
+3067 Unabridged/IS Meks/Osiris OSR-5D.mtf	1226
+3067 Unabridged/IS Meks/Perseus P1W.mtf	1864
+3067 Unabridged/IS Meks/Razorback RZK-10T.mtf	1172
+3067 Unabridged/IS Meks/Red Shift RDS-3A.mtf	869
+3067 Unabridged/IS Meks/Sagittaire SGT-9D.mtf	2064
+3067 Unabridged/IS Meks/Templar TLR1-OD.mtf	1840
+3067 Unabridged/IS Meks/Templar TLR1-OE.mtf	1865
+3067 Unabridged/IS Meks/Templar TLR1-OF.mtf	2029
+3067 Unabridged/IS Meks/Templar TLR1-OG.mtf	1632
+3067 Unabridged/IS Meks/Templar TLR1-OI.mtf	2202
+3067 Unabridged/IS Meks/Tessen TSN-C3M.mtf	1547
+3067 Unabridged/IS Meks/Thanatos THS-4T.mtf	1760
+3067 Unabridged/IS Meks/Thanatos THS-6S.mtf	1936
+3067 Unabridged/IS Meks/Uziel UZL-8S.mtf	1393
+3067 Unabridged/IS Meks/Verfolger VR6-T.mtf	1811
+3067/Akuma AKU-1X.mtf	1959
+3067/Akuma AKU-1XJ.mtf	2203
+3067/Arcas 2.mtf	2835
+3067/Arcas.mtf	2484
+3067/Argus AGS-2D.mtf	1566
+3067/Blood Kite 2.mtf	3122
+3067/Blood Kite.mtf	2776
+3067/Bloodhound B1-HND.mtf	1248
+3067/Bloodhound B2-HND.mtf	1363
+3067/Brigand LDT-1.mtf	771
+3067/Brigand LDT-X1.mtf	937
+3067/Burrock.mtf	2230
+3067/Chimera CMA-1S.mtf	1173
+3067/Chimera CMA-C.mtf	1182
+3067/Crimson Langur A.mtf	2003
+3067/Crimson Langur C.mtf	1437
+3067/Crimson Langur Prime.mtf	1952
+3067/Cronus CNS-3M.mtf	1339
+3067/Cronus CNS-5M.mtf	1579
+3067/Fafnir FNR-5.mtf	2636
+3067/Fafnir FNR-5B.mtf	2625
+3067/Hellfire.mtf	2114
+3067/Hellion A.mtf	1543
+3067/Hellion B.mtf	1569
+3067/Hellion Prime.mtf	1873
+3067/Hellspawn HSN-7D.mtf	1220
+3067/Hellspawn HSN-8E.mtf	1341
+3067/Hellspawn HSN-9F.mtf	1118
+3067/Lao Hu LHU-2B.mtf	1771
+3067/Lao Hu LHU-3B.mtf	1497
+3067/Lao Hu LHU-3C.mtf	1878
+3067/Legacy LGC-01.mtf	1967
+3067/Legacy LGC-02.mtf	2033
+3067/Lightray LGH-4W.mtf	1450
+3067/Lightray LGH-4Y.mtf	1379
+3067/Lightray LGH-5W.mtf	1674
+3067/Mad Cat Mk II.mtf	3135
+3067/Ninja-To NJT-2.mtf	1527
+3067/Ninja-To NJT-3.mtf	1605
+3067/Osiris OSR-3D.mtf	1138
+3067/Osiris OSR-4D.mtf	1230
+3067/Perseus P1 A.mtf	1661
+3067/Perseus P1 B.mtf	1776
+3067/Perseus P1 C.mtf	1644
+3067/Perseus P1 D.mtf	1714
+3067/Perseus P1 Prime.mtf	1713
+3067/Pinion 2.mtf	1657
+3067/Pinion.mtf	1646
+3067/Razorback RZK-9S.mtf	855
+3067/Razorback RZK-9T.mtf	1149
+3067/Red Shift RDS-2A.mtf	626
+3067/Red Shift RDS-2B.mtf	555
+3067/Sagittaire SGT-8R.mtf	2088
+3067/Scylla.mtf	2897
+3067/Solitaire.mtf	1284
+3067/Spirit.mtf	1673
+3067/Stiletto STO-4A.mtf	859
+3067/Stiletto STO-4B.mtf	1164
+3067/Templar TLR1-O (Grayson).mtf	1868
+3067/Templar TLR1-O.mtf	2045
+3067/Templar TLR1-OA.mtf	2070
+3067/Templar TLR1-OC.mtf	2063
+3067/Thanatos THS-4S.mtf	1844
+3067/Uziel UZL-2S.mtf	1352
+3067/Uziel UZL-3S.mtf	1189
+3067/Vanquisher VQR-2A.mtf	2234
+3067/Vanquisher VQR-2B.mtf	2073
+3067/Verfolger VR5-R.mtf	1639
+3075/Archangel C-ANG-OA Dominus.mtf	2134
+3075/Archangel C-ANG-OB Infernus.mtf	2069
+3075/Archangel C-ANG-OC Comminus.mtf	2010
+3075/Archangel C-ANG-OD Luminos.mtf	2105
+3075/Archangel C-ANG-OE Eminus.mtf	2097
+3075/Atlas II AS7-D-H.mtf	2169
+3075/Atlas II AS7-D-H2.mtf	2340
+3075/BattleAxe BKX-7K.mtf	1329
+3075/BattleAxe BKX-7NC.mtf	1252
+3075/BattleMaster BLR-1Gb.mtf	1825
+3075/BattleMaster BLR-1Gbc.mtf	1825
+3075/BattleMaster BLR-1Gc.mtf	1577
+3075/Bear Cub 2.mtf	988
+3075/Bear Cub 3.mtf	1086
+3075/Bear Cub.mtf	1052
+3075/Crab CRB-27b.mtf	1308
+3075/Crimson Hawk 2.mtf	1271
+3075/Crimson Hawk 3.mtf	1029
+3075/Crimson Hawk.mtf	1285
+3075/Crossbow CRS-6B.mtf	1210
+3075/Crossbow CRS-6C.mtf	1204
+3075/Crossbow CRS-9A.mtf	1583
+3075/Crusader CRD-2R.mtf	1533
+3075/Cygnus.mtf	2583
+3075/Excalibur EXC-B2b.mtf	1715
+3075/Firebee FRB-2E.mtf	808
+3075/Galahad GLH-1D.mtf	1307
+3075/Galahad GLH-2D.mtf	1648
+3075/Galahad GLH-3D.mtf	1268
+3075/Gladiator GLD-2R.mtf	1184
+3075/Gladiator GLD-3R.mtf	1282
+3075/Gladiator GLD-4R.mtf	1291
+3075/Grigori C-GRG-OA Dominus.mtf	1536
+3075/Grigori C-GRG-OC Comminus.mtf	1438
+3075/Grigori C-GRG-OD Luminos.mtf	1568
+3075/Hammerhands HMH-3D.mtf	1381
+3075/Hammerhands HMH-4D.mtf	1356
+3075/Hammerhands HMH-5D.mtf	1496
+3075/Highlander HGN-732b.mtf	2335
+3075/Hussar HSR-200-Db.mtf	934
+3075/Icarus II ICR-1S.mtf	869
+3075/Icarus II ICR-2S.mtf	986
+3075/Jackrabbit JKR-8T.mtf	414
+3075/Jackrabbit JKR-9R.mtf	614
+3075/Jackrabbit JKR-9W.mtf	549
+3075/Jupiter 2.mtf	3278
+3075/Jupiter.mtf	2784
+3075/King Crab KGC-000b.mtf	2039
+3075/Koschei KSC-3I.mtf	1255
+3075/Koschei KSC-3L.mtf	1384
+3075/Koschei KSC-4I.mtf	1516
+3075/Koschei KSC-4L.mtf	1503
+3075/Koschei KSC-5I.mtf	1961
+3075/Kyudo KY2-D-02.mtf	1286
+3075/Legionnaire LGN-2XU.mtf	1128
+3075/Mackie MSK-7A.mtf	1900
+3075/Mackie MSK-8B.mtf	2019
+3075/Mackie MSK-9H.mtf	2022
+3075/Malak C-MK-OB Infernus.mtf	1047
+3075/Malak C-MK-OC Comminus.mtf	945
+3075/Malak C-MK-OD Luminos.mtf	1055
+3075/Marauder MAD-1R.mtf	1420
+3075/Marauder MAD-2R.mtf	1630
+3075/Mongoose II MON-266.mtf	1085
+3075/Mongoose II MON-268.mtf	1215
+3075/Mongoose MON-66b.mtf	934
+3075/Ocelot 2.mtf	1734
+3075/Ocelot 3.mtf	1594
+3075/Ocelot.mtf	1439
+3075/Ostroc OSR-2Cb.mtf	1478
+3075/Ostscout OTT-7Jb.mtf	610
+3075/Pariah B.mtf	2310
+3075/Pariah D.mtf	2718
+3075/Phoenix Hawk PXH-1b.mtf	1512
+3075/Phoenix Hawk PXH-1c.mtf	1443
+3075/Phoenix PX-3R.mtf	1106
+3075/Phoenix PX-4R.mtf	996
+3075/Preta C-PRT-OA Dominus.mtf	1302
+3075/Preta C-PRT-OB Infernus.mtf	1338
+3075/Preta C-PRT-OD Luminos.mtf	1158
+3075/Rifleman II RFL-3N-2.mtf	1543
+3075/Ryoken II 2.mtf	2141
+3075/Ryoken II.mtf	1801
+3075/Sun Cobra.mtf	1677
+3075/Thug THG-11Eb.mtf	1759
+3075/Titan TI-1A.mtf	1959
+3075/Toro TR-A-6.mtf	864
+3075/Von Rohrs (Hebi) VON 4RH-5.mtf	1170
+3075/Von Rohrs (Hebi) VON 4RH-6.mtf	1146
+3075/Warhammer WHM-6Rb.mtf	1431
+3075/Warlord BLR-2D.mtf	2041
+3075/Warlord BLR-2G.mtf	2033
+3075/Wight WGT-1LAWSC.mtf	1142
+3075/Wight WGT-1LAWSC3.mtf	1057
+3075/Wight WGT-2LAW.mtf	939
+3075/Wight WGT-2LAWC3.mtf	821
+3075/Wight WGT-2SC.mtf	1093
+3075/Wolverine II WVR-7H.mtf	1301
+3075/Wyvern WVE-5Nb.mtf	1006
+3075/Ymir BWP-2B.mtf	1289
+3075/Ymir BWP-2E.mtf	1393
+3075/Ymir BWP-3A.mtf	1491
+3085u/Cutting Edge/Arbalest 2.mtf	1098
+3085u/Cutting Edge/Arbalest 3.mtf	921
+3085u/Cutting Edge/Arbalest.mtf	1029
+3085u/Cutting Edge/Arctic Wolf II A.mtf	1645
+3085u/Cutting Edge/Arctic Wolf II B.mtf	1678
+3085u/Cutting Edge/Arctic Wolf II C.mtf	1913
+3085u/Cutting Edge/Arctic Wolf II Prime.mtf	2111
+3085u/Cutting Edge/Atlas AS7-Dr.mtf	2101
+3085u/Cutting Edge/Atlas AS7-K2.mtf	2160
+3085u/Cutting Edge/Atlas AS7-K3.mtf	2346
+3085u/Cutting Edge/Blade BLD-XS.mtf	944
+3085u/Cutting Edge/Blade BLD-XX.mtf	1064
+3085u/Cutting Edge/Brahma BRM-5A.mtf	1572
+3085u/Cutting Edge/Brahma BRM-5B.mtf	1730
+3085u/Cutting Edge/Bruin 2.mtf	2200
+3085u/Cutting Edge/Bruin.mtf	2630
+3085u/Cutting Edge/Dark Crow 2.mtf	1575
+3085u/Cutting Edge/Dark Crow 4.mtf	1538
+3085u/Cutting Edge/Dark Crow.mtf	1594
+3085u/Cutting Edge/Dasher II.mtf	522
+3085u/Cutting Edge/Deimos A.mtf	2785
+3085u/Cutting Edge/Deimos B.mtf	2965
+3085u/Cutting Edge/Deimos C.mtf	2737
+3085u/Cutting Edge/Deimos Prime.mtf	2188
+3085u/Cutting Edge/Eidolon C-EID-001.mtf	1505
+3085u/Cutting Edge/Eisenfaust EFT-4J.mtf	977
+3085u/Cutting Edge/Fennec FEC-1CM.mtf	1395
+3085u/Cutting Edge/Fennec FEC-3C.mtf	1551
+3085u/Cutting Edge/Flamberge A.mtf	2575
+3085u/Cutting Edge/Gallant GLT-7-0.mtf	1436
+3085u/Cutting Edge/Goshawk II.mtf	1849
+3085u/Cutting Edge/Hellstar 2.mtf	3545
+3085u/Cutting Edge/Hellstar 3.mtf	3025
+3085u/Cutting Edge/Hellstar.mtf	3084
+3085u/Cutting Edge/Karhu A.mtf	2560
+3085u/Cutting Edge/Karhu B.mtf	2787
+3085u/Cutting Edge/Karhu D.mtf	3118
+3085u/Cutting Edge/Kuma.mtf	1952
+3085u/Cutting Edge/Mangonel MNL-3L.mtf	1552
+3085u/Cutting Edge/Mangonel MNL-3W.mtf	2657
+3085u/Cutting Edge/Morrigan 2.mtf	1874
+3085u/Cutting Edge/Nyx NX-80.mtf	924
+3085u/Cutting Edge/Nyx NX-80C.mtf	874
+3085u/Cutting Edge/Osprey OSP-15.mtf	1564
+3085u/Cutting Edge/Osprey OSP-25.mtf	1630
+3085u/Cutting Edge/Ostwar OWR-2M.mtf	1205
+3085u/Cutting Edge/Ostwar OWR-2Mb.mtf	1638
+3085u/Cutting Edge/Ostwar OWR-3M.mtf	1557
+3085u/Cutting Edge/Pack Hunter II 2.mtf	1457
+3085u/Cutting Edge/Pack Hunter II 3.mtf	1438
+3085u/Cutting Edge/Pack Hunter II.mtf	1797
+3085u/Cutting Edge/Panther PNT-10K2.mtf	913
+3085u/Cutting Edge/Panther PNT-12K.mtf	930
+3085u/Cutting Edge/Panther PNT-12K2.mtf	930
+3085u/Cutting Edge/Parash.mtf	1300
+3085u/Cutting Edge/Penthesilea PEN-2H.mtf	1899
+3085u/Cutting Edge/Penthesilea PEN-2MAF.mtf	1834
+3085u/Cutting Edge/Prefect PRF-1R.mtf	1847
+3085u/Cutting Edge/Prefect PRF-2R.mtf	1710
+3085u/Cutting Edge/Rook NH-1A.mtf	1197
+3085u/Cutting Edge/Rook NH-1B.mtf	1227
+3085u/Cutting Edge/Rook NH-2.mtf	1525
+3085u/Cutting Edge/Rook NH-3X.mtf	1746
+3085u/Cutting Edge/Sphinx 2.mtf	2753
+3085u/Cutting Edge/Sphinx.mtf	2883
+3085u/Cutting Edge/Spider SDR-8R.mtf	694
+3085u/Cutting Edge/Targe TRG-1N.mtf	813
+3085u/Cutting Edge/Tundra Wolf 2.mtf	3626
+3085u/Cutting Edge/Tundra Wolf 3.mtf	3292
+3085u/Cutting Edge/Ursus II.mtf	2069
+3085u/Cutting Edge/Wolfhound WLF-3M.mtf	786
+3085u/Cutting Edge/Wolfhound WLF-5.mtf	1290
+3085u/Cutting Edge/Yao Lien YOL-4C.mtf	1586
+3085u/ONN/Bandersnatch BNDR-01Ar.mtf	1522
+3085u/ONN/Banshee BNC-3Mr.mtf	1801
+3085u/ONN/Catapult CPLT-C5A.mtf	1772
+3085u/ONN/Centurion CN9-Ar.mtf	1226
+3085u/ONN/Cyclops CP-11-B.mtf	2145
+3085u/ONN/Cyclops CP-11-C2.mtf	1534
+3085u/ONN/Cyclops CP-11-C3.mtf	1752
+3085u/ONN/Daikyu DAI-01r.mtf	1513
+3085u/ONN/Dart DRT-6T.mtf	703
+3085u/ONN/Dervish DV-6Mr.mtf	1347
+3085u/ONN/Dragon DRG-5Nr.mtf	1252
+3085u/ONN/Enfield END-6Sr.mtf	1361
+3085u/ONN/Enforcer III ENF-6Ma.mtf	1275
+3085u/ONN/Enforcer III ENF-7C3BS.mtf	1687
+3085u/ONN/Falconer FLC-9R.mtf	1979
+3085u/ONN/Fireball ALM-10D.mtf	957
+3085u/ONN/Gallowglas GAL-2GLSA.mtf	1771
+3085u/ONN/Gunslinger GUN-2ERDr.mtf	2371
+3085u/ONN/Ha Otoko 3.mtf	2206
+3085u/ONN/Hatamoto-Chi HTM-28Tr.mtf	2034
+3085u/ONN/Hermes II HER-5Sr.mtf	1242
+3085u/ONN/JagerMech JM7-C3BS.mtf	1354
+3085u/ONN/King Crab KGC-005r.mtf	2335
+3085u/ONN/Mongoose MON-86.mtf	887
+3085u/ONN/Quickdraw QKD-5Mr.mtf	1471
+3085u/ONN/Talon TLN-6W.mtf	1341
+3085u/ONN/UrbanMech UM-R80.mtf	699
+3085u/ONN/Victor VTR-9Ka.mtf	1594
+3085u/Phoenix/Archer ARC-6S.mtf	1694
+3085u/Phoenix/Archer ARC-7S.mtf	1658
+3085u/Phoenix/Archer ARC-8M.mtf	1759
+3085u/Phoenix/Archer ARC-9M.mtf	1811
+3085u/Phoenix/BattleMaster BLR-2C.mtf	1563
+3085u/Phoenix/BattleMaster BLR-3M.mtf	1679
+3085u/Phoenix/BattleMaster BLR-3S.mtf	1441
+3085u/Phoenix/BattleMaster BLR-4S.mtf	2018
+3085u/Phoenix/BattleMaster BLR-5M.mtf	1766
+3085u/Phoenix/BattleMaster BLR-CM.mtf	1883
+3085u/Phoenix/BattleMaster BLR-K3.mtf	1851
+3085u/Phoenix/Crusader CRD-4L.mtf	1309
+3085u/Phoenix/Crusader CRD-5K.mtf	1463
+3085u/Phoenix/Crusader CRD-8S.mtf	1698
+3085u/Phoenix/Griffin GRF-1DS.mtf	1285
+3085u/Phoenix/Griffin GRF-3M.mtf	1521
+3085u/Phoenix/Griffin GRF-5M.mtf	1224
+3085u/Phoenix/Griffin GRF-6CS.mtf	1695
+3085u/Phoenix/Griffin GRF-6S.mtf	1781
+3085u/Phoenix/Griffin IIC 3.mtf	1532
+3085u/Phoenix/Griffin IIC 5.mtf	1344
+3085u/Phoenix/Griffin IIC 7.mtf	1952
+3085u/Phoenix/Griffin IIC 8.mtf	1736
+3085u/Phoenix/Locust IIC 4.mtf	795
+3085u/Phoenix/Locust IIC 7.mtf	980
+3085u/Phoenix/Locust IIC 8.mtf	1119
+3085u/Phoenix/Locust LCT-5M.mtf	719
+3085u/Phoenix/Locust LCT-5W.mtf	695
+3085u/Phoenix/Locust LCT-5W2.mtf	787
+3085u/Phoenix/Locust LCT-6M.mtf	956
+3085u/Phoenix/Longbow LGB-12C.mtf	1686
+3085u/Phoenix/Longbow LGB-12R.mtf	1979
+3085u/Phoenix/Longbow LGB-13NAIS.mtf	1806
+3085u/Phoenix/Marauder II Bounty Hunter.mtf	3767
+3085u/Phoenix/Marauder II C.mtf	2916
+3085u/Phoenix/Marauder II MAD-4K.mtf	2626
+3085u/Phoenix/Marauder II MAD-4S.mtf	2623
+3085u/Phoenix/Marauder II MAD-5W.mtf	2383
+3085u/Phoenix/Marauder II MAD-6M.mtf	2218
+3085u/Phoenix/Marauder IIC 2.mtf	2358
+3085u/Phoenix/Marauder IIC 6.mtf	2646
+3085u/Phoenix/Marauder MAD-5M.mtf	1471
+3085u/Phoenix/Marauder MAD-9M.mtf	1704
+3085u/Phoenix/Marauder MAD-9M2.mtf	1875
+3085u/Phoenix/Marauder MAD-9S.mtf	1786
+3085u/Phoenix/Ostroc OSR-5C.mtf	1788
+3085u/Phoenix/Ostroc OSR-5W.mtf	1655
+3085u/Phoenix/Ostscout OTT-10CS.mtf	862
+3085u/Phoenix/Ostscout OTT-11J.mtf	908
+3085u/Phoenix/Ostscout OTT-7K.mtf	484
+3085u/Phoenix/Ostscout OTT-9CS.mtf	930
+3085u/Phoenix/Ostscout OTT-9S.mtf	855
+3085u/Phoenix/Ostsol OTL-7M.mtf	1581
+3085u/Phoenix/Ostsol OTL-8D.mtf	1462
+3085u/Phoenix/Ostsol OTL-9M.mtf	1871
+3085u/Phoenix/Phoenix Hawk IIC 3.mtf	2448
+3085u/Phoenix/Phoenix Hawk IIC 7.mtf	2219
+3085u/Phoenix/Phoenix Hawk PXH-2.mtf	1145
+3085u/Phoenix/Phoenix Hawk PXH-3M Masters.mtf	1154
+3085u/Phoenix/Phoenix Hawk PXH-3PL.mtf	1244
+3085u/Phoenix/Phoenix Hawk PXH-6D.mtf	1665
+3085u/Phoenix/Phoenix Hawk PXH-7K.mtf	1241
+3085u/Phoenix/Phoenix Hawk PXH-7S.mtf	1496
+3085u/Phoenix/Rifleman IIC 2.mtf	1345
+3085u/Phoenix/Rifleman IIC 3.mtf	1733
+3085u/Phoenix/Rifleman IIC 5.mtf	2343
+3085u/Phoenix/Rifleman IIC 8.mtf	2541
+3085u/Phoenix/Rifleman IIC.mtf	2307
+3085u/Phoenix/Rifleman RFL-3Cr.mtf	1129
+3085u/Phoenix/Rifleman RFL-6D.mtf	1274
+3085u/Phoenix/Rifleman RFL-6X.mtf	1464
+3085u/Phoenix/Rifleman RFL-7M.mtf	1521
+3085u/Phoenix/Rifleman RFL-7X.mtf	1645
+3085u/Phoenix/Rifleman RFL-8X.mtf	1798
+3085u/Phoenix/Shadow Hawk IIC 3.mtf	1471
+3085u/Phoenix/Shadow Hawk IIC 8.mtf	1940
+3085u/Phoenix/Shadow Hawk SHD-11CS.mtf	1700
+3085u/Phoenix/Shadow Hawk SHD-7CS.mtf	1496
+3085u/Phoenix/Shadow Hawk SHD-7M.mtf	1447
+3085u/Phoenix/Stinger STG-3P.mtf	489
+3085u/Phoenix/Stinger STG-6S.mtf	478
+3085u/Phoenix/Stinger STG-7S.mtf	382
+3085u/Phoenix/Thunderbolt TDR-10SE.mtf	2008
+3085u/Phoenix/Thunderbolt TDR-7SE.mtf	1809
+3085u/Phoenix/Thunderbolt TDR-9M.mtf	1648
+3085u/Phoenix/Thunderbolt TDR-9T.mtf	1589
+3085u/Phoenix/Valkyrie VLK-QD1.mtf	878
+3085u/Phoenix/Valkyrie VLK-QD2.mtf	638
+3085u/Phoenix/Valkyrie VLK-QD3.mtf	882
+3085u/Phoenix/Valkyrie VLK-QT2.mtf	863
+3085u/Phoenix/Warhammer IIC 3.mtf	2382
+3085u/Phoenix/Warhammer WHM-10T.mtf	1891
+3085u/Phoenix/Warhammer WHM-8D.mtf	1744
+3085u/Phoenix/Warhammer WHM-8K.mtf	1748
+3085u/Phoenix/Warhammer WHM-8M.mtf	1631
+3085u/Phoenix/Warhammer WHM-9D.mtf	2152
+3085u/Phoenix/Warhammer WHM-9S.mtf	1653
+3085u/Phoenix/Wasp WSP-3A.mtf	401
+3085u/Phoenix/Wasp WSP-3S.mtf	595
+3085u/Phoenix/Wolverine WVR-8C.mtf	1447
+3085u/Phoenix/Wolverine WVR-8K.mtf	1576
+3085u/Phoenix/Wolverine WVR-9M.mtf	1617
+3145/Clans/Kodiak II.mtf	3066
+3145/Clans/Loki Mk II (Hel) (Prime).mtf	2189
+3145/Clans/Thor Mk II (Grand Summoner) (Prime).mtf	2554
+3145/Clans/Thor Mk II (Grand Summoner) A.mtf	2473
+3145/Clans/Thor Mk II (Grand Summoner) C.mtf	2351
+3145/Clans/Thor Mk II (Grand Summoner) D.mtf	2878
+3145/Clans/Tomahawk (Prime).mtf	3101
+3145/Clans/Tomahawk A.mtf	2762
+3145/Clans/Tomahawk B.mtf	3323
+3145/Clans/Tomahawk II A.mtf	2697
+3145/Clans/Tomahawk II C.mtf	2938
+3145/Clans/Vulture (Mad Dog) Mk III B.mtf	2572
+3145/Clans/Vulture (Mad Dog) Mk III C.mtf	2299
+3145/Clans/Vulture (Mad Dog) Mk III Prime.mtf	2729
+3145/Clans/Vulture Mk III (Mad Dog Mk III) A.mtf	1880
+3145/Davion/Centurion CN11-O.mtf	1236
+3145/Kurita/Avalanche AVL-1O.mtf	1540
+3145/Kurita/Avalanche AVL-1OA.mtf	1484
+3145/Kurita/Avalanche AVL-1OC.mtf	1341
+3145/Kurita/Avalanche AVL-1ON.mtf	1873
+3145/Kurita/Exhumer EXR-2X.mtf	1468
+3145/Kurita/Tenshi TN-10-OR.mtf	2237
+3145/Liao/Gun GN-2OA.mtf	685
+3145/Marik/Gambit GBT-1L.mtf	796
+3145/Marik/Havoc HVC-P6.mtf	1255
+3145/Merc/Black Hawk (Standard) 3.mtf	2317
+3145/Merc/Black Hawk (Standard).mtf	2183
+3145/Merc/Cadaver CVR-A1.mtf	962
+3145/Merc/Hound HD-2F.mtf	1389
+3145/Merc/Mad Cat Mk IV PR.mtf	2702
+3145/Merc/Tiburon.mtf	1841
+3145/NTNU RS/Banshee BNC-9S2.mtf	2426
+3145/NTNU RS/Blackjack BJ-2r.mtf	1136
+3145/NTNU RS/Commando COM-8S.mtf	775
+3145/NTNU RS/Cygnus 4.mtf	2570
+3145/NTNU RS/Ghost GST-50.mtf	1114
+3145/NTNU RS/Griffin GRF-6S2.mtf	1870
+3145/NTNU RS/Hauptmann HA1-OM.mtf	2214
+3145/NTNU RS/Javelin JVN-11P.mtf	680
+3145/NTNU RS/Jupiter 4.mtf	2955
+3145/NTNU RS/Legionnaire LGN-2K.mtf	1597
+3145/NTNU RS/Locust LCT-5M2.mtf	693
+3145/NTNU RS/Locust LCT-5M3.mtf	929
+3145/NTNU RS/Mad Cat III 3.mtf	2515
+3145/NTNU RS/Mad Cat III 4.mtf	2061
+3145/NTNU RS/Mad Cat III 5.mtf	2095
+3145/NTNU RS/Mad Cat Mk II 4.mtf	2962
+3145/NTNU RS/Maelstrom MTR-7K.mtf	2462
+3145/NTNU RS/Morrigan 5.mtf	1904
+3145/NTNU RS/NTNU/BattleMaster C 2.mtf	2538
+3145/NTNU RS/NTNU/Hollander BZK-G2.mtf	895
+3145/NTNU RS/NTNU/Shogun SHG-3E.mtf	1988
+3145/NTNU RS/NTNU/Tempest TMP-4M.mtf	1937
+3145/NTNU RS/Ocelot 4.mtf	1468
+3145/NTNU RS/Quickdraw QKD-9M.mtf	1690
+3145/NTNU RS/Salamander PPR-7T.mtf	1647
+3145/NTNU RS/Shadow Cat II 3.mtf	2387
+3145/NTNU RS/Shadow Cat II 4.mtf	1986
+3145/NTNU RS/Shockwave SKW-6H.mtf	1364
+3145/NTNU RS/Sphinx 3.mtf	3396
+3145/NTNU RS/Sphinx 4.mtf	1952
+3145/NTNU RS/Strider SR1-OH.mtf	1192
+3145/NTNU RS/Strider SR1-OM.mtf	607
+3145/NTNU RS/Sun Cobra 2.mtf	2394
+3145/NTNU RS/Targe TRG-3M.mtf	1233
+3145/NTNU RS/Templar TLR1-OR.mtf	2423
+3145/NTNU RS/Thunderbolt TDR-10S.mtf	1766
+3145/NTNU RS/Titan TI-1Aj.mtf	2328
+3145/NTNU RS/Titan TI-1Ar.mtf	2165
+3145/NTNU RS/Tundra Wolf 5.mtf	2645
+3145/NTNU RS/Valkyrie VLK-QD8.mtf	787
+3145/NTNU RS/Warhammer IIC 10.mtf	2290
+3145/NTNU RS/Warhammer IIC 11.mtf	2021
+3145/NTNU RS/Wasp WSP-3K.mtf	477
+3145/Republic/Malice MAL-XP.mtf	2016
+3145/Republic/Malice MAL-XT.mtf	1852
+3145/Steiner/Firestarter FS9-M2.mtf	751
+3145/Steiner/Firestarter FS9-M3.mtf	866
+3145/Steiner/Gotterdammerung GTD-20S.mtf	1727
+3145/Steiner/Scourge SCG-WD1.mtf	2061
+Arano Restoration/Atlas II AS7-D-HT.mtf	2205
+Battlecorps/Banshee BNC-9S.mtf	2496
+Battlecorps/Orion ON1-K (Kerensky).mtf	1821
+Core Rules/Rakshasa MDG-3D.mtf	2100
+Dark Age/Atlas AS7-K2 (Jedra).mtf	1971
+Dark Age/Mad Cat III (Eve).mtf	2393
+Dark Age/Mad Cat III 2 (MWDA).mtf	2095
+Dark Age/Mad Cat III Dark Age RS.mtf	2061
+Dark Age/Pack Hunter II (Isis).mtf	1276
+Dark Age/Ryoken II Tassa.mtf	3103
+Dark Age/Yu Huang Carson.mtf	2464
+Dossiers/Bounty Hunter/Javelin JVN-11D Farrell.mtf	1155
+Dossiers/Bounty Hunter/Shadow Hawk SHD-5D (Sandy).mtf	1517
+Dossiers/Lamenkov's Liability/Prefect PRF-1R Veronica.mtf	1835
+Dossiers/Youling Zhanshi/Duan Gung (Vaughn).mtf	851
+Dossiers/Youling Zhanshi/Men Shen (Li).mtf	1550
+ER 2750/BattleMaster BLR-1GHE HellSlinger.mtf	1712
+ER 2750/BattleMaster BLR-1Gd.mtf	1586
+ER 2750/Crab CRB-27sl.mtf	1309
+ER 2750/Dervish DV-6Md.mtf	1251
+ER 2750/Hammerhands HMH-3D Kessem.mtf	1413
+ER 2750/Lancelot LNC25-01sl.mtf	1546
+ER 2750/Mackie MSK-9HKR Kill Roys Little Buddy.mtf	2162
+ER 2750/Phoenix Hawk PXH-1Kk.mtf	1139
+ER 2750/Stalker STK-3Fk.mtf	1742
+ER 2750/Thunderbolt TDR-5Sd.mtf	1392
+ER 2750/Victor VTR-9B (Shoji).mtf	1531
+ER 2750/Warhammer WHM-6Rk.mtf	1621
+ER 2750/Wyvern WVE-5Nsl.mtf	1207
+Era Digests/Age of War/Hector HOR-1B.mtf	949
+Era Digests/Age of War/Hector HOR-1C.mtf	993
+Force Manuals/Davion/Atlas AS7-D (Ian).mtf	2463
+Force Manuals/Davion/Awesome AWS-8V _Pretty Baby_.mtf	1893
+Force Manuals/Davion/Blackjack BJ-1 _Arrow_.mtf	1180
+Force Manuals/Davion/Javelin JVN-10F (Shinto).mtf	835
+Force Manuals/Davion/Longbow LGB-0W (Vijay).mtf	1435
+Force Manuals/Davion/Marauder MAD-3D (Sanchez).mtf	1832
+Force Manuals/Davion/Rifleman RFL-4D (Cyrus).mtf	1428
+Force Manuals/Davion/Shadow Hawk SHD-2H (Berkowitz).mtf	1400
+Force Manuals/Davion/Thug THG-11E (Flanagan).mtf	1809
+Force Manuals/Davion/Valkyrie VLK-QD (Karano).mtf	826
+Force Manuals/Kurita/Atlas AS7-S (Hanssen).mtf	2295
+Force Manuals/Kurita/Catapult CPLT-K2 (Kasigi).mtf	1597
+Force Manuals/Kurita/Guillotine GLT-3N (Estridsen).mtf	1846
+Force Manuals/Kurita/Hatamoto-Chi HTM-27T (Lowenbrau).mtf	1865
+Force Manuals/Kurita/Jenner JR7-D (Webster).mtf	1086
+Force Manuals/Kurita/Kintaro KTO-19 (Omar).mtf	1420
+Force Manuals/Kurita/Ostsol OTL-4D (Ragnar).mtf	1308
+Force Manuals/Kurita/Ostsol OTL-5M (Maki).mtf	1473
+Force Manuals/Kurita/Panther PNT-10ALAG.mtf	916
+Force Manuals/Kurita/Panther PNT-9ALAG.mtf	804
+Force Manuals/Kurita/Panther PNT-CM.mtf	726
+Force Manuals/Mercs/Archer ARC-4M (Ismail).mtf	1500
+Force Manuals/Mercs/Banshee BNC-3E (El Gaupo).mtf	1956
+Force Manuals/Mercs/Crockett CRK-5003-0 (Saddleford).mtf	1855
+Force Manuals/Mercs/Crusader CRD-3R (Bear).mtf	1206
+Force Manuals/Mercs/Dervish DV-6M (Turner).mtf	1417
+Force Packs/Wolfs Dragoons/Archer C 2.mtf	2167
+Golden Century/Coyotl A.mtf	1753
+Golden Century/Coyotl B.mtf	1447
+Golden Century/Coyotl Prime.mtf	1974
+Golden Century/Drift Shag.mtf	1512
+Golden Century/Fox.mtf	2091
+Golden Century/Lancelot C 2.mtf	2571
+Golden Century/Lancelot C.mtf	1960
+Golden Century/Lupus A.mtf	1927
+Golden Century/Lupus B.mtf	1985
+Golden Century/Lupus Prime.mtf	2428
+Golden Century/Lynx C.mtf	2712
+Golden Century/Masauwu.mtf	2299
+Golden Century/Minsk MNK-101.mtf	2024
+Golden Century/Minsk.mtf	2028
+Golden Century/Mongoose C 2.mtf	1620
+Golden Century/Mongoose C.mtf	1386
+Golden Century/Omni-Corvis A.mtf	1977
+Golden Century/Omni-Corvis Prime.mtf	1678
+Golden Century/Pulverizer.mtf	2506
+Golden Century/Spartan C.mtf	2514
+Golden Century/Storm Giant 2.mtf	2891
+Golden Century/Storm Giant.mtf	2676
+Golden Century/Sun Bear A.mtf	2418
+Golden Century/Sun Bear B.mtf	2144
+Golden Century/Sun Bear Prime.mtf	2022
+Golden Century/Vision Quest 2.mtf	2556
+Golden Century/Vision Quest.mtf	2458
+Golden Century/Wakazashi.mtf	2909
+Golden Century/Woodsman A.mtf	2741
+Golden Century/Woodsman B.mtf	2414
+Golden Century/Woodsman Prime.mtf	2623
+Gothic/Rifleman RFL-3B.mtf	1187
+Gothic/UrbanMech UM-R60B.mtf	598
+Historicals/Hist LOT II/Dragoon AEM-01.mtf	1669
+Historicals/Hist LOT II/Dragoon AEM-02.mtf	1691
+Historicals/Hist LOT II/Dragoon AEM-03.mtf	1562
+Historicals/Hist LOT II/Dragoon AEM-04.mtf	1710
+Historicals/Hist Reunification War/Alfar AL-A1.mtf	1447
+Historicals/Hist Reunification War/Alfar AL-D1 Dokkalfar.mtf	1458
+Historicals/Hist Reunification War/Talos TLS-1B.mtf	924
+Historicals/Hist Second SW/Thunderbolt TDR-5L.mtf	1546
+Historicals/Hist Second SW/Thunderbolt TDR-5LS.mtf	1374
+ISP2/Rampage RMP-2G.mtf	1444
+ISP2/Rampage RMP-4G.mtf	2130
+ISP2/Rampage RMP-5G.mtf	1933
+Iron Wind Metals/Thor II (Grand Summoner) E.mtf	2638
+Jihad Secrets/Mercury II MCY-100.mtf	1376
+Jihad Secrets/Preta C-PRT-OS Caelestis.mtf	1566
+Jihad Secrets/Stag ST-14G.mtf	1351
+Operation Klondike/Annihilator ANH-1G.mtf	2274
+Operation Klondike/Annihilator ANH-1X.mtf	1926
+Operation Klondike/Annihilator Bryan Gausszilla.mtf	2455
+Operation Klondike/Annihilator C2.mtf	2722
+Operation Klondike/Champion CHP-1Nb.mtf	1632
+Operation Klondike/Champion CHP-1Nb2.mtf	1559
+Operation Klondike/Crockett CRK-5003-1b.mtf	2307
+Operation Klondike/Exterminator EXT-4Db.mtf	1694
+Operation Klondike/Falcon FLC-4Nb Saho.mtf	774
+Operation Klondike/Falcon FLC-4Nb-PP.mtf	881
+Operation Klondike/Falcon FLC-4Nb-PP2.mtf	947
+Operation Klondike/Falcon FLC-4Nb.mtf	947
+Operation Klondike/Firefly FFL-3A.mtf	797
+Operation Klondike/Firefly FFL-3PP.mtf	888
+Operation Klondike/Firefly FFL-3PP2.mtf	873
+Operation Klondike/Firefly FFL-3PP3.mtf	808
+Operation Klondike/Firefly FFL-3SLE.mtf	876
+Operation Klondike/Griffin GRF-2N.mtf	1606
+Operation Klondike/Griffin GRF-2N2.mtf	1513
+Operation Klondike/Hermes HER-1Sb.mtf	1112
+Operation Klondike/Hoplite HOP-4Bb.mtf	1413
+Operation Klondike/Hoplite HOP-4Cb.mtf	1377
+Operation Klondike/Imp IMP-1A.mtf	2215
+Operation Klondike/Imp IMP-1B.mtf	2349
+Operation Klondike/Imp IMP-1C.mtf	2480
+Operation Klondike/Sentinel STN-3Lb.mtf	1260
+Operation Klondike/Shogun SHG-2H.mtf	2087
+Operation Klondike/Sling SL-1G.mtf	578
+Operation Klondike/Sling SL-1H.mtf	731
+Operation Klondike/Stalker STK-3Fb.mtf	2029
+Operation Klondike/Thorn THE-Nb.mtf	740
+Operation Klondike/Thunderbolt TDR-5Sb.mtf	1613
+Operation Klondike/Thunderbolt TDR-5Sb2.mtf	1561
+ProtoTypes/Grasshopper GHR-7P.mtf	1806
+ProtoTypes/Orion ON3-M.mtf	1826
+ProtoTypes/Pandarus LFA-1A.mtf	1589
+ProtoTypes/Wolf Trap (Tora) WFT-2B.mtf	1439
+RS Jihad/Deimos H.mtf	3344
+RS Jihad/Shadow Hawk SHD-11CS2.mtf	1779
+RS Succession Wars/Javelin JVN-10A.mtf	653
+RS Succession Wars/Thunderbolt TDR-5D.mtf	1231
+RS Succession Wars/Zeus ZEU-6A.mtf	1405
+RS Unique/Assassin Alice.mtf	1507
+RS Unique/Bandersnatch Horus.mtf	1584
+RS Unique/Daikyu Tabitha.mtf	1804
+RS Unique/Emperor Nerran.mtf	2247
+RS Unique/Excalibur Cernunnos.mtf	1778
+RS Unique/Grand Dragon DRG-1G Douglas.mtf	1076
+RS Unique/Great Wyrm Aemelia.mtf	1772
+RS Unique/Gunslinger Jared.mtf	1813
+RS Unique/Hercules Julius.mtf	1644
+RS Unique/Jenner Samuli.mtf	1001
+RS Unique/Merlin Porter.mtf	1233
+RS Unique/Snake Alexi.mtf	1316
+RS Unique/Stealth Anna.mtf	1540
+RS Unique/Wolf Trap Daitama.mtf	1290
+Rec Guides ilClan/Vol 1/Dominator.mtf	3018
+Rec Guides ilClan/Vol 1/Grasshopper GHR-8K.mtf	1754
+Rec Guides ilClan/Vol 1/Griffin C.mtf	2131
+Rec Guides ilClan/Vol 1/Griffin GRF-1RG.mtf	1141
+Rec Guides ilClan/Vol 1/Griffin GRF-3N.mtf	1560
+Rec Guides ilClan/Vol 1/Griffin GRF-3RG.mtf	1213
+Rec Guides ilClan/Vol 1/Loki (Hellbringer) J.mtf	2415
+Rec Guides ilClan/Vol 1/Pack Hunter 5.mtf	1644
+Rec Guides ilClan/Vol 10/Archer (Wolf).mtf	2365
+Rec Guides ilClan/Vol 10/Archer ARC-2Rb.mtf	1705
+Rec Guides ilClan/Vol 10/Archer ARC-4M.mtf	1705
+Rec Guides ilClan/Vol 10/Archer ARC-4M2.mtf	1742
+Rec Guides ilClan/Vol 10/Archer ARC-5R.mtf	1672
+Rec Guides ilClan/Vol 10/Archer ARC-9R.mtf	1668
+Rec Guides ilClan/Vol 10/Archer C.mtf	1811
+Rec Guides ilClan/Vol 10/Centurion CN10-D.mtf	1260
+Rec Guides ilClan/Vol 10/Crucible.mtf	3108
+Rec Guides ilClan/Vol 10/Hermit Crab HMC-13.mtf	731
+Rec Guides ilClan/Vol 10/Hermit Crab HMC-14.mtf	844
+Rec Guides ilClan/Vol 10/Hermit Crab HMC-15.mtf	742
+Rec Guides ilClan/Vol 10/Vulture (Mad Dog) DD.mtf	1970
+Rec Guides ilClan/Vol 10/Vulture (Mad Dog) G.mtf	2503
+Rec Guides ilClan/Vol 11/Peregrine (Horned Owl) 2.mtf	1191
+Rec Guides ilClan/Vol 11/Peregrine (Horned Owl) 3.mtf	1545
+Rec Guides ilClan/Vol 11/Peregrine (Horned Owl) 6.mtf	1475
+Rec Guides ilClan/Vol 11/Peregrine (Horned Owl).mtf	1434
+Rec Guides ilClan/Vol 11/Phoenix Hawk C 2.mtf	2187
+Rec Guides ilClan/Vol 11/Phoenix Hawk C.mtf	1396
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-2K.mtf	1271
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-3D.mtf	1315
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-3K.mtf	1359
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-3M.mtf	1307
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-3S.mtf	1237
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-4M.mtf	1327
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-9.mtf	1244
+Rec Guides ilClan/Vol 11/Uller (Kit Fox) G.mtf	1368
+Rec Guides ilClan/Vol 11/Uller (Kit Fox) J.mtf	1178
+Rec Guides ilClan/Vol 12/Black Knight BL-18-KNT.mtf	2585
+Rec Guides ilClan/Vol 12/Shadow Hawk C.mtf	1309
+Rec Guides ilClan/Vol 12/Shadow Hawk SHD-2D2.mtf	1049
+Rec Guides ilClan/Vol 12/Shadow Hawk SHD-2Hb.mtf	1354
+Rec Guides ilClan/Vol 12/Shadow Hawk SHD-4H.mtf	1569
+Rec Guides ilClan/Vol 12/Shadow Hawk SHD-5M.mtf	1430
+Rec Guides ilClan/Vol 12/Shadow Hawk SHD-7H.mtf	1394
+Rec Guides ilClan/Vol 12/Viper (Black Python) .mtf	2813
+Rec Guides ilClan/Vol 12/Viper (Black Python) 2.mtf	2520
+Rec Guides ilClan/Vol 12/Viper (Black Python) 5.mtf	2925
+Rec Guides ilClan/Vol 13/Daishi (Dire Wolf) E.mtf	2814
+Rec Guides ilClan/Vol 13/Galahad (Glass Spider) 2.mtf	2038
+Rec Guides ilClan/Vol 13/Galahad (Glass Spider).mtf	1825
+Rec Guides ilClan/Vol 13/Hunchback IIC 5.mtf	1534
+Rec Guides ilClan/Vol 13/Stinger C 2.mtf	754
+Rec Guides ilClan/Vol 13/Stinger C.mtf	592
+Rec Guides ilClan/Vol 13/Stinger STG-3Gb.mtf	674
+Rec Guides ilClan/Vol 13/Stinger STG-4G.mtf	541
+Rec Guides ilClan/Vol 13/Stinger STG-5M.mtf	432
+Rec Guides ilClan/Vol 13/Stinger STG-6G.mtf	503
+Rec Guides ilClan/Vol 13/Stinger STG-6R.mtf	454
+Rec Guides ilClan/Vol 14/Black Hawk (Nova) R.mtf	1597
+Rec Guides ilClan/Vol 14/Griffin IIC 2.mtf	1516
+Rec Guides ilClan/Vol 14/Griffin IIC.mtf	1608
+Rec Guides ilClan/Vol 14/Ostsol OTL-5M.mtf	1245
+Rec Guides ilClan/Vol 14/Ostsol OTL-8E.mtf	1552
+Rec Guides ilClan/Vol 14/Ostsol OTL-8F.mtf	1698
+Rec Guides ilClan/Vol 15/Black Lanner G.mtf	1929
+Rec Guides ilClan/Vol 15/Fire Falcon L.mtf	1665
+Rec Guides ilClan/Vol 15/Phoenix Hawk IIC 2.mtf	2892
+Rec Guides ilClan/Vol 15/Phoenix Hawk IIC 9.mtf	2469
+Rec Guides ilClan/Vol 15/Phoenix Hawk IIC.mtf	2057
+Rec Guides ilClan/Vol 15/Thunderbolt C 2.mtf	2170
+Rec Guides ilClan/Vol 15/Thunderbolt C.mtf	1671
+Rec Guides ilClan/Vol 15/Thunderbolt TDR-7M.mtf	1495
+Rec Guides ilClan/Vol 15/Thunderbolt TDR-8M.mtf	1644
+Rec Guides ilClan/Vol 15/Thunderbolt TDR-9S.mtf	1494
+Rec Guides ilClan/Vol 15/Thunderbolt TDR-9SE.mtf	1439
+Rec Guides ilClan/Vol 15/Thunderbolt TDR-9W.mtf	1985
+Rec Guides ilClan/Vol 16/Locust C.mtf	672
+Rec Guides ilClan/Vol 16/Locust IIC 2.mtf	937
+Rec Guides ilClan/Vol 16/Locust IIC 3.mtf	980
+Rec Guides ilClan/Vol 16/Locust IIC.mtf	1100
+Rec Guides ilClan/Vol 16/Locust LCT-1Vb.mtf	642
+Rec Guides ilClan/Vol 16/Locust LCT-3D.mtf	436
+Rec Guides ilClan/Vol 16/Locust LCT-3M.mtf	522
+Rec Guides ilClan/Vol 16/Locust LCT-3S.mtf	483
+Rec Guides ilClan/Vol 16/Locust LCT-7S.mtf	706
+Rec Guides ilClan/Vol 16/Locust LCT-7V2.mtf	634
+Rec Guides ilClan/Vol 16/Turkina M.mtf	2495
+Rec Guides ilClan/Vol 17/Banshee BNC-12S.mtf	2562
+Rec Guides ilClan/Vol 17/Crossbow E.mtf	1558
+Rec Guides ilClan/Vol 17/Crossbow G.mtf	1725
+Rec Guides ilClan/Vol 17/Crusader CRD-4BR.mtf	1407
+Rec Guides ilClan/Vol 17/Crusader CRD-4D.mtf	1309
+Rec Guides ilClan/Vol 17/Crusader CRD-4K.mtf	1268
+Rec Guides ilClan/Vol 17/Crusader CRD-5M.mtf	1408
+Rec Guides ilClan/Vol 17/Crusader CRD-5S.mtf	1446
+Rec Guides ilClan/Vol 17/Crusader CRD-6D.mtf	1498
+Rec Guides ilClan/Vol 17/Crusader CRD-6T.mtf	1890
+Rec Guides ilClan/Vol 17/Crusader CRD-8R.mtf	1600
+Rec Guides ilClan/Vol 17/Kraken (Bane).mtf	1950
+Rec Guides ilClan/Vol 18/Enforcer ENF-5R.mtf	1192
+Rec Guides ilClan/Vol 18/Eris ERS-2H.mtf	1674
+Rec Guides ilClan/Vol 18/Jenner IIC 2.mtf	1406
+Rec Guides ilClan/Vol 18/Jenner IIC.mtf	1047
+Rec Guides ilClan/Vol 18/Jenner JR7-N.mtf	1233
+Rec Guides ilClan/Vol 18/Wolverine WVR-10R.mtf	1791
+Rec Guides ilClan/Vol 18/Wolverine WVR-10V2.mtf	1747
+Rec Guides ilClan/Vol 18/Wolverine WVR-11M.mtf	1778
+Rec Guides ilClan/Vol 18/Wolverine WVR-7D.mtf	1314
+Rec Guides ilClan/Vol 18/Wolverine WVR-7K.mtf	1331
+Rec Guides ilClan/Vol 18/Wolverine WVR-7M.mtf	1673
+Rec Guides ilClan/Vol 18/Wolverine WVR-7M2.mtf	1752
+Rec Guides ilClan/Vol 18/Wolverine WVR-9R.mtf	1481
+Rec Guides ilClan/Vol 19/Cougar H.mtf	1323
+Rec Guides ilClan/Vol 19/Cougar T.mtf	1748
+Rec Guides ilClan/Vol 19/Iron Cheetah A.mtf	2708
+Rec Guides ilClan/Vol 19/Iron Cheetah B.mtf	3303
+Rec Guides ilClan/Vol 19/Iron Cheetah C.mtf	2915
+Rec Guides ilClan/Vol 19/Iron Cheetah D.mtf	2871
+Rec Guides ilClan/Vol 19/Iron Cheetah Prime.mtf	3155
+Rec Guides ilClan/Vol 19/Mercury MCY-105.mtf	795
+Rec Guides ilClan/Vol 19/Orion C 2.mtf	2026
+Rec Guides ilClan/Vol 2/Behemoth (Stone Rhino) 7.mtf	2916
+Rec Guides ilClan/Vol 2/Behemoth BHN-6H.mtf	1703
+Rec Guides ilClan/Vol 2/Grendel (Mongrel) G.mtf	2209
+Rec Guides ilClan/Vol 2/Zeus ZEU-11S.mtf	2280
+Rec Guides ilClan/Vol 20/Hellion D.mtf	1761
+Rec Guides ilClan/Vol 20/Hellion E.mtf	1292
+Rec Guides ilClan/Vol 20/Longbow LGB-0W2.mtf	1410
+Rec Guides ilClan/Vol 20/Longbow LGB-10C.mtf	1898
+Rec Guides ilClan/Vol 20/Longbow LGB-10K.mtf	1791
+Rec Guides ilClan/Vol 20/Longbow LGB-8C.mtf	1653
+Rec Guides ilClan/Vol 20/Masakari (Warhawk) F.mtf	2775
+Rec Guides ilClan/Vol 20/Masakari (Warhawk) I.mtf	3026
+Rec Guides ilClan/Vol 20/Shadow Hawk IIC 10.mtf	1760
+Rec Guides ilClan/Vol 20/Shadow Hawk IIC 2.mtf	1763
+Rec Guides ilClan/Vol 20/Shadow Hawk IIC.mtf	1732
+Rec Guides ilClan/Vol 21/Hankyu (Arctic Cheetah) T.mtf	1429
+Rec Guides ilClan/Vol 21/Hunchback C.mtf	1893
+Rec Guides ilClan/Vol 21/Ostroc OSR-2D.mtf	1396
+Rec Guides ilClan/Vol 21/Ostroc OSR-3M.mtf	1594
+Rec Guides ilClan/Vol 21/Ostroc OSR-9C.mtf	1230
+Rec Guides ilClan/Vol 21/Regent B.mtf	2744
+Rec Guides ilClan/Vol 21/Regent Prime.mtf	2437
+Rec Guides ilClan/Vol 22/Battle Cobra F.mtf	1507
+Rec Guides ilClan/Vol 22/Battle Cobra T.mtf	1666
+Rec Guides ilClan/Vol 22/Night Gyr T.mtf	2767
+Rec Guides ilClan/Vol 23/Grand Crusader GRN-D-02-B.mtf	1937
+Rec Guides ilClan/Vol 23/Katana (Crockett) CRK-5006-1.mtf	2363
+Rec Guides ilClan/Vol 23/Nexus NXS1-C.mtf	804
+Rec Guides ilClan/Vol 23/Nova Cat M.mtf	2024
+Rec Guides ilClan/Vol 23/Nova Cat T.mtf	2855
+Rec Guides ilClan/Vol 23/Raijin RJN 101-B.mtf	1383
+Rec Guides ilClan/Vol 23/Raijin RJN 101-C.mtf	1389
+Rec Guides ilClan/Vol 23/Star Crusader A.mtf	2904
+Rec Guides ilClan/Vol 23/Star Crusader Prime.mtf	3325
+Rec Guides ilClan/Vol 24/Annihilator ANH-5W.mtf	2595
+Rec Guides ilClan/Vol 24/Atlas AS7-K-DC.mtf	2158
+Rec Guides ilClan/Vol 24/Atlas AS7-S3-DC.mtf	2278
+Rec Guides ilClan/Vol 24/Atlas AS7-S3.mtf	2378
+Rec Guides ilClan/Vol 24/Atlas C 2.mtf	2736
+Rec Guides ilClan/Vol 24/Atlas C.mtf	2340
+Rec Guides ilClan/Vol 24/Grand Dragon DRG-12K.mtf	2265
+Rec Guides ilClan/Vol 25/Chameleon CLN-8V.mtf	1426
+Rec Guides ilClan/Vol 25/Chameleon TRC-4B.mtf	999
+Rec Guides ilClan/Vol 25/Chameleon TRC-4C.mtf	999
+Rec Guides ilClan/Vol 25/Wraith TR5.mtf	1581
+Rec Guides ilClan/Vol 26/Hermes II HER-7A.mtf	1121
+Rec Guides ilClan/Vol 26/Merlin MLN-1D.mtf	1370
+Rec Guides ilClan/Vol 26/Naga II A.mtf	2160
+Rec Guides ilClan/Vol 26/Naga II C.mtf	2177
+Rec Guides ilClan/Vol 26/Naga II H.mtf	2284
+Rec Guides ilClan/Vol 26/Naga II Prime.mtf	1840
+Rec Guides ilClan/Vol 26/Quickdraw QKD-9G.mtf	2224
+Rec Guides ilClan/Vol 27/Phantom K.mtf	1387
+Rec Guides ilClan/Vol 28/Devastator DVS-11.mtf	3170
+Rec Guides ilClan/Vol 3/BattleMaster BLR-3M-DC.mtf	1627
+Rec Guides ilClan/Vol 3/BattleMaster BLR-6C.mtf	1557
+Rec Guides ilClan/Vol 3/BattleMaster BLR-6G.mtf	1960
+Rec Guides ilClan/Vol 3/BattleMaster C 3.mtf	2532
+Rec Guides ilClan/Vol 3/Puma (Adder) L.mtf	1738
+Rec Guides ilClan/Vol 3/Shadow Cat III A.mtf	2005
+Rec Guides ilClan/Vol 3/Shadow Cat III Prime.mtf	2021
+Rec Guides ilClan/Vol 3/Thor (Summoner) AA.mtf	2216
+Rec Guides ilClan/Vol 3/Thor (Summoner) Q.mtf	2479
+Rec Guides ilClan/Vol 30/Hellhound (Conjurer) 6.mtf	2223
+Rec Guides ilClan/Vol 30/Hellhound II-P (Hellcat-P).mtf	1777
+Rec Guides ilClan/Vol 31/Javelin JVN-12N.mtf	795
+Rec Guides ilClan/Vol 32/JagerMech_JM7-DD.mtf	1690
+Rec Guides ilClan/Vol 32/Viper_VP-1.mtf	1609
+Rec Guides ilClan/Vol 32/Viper_VP-5.mtf	1539
+Rec Guides ilClan/Vol 32/Viper_VP-8.mtf	2679
+Rec Guides ilClan/Vol 33/Mauler MAL-4R.mtf	2050
+Rec Guides ilClan/Vol 4/Awesome AWS-11H.mtf	2036
+Rec Guides ilClan/Vol 4/Blackjack BJ-5.mtf	1165
+Rec Guides ilClan/Vol 4/Fenris (Ice Ferret) F.mtf	1771
+Rec Guides ilClan/Vol 4/Fenris (Ice Ferret) J.mtf	1739
+Rec Guides ilClan/Vol 4/Warhammer IIC 13.mtf	2715
+Rec Guides ilClan/Vol 4/Warhammer IIC 2.mtf	2482
+Rec Guides ilClan/Vol 4/Warhammer IIC.mtf	2570
+Rec Guides ilClan/Vol 4/Wasp WSP-1S.mtf	423
+Rec Guides ilClan/Vol 4/Wasp WSP-3M.mtf	394
+Rec Guides ilClan/Vol 4/Wasp WSP-3W.mtf	342
+Rec Guides ilClan/Vol 4/Wasp WSP-4W.mtf	551
+Rec Guides ilClan/Vol 4/Wasp WSP-5A.mtf	517
+Rec Guides ilClan/Vol 5/Hellhound (Conjurer) 7.mtf	1845
+Rec Guides ilClan/Vol 5/Hellhound (Conjurer).mtf	1813
+Rec Guides ilClan/Vol 5/Mad Cat (Timber Wolf) N.mtf	2862
+Rec Guides ilClan/Vol 5/Mad Cat (Timber Wolf) W.mtf	2791
+Rec Guides ilClan/Vol 5/Marauder II MAD-10D.mtf	2741
+Rec Guides ilClan/Vol 5/Marauder II MAD-5A.mtf	2058
+Rec Guides ilClan/Vol 5/Marauder II MAD-5B.mtf	2589
+Rec Guides ilClan/Vol 5/Marauder II MAD-5C.mtf	2024
+Rec Guides ilClan/Vol 5/Marauder II MAD-6A.mtf	2367
+Rec Guides ilClan/Vol 5/Marauder II MAD-6C.mtf	2346
+Rec Guides ilClan/Vol 6/Marauder Bounty Hunter 3015.mtf	1919
+Rec Guides ilClan/Vol 6/Marauder Bounty Hunter 3044.mtf	2103
+Rec Guides ilClan/Vol 6/Marauder Bounty Hunter 3138.mtf	2708
+Rec Guides ilClan/Vol 6/Marauder C.mtf	1711
+Rec Guides ilClan/Vol 6/Marauder IIC 10.mtf	2877
+Rec Guides ilClan/Vol 6/Marauder IIC 8.mtf	2554
+Rec Guides ilClan/Vol 6/Marauder IIC 9.mtf	2595
+Rec Guides ilClan/Vol 6/Marauder IIC.mtf	2680
+Rec Guides ilClan/Vol 6/Marauder MAD-2T.mtf	1646
+Rec Guides ilClan/Vol 6/Marauder MAD-5D-DC.mtf	1787
+Rec Guides ilClan/Vol 6/Marauder MAD-5D.mtf	1787
+Rec Guides ilClan/Vol 6/Marauder MAD-5S.mtf	1799
+Rec Guides ilClan/Vol 6/Marauder MAD-7C.mtf	1810
+Rec Guides ilClan/Vol 6/Marauder MAD-7M.mtf	1908
+Rec Guides ilClan/Vol 6/Marauder MAD-7R.mtf	1832
+Rec Guides ilClan/Vol 6/Marauder MAD-7S.mtf	1903
+Rec Guides ilClan/Vol 7/Koshi (Mist Lynx) T.mtf	971
+Rec Guides ilClan/Vol 7/Ryoken (Stormcrow) I.mtf	2319
+Rec Guides ilClan/Vol 7/Ryoken (Stormcrow) P.mtf	2213
+Rec Guides ilClan/Vol 7/Ryoken (Stormcrow) T.mtf	2280
+Rec Guides ilClan/Vol 7/Vixen (Incubus) 2.mtf	1913
+Rec Guides ilClan/Vol 7/Vixen (Incubus) 3.mtf	1324
+Rec Guides ilClan/Vol 7/Vixen (Incubus) 7.mtf	1175
+Rec Guides ilClan/Vol 7/Vixen (Incubus) 8.mtf	1557
+Rec Guides ilClan/Vol 7/Warhammer C 2.mtf	2157
+Rec Guides ilClan/Vol 7/Warhammer C 3.mtf	2772
+Rec Guides ilClan/Vol 7/Warhammer C.mtf	1728
+Rec Guides ilClan/Vol 7/Warhammer WHM-7A.mtf	1679
+Rec Guides ilClan/Vol 7/Warhammer WHM-7K.mtf	1651
+Rec Guides ilClan/Vol 7/Warhammer WHM-7M-DC.mtf	1402
+Rec Guides ilClan/Vol 7/Warhammer WHM-7M.mtf	1487
+Rec Guides ilClan/Vol 7/Warhammer WHM-7S.mtf	1477
+Rec Guides ilClan/Vol 7/Warhammer WHM-8R.mtf	1697
+Rec Guides ilClan/Vol 8/Baboon (Howler) 4.mtf	506
+Rec Guides ilClan/Vol 8/Baboon (Howler) 5.mtf	1363
+Rec Guides ilClan/Vol 8/Dasher (Fire Moth) M.mtf	1200
+Rec Guides ilClan/Vol 8/Dasher (Fire Moth) P.mtf	841
+Rec Guides ilClan/Vol 8/Devil.mtf	1691
+Rec Guides ilClan/Vol 8/Dragonfly (Viper) L.mtf	1417
+Rec Guides ilClan/Vol 8/Dragonfly (Viper) M.mtf	2054
+Rec Guides ilClan/Vol 8/Dragonfly (Viper) T.mtf	1704
+Rec Guides ilClan/Vol 8/Rifleman C 3.mtf	1871
+Rec Guides ilClan/Vol 8/Rifleman C.mtf	1335
+Rec Guides ilClan/Vol 8/Rifleman RFL-5D.mtf	1395
+Rec Guides ilClan/Vol 8/Rifleman RFL-5M.mtf	1227
+Rec Guides ilClan/Vol 8/Rifleman RFL-7N.mtf	1398
+Rec Guides ilClan/Vol 8/Rifleman RFL-7N2.mtf	1452
+Rec Guides ilClan/Vol 9/Gladiator (Executioner) F.mtf	3606
+Rec Guides ilClan/Vol 9/Gladiator (Executioner) G.mtf	3825
+Rec Guides ilClan/Vol 9/Gladiator (Executioner) L.mtf	3132
+Rec Guides ilClan/Vol 9/Gladiator (Executioner) T.mtf	2558
+Rec Guides ilClan/Vol 9/Goshawk (Vapor Eagle) 2.mtf	1989
+Rec Guides ilClan/Vol 9/Goshawk (Vapor Eagle) 5.mtf	2572
+Rec Guides ilClan/Vol 9/Goshawk (Vapor Eagle) 6.mtf	1959
+Rec Guides ilClan/Vol 9/Goshawk (Vapor Eagle).mtf	2368
+Rec Guides ilClan/Vol 9/Inferno INF-NOA.mtf	1846
+Rec Guides ilClan/Vol 9/Inferno INF-NOB.mtf	1658
+Rec Guides ilClan/Vol 9/Inferno INF-NOR.mtf	2360
+Rec Guides ilClan/Vol 9/Shadow Cat D.mtf	2298
+Rec Guides ilClan/Vol 9/Shadow Cat M.mtf	2438
+Rec Guides ilClan/Vol 9/Shadow Cat T.mtf	1852
+Rec Guides ilClan/Vol 9/Valkyrie C.mtf	936
+Rec Guides ilClan/Vol 9/Valkyrie VLK-QD.mtf	807
+Rec Guides ilClan/Vol 9/Valkyrie VLK-QD6.mtf	827
+Rec Guides ilClan/Vol 9/Valkyrie VLK-QDD.mtf	834
+Shrapnel/Gothic/Phoenix Hawk PXH-1VC.mtf	1077
+Shrapnel/Vol 10/Hel HL-1.mtf	1674
+Shrapnel/Vol 10/Hel HL-2.mtf	1549
+Shrapnel/Vol 12/Jinggau JN-G8Ar.mtf	2730
+Shrapnel/Vol 13/Albatross ALB-4Ur.mtf	1893
+Shrapnel/Vol 14/Shadow Hawk SHD-3H.mtf	1043
+Shrapnel/Vol 15/Mauler MAL-1KX.mtf	1678
+Shrapnel/Vol 15/Mauler MAL-1PT5.mtf	1400
+Shrapnel/Vol 15/Mauler MAL-1PT6.mtf	1270
+Shrapnel/Vol 15/Mauler MAL-1X-AFFC.mtf	1214
+Shrapnel/Vol 15/Mauler MAL-1Y.mtf	1448
+Shrapnel/Vol 16/Commando COM-7A.mtf	625
+Shrapnel/Vol 16/Commando COM-7J.mtf	599
+Shrapnel/Vol 16/Commando COM-7W.mtf	608
+Shrapnel/Vol 16/Commando COM-7X.mtf	623
+Shrapnel/Vol 16/Commando COM-7Y.mtf	684
+Shrapnel/Vol 16/Commando COM-7Y2 'Blazing Inferno'.mtf	728
+Shrapnel/Vol 16/Commando COM-7Z.mtf	661
+Shrapnel/Vol 16/Commando COM-7Z2.mtf	543
+Shrapnel/Vol 2/Centurion CN10-J.mtf	1257
+Shrapnel/Vol 2/Centurion CN10-W.mtf	1112
+Shrapnel/Vol 20/Orion (Kerensky).mtf	1821
+Shrapnel/Vol 20/Orion ON1-Kb.mtf	1617
+Shrapnel/Vol 21/Blackjack BJ-2A.mtf	1153
+Shrapnel/Vol 21/Blackjack BJ-2t.mtf	1145
+Shrapnel/Vol 21/Blackjack C.mtf	1639
+Shrapnel/Vol 22/Thanatos TNS-6S2.mtf	1975
+Shrapnel/Vol 22/Thanatos TNS-7D.mtf	2571
+Shrapnel/Vol 23/Hermes II HER-2R.mtf	1100
+Shrapnel/Vol 23/Hermes III HER-4K.mtf	976
+Shrapnel/Vol 23/Hermes III HER-6K.mtf	1265
+Shrapnel/Vol 24/Falconer FLC-10R.mtf	2296
+Shrapnel/Vol 24/Falconer FLC-11R.mtf	2099
+Shrapnel/Vol 25/Dragon DRG-1ALAG.mtf	1179
+Shrapnel/Vol 25/Dragon DRG-2ALAG.mtf	1172
+Shrapnel/Vol 25/Dragon DRG-5ALAG.mtf	1515
+Shrapnel/Vol 25/Dragon DRG-7ALAG.mtf	1680
+Shrapnel/Vol 25/Dragon DRG-8ALAG.mtf	1545
+Shrapnel/Vol 26/Grand Titan T-IT-N18M.mtf	2461
+Shrapnel/Vol 4/SuburbanMech UM-R100.mtf	915
+Shrapnel/Vol 4/SuburbanMech UM-R90.mtf	773
+Shrapnel/Vol 5/Crusader CRD-10S.mtf	2264
+Shrapnel/Vol 6/Victor C.mtf	1925
+Shrapnel/Vol 8/Gladiator-B (Executioner-B) A.mtf	2194
+Shrapnel/Vol 8/Gladiator-B (Executioner-B) B.mtf	3157
+Shrapnel/Vol 8/Gladiator-B (Executioner-B) C.mtf	2979
+Shrapnel/Vol 8/Gladiator-B (Executioner-B) Prime.mtf	2721
+Shrapnel/Vol 9/Longshot LNG-2 Reskov.mtf	1787
+Shrapnel/Vol 9/Rattlesnake II RSN-1.mtf	1962
+Shrapnel/Vol 9/Rattlesnake JR7-31.mtf	1398
+Shrapnel/Vol 9/Rattlesnake JR7-31P.mtf	1323
+Shrapnel/vol 19/Dragon Fire DGR-4 6N.mtf	1931
+Shrapnel/vol 19/Dragon Fire DGR-5F.mtf	1987
+Shrapnel/vol 19/Grotesque (Mongrel) Prime.mtf	2728
+Shrapnel/vol 19/Sidewinder Prime.mtf	3073
+Shrapnel/vol 19/Starhawk Prime.mtf	1731
+Spotlight On/Hellion Keshik/Awesome C.mtf	2737
+Spotlight On/Unending Faith/Avatar AV1-OBLO.mtf	1550
+Spotlight On/Unending Faith/Mad Cat (Timber Wolf) BLO.mtf	2611
+Spotlight On/Unending Faith/Templar TLR1-OBLO.mtf	2062
+Spotlight On/Unending Faith/Uller (Kit Fox) BLO.mtf	988
+Spotlight On/Unending Faith/Vulture Mk III (Mad Dog Mk III) BLO.mtf	2397
+StarterBooks/Starterpack Sword and Dragon/Enforcer ENF-5D Daniel.mtf	1738
+StarterBooks/Starterpack Sword and Dragon/Grand Dragon DRG-7K Mark.mtf	1817
+StarterBooks/Starterpack Sword and Dragon/Hatamoto-Chi HTM-27T Daniel II.mtf	1661
+StarterBooks/Starterpack Sword and Dragon/Hunchback HBK-4G Hohiro.mtf	1126
+StarterBooks/Wolf and Blake/Gallowglas GAL-4GLSA.mtf	2017
+StarterBooks/Wolf and Blake/Griffin GRF-6S Francine.mtf	1778
+StarterBooks/Wolf and Blake/Lightray LGH-6W.mtf	1554
+StarterBooks/Wolf and Blake/Wolfhound WLF-4WA.mtf	1050
+TRO SW/Flea FLE-16.mtf	506
+ToS/ToS Kaumberg/Commando COM-1AK.mtf	533
+ToS/ToS Kaumberg/Phoenix PX-1KC.mtf	766
+ToS/ToS Kaumberg/Phoenix PX-1KL.mtf	930
+Tukayyid/Archer ARC-5CS.mtf	1609
+Tukayyid/Gladiator (Executioner) TC.mtf	3363
+Tukayyid/Loki (Hellbringer) M.mtf	2200
+Tukayyid/Mad Cat (Timber Wolf) TC.mtf	2903
+Tukayyid/Marauder MAD-5CS.mtf	1648
+Tukayyid/Puma (Adder) TC.mtf	1247
+Tukayyid/Rifleman RFL-5CS.mtf	1303
+Tukayyid/Ryoken (Stormcrow) Attwater.mtf	1482
+Tukayyid/Ryoken (Stormcrow) TC.mtf	2373
+Tukayyid/Shadow Cat TC.mtf	1378
+Tukayyid/Shadow Hawk SHD-2Ht.mtf	1453
+Tukayyid/Vulture (Mad Dog) S.mtf	2676
+Tukayyid/Warhammer WHM-7CS.mtf	1751
+Turning Points/HTP Death to Mercenaries/Annihilator ANH-1E.mtf	1625
+Turning Points/HTP Death to Mercenaries/Victor Li.mtf	1625
+Turning Points/HTP Galtor/Atlas AS7-WGS Samsonov.mtf	1884
+Turning Points/HTP Galtor/Dragon DRG-2Y Yoriyoshi.mtf	1257
+Turning Points/HTP Galtor/Marauder MAD-SD Douglass.mtf	1459
+Turning Points/HTP Galtor/Thunderbolt TDR-5S-T Tallman.mtf	1447
+Turning Points/HTP Glengary/Zeus (Leonidas).mtf	1878
+Turning Points/HTP Luzerne/Cauldron-Born (Ebon Jaguar) (Samantha).mtf	2372
+Turning Points/HTP Luzerne/Grasshopper (Reynolds).mtf	2344
+Turning Points/HTP Misery/Atlas AS7-D (Danielle).mtf	1976
+Turning Points/HTP Misery/Ostroc OSR-2C Michi.mtf	1321
+Turning Points/HTP Misery/Stalker STK-3F Jagawen.mtf	1570
+Turning Points/HTP New Dallas/Rampage RMP-4G (Benboudaoud).mtf	1751
+Turning Points/HTP New Dallas/Victor VTR-9B (Kataga).mtf	1991
+Turning Points/HTP Tortuga/Awesome AWS-8Q (Buck).mtf	1787
+Turning Points/HTP Tortuga/Brigand LDT-XPR1.mtf	723
+Turning Points/HTP Tortuga/Brigand LDT-XPR4.mtf	739
+Turning Points/JTP Dieron/Dasher (Fire Moth) Aletha.mtf	1388
+Turning Points/JTP Dieron/Kodiak Cale.mtf	2535
+Turning Points/JTP Luthien/Black Hawk-KU BHKU-O Albert.mtf	2377
+Turning Points/JTP Luthien/Thresher Edward.mtf	2104
+Turning Points/JTP New Avalon/Griffin GRF-1E2 Sparky 2.0.mtf	1862
+Turning Points/OTP Falcon Incursion/BattleMaster BLR-3M (Rogers).mtf	1819
+Turning Points/OTP Falcon Incursion/Nightstar NSR-9J Brubaker.mtf	2838
+Turning Points/OTP Fronc Reaches/Marshal MHL-6FR.mtf	1429
+Turning Points/OTP Fronc Reaches/Phoenix Hawk PXH-3D (Jiemin).mtf	1322
+Turning Points/OTP Hanseatic Crusade/Cazador.mtf	921
+Turning Points/OTP Red Corsair/BattleMaster BLR-1G Red Corsair.mtf	2745
+Turning Points/OTP WidowMaker Absorption/Atlas II AS7-D-H (Kerensky).mtf	2777
+Turning Points/OTP WidowMaker Absorption/Highlander HGN-732 (Jorgensson).mtf	2682
+Turning Points/TP Foster/Night Chanter A.mtf	1604
+Turning Points/TP Foster/Night Chanter Prime.mtf	1645
+Turning Points/TP Foster/Spirit Walker A.mtf	1990
+Turning Points/TP Foster/Spirit Walker Prime.mtf	2115
+Turning Points/TP Irian/Marauder II MAD-6S.mtf	2546
+Turning Points/TP Vega 3039/Jenner JR7-F (Smith).mtf	1070
+Turning Points/TP Vega 3039/Vulcan VL-2T (Timms).mtf	603
+Urbanfest/Urbanmaster UM-S60.mtf	1915
+Videogame (Apocryphal)/Corsair COR-5R.mtf	1704
+Videogame (Apocryphal)/Corsair COR-5T.mtf	1454
+Videogame (Apocryphal)/Corsair COR-6R.mtf	1636
+Videogame (Apocryphal)/Corsair COR-7A.mtf	1805
+Videogame (Apocryphal)/Corsair COR-BR Broadside.mtf	2124
+Videogame (Apocryphal)/Corsair COR-RA Ravager.mtf	2122
+Videogame (Apocryphal)/Roughneck RGH-1A.mtf	1154
+Videogame (Apocryphal)/Roughneck RGH-1B.mtf	1179
+Videogame (Apocryphal)/Roughneck RGH-1C.mtf	1285
+Videogame (Apocryphal)/Roughneck RGH-2A.mtf	1054
+Videogame (Apocryphal)/Roughneck RGH-3A.mtf	1509
+Videogame (Apocryphal)/Roughneck RGH-BLT Bolt.mtf	1377
+Videogame (Apocryphal)/Roughneck RGH-PH Powerhouse.mtf	1250
+Videogame (Apocryphal)/Roughneck RGH-R Reaver.mtf	1426
+Videogame (Apocryphal)/Sun Spider A.mtf	1931
+Videogame (Apocryphal)/Sun Spider Ambush.mtf	2199
+Videogame (Apocryphal)/Sun Spider B.mtf	2497
+Videogame (Apocryphal)/Sun Spider C.mtf	2541
+Videogame (Apocryphal)/Sun Spider D.mtf	2096
+Videogame (Apocryphal)/Sun Spider Manul.mtf	2789
+Videogame (Apocryphal)/Sun Spider Prime.mtf	2257
+Videogame (Apocryphal)/Sun Spider Vanguard.mtf	2044
+WWEs/Talon TLN-5VNO.mtf	977
+XTRs/Boondoggles/Liberator LIB-4T.mtf	880
+XTRs/Davion/Enforcer III ENF-7X MUSE COMPACT.mtf	1670
+XTRs/Marik/Sarissa MN1-D.mtf	850
+XTRs/Primitives I/Commando COM-1A.mtf	475
+XTRs/Primitives I/Kyudo KY2-D-01.mtf	748
+XTRs/Primitives I/Shadow Hawk SHD-1R.mtf	851
+XTRs/Primitives II/BattleAxe BKX-1X.mtf	1079
+XTRs/Primitives II/Crossbow CRS-X.mtf	969
+XTRs/Primitives II/Gladiator GLD-1R.mtf	1027
+XTRs/Primitives II/Icarus ICR-1X.mtf	700
+XTRs/Primitives III/Bellerophon BEL-1X.mtf	957
+XTRs/Primitives III/Dervish DV-1S.mtf	864
+XTRs/Primitives III/Eisenfaust EFT-2.mtf	715
+XTRs/Primitives III/Firebee FRB-1E(WAM-B).mtf	514
+XTRs/Primitives III/Longbow LGB-0C.mtf	1295
+XTRs/Primitives III/Thunderbolt TDR-1C.mtf	1237
+XTRs/Primitives IV/Emperor EMP-1A.mtf	1453
+XTRs/Primitives IV/Rifleman RFL-1N.mtf	931
+XTRs/Primitives IV/Rifleman RFL-2N.mtf	1093
+XTRs/Primitives IV/Swordsman SWD-1.mtf	692
+XTRs/Primitives IV/Swordsman SWD-2.mtf	803
+XTRs/Primitives IV/Toro TR-A-1.mtf	671
+XTRs/Primitives V/Archer ARC-1A.mtf	1269
+XTRs/Primitives V/Orion ON1-C.mtf	973
+XTRs/Primitives V/Trooper TP-1R.mtf	236
+XTRs/Republic I/Beowulf IIC PR.mtf	1992
+XTRs/Republic I/Emerald Harrier (Roadrunner) RD-1R.mtf	888
+XTRs/Republic I/Enforcer III ENF-7D.mtf	1495
+XTRs/Republic II/Hatamoto-Ku HTM-27W2.mtf	1699
+XTRs/RetroTech/Pathfinder PFF-2.mtf	452
+XTRs/RetroTech/Pathfinder PFF-2T.mtf	359
+XTRs/Succession Wars/Flea FLE-14.mtf	270
+XTRs/Succession Wars/Super Wasp WSP-2A-X.mtf	635
+XTRs/Succession Wars/Zeus ZEU-6Y.mtf	1323
+3050U/Koshi (Mist Lynx) H.mtf	7	5	0	0	8,2,1,1,0,1,5,5,6,5,5	2,8,6,2,0,4,6,6	1	2	4	0,64,32,97,0,32,3,0	4:7:0,4:8:0	64	0	0,0,0,0,0,0,0,0	436	385
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-3S.mtf	3	4	4	0	0,0,2,0,1,0,3,15,4,2,4	3,14,5,8,1,0,11,11	1	2	5	0,78,0,10,65,13,1,5	2:6:0,2:7:12,2:8:74	128	0	0,0,0,0,0,0,0,0	326	264
+3050U/Commando COM-5S.mtf	7	6	7	0	4,2,0,1,0,1,0,0,1,2,1	1,6,5,6,2,4,5,6	5	8	0	4,392,4,4,8,0,30,41	3:0:15,3:1:10,3:2:0	20	0	0,0,0,0,8,0,10,9	168	153
+3058Uu/Avatar AV1-OR.mtf	0	7	7	5	9,30,3,22,0,0,26,26,9,8,8	3,22,15,15,0,0,15,15	2	3	0	0,0,0,0,255,1023,4,0	2:3:8,3:4:0,3:5:6,3:6:4	-	0	0,0,0,0,0,0,0,0	711	716
+3050U/JagerMech JM6-DD.mtf	6	2	7	0	2,7,6,0,0,4,0,5,5,3,1	1,2,15,10,0,10,3,11	4	6	0	6,258,0,10,2047,2,2,0	2:4:20,2:5:45,3:4:2,3:5:45	32	0	0,256,0,2,0,0,2,0	326	271
+3145/Clans/Tomahawk A.mtf	9	1	5	0	6,21,0,32,0,0,37,40,0,0,2	3,16,0,20,0,0,7,21	1	2	0	5,64,4095,40,16,2047,1,18	4:10:0,5:10:0,2:9:0,2:10:0,2:11:0,3:9:5,3:10:0	-	0	0,0,0,0,0,0,0,0	1278	1235
+3085u/ONN/Falconer FLC-9R.mtf	0	8	6	0	2,10,20,0,1,0,16,0,4,5,6	3,3,16,16,12,0,7,0	1	2	3	0,104,5,3,67,69,0,63	3:5:4,3:6:10	32	0	0,0,0,0,0,0,0,0	336	312
+3085u/Phoenix/Marauder II MAD-4K.mtf	2	5	8	0	8,39,13,14,23,9,22,34,16,1,10	1,31,14,7,17,17,21,21	3	5	3	0,0,32,0,56,0,0,0	3:9:0,3:10:0	40	0	0,0,0,0,0,0,0,0	1025	1031
+StarterBooks/Starterpack Sword and Dragon/Enforcer ENF-5D Daniel.mtf	0	7	4	0	6,3,18,14,0,6,15,0,7,5,0	2,15,12,6,8,2,12,0	1	2	3	33,0,0,2,0,512,0,63	3:3:8,3:4:8,3:5:8	-	0	0,0,0,0,0,0,0,0	407	414
+3067/Perseus P1 B.mtf	0	0	7	0	0,26,1,22,16,21,7,14,9,8,8	3,23,4,16,9,12,16,16	2	3	0	32,34,0,10,0,42,6,0	6:4:12,6:5:0,3:6:8	-	0	0,0,0,0,0,0,0,0	1320	1331
+3055U/Hollander II BZK-F7.mtf	2	1	2	0	8,2,10,4,9,9,14,4,4,4,4	3,5,4,11,7,7,11,5	1	2	0	32,512,4,24,8,0,1,0	2:0:4,2:1:4,2:2:0	128	0	0,0,0,0,0,0,0,0	606	628
+3050U/Flashman FLS-C.mtf	4	6	8	13	9,24,22,22,23,24,3,27,9,10,10	3,23,1,16,6,12,16,2	2	3	0	0,512,17,34,1,1,5,0	3:5:0	40	0	0,512,0,2,1,1,1,0	803	775
+3085u/Phoenix/Shadow Hawk SHD-7M.mtf	4	2	0	0	7,23,12,11,6,7,20,10,0,7,2	1,18,13,8,9,9,13,13	3	5	4	6,0,272,2,8,0,1,1	2:10:5,3:8:8,1:11:50	-	0	0,0,0,0,0,0,0,0	1426	1438
+3050U/Atlas AS7-S2.mtf	0	4	4	8	4,43,14,2,0,3,0,23,14,3,7	3,21,2,21,0,12,0,21	0	0	0	7,1005,286,44,2056,393,63,4	6:4:0,6:5:0,7:4:4,7:5:1,2:6:1,2:7:4	-	0	0,0,0,0,0,0,0,0	582	594
+3067/Stiletto STO-4A.mtf	5	7	5	0	0,1,2,3,0,1,0,0,5,3,1	2,6,1,1,3,1,0,1	1	2	0	4,744,0,0,4,0,3,0	3:2:18,3:3:10	32	0	0,0,0,0,0,0,0,0	155	153
+3085u/Cutting Edge/Mangonel MNL-3L.mtf	9	1	6	0	4,0,1,1,6,0,0,0,1,0,1	2,22,15,8,3,0,12,0	1	2	0	2,256,0,268,0,4095,5,63	2:2:0	-	0	0,0,0,0,0,0,5,0	394	410
+Rec Guides ilClan/Vol 6/Marauder Bounty Hunter 3044.mtf	0	5	4	10	0,4,19,11,24,23,32,32,9,8,8	3,23,16,8,3,12,16,16	1	2	3	0,104,0,128,8,2112,0,0	3:10:0,3:11:0	60	0	0,104,0,128,8,2112,0,0	747	756
+3039u/Awesome AWS-8R.mtf	8	0	2	0	2,0,21,0,7,4,0,0,1,6,4	1,7,8,11,4,1,0,0	0	0	0	16,774,43,8,48,0,63,63	1:10:0,1:11:5	124	0	0,0,0,0,0,0,0,0	508	493
+3085u/ONN/Catapult CPLT-C5A.mtf	8	7	7	0	9,28,22,13,19,20,19,26,11,8,8	3,21,15,15,10,10,15,15	1	2	4	0,0,0,0,2,8,0,0	2:6:8,2:7:8,2:8:8	144	0	0,0,0,0,0,0,0,0	789	757
+3058Uu/Blackjack BJ2-OE.mtf	3	1	8	1	9,22,18,18,14,0,18,18,9,6,6	1,16,12,12,3,0,12,12	3	5	4	4,18,0,0,128,0,0,4	2:3:5,2:4:8,3:3:0,3:4:0	40	0	0,0,0,0,0,0,0,0	854	862
+3055U/Rifleman II RFL-3N-2 (Legend Killer).mtf	5	0	7	0	2,31,2,11,9,7,0,21,3,5,0	3,11,17,17,3,9,0,17	1	2	3	20,459,64,4,336,24,63,4	2:5:3,2:6:0,3:8:0,3:9:0	40	0	0,0,0,0,0,0,0,0	849	822
+Rec Guides ilClan/Vol 21/Regent Prime.mtf	7	5	6	0	4,4,28,28,9,30,16,24,9,10,2	3,29,16,11,15,15,19,3	3	5	0	4,24,518,0,72,0,48,0	2:8:10,2:9:0,2:10:5	56	0	0,0,0,0,0,0,0,0	1045	1019
+3050U/Highlander HGN-694.mtf	0	8	2	0	1,0,9,6,3,0,11,0,8,2,0	1,21,2,19,4,8,1,17	2	3	0	16,2115,834,1,18,34,6,0	4:4:0,4:5:3,4:6:4,4:7:1,3:6:8,3:7:0,3:8:8	-	0	0,1,258,0,16,0,4,0	427	438
+3058Uu/Pillager PLG-3Z.mtf	6	7	4	0	0,8,8,0,34,22,31,7,0,10,0	3,4,21,21,2,15,21,16	2	3	3	40,80,72,1824,66,416,2,32	6:5:0,7:5:0,2:10:4,2:11:7,3:10:0,3:11:7	-	0	0,0,0,0,0,0,0,0	646	661
+3050U/Atlas AS7-S2.mtf	9	8	4	0	2,7,32,32,12,23,41,9,14,10,10	3,18,5,11,9,17,21,21	3	5	0	2,0,0,4,528,0,0,0	6:4:1,6:5:1,7:4:0,7:5:4,2:6:8,2:7:0	-	0	0,0,0,0,0,0,0,0	1199	1209
+3039u/Wolverine WVR-6K.mtf	7	6	1	0	0,1,2,0,0,0,0,0,6,4,2	1,2,2,1,0,5,0,11	1	2	0	38,1594,0,2,0,75,31,20	3:0:3,3:1:0	20	0	0,0,0,0,0,0,0,0	248	243
+3050U/Atlas AS7-CM.mtf	8	1	8	0	8,47,0,32,34,19,1,41,14,10,10	3,31,8,21,2,17,21,1	2	3	0	0,72,16,512,256,0,2,0	5:8:0,5:9:3,2:8:3,2:9:1,2:10:10	-	0	0,0,0,0,0,0,0,0	1381	1392
+Spotlight On/Unending Faith/Templar TLR1-OBLO.mtf	6	7	7	0	0,25,2,0,0,0,21,8,1,7,0	2,2,18,0,3,0,18,8	2	3	0	6,67,394,4095,78,6,1,2	3:3:0,3:4:0	-	0	0,0,0,0,0,0,0,0	280	285
+Operation Klondike/Annihilator ANH-1G.mtf	5	0	4	0	3,6,1,5,8,0,29,6,11,3,10	3,31,21,18,10,0,12,5	1	2	0	3,403,608,0,2248,4095,0,1	4:10:6,4:11:0,5:10:0,5:11:0,2:10:0,2:11:0	-	0	0,0,0,0,0,0,0,0	1154	1195
+3039u/Highlander HGN-733P.mtf	3	5	3	16	0,6,0,0,0,0,12,0,6,3,0	3,21,10,0,0,0,1,0	0	0	2	1,196,1090,63,8,40,19,0	2:8:10,2:9:1,2:10:0,2:11:3,3:5:0	-	0	0,0,64,0,0,0,2,0	248	237
+3067/Perseus P1 B.mtf	4	4	7	11	0,6,3,0,19,0,14,21,7,0,0	3,23,16,0,9,0,12,2	1	2	0	26,904,165,2047,32,8,40,0	6:4:1,6:5:0,3:6:0	-	0	0,384,0,0,0,0,0,0	380	387
+XTRs/Primitives III/Thunderbolt TDR-1C.mtf	7	6	8	0	9,27,24,24,20,20,27,27,10,5,6	3,21,15,15,10,10,15,15	3	5	0	32,0,0,0,64,0,0,0	4:6:0,3:4:0,1:10:8,1:11:43	40	0	32,0,0,0,64,0,0,0	734	720
+3055U/Huron Warrior HUR-WO-R4O.mtf	5	1	8	0	9,22,17,0,16,0,20,20,9,7,0	3,16,10,0,8,0,5,12	5	8	0	0,10,0,511,0,0,0,0	3:3:0,3:4:0,3:5:0	-	0	0,0,0,0,0,0,0,0	1092	1104
+3085u/Cutting Edge/Atlas AS7-K3.mtf	5	1	8	0	0,10,15,11,0,34,13,29,6,10,10	3,31,20,21,0,13,9,21	4	6	2	0,256,144,2120,511,1,0,0	2:4:0,2:5:1,2:6:2	-	0	0,0,0,0,0,0,0,0	1239	1250
+3050U/Atlas AS7-S2.mtf	2	1	8	0	9,18,2,32,34,34,41,24,14,5,10	3,26,18,21,17,17,21,21	1	2	0	0,2052,0,1089,6,8,12,0	6:4:1,6:5:4,7:4:0,7:5:2,2:6:2,2:7:0	-	0	0,0,0,0,0,0,0,0	1675	1690
+Golden Century/Minsk MNK-101.mtf	9	6	1	0	3,0,0,3,0,3,0,0,2,5,8	3,21,4,4,0,6,8,0	0	0	0	3,256,65,274,0,315,6,31	4:9:0,5:9:6,2:6:0,2:7:1,3:5:160,3:6:10,1:10:0	64	0	0,0,0,0,0,0,0,0	383	364
+3055U/Komodo KIM-2A.mtf	2	0	0	0	4,0,0,0,14,0,11,0,6,4,0	3,2,8,0,3,0,10,0	1	2	3	0,1354,1024,2047,0,0,0,63	4:7:6,5:10:0	-	0	0,1290,0,0,0,0,0,0	849	755
+3085u/Cutting Edge/Osprey OSP-25.mtf	4	8	2	0	5,30,21,21,16,4,24,0,5,4,4	3,18,13,9,9,9,13,0	1	2	4	0,32,144,276,0,64,0,63	2:6:12,2:7:0,2:8:8,2:9:8	-	0	0,0,0,0,0,0,0,0	601	609
+3145/Clans/Tomahawk II A.mtf	7	1	4	0	8,15,17,1,1,10,40,23,5,10,10	1,31,9,21,4,7,15,2	1	2	0	14,128,1026,261,106,2,1,2	4:9:10,4:10:10,5:9:0,5:10:0,2:11:40,3:11:7	32	0	0,0,0,0,0,0,0,0	1526	1482
+Operation Klondike/Imp IMP-1C.mtf	5	0	1	0	9,40,11,30,17,33,42,42,21,12,12	3,31,21,21,17,4,21,21	1	2	0	0,0,32,0,0,80,0,0	5:10:8,5:11:6	128	0	0,0,0,0,0,0,0,0	3197	3213
+3055U/Sasquatch SQS-TH-001.mtf	2	7	5	0	2,0,0,0,0,0,0,11,2,0,0	3,2,0,0,0,0,10,7	1	2	1	24,148,127,1023,0,8,10,32	5:10:0,5:11:0,3:7:0,3:8:0,3:9:0	64	0	0,0,0,0,0,0,0,0	131	138
+3060u/Nova Cat B.mtf	7	3	3	0	4,3,0,0,0,0,0,0,8,0,0	3,12,1,0,0,0,8,6	4	6	0	1,106,2049,4095,48,0,0,0	2:7:0,2:8:8,2:9:5,2:10:2,2:11:0,3:7:0,3:8:0,3:9:0,3:10:0,3:11:0	-	0	0,0,0,0,0,0,0,0	572	471
+3055U/Salamander PPR-5S.mtf	6	4	5	0	1,0,3,23,3,0,4,1,5,6,0	3,25,1,5,13,4,17,2	1	2	0	3,1524,768,508,1283,0,14,11	4:8:0,4:9:0,4:10:0,2:8:0,2:9:0,2:10:0,3:8:0,3:9:0,3:10:6	180	0	0,52,768,384,1025,0,14,0	274	259
+Videogame (Apocryphal)/Corsair COR-BR Broadside.mtf	9	7	0	4	9,40,13,7,27,2,10,0,13,0,4	2,30,13,20,16,16,13,0	1	2	0	32,1041,2568,546,806,0,0,31	6:4:12,7:4:0,2:10:1,2:11:0,3:11:1	16	0	0,0,0,0,0,0,0,0	778	794
+3055U/Jackal JA-KL-55.mtf	5	0	3	0	7,15,4,7,5,2,0,5,5,4,4	3,6,7,7,5,5,0,2	1	2	0	16,256,0,128,4,12,31,0	2:6:50	16	0	0,0,0,0,0,0,0,0	405	401
+3085u/Phoenix/BattleMaster BLR-5M.mtf	0	3	7	0	6,8,3,18,24,24,3,26,11,8,8	2,27,17,1,9,14,18,18	4	6	0	0,1,0,0,8,257,0,0	5:11:16	-	0	0,1,0,0,0,0,0,0	1329	1335
+3058Uu/Excalibur EXC-B1.mtf	1	8	2	0	0,0,0,5,0,1,0,0,3,0,0	1,17,0,15,0,11,15,0	1	2	0	0,1611,4095,8,0,70,8,0	2:10:0,2:11:0,3:3:0,3:4:2,1:10:0	-	0	0,0,0,0,0,0,0,0	133	140
+3039u/Vulcan VL-2T.mtf	6	0	8	0	8,10,8,0,6,0,1,2,6,4,0	1,12,9,0,6,0,10,6	6	9	4	0,1024,4,31,0,0,0,0	2:3:174,3:4:0	16	0	0,1024,0,0,0,0,0,0	467	464
+3085u/Cutting Edge/Arctic Wolf II A.mtf	9	5	8	0	2,0,2,4,0,0,1,0,2,0,4	1,8,1,6,1,6,1,3	4	6	4	0,688,32,10,4,4,14,2	3:5:4,3:6:6	20	0	0,128,0,0,0,4,4,0	295	239
+ProtoTypes/Pandarus LFA-1A.mtf	6	5	5	0	9,18,22,22,21,2,25,23,9,10,10	3,23,16,16,12,6,7,10	3	5	0	32,1,32,2,0,0,2,0	2:4:0,2:5:0,2:6:0,3:4:9,3:5:9,3:6:9	20	0	0,0,0,0,0,0,0,0	822	776
+Shrapnel/vol 19/Dragon Fire DGR-5F.mtf	2	5	4	0	9,38,26,0,24,24,32,32,8,6,6	3,23,16,16,12,12,16,16	4	6	0	0,0,0,0,16,0,0,0	2:4:8,2:5:8,3:3:2,3:4:10	-	0	0,0,0,0,0,0,0,0	1446	1455
+3050U/Hermes II HER-5ME.mtf	1	4	4	0	4,0,0,0,0,0,2,0,3,0,0	3,2,0,0,0,0,10,0	1	2	0	16,625,4095,4095,0,9,6,15	2:3:0,2:4:0	-	0	0,0,0,0,0,0,0,0	95	100
+3055U/Cerberus MR-V2.mtf	8	5	3	0	1,6,3,0,0,0,0,0,9,0,0	3,3,4,0,16,0,20,11	3	5	0	1,3396,1,2047,514,0,4,0	4:10:1,4:11:8,5:10:0,5:11:0,1:10:0,1:11:0	-	0	0,0,0,0,0,0,0,0	444	376
+Shrapnel/Vol 25/Dragon DRG-5ALAG.mtf	6	4	0	12	9,13,1,16,14,5,18,17,12,8,8	3,7,14,14,10,10,14,12	2	3	0	0,0,0,0,0,0,4,0	3:4:0,3:5:0,3:6:0	40	0	0,0,0,0,0,0,0,0	896	907
+3058Uu/Excalibur EXC-C1.mtf	4	0	3	6	1,9,0,11,0,0,0,0,3,4,5	1,21,1,15,0,11,0,4	0	0	0	20,96,0,26,31,38,15,8	2:9:3,2:10:6,3:3:0,3:4:0	32	0	0,0,0,0,0,0,0,0	708	722
+3050U/JagerMech JM6-DGr.mtf	5	3	4	21	0,1,2,0,1,2,12,3,5,5,0	1,21,15,13,10,2,1,4	0	0	0	16,130,0,33,4,459,8,0	2:3:1,2:4:3,2:5:8,3:3:1,3:4:6,3:5:0	-	0	0,2,0,33,0,200,0,0	482	503
+3058Uu/Thunder Hawk TDK-7X.mtf	1	3	0	10	2,40,13,10,13,0,18,16,5,0,6	1,31,2,1,17,0,17,4	0	0	0	17,2054,516,1952,23,3075,0,8	2:10:5,2:11:0,3:10:0,3:11:6,1:10:5,1:11:0	-	0	0,0,0,0,0,0,0,0	901	940
+3145/NTNU RS/NTNU/Tempest TMP-4M.mtf	2	5	8	0	4,9,24,15,1,10,10,6,7,6,0	3,21,4,15,4,10,15,15	4	6	2	1,3080,18,0,0,0,0,0	5:10:0,5:11:0	40	0	0,0,0,0,0,0,0,0	560	567
+Dark Age/Atlas AS7-K2 (Jedra).mtf	3	1	7	0	7,6,11,31,25,0,40,41,13,10,10	3,31,21,21,17,0,21,4	4	6	0	0,20,16,1,44,2,0,0	2:6:20,2:7:8,3:6:9,3:7:16	-	0	0,0,0,0,0,0,0,0	1737	1689
+Turning Points/OTP Falcon Incursion/Nightstar NSR-9J Brubaker.mtf	9	5	6	0	8,50,23,32,14,14,40,40,10,8,0	3,30,20,20,16,6,20,20	2	3	0	0,256,138,256,514,12,0,2	2:9:0,2:10:0,2:11:1,3:8:0,3:9:8,3:10:8	-	0	0,0,0,0,0,0,0,0	1498	1503
+3055U/Cerberus MR-V3.mtf	7	1	1	0	6,28,2,0,20,0,18,0,15,0,0	2,14,20,0,5,0,5,11	3	5	0	4,1032,0,1023,262,512,8,0	4:10:1,4:11:8,5:10:0,5:11:0,1:10:0	-	0	0,0,0,0,0,0,0,0	1241	1277
+3058Uu/Maelstrom MTR-6K.mtf	8	2	4	0	2,3,5,8,1,0,0,0,6,6,6	2,8,15,14,2,0,0,0	0	0	0	0,3076,44,4,8,63,15,0	-	20	0	0,0,0,0,0,0,0,0	445	351
+3058Uu/Dragon Fire DGR-4F.mtf	1	5	8	0	1,23,26,5,9,24,0,1,2,0,3	3,23,7,16,12,12,0,16	1	2	0	8,64,100,0,174,64,31,0	2:4:2,2:5:0,3:3:10,3:4:1	-	0	0,0,0,0,0,0,0,0	469	474
+Rec Guides ilClan/Vol 20/Longbow LGB-10C.mtf	5	7	7	0	0,9,26,11,23,0,28,19,4,10,10	3,27,18,18,6,0,18,18	2	3	0	0,0,0,0,64,4,0,8	2:7:0,2:8:0,2:9:0,3:7:24,3:8:1,3:9:3	20	0	0,0,0,0,0,0,0,0	597	571
+3145/NTNU RS/NTNU/Hollander BZK-G2.mtf	7	5	0	0	2,3,6,0,0,0,5,4,1,1,2	2,11,3,8,2,0,1,3	3	6	0	0,129,0,37,0,2047,8,1	3:7:5,1:10:1	-	0	0,0,0,0,0,0,0,0	236	244
+3145/Steiner/Scourge SCG-WD1.mtf	4	4	6	0	0,24,0,14,16,20,0,4,5,10,0	3,10,4,3,6,10,2,6	2	3	3	0,2,36,2,162,32,3,2	2:3:3,2:4:4	-	0	0,0,0,0,0,0,0,0	593	601
+3067/Templar TLR1-O.mtf	6	4	5	20	0,7,2,2,16,22,1,12,10,0,8	2,3,6,18,10,14,4,1	0	0	0	6,1109,486,14,37,328,4,2	3:4:5,3:5:1,3:6:7	64	0	0,0,0,0,0,0,0,0	355	362
+Rec Guides ilClan/Vol 21/Hankyu (Arctic Cheetah) T.mtf	5	6	1	0	1,0,1,0,0,4,0,0,4,0,4	3,6,7,4,3,5,0,1	1	2	5	16,2,0,25,36,3,63,0	2:4:9	32	0	0,0,0,0,0,0,0,0	293	281
+3050U/Banshee BNC-5S.mtf	0	6	6	0	7,9,5,0,5,0,1,0,17,10,0	1,30,11,0,16,0,17,0	0	0	0	3,4,3080,1023,22,12,1,15	5:6:0,2:11:0	64	0	0,0,0,0,0,0,0,0	245	250
+3085u/Phoenix/Ostsol OTL-7M.mtf	9	7	5	0	1,0,4,0,0,0,0,4,5,4,0	3,5,14,6,7,4,0,5	1	2	0	1,324,562,224,9,6,8,3	2:10:9,3:10:1	-	0	0,0,0,0,0,0,0,0	190	198
+3055U/Tempest TMP-3M2_Storm_Tempest.mtf	8	7	6	0	0,9,6,5,18,20,4,2,8,1,6	3,3,15,15,10,8,15,15	2	3	4	34,258,0,24,224,72,1,1	5:9:0,2:5:0	40	0	0,0,0,0,0,0,0,0	416	421
+3075/Galahad GLH-3D.mtf	5	4	4	16	6,0,2,0,4,0,1,0,1,8,0	2,19,14,0,1,0,7,0	0	0	0	3,443,33,4095,101,0,5,63	2:2:0,2:3:0,3:2:0,3:3:0	20	0	0,0,0,0,0,0,0,0	169	180
+3075/Sun Cobra.mtf	9	0	0	0	9,15,14,9,15,15,13,0,7,5,5	3,18,13,13,9,9,13,5	3	5	0	0,0,0,0,128,65,0,8	4:9:0,4:10:0,5:9:6,5:10:8	20	0	0,0,0,0,128,0,0,0	1454	1261
+Turning Points/HTP New Dallas/Victor VTR-9B (Kataga).mtf	2	0	2	0	1,9,2,0,0,4,22,0,0,3,9	3,2,17,17,0,1,17,0	1	2	1	4,2131,412,64,33,192,20,63	3:7:3,3:8:3	32	0	0,0,0,0,0,0,0,0	703	720
+3055U/Albatross ALB-4U.mtf	3	4	0	0	2,40,19,23,14,29,26,38,12,8,12	2,30,20,8,10,13,3,20	3	5	0	0,512,16,32,8,0,8,0	2:4:0,2:5:6,2:6:8,2:7:15	16	0	0,0,0,0,0,0,0,0	1678	1686
+3067 Unabridged/IS Meks/Templar TLR1-OG.mtf	8	1	0	0	9,44,26,13,28,28,36,36,10,10,10	3,27,18,18,3,14,18,2	3	5	0	0,64,0,0,0,8,0,8	3:7:45,3:8:12	-	0	0,0,0,0,0,0,0,0	2906	2919
+Operation Klondike/Crockett CRK-5003-1b.mtf	3	8	8	0	9,29,2,2,1,18,0,22,19,9,11	1,9,18,11,14,14,0,4	1	2	2	2,16,84,16,4,0,13,0	2:10:0,2:11:0	-	0	0,0,0,0,0,0,0,0	599	604
+Videogame (Apocryphal)/Corsair COR-7A.mtf	7	8	7	0	9,40,8,0,27,27,34,34,13,8,8	3,30,20,20,15,16,20,20	1	2	0	2,0,16,0,0,0,5,34	4:7:20,2:7:0,2:8:2,3:6:0,3:7:0,3:8:0	40	0	0,0,0,0,0,0,0,0	704	661
+3067/Lao Hu LHU-3C.mtf	5	7	7	0	0,0,0,0,0,4,0,0,6,0,0	3,2,0,1,0,12,0,0	0	0	0	4,274,4095,4,10,4,1,63	2:6:0,2:7:0,2:8:0,3:3:4,3:4:6	-	0	0,0,0,0,0,0,0,0	73	78
+3050U/Falcon FLC-4P.mtf	7	6	6	16	7,1,0,12,6,8,9,0,2,1,0	1,10,6,7,2,1,7,7	3	5	3	10,0,2,4,0,0,0,16	3:2:0	20	0	10,0,0,0,0,0,0,0	360	326
+3085u/Cutting Edge/Osprey OSP-25.mtf	8	2	4	0	5,0,0,2,0,2,0,0,5,0,3	1,11,7,13,3,2,4,0	1	2	3	38,806,104,20,18,12,6,1	2:6:0,2:7:1,2:8:1,2:9:3	32	0	0,0,0,0,0,0,0,0	262	276
+Turning Points/HTP Glengary/Zeus (Leonidas).mtf	8	0	3	0	1,0,5,0,0,2,1,0,1,5,0	3,25,1,17,0,8,17,0	0	0	0	32,1089,8,2,4095,154,2,63	4:10:0,4:11:0,5:9:6,5:10:0	64	0	0,0,0,0,0,0,0,0	454	468
+Dark Age/Atlas AS7-K2 (Jedra).mtf	5	1	4	3	0,19,26,2,15,11,18,21,3,10,8	3,20,21,21,1,17,4,21	3	5	0	4,8,0,0,132,0,2,4	2:6:0,2:7:8,3:6:25,3:7:0	-	0	0,0,0,0,0,0,0,4	2075	2086
+3050U/Highlander HGN-736.mtf	9	2	6	13	0,2,24,17,28,0,8,21,16,10,6	2,15,8,19,15,0,3,9	0	0	1	32,1812,768,43,13,8,0,8	2:7:14,2:8:0,2:9:0,3:3:0,3:4:7	-	0	0,0,0,0,0,0,0,0	1203	1214
+3050U/Vulcan VT-6M.mtf	2	6	7	0	1,2,0,9,0,0,0,5,6,4,0	2,12,10,10,0,6,0,10	1	2	3	20,24,112,2048,2047,1,63,0	2:6:0,3:10:0,3:11:0	40	0	0,0,0,0,0,0,0,0	138	142
+Force Manuals/Davion/Marauder MAD-3D (Sanchez).mtf	9	8	6	0	3,12,0,0,0,0,0,0,6,0,0	1,4,0,0,0,0,0,3	1	2	0	5,3178,63,2047,0,2048,15,2	1:10:0,1:11:0	-	0	0,0,0,0,0,0,0,0	98	103
+3067 Unabridged/IS Meks/Templar TLR1-OI.mtf	9	6	6	0	9,44,0,26,28,28,1,36,10,10,10	3,27,18,18,14,10,18,18	4	6	0	16,0,64,2,0,64,0,0	3:6:8,3:7:8	-	0	0,0,0,0,0,0,0,0	982	989
+3085u/Phoenix/Thunderbolt TDR-7SE.mtf	2	6	5	0	0,0,8,11,5,0,15,8,3,0,4	2,21,6,5,2,9,11,7	1	2	3	18,525,4,3,17,1024,38,9	3:0:0,3:1:0	-	0	0,0,0,0,0,0,0,0	443	450
+3050U/Atlas AS7-S2.mtf	4	8	7	0	6,16,2,0,0,0,0,28,12,3,0	3,22,21,0,0,0,0,1	1	2	0	4,305,124,4095,4095,0,63,33	6:4:0,6:5:0,7:4:2,7:5:0,2:6:0,2:7:0	4	0	0,0,0,0,0,0,0,0	262	228
+3085u/Phoenix/Griffin IIC 8.mtf	1	8	1	0	2,2,3,9,7,0,0,6,5,1,5	3,6,6,6,5,2,10,1	4	6	4	0,704,816,3153,1,5,16,3	3:11:0	20	0	0,0,544,3072,1,1,16,0	542	468
+3050U/Caesar CES-3R Gertrude.mtf	3	2	0	0	8,19,6,6,11,21,0,6,2,6,1	2,22,15,15,11,11,0,15	1	2	0	0,16,512,20,1,16,15,10	2:10:4,2:11:8	32	0	0,0,0,0,0,0,0,0	1077	1090
+3058Uu/Nightstar NSR-9J.mtf	7	8	5	0	3,6,29,31,7,8,0,17,9,8,5	3,30,20,1,13,7,0,20	1	2	0	4,1184,10,0,2049,2177,15,1	2:9:2,2:10:8,2:11:0,3:9:0,3:10:5,3:11:0,1:10:0	-	0	0,0,0,0,0,0,0,0	686	691
+Rec Guides ilClan/Vol 6/Marauder MAD-5S.mtf	5	3	7	0	0,21,3,11,5,1,0,0,2,5,0	3,4,13,16,7,12,0,5	1	2	0	2,14,512,145,273,774,15,12	2:9:0	-	0	0,8,0,16,0,516,0,4	303	310
+Rec Guides ilClan/Vol 24/Atlas AS7-K-DC.mtf	1	2	1	0	7,47,20,0,16,0,0,0,2,0,0	1,22,21,0,2,0,0,0	0	0	0	20,4,771,2047,112,512,63,63	5:8:0,5:9:0,2:8:0,2:9:0	20	0	0,0,0,0,0,0,0,0	729	683
+Rec Guides ilClan/Vol 17/Crusader CRD-5S.mtf	7	0	8	20	2,19,3,16,20,1,6,21,2,6,6	3,21,11,1,10,10,15,15	0	0	0	0,769,0,2,128,292,0,0	3:0:8,3:1:0,1:10:10	20	0	0,512,0,2,0,0,0,0	1148	1119
+3067/Templar TLR1-O.mtf	8	1	6	0	9,24,25,1,11,3,0,36,10,4,6	3,27,18,18,3,14,0,18	1	2	0	0,32,8,0,10,192,9,2	3:4:0,3:5:0,3:6:0	40	0	0,0,0,0,0,0,0,0	989	999
+Spotlight On/Unending Faith/Templar TLR1-OBLO.mtf	0	8	7	0	9,2,17,0,23,0,12,36,10,10,0	2,26,5,0,14,0,18,18	3	5	0	0,36,0,4095,0,1023,0,2	3:3:0,3:4:0	16	0	0,0,0,0,0,0,0,0	486	492
+3050U/Zeus ZEU-9S2.mtf	6	2	2	0	9,26,17,2,22,4,7,8,2,6,6	1,25,1,16,13,13,10,17	4	6	0	0,68,0,0,0,8,0,0	4:10:0,4:11:8,3:3:8,3:4:8,3:5:1,3:6:8	32	0	0,0,0,0,0,0,0,0	1994	1859
+3050U/Zeus ZEU-9S2.mtf	2	2	1	2	9,26,5,1,22,17,24,24,8,6,6	3,25,17,17,4,13,17,17	4	6	0	0,0,0,0,512,0,0,0	4:10:3,4:11:6,3:3:5,3:4:6,3:5:0,3:6:8	-	0	0,0,0,0,0,0,0,0	2155	2172
+3145/NTNU RS/NTNU/Tempest TMP-4M.mtf	9	7	3	0	7,32,0,24,18,15,11,28,7,6,6	3,21,15,6,7,2,15,1	4	6	3	0,0,8,16,0,16,0,0	5:10:2,5:11:8	-	0	0,0,0,0,0,0,0,0	1018	1025
+3055U/Penetrator PTR-4F.mtf	9	0	8	11	9,34,0,0,0,1,8,2,8,3,2	3,23,6,16,0,12,16,10	1	2	3	32,2594,0,0,2,16,36,0	2:2:10,3:2:12,1:11:0	-	0	0,0,0,0,0,0,0,0	1143	1101
+3039u/Locust LCT-1V.mtf	3	2	4	0	1,10,8,7,1,0,1,1,2,2,0	1,6,5,4,3,0,1,4	8	12	0	0,0,0,0,0,0,0,0	1:11:200	20	0	0,0,0,0,0,0,0,0	440	437
+3055U/Gunslinger GUN-1ERD.mtf	8	0	1	1	1,8,12,0,21,25,1,8,8,8,4	1,27,5,1,6,14,1,15	2	3	2	0,36,0,17,32,48,0,2	2:5:3,2:6:0,3:5:0,3:6:0,3:7:0	40	0	0,0,0,0,0,0,0,0	1368	1247
+Operation Klondike/Annihilator ANH-1G.mtf	2	7	2	0	9,6,32,26,34,34,39,37,0,10,10	3,27,7,21,17,17,20,21	1	2	0	32,256,0,0,4,256,0,2	4:10:8,4:11:3,5:10:4,5:11:0,2:10:4,2:11:3	-	0	0,0,0,0,0,0,0,0	1597	1604
+Operation Klondike/Crockett CRK-5003-1b.mtf	0	1	6	17	2,2,1,0,9,13,36,7,0,11,4	1,27,18,13,13,2,1,6	0	0	3	36,68,160,0,256,449,12,0	2:10:4,2:11:5	40	0	0,64,0,0,0,129,0,0	1214	1227
+3055U/Sasquatch SQS-TH-001.mtf	0	4	7	0	7,39,6,21,26,0,5,33,12,8,8	3,27,1,18,14,12,18,18	4	6	3	0,0,34,0,0,65,16,0	5:10:0,5:11:5,3:7:46,3:8:15,3:9:12	-	0	0,0,0,0,0,0,0,0	1013	1021
+3075/Galahad GLH-3D.mtf	6	0	4	0	9,30,17,20,20,20,26,26,10,8,8	3,20,14,14,10,10,14,14	4	6	0	0,0,0,0,32,1,0,0	2:2:16,2:3:8,3:2:16,3:3:16	-	0	0,0,0,0,0,0,0,0	2104	2115
+ER 2750/Warhammer WHM-6Rk.mtf	7	1	3	0	0,3,0,15,7,1,28,10,3,8,3	1,22,15,13,2,11,15,1	5	8	0	17,20,8,130,34,8,1,0	3:8:15,1:10:193	20	0	16,0,0,0,0,0,1,0	1142	1140
+3060u/Jinggau JN-G8A.mtf	0	5	5	0	0,1,2,14,0,1,1,0,7,3,2	3,16,4,15,4,10,13,15	3	5	4	2,193,3,22,4,676,16,3	3:3:4,3:4:0	-	0	0,0,0,0,0,0,0,0	353	360
+Rec Guides ilClan/Vol 17/Crusader CRD-4BR.mtf	9	3	6	23	1,0,0,0,0,2,4,0,5,6,6	3,21,1,8,10,2,8,15	0	0	0	32,341,0,2,325,256,1,17	2:0:0,2:1:8,3:0:0,3:1:0,1:10:2,1:11:200	56	0	0,0,0,0,0,0,0,0	313	298
+3060u/Yu Huang Y-H10G.mtf	6	0	1	0	9,1,2,11,12,0,0,7,9,9,3	3,19,19,19,6,15,0,1	1	2	2	0,256,0,32,202,1026,63,2	3:6:8,3:7:6	-	0	0,0,0,32,64,2,0,0	1520	1538
+3085u/Phoenix/BattleMaster BLR-4S.mtf	8	4	0	0	0,14,11,0,15,3,2,0,11,8,8	3,4,18,15,2,14,18,13	2	3	0	32,400,472,0,16,515,0,12	2:8:0,2:9:2,3:5:0,3:6:1,3:7:1	-	0	0,0,0,0,0,0,0,0	825	836
+3058Uu/Blackjack BJ2-OR.mtf	6	0	5	0	9,22,1,0,6,0,18,5,9,6,0	3,16,12,0,8,0,10,12	3	5	4	32,18,0,511,64,128,0,2	2:3:1,2:4:8	-	0	0,0,0,0,0,0,0,0	677	690
+Tukayyid/Marauder MAD-5CS.mtf	5	0	7	0	9,7,8,23,1,3,1,2,3,6,7	1,15,11,8,12,12,16,13	4	6	0	4,2,2049,512,66,131,8,5	1:10:3,1:11:2	40	0	0,2,2048,0,0,130,8,5	762	693
+Rec Guides ilClan/Vol 6/Marauder Bounty Hunter 3044.mtf	5	4	1	19	4,11,17,24,21,24,32,21,10,8,1	3,23,16,16,12,12,16,16	0	0	3	0,0,0,56,2,129,0,8	3:10:8,3:11:8	-	0	0,0,0,0,0,0,0,0	1694	1705
+3039u/Crusader CRD-3L.mtf	8	5	7	20	0,16,13,10,0,1,0,10,3,6,6	2,3,2,15,0,4,0,12	0	0	3	36,240,1,0,66,6,63,0	2:2:2,3:2:2,1:10:15,1:11:42	128	0	0,0,0,0,0,0,0,0	310	307
+3067/Perseus P1 C.mtf	0	1	4	0	3,9,5,24,0,21,26,10,6,8,8	3,21,16,16,0,12,5,16	4	6	0	0,16,0,0,256,32,0,0	4:7:0,4:8:0,2:6:8,2:7:12,3:6:4,3:7:10	-	0	0,0,0,0,0,0,0,0	1913	1924
+Dossiers/Bounty Hunter/Javelin JVN-11D Farrell.mtf	6	8	1	0	3,8,1,10,8,8,2,4,4,4,4	1,9,6,6,2,5,7,7	4	6	4	0,2152,2,0,3,96,3,16	-	40	0	0,0,0,0,0,0,0,0	390	376
+3050U/King Crab KGC-001.mtf	6	8	7	9	9,43,30,30,34,34,40,40,15,10,10	3,31,21,14,17,17,21,21	1	2	0	0,2,0,0,320,0,0,4	4:9:3,4:10:8,5:9:7,5:10:8,2:7:8,2:8:50,3:6:36	-	0	0,0,0,0,0,0,0,0	1092	1098
+Force Manuals/Davion/Marauder MAD-3D (Sanchez).mtf	0	1	8	0	0,8,2,23,9,0,6,0,0,6,8	2,11,1,3,12,0,4,16	1	2	0	52,1282,8,778,2326,1093,9,4	1:10:0,1:11:4	128	0	0,0,0,0,0,0,0,0	374	384
+RS Unique/Emperor Nerran.mtf	1	8	0	0	9,10,26,0,3,0,26,28,1,8,0	1,29,19,0,15,0,19,14	1	2	3	0,16,2048,4095,4,0,5,0	2:4:0,2:5:0,3:7:0,3:8:0	20	0	0,0,0,0,0,0,0,0	601	609
+3055U/Hollander BZK-F3.mtf	4	1	8	0	4,6,1,7,0,0,3,0,1,3,2	3,11,8,8,3,0,6,0	1	2	0	8,9,0,4,2,4095,0,0	1:10:1,1:11:5	56	0	0,8,0,0,2,0,0,0	219	229
+3085u/Cutting Edge/Goshawk II.mtf	1	7	7	0	9,20,0,16,0,7,20,20,7,0,6	3,14,0,11,0,7,11,11	7	11	1	0,0,1023,0,0,0,0,0	-	40	0	0,0,0,0,0,0,0,0	491	430
+3050U/Catapult CPLT-K5.mtf	8	5	1	0	0,1,0,5,0,0,5,0,5,0,3	2,20,0,8,0,0,15,2	1	2	1	0,473,2047,80,0,4095,14,2	2:5:0,2:6:0,3:5:4,3:6:0	-	0	0,8,0,0,0,0,0,0	253	234
+3085u/Phoenix/Phoenix Hawk PXH-3M Masters.mtf	4	3	1	0	6,0,14,16,4,1,1,6,5,1,1	3,3,10,11,1,5,11,1	6	9	2	16,400,400,2,49,148,0,0	2:6:1,2:7:0,2:8:0,2:9:23	56	0	16,16,0,2,1,128,0,0	544	452
+3067 Unabridged/IS Meks/Templar TLR1-OF.mtf	4	0	7	16	6,25,0,11,8,13,0,6,6,0,10	1,17,18,3,14,8,0,3	0	0	3	32,2192,160,129,161,120,63,0	3:8:12	-	0	0,0,0,0,0,0,0,0	841	851
+Rec Guides ilClan/Vol 11/Uller (Kit Fox) G.mtf	0	7	0	0	3,5,0,3,0,2,8,1,4,3,1	3,7,3,1,0,3,7,4	4	6	0	16,512,65,33,0,4,0,12	2:7:10,3:5:0	16	0	0,0,0,0,0,0,0,0	598	512
+Operation Klondike/Sentinel STN-3Lb.mtf	1	6	8	0	2,4,9,14,4,3,6,20,7,2,5	3,12,3,8,6,6,10,10	5	8	0	0,260,0,32,272,0,0,4	2:3:8,2:4:8	-	0	0,0,0,0,0,0,0,0	315	322
+3055U/Gunslinger GUN-1ERD.mtf	9	8	3	0	3,1,3,1,1,4,2,14,19,0,3	3,4,13,1,9,1,16,18	1	2	2	9,560,3,7,672,408,36,6	2:5:8,2:6:8,3:5:8,3:6:4,3:7:8	-	0	0,0,0,0,0,0,0,0	404	418
+3145/Steiner/Scourge SCG-WD1.mtf	2	2	0	15	1,30,0,3,0,5,0,0,12,10,10	3,21,4,15,0,10,0,0	0	0	1	32,582,16,8,1023,64,0,0	2:3:3,2:4:0	-	0	0,0,0,0,0,0,0,0	778	791
+3075/Ostscout OTT-7Jb.mtf	5	2	3	0	0,12,0,0,0,0,0,1,2,2,0	1,11,1,5,2,0,7,3	1	2	4	0,5,4,51,2,1,10,5	-	72	0	0,0,4,48,0,0,10,0	351	331
+3085u/Phoenix/Rifleman RFL-7M.mtf	5	8	7	0	9,2,17,5,16,16,13,13,10,10,10	3,20,14,14,10,10,12,14	4	6	0	0,0,0,0,0,12,0,0	2:7:4,3:7:0	-	0	0,0,0,0,0,0,0,0	817	821
+3067 Unabridged/IS Meks/Fafnir FNR-6U.mtf	8	1	1	0	4,1,21,14,4,13,25,26,16,3,4	3,31,5,21,17,17,4,21	1	2	0	0,570,0,290,8,2112,2,4	2:6:0,2:7:0,2:8:0,3:6:5,3:7:5,3:8:0	20	0	0,0,0,0,0,0,0,0	1433	1338
+3060u/Nova Cat B.mtf	9	3	0	0	3,35,4,14,0,0,30,27,8,7,7	3,22,15,7,0,0,15,15	3	5	0	0,256,512,1024,0,1023,8,0	2:7:1,2:8:0,2:9:0,2:10:5,2:11:1,3:7:4,3:8:6,3:9:6,3:10:0,3:11:8	-	0	0,0,0,0,0,0,0,0	1633	1389
+3025 CCE/Medium/Wolverine WVR-6D.mtf	4	5	0	0	4,4,1,11,0,3,5,2,8,6,6	3,18,10,2,9,9,13,13	4	6	4	17,128,0,0,0,10,8,16	5:11:0,3:0:2	52	0	0,0,0,0,0,0,0,0	607	579
+Jihad Secrets/Stag ST-14G.mtf	5	7	2	0	9,10,16,2,14,14,22,14,7,6,6	3,14,11,11,7,7,11,11	6	12	0	0,0,0,1,0,0,0,0	2:7:0,2:8:0	20	0	0,0,0,1,0,0,0,0	1028	1014
+Operation Klondike/Annihilator ANH-1G.mtf	3	8	0	0	3,38,14,11,0,0,3,5,1,10,2	1,19,4,20,0,11,4,17	2	3	0	0,81,2594,11,2594,2656,0,0	4:10:0,4:11:0,5:10:1,5:11:0,2:10:1,2:11:0	-	0	0,0,514,11,0,2560,0,0	521	547
+Shrapnel/Vol 16/Commando COM-7Z2.mtf	5	8	1	4	3,0,2,0,0,4,0,7,1,0,2	2,1,6,6,1,1,1,1	3	5	0	32,517,1,0,0,5,4,9	2:2:0	40	0	0,0,0,0,0,0,0,0	175	163
+Rec Guides ilClan/Vol 6/Marauder Bounty Hunter 3138.mtf	7	2	3	0	2,36,24,20,24,1,32,7,3,8,8	3,9,5,11,12,12,16,11	3	5	4	0,0,32,97,0,8,4,8	3:9:3,3:10:3	-	0	0,0,0,33,0,0,4,0	2221	2233
+3058Uu/Thunder Hawk TDK-7S.mtf	8	2	3	0	9,43,2,3,3,0,21,0,12,1,3	2,20,3,21,17,1,21,21	3	5	0	20,332,288,128,9,1032,0,0	2:9:3,3:9:5,1:10:0,1:11:8	-	0	0,0,0,0,0,0,0,0	1110	1152
+3085u/Phoenix/BattleMaster BLR-4S.mtf	4	2	2	0	4,41,5,24,26,0,2,0,11,7,5	3,5,10,18,14,14,4,0	1	2	0	0,0,144,8,32,512,2,63	2:8:15,2:9:10,3:5:8,3:6:2,3:7:8	-	0	0,0,0,0,0,0,0,0	1220	1232
+Rec Guides ilClan/Vol 28/Devastator DVS-11.mtf	7	1	3	0	6,45,25,0,7,0,24,26,12,10,0	3,31,4,0,8,0,21,21	2	4	0	0,224,0,4095,0,0,0,8	2:6:8,3:6:0,1:9:8,1:10:4	-	0	0,0,0,0,0,0,0,0	1945	1960
+3050U/Atlas AS7-K.mtf	9	2	3	0	2,19,0,8,0,0,7,0,7,0,10	2,31,0,20,0,7,21,0	1	2	0	4,48,4095,256,8,517,48,63	5:8:8,5:9:0,2:8:0,2:9:0,2:10:0	-	0	0,0,0,0,0,0,0,0	790	748
+3055U/Salamander PPR-5S.mtf	3	3	3	0	9,42,28,28,16,16,30,0,8,6,6	3,9,17,17,13,7,17,0	1	2	0	0,1024,1536,8,37,0,0,0	4:8:0,4:9:0,4:10:0,2:8:0,2:9:0,2:10:0,3:8:1,3:9:6,3:10:3	20	0	0,0,0,0,0,0,0,0	946	881
+Shrapnel/Vol 6/Victor C.mtf	7	6	1	0	0,0,9,0,12,0,5,9,15,10,0	3,3,2,8,13,0,17,17	3	5	3	0,178,2,2,46,255,0,40	2:3:25,3:1:0,3:2:6,3:3:5	-	0	0,0,0,0,0,0,0,0	739	747
+3055U/Apollo APL-1R.mtf	3	2	6	0	6,28,9,4,11,0,10,25,2,6,2	3,18,5,11,9,6,13,11	1	2	0	20,520,196,56,0,4,0,4	2:6:0,2:7:0,2:8:0,3:6:8,3:7:7,3:8:6	148	0	20,520,196,8,0,0,0,0	593	547
+Operation Klondike/Griffin GRF-2N2.mtf	5	3	2	0	2,16,4,3,0,0,10,0,7,6,3	2,13,7,9,0,0,13,0	1	2	1	3,0,4,3,0,4095,8,4	3:4:0,3:5:0	28	0	0,0,0,0,0,0,0,0	533	430
+Rec Guides ilClan/Vol 18/Wolverine WVR-10V2.mtf	2	3	5	7	0,24,0,10,0,9,17,2,9,0,6	3,18,0,13,0,5,13,13	2	3	4	5,3330,2047,25,0,1152,0,13	3:3:0,3:4:0,3:5:0	32	0	0,0,0,0,0,0,0,0	505	515
+3055U/Cerberus MR-5M.mtf	9	7	0	17	8,13,0,25,0,7,27,9,15,0,12	3,30,0,20,0,16,20,20	1	2	0	20,0,2047,1,0,0,0,0	4:10:0,4:11:0,1:10:86,1:11:12	-	0	0,0,0,0,0,0,0,0	1151	1161
+3050U/Firestarter FS9-S.mtf	8	6	7	0	9,7,10,3,7,0,5,0,6,1,6	2,11,8,8,1,0,8,0	1	2	3	4,2304,0,8,0,0,1,0	2:6:0	20	0	0,0,0,0,0,0,0,0	260	221
+Rec Guides ilClan/Vol 4/Wasp WSP-3W.mtf	8	4	4	0	0,3,5,5,0,3,1,4,0,1,1	3,5,5,4,0,1,1,4	5	8	6	4,20,0,0,0,0,0,1	-	-	0	0,0,0,0,0,0,0,0	275	275
+3058Uu/Hankyu (Arctic Cheetah) D.mtf	4	8	0	1	0,0,4,1,0,0,8,1,4,4,4	2,8,2,4,5,5,7,7	8	12	5	0,672,2,0,2,7,0,32	2:2:12,2:3:6,3:5:9,3:6:8	16	0	0,0,0,0,0,0,0,0	701	701
+3039u/Firestarter FS9-H.mtf	4	5	3	0	9,5,11,2,6,3,5,8,6,2,5	1,11,8,8,6,1,1,8	4	6	6	4,144,0,0,0,0,0,9	3:4:200	-	0	0,0,0,0,0,0,0,0	554	554
+3039u/Wolfhound WLF-1A.mtf	5	1	5	0	9,16,4,11,12,12,16,16,6,5,5	3,11,8,8,6,1,8,8	6	9	0	4,2,0,1,0,1,0,2	-	-	0	4,2,0,1,0,1,0,2	1330	1330
+3050U/Bombardier BMB-14C.mtf	6	4	3	0	9,24,20,20,20,9,26,26,15,10,10	3,21,15,15,10,10,15,15	5	8	0	0,0,0,32,0,0,0,0	2:9:2,2:10:6,3:9:1,3:10:2	-	0	0,0,0,0,0,0,0,0	1459	1459
+3039u/Banshee BNC-3Q.mtf	8	5	2	0	7,40,17,26,19,21,26,24,13,10,2	3,30,20,20,16,16,20,20	4	6	0	0,0,20,0,0,0,0,0	2:0:5,2:1:1,2:2:0,2:3:5,2:4:0,2:5:4	-	0	0,0,0,0,0,0,0,0	1441	1441
+Dark Age/Mad Cat III Dark Age RS.mtf	4	5	3	0	2,5,1,0,6,0,0,0,8,4,0	1,18,13,0,1,0,0,0	0	0	0	12,1028,100,4095,30,0,0,63	2:6:0,3:6:0,1:10:0	20	0	0,0,0,0,0,0,0,0	166	166
+3039u/Awesome AWS-8Q.mtf	4	1	4	0	1,30,24,24,7,2,33,3,19,10,10	2,25,17,5,13,2,3,17	3	5	0	4,0,32,0,0,0,0,0	-	-	0	0,0,32,0,0,0,0,0	1987	1987
+3058Uu/Striker STC-2D.mtf	5	1	4	0	2,31,21,0,2,0,3,21,10,7,0	3,3,17,0,9,0,17,1	4	6	0	0,128,0,7,0,8,0,0	2:2:0	20	0	0,0,0,0,0,0,0,0	1102	1102
+3058Uu/Fire Falcon H.mtf	6	6	6	0	9,8,7,0,3,0,1,1,3,2,0	3,8,6,0,4,0,1,4	8	12	0	2,0,2,255,1,0,32,0	-	-	0	0,0,0,0,0,0,0,0	491	491
+3058Uu/O-Bakemono OBK-M12.mtf	3	2	4	0	8,11,4,15,0,23,24,0,10,2,2	3,22,3,17,13,12,5,1	1	2	0	0,2,48,128,4,1024,6,0	2:3:0,2:4:0,2:5:0,3:0:0,3:1:0,3:2:0	60	0	0,0,0,0,0,0,0,0	799	799
+3050U/Firefly C.mtf	7	8	2	9	3,15,11,1,10,10,5,14,5,3,3	3,10,7,6,2,5,7,7	4	6	4	0,0,4,0,0,0,0,0	3:4:1	-	0	0,0,4,0,0,0,0,0	972	972
+3055U/Anvil ANV-5M.mtf	6	7	7	24	9,21,19,19,15,1,15,15,7,7,4	3,20,11,14,10,10,14,1	0	0	4	0,2054,0,0,0,0,0,1	-	40	0	0,0,0,0,0,0,0,0	782	729
+3075/Archangel C-ANG-OD Luminos.mtf	4	2	5	0	5,36,23,5,17,0,39,38,15,10,3	3,16,17,21,17,17,6,10	3	5	3	5,2576,8,3,0,0,0,0	-	-	0	5,2576,8,3,0,0,0,0	2328	2328
+3060u/Arctic Wolf Prime.mtf	1	8	3	0	1,4,5,15,1,11,15,16,5,5,3	3,5,10,10,6,3,1,10	1	2	6	16,394,0,132,16,0,0,0	2:7:15,2:8:7,3:7:0,3:8:11	128	0	0,266,0,4,0,0,0,0	718	718
+3039u/Whitworth WTH-1.mtf	2	5	0	0	5,14,0,4,0,0,7,0,3,0,4	1,5,0,10,0,0,10,0	1	2	2	16,19,31,15,0,15,10,63	2:4:0,3:4:12	-	0	0,0,0,0,0,0,0,0	261	261
+3050U/Thor (Summoner) H.mtf	7	7	5	0	0,16,22,22,5,17,23,20,8,7,7	3,22,6,15,11,11,15,15	5	8	5	0,512,512,4,0,0,0,0	2:9:0	-	0	0,0,0,0,0,0,0,0	1809	1809
+3050U/Ryoken (Stormcrow) C.mtf	3	3	8	0	9,25,17,17,18,18,25,25,10,9,9	3,18,13,13,9,9,13,13	6	9	0	0,0,0,0,0,0,0,0	4:7:10,4:8:10,4:9:10	-	0	0,0,0,0,0,0,0,0	1956	1956
+3058Uu/Hankyu (Arctic Cheetah) D.mtf	1	2	4	0	0,5,0,4,0,4,0,0,0,0,0	1,3,0,7,0,1,3,1	1	2	3	5,1150,511,65,127,9,28,14	2:2:0,2:3:0,3:5:7,3:6:0	64	0	1,14,0,0,0,8,0,2	259	259
+Rec Guides ilClan/Vol 19/Iron Cheetah C.mtf	0	7	0	0	9,10,32,14,6,26,13,42,13,10,2	3,31,21,21,17,17,7,21	3	5	0	0,0,0,0,0,0,0,2	3:6:5,3:7:16	-	0	0,0,0,0,0,0,0,0	2716	2716
+3050U/Thorn THE-N.mtf	0	5	7	0	9,8,6,6,6,1,8,8,4,4,4	3,6,5,5,3,3,4,4	6	9	0	0,16,0,0,0,0,0,0	3:1:23	-	0	0,0,0,0,0,0,0,0	429	429
+3058Uu/Raptor RTX1-OB.mtf	7	1	8	1	5,8,7,1,5,2,6,1,0,2,1	3,8,6,3,2,4,4,3	7	11	0	0,1088,0,8,0,0,0,1	2:5:15,2:6:15	-	0	0,1088,0,8,0,0,0,1	457	457
+3060u/Cougar C.mtf	1	0	1	0	8,14,12,12,1,0,12,10,5,1,4	3,7,1,8,6,0,8,8	2	3	0	17,0,0,0,130,511,12,2	2:2:8,2:3:8	-	0	0,0,0,0,0,0,0,0	917	917
+Dossiers/Lamenkov's Liability/Prefect PRF-1R Veronica.mtf	3	3	8	0	1,2,0,0,0,7,15,3,7,5,0	3,12,9,16,0,12,13,7	1	2	0	53,641,100,32,4095,10,0,0	-	128	0	0,640,0,0,0,8,0,0	341	341
+3067 Unabridged/IS Meks/Templar TLR1-OE.mtf	2	7	8	0	1,2,15,11,0,1,9,0,0,0,8	3,3,17,5,0,2,6,0	1	2	0	32,1234,263,91,4095,226,1,63	3:4:0,3:5:0,3:6:0,3:7:8,3:8:5	-	0	0,0,0,0,0,0,0,0	208	208
+Rec Guides ilClan/Vol 1/Griffin GRF-3N.mtf	0	5	0	0	5,27,0,17,0,18,24,14,7,0,2	3,18,0,13,0,3,13,3	2	3	3	0,32,4095,8,0,0,3,2	2:2:0,2:3:0	-	0	0,0,0,0,0,0,0,0	988	988
+Golden Century/Vision Quest 2.mtf	4	4	1	0	2,10,21,16,13,0,24,0,0,7,7	3,20,14,14,10,0,14,0	1	2	0	32,80,0,48,8,511,0,63	3:2:0,3:3:0	56	0	0,0,0,0,0,0,0,0	958	958
+3050U/Flea FLE-17.mtf	2	6	2	4	0,5,0,4,0,0,0,1,1,2,1	3,3,1,2,0,2,4,3	5	8	0	53,1093,0,2,7,4,3,1	-	-	0	5,4,0,0,0,0,2,1	147	147
+3039u/Champion CHP-2N.mtf	8	4	6	15	9,22,16,16,10,7,13,13,9,5,5	3,7,14,14,10,10,14,14	1	2	0	0,32,0,0,0,0,8,0	2:4:14,3:7:7,3:8:7	-	0	0,0,0,0,0,0,0,0	895	895
+3060u/Stooping Hawk D.mtf	2	5	8	0	9,28,21,21,17,18,0,20,2,5,5	3,18,13,13,3,9,13,13	4	6	0	0,2112,32,0,0,64,0,1	-	-	0	0,0,0,0,0,0,0,0	1086	1086
+3085u/Cutting Edge/Panther PNT-12K.mtf	7	7	2	0	0,1,0,2,0,9,0,0,0,0,4	2,1,6,5,0,1,0,0	0	0	0	22,118,50,0,192,678,63,9	2:8:2	-	0	0,0,0,0,0,0,0,0	124	124
+3067/Verfolger VR5-R.mtf	5	4	4	17	0,1,4,6,6,0,1,0,2,3,3	1,3,7,6,9,0,1,14	0	0	0	8,1032,257,201,4,1023,6,13	3:4:1,3:5:6,3:6:0,3:7:0,3:8:7	-	0	8,0,0,72,4,0,6,0	405	405
+3085u/Phoenix/Shadow Hawk IIC 8.mtf	1	4	6	0	5,20,17,17,12,7,6,20,3,5,5	3,14,11,11,7,7,11,11	6	9	8	0,544,72,256,0,0,0,0	2:9:0,2:10:2	-	0	0,544,8,0,0,0,0,0	1249	1249
+3055U/Battle Hawk BH-K306.mtf	9	3	4	0	9,7,11,2,9,5,11,9,3,3,3	3,10,7,7,1,5,7,6	1	2	4	0,33,0,140,274,25,8,46	4:8:0,1:11:12	-	0	0,0,0,0,0,0,0,0	682	682
+3058Uu/Kodiak 2.mtf	7	6	5	0	3,22,8,18,21,29,22,0,0,1,3	3,14,21,20,17,13,8,0	1	2	3	0,260,133,170,21,24,3,63	2:8:1,2:9:4,2:10:2	-	0	0,0,0,0,0,0,0,0	907	907
+3050U/Fenris (Ice Ferret) H.mtf	2	2	7	0	9,19,8,14,14,14,19,1,8,7,6	3,14,11,11,7,7,11,11	8	12	0	0,288,1,0,40,16,0,0	4:6:15	-	0	0,0,0,0,0,0,0,0	1618	1618
+3058Uu/Grendel (Mongrel) D.mtf	9	4	6	13	0,9,4,2,12,3,20,20,1,6,6	3,3,7,10,7,2,3,2	4	6	6	0,129,32,16,0,0,3,24	2:4:1,2:5:0	-	0	0,129,32,16,0,0,2,8	949	949
+Rec Guides ilClan/Vol 13/Stinger C.mtf	7	1	6	0	0,7,6,0,3,0,4,0,1,1,0	3,1,5,0,1,0,4,4	5	8	2	0,2176,1,31,0,4,1,16	2:3:13	-	0	0,0,0,0,0,0,0,0	254	254
+3055U/Naginata NG-C3C.mtf	9	6	2	0	9,24,0,9,0,25,9,0,14,0,7	3,30,0,20,0,16,20,0	1	2	1	0,38,255,520,0,257,0,15	2:5:0,2:6:0,3:8:8,3:9:0	-	0	0,0,0,0,0,0,0,0	725	725
+Turning Points/TP Foster/Spirit Walker A.mtf	3	6	7	0	9,29,20,2,15,11,22,23,6,5,5	3,23,16,16,8,2,1,3	2	3	0	0,128,0,16,0,1,8,12	2:3:47,3:3:6,3:4:0	-	0	0,0,0,16,0,0,0,4	1055	1055
+3145/Clans/Vulture (Mad Dog) Mk III C.mtf	4	2	4	0	0,4,11,11,4,12,2,24,0,7,5	2,3,6,2,3,1,12,6	5	8	0	32,0,1792,2049,0,1,0,0	2:10:0,2:11:5,3:10:9,3:11:0	-	0	0,0,0,0,0,0,0,0	2573	2573
+3039u/Catapult CPLT-A1.mtf	7	0	3	1	0,7,0,0,3,0,0,0,5,2,9	1,13,11,2,6,0,0,0	0	0	1	20,344,1,11,0,31,63,47	2:2:2,2:3:2,3:2:0,3:3:0	-	0	0,0,0,0,0,0,0,0	538	538
+3055U/Wildfire P1-WF.mtf	0	1	0	0	9,33,24,24,20,20,23,23,9,6,6	3,20,4,15,10,10,15,15	6	9	0	0,1,0,0,0,0,0,0	3:4:50,3:5:162	-	0	0,1,0,0,0,0,0,0	3748	3748
+3039u/BattleMaster BLR-1S.mtf	2	6	4	0	9,30,28,28,0,24,26,24,11,8,5	2,3,18,18,13,14,4,18	4	6	0	0,512,0,14,1,0,0,32	4:7:5,2:5:12,3:4:3	-	0	0,0,0,0,0,0,0,0	1142	1142
+3085u/ONN/Ha Otoko 3.mtf	0	8	0	0	9,31,23,23,20,20,9,29,10,7,7	3,21,15,15,10,10,15,3	4	6	0	0,40,0,0,0,0,0,0	2:5:0,2:6:0,2:7:0,3:5:3,3:6:0,3:7:0,3:8:8	20	0	0,0,0,0,0,0,0,0	1700	1700
+3050U/Mad Cat (Timber Wolf) S.mtf	8	2	0	0	3,36,25,18,24,8,32,32,9,7,7	3,21,16,16,12,12,11,16	5	8	3	16,256,0,0,0,0,0,0	4:5:3,4:6:15,5:7:0,5:8:0,2:5:22	40	0	0,0,0,0,0,0,0,0	3159	3159
+3039u/Griffin GRF-1S.mtf	7	5	7	0	0,1,0,1,2,5,1,0,1,5,6	1,18,13,1,9,4,13,0	1	2	5	0,1280,0,5,5,131,4,63	3:2:0	-	0	0,1280,0,1,0,3,0,0	380	380
+3050U/Ryoken (Stormcrow) Prime.mtf	3	4	7	0	3,25,1,2,1,3,12,0,10,3,8	3,17,7,8,1,3,2,7	4	6	0	24,128,8,128,2348,0,4,8	-	40	0	8,128,8,0,44,0,0,0	577	577
+3145/NTNU RS/Strider SR1-OH.mtf	4	1	3	0	9,15,14,14,12,12,0,14,6,5,5	3,12,10,10,6,6,10,10	6	9	0	0,0,0,0,0,0,0,0	2:0:2,3:0:12	-	0	0,0,0,0,0,0,0,0	2200	2200
+Rec Guides ilClan/Vol 12/Shadow Hawk SHD-2D2.mtf	0	6	6	0	2,1,0,0,0,0,0,0,6,0,0	3,9,0,0,0,0,0,2	1	2	1	8,2084,63,31,8,2,15,4	2:5:0,3:3:0,3:4:0	-	0	0,0,0,0,0,0,0,0	97	97
+3085u/Phoenix/Warhammer WHM-9S.mtf	5	7	2	0	9,31,22,22,21,21,29,29,10,7,7	3,22,15,15,11,11,15,15	4	6	0	0,64,0,0,0,0,0,0	3:10:13	-	0	0,0,0,0,0,0,0,0	1670	1670
+Rec Guides ilClan/Vol 3/BattleMaster C 3.mtf	7	7	6	0	9,40,13,28,24,24,0,26,11,8,8	3,4,9,18,14,9,0,2	1	2	0	0,9,0,576,2,1,15,0	4:8:32,2:9:0	-	0	0,0,0,0,0,0,0,0	998	998
+3055U/Tempest TMP-3G.mtf	7	3	2	0	9,21,24,9,1,12,20,26,7,1,6	1,21,15,15,10,2,15,2	4	6	4	0,36,0,32,4,0,4,0	5:10:4,5:11:8,2:4:25,2:5:8	-	0	0,36,0,32,4,0,4,0	2372	2372
+Rec Guides ilClan/Vol 16/Locust C.mtf	2	0	5	0	8,9,5,8,3,3,0,5,2,2,0	1,2,3,5,3,3,0,3	1	2	0	0,400,0,0,2,0,0,24	-	-	0	0,0,0,0,0,0,0,0	452	452
+Arano Restoration/Atlas II AS7-D-HT.mtf	0	8	6	0	9,47,9,32,25,34,25,12,14,10,10	3,31,21,21,17,17,21,21	1	2	0	0,0,1025,0,0,0,1,0	2:7:0,2:8:0,2:9:0,2:10:0,3:10:5	148	0	0,0,1025,0,0,0,1,0	858	858
+3055U/Viper (Black Python) 3.mtf	0	8	2	0	9,34,8,0,24,0,7,10,0,8,8	3,23,16,16,12,12,16,16	5	8	4	0,0,0,64,0,0,8,1	4:7:41	-	0	0,0,0,64,0,0,8,1	1900	1900
+Rec Guides ilClan/Vol 18/Jenner IIC.mtf	8	1	8	0	0,13,0,0,0,1,0,0,4,3,3	3,11,3,8,0,6,4,0	1	2	5	5,132,0,17,15,0,0,0	2:3:14,3:3:13,3:4:0	-	0	0,0,0,0,0,0,0,0	472	472
+3039u/Dervish DV-6M.mtf	2	8	6	0	8,16,8,15,10,10,8,13,4,3,4	3,18,13,13,3,9,1,11	3	5	4	4,0,0,0,34,2,20,4	4:5:0,5:5:2,2:2:12,3:2:12	-	0	0,0,0,0,0,0,0,0	615	615
+3085u/ONN/Dervish DV-6Mr.mtf	2	0	7	0	8,20,15,15,10,10,15,15,4,4,4	3,18,13,13,9,9,13,13	4	6	5	4,0,0,0,1,0,0,2	2:2:12,3:2:2	-	0	0,0,0,0,0,0,0,0	1959	1959
+Shrapnel/Vol 16/Commando COM-7A.mtf	8	1	1	8	3,3,8,6,0,5,8,1,5,3,2	2,8,4,6,4,2,6,4	5	8	0	0,160,0,0,0,1,0,0	3:2:25,3:3:7	-	0	0,0,0,0,0,0,0,0	987	987
+3067 Unabridged/IS Meks/Red Shift RDS-3A.mtf	2	3	3	0	9,7,4,8,6,6,8,8,3,2,2	3,6,4,5,3,3,4,4	9	14	0	0,2048,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	1220	1220
+3085u/Phoenix/Warhammer WHM-9D.mtf	3	0	6	0	9,14,6,11,0,3,0,16,3,4,8	2,22,15,3,0,11,0,15	1	2	1	0,8,300,27,4095,130,63,1	-	-	0	0,0,0,0,0,0,0,0	968	968
+3039u/Stalker STK-4P.mtf	2	5	0	17	2,7,0,2,0,2,2,5,0,7,0	3,6,15,8,0,1,4,16	0	0	0	52,1544,34,57,32,131,8,10	5:5:0,2:5:0,3:5:0	20	0	36,520,32,0,0,1,0,2	527	527
+3060u/Hauptmann HA1-O.mtf	9	7	1	19	0,0,9,0,32,0,18,31,15,5,0	3,30,6,0,2,0,4,20	0	0	0	17,2056,1233,4095,260,0,0,12	3:7:0,3:8:0,3:9:0,3:10:0	-	0	16,2056,1104,0,4,0,0,0	753	753
+3050U/Highlander HGN-694.mtf	5	1	0	0	9,22,22,25,30,30,38,38,16,9,10	3,29,19,19,15,15,19,19	3	5	0	0,128,0,64,0,0,0,0	4:4:4,4:5:3,4:6:4,4:7:4,3:6:0,3:7:4,3:8:4	-	0	0,0,0,0,0,0,0,0	4924	4924
+3055U/Peregrine (Horned Owl) 5.mtf	5	0	5	0	4,3,6,7,0,2,4,1,2,4,4	3,4,8,8,0,6,2,4	6	9	5	5,0,0,4,255,6,0,0	-	40	0	0,0,0,0,0,0,0,0	737	737
+3039u/Mercury MCY-98.mtf	4	7	2	0	6,8,7,7,4,6,7,7,4,3,3	3,6,5,5,3,3,4,4	8	12	0	0,0,0,0,0,0,16,0	-	40	0	0,0,0,0,0,0,0,0	464	464
+3060u/Nova Cat F.mtf	3	1	3	0	2,12,5,19,9,3,0,1,8,1,5	2,16,5,15,1,11,0,15	1	2	4	32,360,8,2181,14,68,63,0	-	-	0	0,320,8,1,4,0,0,0	1799	1799
+3039u/Wolfhound WLF-1B.mtf	4	7	1	0	9,16,0,11,12,8,16,16,6,5,5	3,11,8,1,6,6,8,2	6	9	0	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	947	947
+3050U/Awesome AWS-10KM.mtf	1	1	3	0	0,6,3,0,3,0,31,0,20,10,1	2,25,17,9,3,9,15,3	1	2	0	1,256,32,385,772,1664,13,8	-	-	0	0,0,0,0,0,0,0,0	1167	1167
+3060u/Star Adder (Blood Asp) C.mtf	4	8	3	0	9,2,8,15,28,28,34,34,13,11,11	3,19,19,19,15,15,19,19	4	6	0	0,128,0,1026,0,0,0,0	2:6:10,2:7:10,2:8:10,2:9:10,1:10:5,1:11:0	-	0	0,0,0,0,0,0,0,0	1742	1742
+3060u/Ha Otoko HKO-1C.mtf	2	3	6	19	9,23,20,5,14,14,18,18,6,5,5	3,21,15,15,10,10,15,15	0	0	0	0,4,0,16,32,0,4,0	4:6:3,5:6:3,2:8:6,2:9:6,3:8:6,3:9:6	-	0	0,0,0,0,0,0,0,0	1028	1028
+3050U/Quickdraw QKD-C.mtf	7	7	5	0	2,12,3,0,3,13,3,0,0,8,8	2,8,6,10,4,8,2,0	1	2	4	38,64,86,420,1,24,0,63	3:10:1	-	0	0,0,0,0,0,0,0,0	399	399
+3085u/Phoenix/Phoenix Hawk PXH-2.mtf	7	1	0	0	3,0,13,11,1,6,2,17,0,4,1	1,11,11,2,6,5,11,1	1	2	6	2,4,0,1,6,8,14,4	-	128	0	0,4,0,1,4,0,10,4	1337	1337
+Rec Guides ilClan/Vol 8/Dragonfly (Viper) L.mtf	3	5	3	0	9,16,0,5,3,11,6,0,7,5,7	2,3,10,10,4,4,10,0	1	2	6	0,0,49,16,1,2,8,63	2:5:0,2:6:23	-	0	0,0,0,0,0,0,0,0	586	586
+3058Uu/Firestarter FS9-OR.mtf	9	2	0	0	9,20,16,16,11,12,0,15,7,0,6	3,14,11,11,7,7,11,11	6	9	6	0,276,0,0,16,0,0,0	3:9:0,3:10:5	-	0	0,276,0,0,16,0,0,0	2476	2476
+3050U/Hunchback HBK-6S.mtf	2	7	8	0	9,1,20,3,16,16,1,20,5,4,4	3,16,4,5,8,8,12,12	6	9	0	0,0,160,320,0,2,0,0	2:5:0,2:6:5,2:7:0	-	0	0,0,160,320,0,2,0,0	541	541
+3025 CCE/Medium/Assassin ASN-SB.mtf	7	3	7	16	8,0,9,8,0,3,1,12,4,2,2	3,11,3,10,0,2,10,10	4	6	4	2,0,0,8,15,4,0,0	3:4:0	40	0	0,0,0,0,0,0,0,0	524	524
+Rec Guides ilClan/Vol 7/Vixen (Incubus) 8.mtf	0	4	8	0	2,7,0,5,4,4,10,0,5,4,4	3,2,3,4,5,3,7,7	9	14	0	17,64,0,1,2,256,0,0	5:8:0,1:10:44	-	0	0,0,0,0,0,0,0,0	1073	1073
+3039u/Highlander HGN-733.mtf	8	5	3	0	2,41,28,28,12,23,38,38,7,5,10	3,29,19,19,15,10,19,3	3	5	3	0,2,0,0,20,0,0,0	2:6:5,2:7:15,2:8:0,2:9:6,2:10:0,3:3:0,3:4:7	-	0	0,0,0,0,0,0,0,0	1698	1698
+StarterBooks/Starterpack Sword and Dragon/Hunchback HBK-4G Hohiro.mtf	3	2	6	0	1,6,5,0,16,16,7,0,0,3,2	2,8,12,10,2,8,2,2	3	5	0	0,576,0,146,8,1,0,24	3:7:0,3:8:3	-	0	0,0,0,0,0,0,0,0	575	575
+3055U/Salamander PPR-5T.mtf	0	6	2	0	4,9,25,25,24,4,1,28,8,6,1	3,25,17,17,13,4,17,17	3	5	0	0,0,0,0,0,0,2,2	2:6:5,2:7:6,2:8:0,3:6:0,3:7:0,3:8:0	40	0	0,0,0,0,0,0,0,0	978	978
+Rec Guides ilClan/Vol 9/Inferno INF-NOR.mtf	1	2	0	0	9,33,25,3,22,22,28,28,10,7,7	3,23,16,16,12,12,9,16	4	6	0	0,0,0,5,0,9,0,0	2:10:15	-	0	0,0,0,0,0,0,0,0	4404	4404
+Force Manuals/Davion/Longbow LGB-0W (Vijay).mtf	7	2	7	0	9,21,18,16,9,9,18,18,9,7,7	3,27,18,18,14,14,18,18	3	5	0	0,0,0,0,0,0,2,0	2:1:6,2:2:6,3:1:6,3:2:1,1:10:10,1:11:1	-	0	0,0,0,0,0,0,0,0	1715	1715
+3050U/Uller (Kit Fox) C.mtf	8	0	8	13	1,9,7,1,7,4,8,7,4,4,2	3,3,7,7,5,1,7,7	4	6	0	0,3072,32,5,72,648,0,0	2:6:200,3:2:0,3:3:16,3:4:24,3:5:24	-	0	0,0,0,0,0,0,0,0	1394	1394
+Rec Guides ilClan/Vol 13/Galahad (Glass Spider) 2.mtf	4	2	1	9	0,7,16,2,4,1,5,0,0,8,8	2,5,2,14,1,1,11,4	3	5	0	1,200,0,1,0,32,0,0	-	-	0	0,8,0,0,0,32,0,0	2055	2055
+3039u/Hermes II HER-4K Hermes III.mtf	1	6	0	0	9,0,3,0,11,1,13,14,4,5,5	3,8,10,10,6,6,10,1	5	8	0	0,0,2,0,0,4,0,2	-	-	0	0,0,0,0,0,0,0,0	702	702
+3085u/Cutting Edge/Deimos C.mtf	4	1	0	0	5,3,0,4,1,14,16,0,4,8,8	1,27,18,3,14,1,18,15	3	5	3	3,822,3212,1026,0,2,48,16	4:8:5,5:8:0,2:11:0,3:7:1,1:10:0	-	0	0,0,0,0,0,0,0,0	2911	2911
+3055U/Hellhound (Conjurer) 3.mtf	2	6	5	0	9,23,19,19,2,6,24,2,7,5,5	3,16,8,12,8,8,12,12	6	9	5	0,0,0,2,0,0,0,4	-	-	0	0,0,0,0,0,0,0,4	1376	1376
+3075/Bear Cub 2.mtf	0	8	7	0	2,10,7,7,7,7,10,10,3,2,2	3,8,6,6,4,4,6,6	8	12	0	0,0,0,4,0,0,0,0	2:4:8,3:4:5	-	0	0,0,0,0,0,0,0,0	660	660
+3050U/Daishi (Dire Wolf) Prime.mtf	6	7	5	15	9,47,32,32,34,34,41,41,14,10,10	3,31,21,21,17,17,21,21	0	0	0	0,0,0,0,0,0,0,8	4:9:2,5:9:15,2:11:2	-	0	0,0,0,0,0,0,0,0	1809	1809
+3055U/Koto KTO-3A.mtf	1	2	6	0	8,5,8,10,0,2,4,5,1,2,2	2,1,6,3,4,4,6,6	1	2	0	0,554,0,34,6,0,0,10	-	64	0	0,0,0,0,0,0,0,0	358	358
+Shrapnel/Vol 12/Jinggau JN-G8Ar.mtf	1	6	2	14	3,1,8,0,3,0,1,30,1,6,6	3,16,15,15,9,0,2,15	1	2	4	4,275,2,0,16,4095,18,1	3:5:1,3:6:7	-	0	0,0,0,0,0,0,0,0	911	918
+3145/Kurita/Avalanche AVL-1O.mtf	9	8	7	0	7,24,17,17,15,5,21,21,8,3,7	3,16,12,12,8,8,12,3	5	8	4	0,8,1,16,4,0,0,0	3:4:0,3:5:12	-	0	0,0,0,0,0,0,0,0	914	914
+StarterBooks/Wolf and Blake/Lightray LGH-6W.mtf	2	4	1	1	2,25,19,6,18,16,3,26,10,0,7	3,4,7,13,3,9,1,13	5	8	0	0,0,10,16,0,4,1,1	-	-	0	0,0,0,0,0,0,0,0	1364	1364
+3055U/Epimetheus Prime.mtf	8	3	6	0	7,35,21,21,2,21,27,1,14,12,13	3,25,14,17,2,13,17,17	4	6	0	0,0,0,0,0,0,0,4	3:3:3	-	0	0,0,0,0,0,0,0,0	2342	2342
+RS Unique/Emperor Nerran.mtf	2	1	5	0	6,2,11,23,0,17,1,17,6,8,6	2,1,16,10,0,15,19,15	1	2	2	32,1029,0,128,841,96,0,10	2:4:2,2:5:10,3:7:0,3:8:8	-	0	0,0,0,0,0,0,0,0	939	949
+3050U/Dragonfly (Viper) D.mtf	8	5	6	0	0,0,4,13,1,0,15,13,7,7,7	3,7,10,10,2,5,4,10	7	11	6	32,0,4,42,2,8,20,0	2:5:15,3:5:0	40	0	0,0,4,40,0,8,16,0	673	673
+3085u/Cutting Edge/Sphinx.mtf	5	7	2	0	9,34,23,23,20,20,30,30,11,8,8	3,23,16,16,12,12,16,16	5	8	0	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	2912	2912
+3060u/Eagle EGL-2M.mtf	4	8	0	0	9,12,10,10,7,2,9,9,3,2,2	3,6,6,6,4,2,6,6	5	8	3	17,0,0,0,0,2,0,0	-	20	0	0,0,0,0,0,0,0,0	706	706
+Rec Guides ilClan/Vol 11/Phoenix Hawk PXH-3M.mtf	2	3	6	0	4,1,6,3,9,5,0,0,0,3,1	3,14,1,11,2,7,0,0	0	0	2	32,8,0,14,0,224,15,2	2:6:0,2:7:0,2:8:0	20	0	0,0,0,0,0,0,0,0	195	195
+Rec Guides ilClan/Vol 10/Centurion CN10-D.mtf	7	5	6	0	6,0,0,0,0,4,0,0,8,0,0	2,14,0,13,0,8,3,0	0	0	0	6,5,4095,64,1,147,7,0	3:5:0,3:6:0,3:7:3,3:8:0	64	0	0,0,0,0,0,0,0,0	161	161
+3039u/BattleMaster BLR-1D.mtf	7	5	3	4	9,10,5,28,11,11,4,29,3,1,8	3,27,2,18,14,1,9,18	1	2	0	0,0,0,4,33,16,54,16	3:4:81	64	0	0,0,0,0,0,0,0,0	661	661
+3067/Arcas.mtf	6	3	8	0	1,6,12,5,8,14,22,5,3,8,2	2,21,1,15,1,10,7,15	4	6	5	6,2080,8,10,16,3,4,53	3:4:2	-	0	2,32,8,2,0,3,4,52	1508	1508
+Videogame (Apocryphal)/Sun Spider C.mtf	9	5	5	0	7,28,17,24,8,13,22,22,7,6,4	3,22,15,15,10,1,15,15	5	8	0	16,0,320,2,0,9,0,0	6:5:6,7:5:6,2:10:8,2:11:3,3:10:8,3:11:8	-	0	0,0,0,0,0,0,0,0	1729	1729
+3085u/Phoenix/BattleMaster BLR-5M.mtf	5	8	3	0	9,27,28,28,3,14,21,9,11,8,4	3,27,18,18,3,14,18,18	2	3	0	0,2,0,4,1,0,1,4	5:11:0	40	0	0,0,0,0,0,0,0,0	781	786
+3058Uu/Striker STC-2S.mtf	0	7	6	0	9,27,25,25,15,17,5,21,10,8,8	3,25,17,17,13,13,17,17	2	3	0	0,256,321,0,0,0,2,1	2:9:10,2:10:10	-	0	0,0,0,0,0,0,0,0	720	720
+3039u/BattleMaster BLR-1S.mtf	9	7	4	0	9,40,5,3,0,13,5,1,1,8,0	2,2,18,16,0,7,18,1	1	2	0	0,17,0,14,255,2,10,10	4:7:0,2:5:0,3:4:5	-	0	0,0,0,0,0,0,0,0	449	449
+3050U/Puma (Adder) Prime.mtf	3	4	1	18	9,16,8,12,12,11,14,9,6,4,4	3,7,8,8,6,6,8,8	3	5	0	16,0,0,4,8,0,0,0	-	-	0	16,0,0,4,8,0,0,0	1686	1686
+3055U/Hellhound (Conjurer) 4.mtf	9	1	3	0	9,22,16,19,14,12,0,10,7,5,5	3,16,12,12,8,2,0,3	1	2	4	0,0,384,4,128,128,63,2	2:6:200,3:8:0	40	0	0,0,0,0,0,0,0,0	1119	1119
+3067/Chimera CMA-1S.mtf	2	2	7	0	9,14,12,12,10,10,16,16,5,4,4	3,12,10,10,6,6,10,10	6	9	6	0,0,0,0,0,0,0,0	3:9:1,3:10:8,3:11:10	-	0	0,0,0,0,0,0,0,0	1501	1501
+Rec Guides ilClan/Vol 7/Warhammer WHM-8R.mtf	7	0	2	0	9,29,21,21,22,0,30,28,10,7,7	3,22,5,15,11,0,15,15	4	6	0	0,0,32,2,0,4095,0,0	3:8:16,3:9:0	-	0	0,0,0,0,0,0,0,0	3034	3034
+3050U/Javelin JVN-11B.mtf	5	8	1	3	8,11,9,9,9,9,12,12,3,3,2	3,10,7,7,5,5,7,7	6	9	0	0,0,0,0,0,0,0,0	2:6:21,3:9:0	-	0	0,0,0,0,0,0,0,0	657	657
+3067/Sagittaire SGT-8R.mtf	4	3	5	0	1,13,0,5,9,0,30,1,15,2,10	1,2,1,11,10,9,7,3	1	2	2	4,636,1538,2150,584,129,0,30	-	-	0	0,0,0,0,0,0,0,0	694	694
+3145/Clans/Thor Mk II (Grand Summoner) A.mtf	6	0	6	14	9,8,14,2,20,10,15,5,8,5,7	3,3,14,15,10,11,15,15	3	5	5	17,36,128,0,2,0,0,6	2:4:8,2:5:8,2:6:10,2:7:0,3:3:24	-	0	17,36,128,0,2,0,0,6	3562	3562
+3055U/Phantom C.mtf	4	2	0	0	9,4,0,9,0,12,3,7,0,0,4	3,11,0,10,0,4,10,10	9	14	0	32,128,31,0,0,66,0,0	-	-	0	0,0,0,0,0,0,0,0	1200	1200
+3058Uu/Nightstar NSR-9SS.mtf	2	6	2	0	9,50,14,32,12,10,33,40,10,8,8	3,29,16,20,12,16,20,20	2	3	2	2,20,24,24,1028,5,2,16	2:9:0,2:10:0,3:7:5,3:8:5,3:9:2,3:10:0	20	0	0,0,0,0,0,0,0,0	1229	1229
+3050U/Crockett CRK-5004-1.mtf	4	6	5	14	2,0,20,8,14,5,20,36,1,6,9	3,27,15,18,13,1,18,1	0	0	3	32,1,5,1056,26,16,0,2	3:7:3,3:8:1,3:9:13,3:10:0	-	0	0,0,0,0,0,0,0,0	995	995
+3085u/Cutting Edge/Fennec FEC-1CM.mtf	8	6	5	0	9,8,21,21,18,18,20,20,6,5,5	3,18,13,13,9,9,13,13	6	9	0	0,0,0,0,0,0,0,4	-	-	0	0,0,0,0,0,0,0,4	1134	1134
+Rec Guides ilClan/Vol 32/Viper_VP-5.mtf	6	7	3	22	0,2,0,0,0,1,9,0,3,5,2	1,10,11,15,0,4,3,15	0	0	3	16,20,12,12,255,250,37,11	-	-	0	0,0,0,0,0,0,0,0	265	265
+3075/Archangel C-ANG-OB Infernus.mtf	2	6	8	0	8,47,32,32,14,34,42,42,15,10,10	3,31,21,21,17,17,21,21	3	5	0	0,0,4,16,0,4,0,0	-	-	0	0,0,0,0,0,0,0,0	1416	1416
+Rec Guides ilClan/Vol 21/Regent B.mtf	0	5	3	0	0,39,26,19,30,28,6,38,16,10,10	3,29,19,19,15,15,19,19	1	2	0	0,0,0,0,0,4,0,12	3:9:5,3:10:3,3:11:3	-	0	0,0,0,0,0,0,0,0	1998	1998
+Operation Klondike/Firefly FFL-3PP3.mtf	9	2	0	0	7,7,6,11,6,0,14,9,5,0,3	3,10,7,4,5,0,7,7	5	8	4	2,0,132,0,0,2,0,0	3:9:24,3:10:23	-	0	0,0,0,0,0,0,0,0	1262	1262
+Rec Guides ilClan/Vol 20/Shadow Hawk IIC 2.mtf	7	5	3	0	1,20,17,16,9,8,2,7,7,5,3	3,14,9,1,7,7,11,11	6	9	6	4,0,0,8,4,0,0,8	-	-	0	4,0,0,8,4,0,0,8	1306	1306
+3058Uu/Black Lanner D.mtf	7	8	0	0	9,7,13,14,0,13,22,22,2,5,1	3,18,13,13,0,9,13,13	6	12	0	1,0,0,4,255,4,2,0	2:4:0,3:3:15,3:4:15	20	0	0,0,0,0,0,0,0,0	847	818
+3039u/Vindicator VND-1R.mtf	2	7	0	0	5,0,0,1,0,2,0,0,9,0,6	3,4,0,11,0,3,1,0	1	2	1	16,3857,63,18,0,49,3,31	2:5:0	40	0	0,0,0,0,0,0,0,0	207	207
+3039u/Hunchback HBK-4P.mtf	7	4	1	22	2,26,20,20,12,16,16,20,5,4,4	3,16,12,12,8,1,12,12	0	0	0	32,0,0,0,4,0,0,0	-	-	0	32,0,0,0,4,0,0,0	1426	1426
+3050U/Caesar CES-4R.mtf	7	3	4	0	0,1,22,3,22,20,0,10,4,0,8	3,22,15,15,11,7,15,15	2	4	0	0,800,9,0,0,5,0,10	2:4:0,2:5:0	-	0	0,0,0,0,0,0,0,0	1270	1270
+3050U/Imp IMP-4E.mtf	9	7	7	0	7,28,31,24,0,2,0,41,5,1,6	3,19,21,21,17,17,0,11	1	2	0	0,4,1024,2112,2056,448,0,0	2:9:0,2:10:0	-	0	0,0,0,0,0,0,0,0	680	680
+3050U/Thug THG-12K.mtf	5	0	8	0	1,38,26,26,26,26,34,22,12,8,8	3,25,16,6,13,13,11,16	4	6	0	0,4,2,5,0,0,0,8	3:8:8	-	0	0,4,2,5,0,0,0,8	2546	2546
+3050U/Thor (Summoner) D.mtf	5	7	2	0	9,27,22,22,17,17,23,13,8,7,5	3,22,15,15,11,11,15,15	5	8	5	0,0,0,0,0,512,0,0	2:4:77,2:5:15,2:6:24	-	0	0,0,0,0,0,512,0,0	2079	2079
+Rec Guides ilClan/Vol 23/Star Crusader Prime.mtf	4	3	5	0	4,35,24,24,26,26,34,34,15,10,10	3,25,17,17,13,13,17,17	4	6	3	0,0,0,0,0,0,0,0	2:8:3,2:9:2,2:10:6,3:8:6,1:11:24	-	0	0,0,0,0,0,0,0,0	3972	3972
+3055U/Phantom C.mtf	2	6	5	0	8,12,6,0,5,12,10,1,8,7,7	3,12,10,10,6,2,10,10	8	12	0	0,276,0,0,0,16,2,0	-	-	0	0,0,0,0,0,0,0,0	1053	1053
+3058Uu/Nobori-nin (Huntsman) Prime.mtf	2	4	3	0	9,14,7,18,3,4,24,8,6,6,6	3,16,12,12,6,8,12,11	5	8	5	0,8,0,16,0,0,0,0	4:7:15,5:6:45,2:4:24,3:5:12	-	0	0,8,0,16,0,0,0,0	2274	2274
+3067/Hellspawn HSN-9F.mtf	8	3	2	0	8,10,10,10,9,9,14,14,4,4,2	3,14,11,11,7,7,11,11	6	9	6	0,0,0,2,0,0,0,0	2:9:12,2:10:12	-	0	0,0,0,0,0,0,0,0	1610	1610
+Turning Points/HTP New Dallas/Victor VTR-9B (Kataga).mtf	0	4	6	0	9,39,25,25,25,25,28,32,10,9,9	3,25,17,17,13,1,15,17	4	6	4	0,0,0,0,16,0,0,0	3:7:0,3:8:8	-	0	0,0,0,0,0,0,0,0	1662	1662
+Rec Guides ilClan/Vol 12/Black Knight BL-18-KNT.mtf	5	0	4	15	0,11,16,24,24,24,24,0,4,8,8	3,23,8,16,12,12,16,0	0	0	0	0,3072,1,0,4,0,0,63	-	-	0	0,0,0,0,0,0,0,0	2833	2833
+3075/Warhammer WHM-6Rb.mtf	0	7	2	0	0,20,0,2,0,0,3,2,1,3,0	2,2,3,13,5,1,1,15	1	2	0	49,94,469,161,290,206,1,1	3:9:0,1:10:6	128	0	0,0,0,0,0,0,0,0	328	328
+3067/Red Shift RDS-2B.mtf	6	7	8	12	0,0,0,8,0,3,0,1,3,2,0	1,1,1,3,0,1,0,2	0	0	0	49,739,60,3,8,4,0,9	-	-	0	0,0,32,3,0,0,0,8	67	67
+3067/Stiletto STO-4A.mtf	7	5	0	0	8,2,5,10,10,10,14,2,1,4,4	3,11,8,8,6,6,8,8	8	12	0	0,256,0,12,0,0,0,0	3:2:0,3:3:0	32	0	0,256,0,12,0,0,0,0	857	857
+3050U/Flashman FLS-C.mtf	2	2	6	0	9,25,22,22,24,24,27,27,16,10,10	3,23,16,16,12,12,16,16	4	6	0	0,0,0,0,0,0,0,8	3:5:6	-	0	0,0,0,0,0,0,0,0	2086	2086
+3060u/Blitzkrieg BTZ-3F.mtf	5	3	1	0	8,4,13,13,7,0,0,4,5,4,4	3,16,12,12,8,0,0,6	1	2	0	2,16,1672,0,0,511,63,0	3:3:2,3:4:5,3:5:5,3:6:5	-	0	0,0,0,0,0,0,0,0	308	308
+3058Uu/Black Lanner Prime.mtf	5	7	5	0	8,25,16,16,13,13,22,22,7,5,5	3,18,13,13,9,9,13,13	7	14	0	0,0,0,0,0,0,0,0	2:3:6,3:3:15	-	0	0,0,0,0,0,0,0,0	1812	1812
+Turning Points/OTP Hanseatic Crusade/Cazador.mtf	6	8	0	0	1,14,0,10,6,8,10,10,6,5,5	3,3,8,8,6,6,8,8	5	10	0	0,40,1,1,0,0,0,0	3:2:0,3:3:0	40	0	0,0,0,0,0,0,0,0	537	537
+Operation Klondike/Thunderbolt TDR-5Sb.mtf	9	7	4	15	5,19,0,8,20,11,6,23,11,6,6	3,12,15,2,7,4,15,1	0	0	0	38,0,2,0,2,130,4,2	3:8:12,3:9:8,3:10:7	128	0	0,0,0,0,2,128,4,0	621	621
+3050U/Javelin JVN-11D.mtf	2	1	1	0	1,15,0,3,8,8,6,8,2,3,4	3,10,4,7,5,1,1,7	6	9	6	17,65,2,0,22,34,0,0	-	-	0	0,0,0,0,0,0,0,0	1648	1648
+Shrapnel/Vol 22/Thanatos TNS-6S2.mtf	3	5	3	0	9,32,11,1,24,24,29,29,13,7,7	3,23,16,16,12,12,16,16	4	6	6	0,1024,0,0,0,16,0,0	5:6:24,5:7:23	-	0	0,0,0,0,0,0,0,0	1888	1888
+Rec Guides ilClan/Vol 4/Wasp WSP-4W.mtf	2	7	1	0	6,7,1,3,3,0,2,0,2,2,2	2,4,3,5,2,3,4,0	1	2	4	16,16,16,905,64,1,8,63	-	-	0	0,0,0,0,0,0,0,0	280	280
+3050U/Dragonfly (Viper) D.mtf	3	7	8	0	3,15,8,0,0,12,19,0,7,7,4	3,4,10,10,0,6,10,10	8	12	8	32,132,2,0,255,0,0,0	2:5:10,3:5:6	-	0	0,0,0,0,0,0,0,0	673	673
+3067 Unabridged/IS Meks/Perseus P1W.mtf	3	0	0	24	9,20,24,2,1,21,32,0,9,5,2	3,23,16,9,3,12,16,0	0	0	0	16,0,0,0,16,0,0,63	7:4:0,7:5:0,2:5:4,2:6:3,3:7:2	-	0	0,0,0,0,0,0,0,0	1774	1791
+3039u/Hunchback HBK-4G.mtf	4	7	6	0	5,16,18,8,16,16,7,20,3,4,4	3,4,12,12,5,2,12,12	4	6	0	0,129,0,82,0,8,0,0	2:0:5,2:1:4	-	0	0,0,0,0,0,0,0,0	476	476
+3085u/Phoenix/Locust IIC 7.mtf	2	7	7	0	1,1,5,0,1,0,0,1,2,1,0	3,3,1,0,4,0,1,6	1	2	0	1,200,1,127,3,2,8,42	2:0:0	128	0	0,0,0,0,0,0,0,0	162	162
+3050U/Annihilator ANH-1A.mtf	2	4	5	15	7,25,5,21,15,24,24,24,10,9,1	3,31,21,21,17,17,21,21	0	0	0	0,0,0,32,0,128,0,16	2:10:10,2:11:5,3:10:10,3:11:10	-	0	0,0,0,0,0,0,0,0	1320	1320
+3085u/Cutting Edge/Goshawk II.mtf	2	6	1	0	3,20,0,8,12,12,20,0,7,0,6	3,6,11,11,7,3,11,0	1	2	6	2,0,128,16,130,0,0,15	-	-	0	2,0,0,0,128,0,0,0	970	970
+3050U/Man O' War (Gargoyle) D.mtf	0	1	4	0	9,30,2,24,15,19,3,2,3,10,10	3,17,17,17,4,13,17,12	5	8	0	0,64,1,0,24,41,0,0	-	-	0	0,0,1,0,8,41,0,0	2779	2779
+3050U/Hermes II HER-5S.mtf	1	2	5	0	3,17,0,0,0,8,11,14,3,0,5	3,1,0,10,0,6,7,10	6	9	0	4,32,2047,2,0,0,0,0	2:3:0	-	0	0,0,0,0,0,0,0,0	834	834
+3067/Templar TLR1-O (Grayson).mtf	9	8	3	0	3,37,2,12,0,28,5,36,4,9,0	3,27,18,3,0,3,18,18	2	3	2	50,2049,665,68,4095,256,4,1	3:4:12,3:5:0,3:6:0,3:7:3,3:8:15	-	0	0,0,0,0,0,0,0,0	636	636
+3050U/Gladiator (Executioner) A.mtf	0	6	3	0	9,37,0,0,0,10,0,40,9,0,3	2,30,0,19,0,16,0,17	1	2	2	0,42,63,32,0,8,0,0	3:6:0	40	0	0,0,0,0,0,0,0,0	537	537
+XTRs/Primitives I/Shadow Hawk SHD-1R.mtf	7	1	6	0	9,6,18,18,1,8,0,4,7,6,0	3,16,2,12,8,8,0,11	1	2	3	0,0,0,0,0,0,31,0	2:5:5	-	0	0,0,0,0,0,0,0,0	778	778
+Shrapnel/vol 19/Grotesque (Mongrel) Prime.mtf	5	0	0	0	6,15,13,0,6,0,0,0,9,3,0	3,25,8,0,13,0,0,17	1	2	0	16,97,12,127,18,0,8,38	4:7:2,3:2:0,3:3:0	-	0	0,0,0,0,0,0,0,0	956	956
+3085u/Cutting Edge/Deimos C.mtf	6	6	1	0	9,36,28,28,24,24,28,0,11,0,8	3,24,18,18,14,14,18,0	1	2	3	0,0,0,260,0,0,17,63	4:8:0,5:8:1,2:11:7,3:7:3,1:10:24	-	0	0,0,0,0,0,0,16,0	2104	2104
+3050U/Awesome AWS-10KM.mtf	8	0	5	17	6,30,21,12,26,1,10,13,5,2,10	3,14,17,17,13,13,17,17	0	0	0	0,0,80,0,518,0,0,0	-	-	0	0,0,0,0,0,0,0,0	2259	2259
+Rec Guides ilClan/Vol 9/Shadow Cat D.mtf	9	8	3	0	2,6,12,18,6,10,9,12,6,4,4	2,3,11,11,1,7,11,3	6	12	5	1,16,0,1,0,2,0,16	2:7:200,3:5:15	-	0	0,0,0,0,0,0,0,0	1775	1775
+Rec Guides ilClan/Vol 4/Wasp WSP-1S.mtf	3	6	7	3	5,3,4,0,0,2,0,1,1,2,1	1,6,1,1,3,3,4,4	5	8	5	0,1092,1,0,8,1,0,2	-	40	0	0,0,0,0,0,0,0,0	127	127
+3055U/Viper (Black Python) 4.mtf	8	3	3	0	6,34,5,24,11,17,30,22,11,5,8	3,23,16,6,12,4,16,16	1	2	3	1,0,1,64,16,2,0,0	-	160	0	0,0,0,0,0,0,0,0	1967	1967
+Rec Guides ilClan/Vol 8/Rifleman C.mtf	0	5	3	0	2,1,2,6,0,6,1,0,2,0,0	3,2,9,3,0,2,9,0	1	2	0	4,44,0,1,255,194,25,15	1:10:8	16	0	0,0,0,0,0,0,0,0	343	343
+3050U/Black Knight BL6b-KNT.mtf	0	3	5	9	2,12,15,4,18,1,6,5,2,6,8	1,1,16,2,2,7,4,16	1	2	0	8,132,16,8,128,312,0,3	-	-	0	0,0,0,0,0,0,0,0	617	617
+3058Uu/Nightstar NSR-9SS.mtf	9	3	0	0	5,24,32,0,1,16,8,6,0,1,2	2,9,20,1,2,16,20,1	2	3	2	2,12,272,0,73,64,0,18	2:9:0,2:10:3,3:7:0,3:8:0,3:9:0,3:10:0	40	0	0,0,0,0,0,0,0,0	911	911
+3075/Preta C-PRT-OA Dominus.mtf	1	6	5	0	9,20,16,16,13,13,20,20,7,5,5	3,14,11,11,7,7,11,11	6	9	8	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	1107	1107
+3060u/Duan Gung D9-G9.mtf	7	8	4	0	2,10,8,0,2,4,4,6,3,1,1	3,5,6,6,4,4,4,6	7	11	6	0,6,2,0,0,0,0,0	3:9:12	-	0	0,0,0,0,0,0,0,0	499	499
+Rec Guides ilClan/Vol 8/Dasher (Fire Moth) P.mtf	5	7	6	21	5,5,4,3,3,2,4,4,2,2,0	3,6,5,5,3,3,1,4	5	13	0	0,10,2,0,0,0,2,0	-	-	0	0,2,0,0,0,0,0,0	575	575
+Rec Guides ilClan/Vol 21/Ostroc OSR-9C.mtf	9	6	7	0	4,5,4,0,0,0,7,0,6,4,0	3,9,4,0,0,0,9,5	3	5	1	6,52,32,127,15,0,34,0	1:11:8	4	0	0,0,0,0,0,0,0,0	179	176
+3050U/Flea FLE-17.mtf	6	0	3	17	5,8,5,5,4,4,4,4,3,3,3	3,6,5,5,3,3,4,4	3	6	0	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	1071	1071
+ER 2750/Stalker STK-3Fk.mtf	3	1	4	0	9,28,25,25,1,23,2,25,0,7,7	2,27,18,18,14,14,18,18	3	5	0	0,0,0,0,0,2048,0,0	2:5:0,3:5:1,1:10:13,1:11:22	-	0	0,0,0,0,0,0,0,0	2684	2684
+3058Uu/Spartan SPT-N3.mtf	3	7	0	0	9,31,16,26,26,2,26,26,12,8,0	3,25,3,17,13,13,17,17	5	8	0	1,1,0,0,0,0,0,0	2:6:7,2:7:27	-	0	0,0,0,0,0,0,0,0	1709	1709
+3050U/Fenris (Ice Ferret) A.mtf	8	0	0	17	9,19,14,4,13,14,19,19,8,7,7	3,14,11,1,7,7,11,11	4	6	0	0,0,0,0,0,8,2,0	4:5:45,5:6:20	-	0	0,0,0,0,0,0,0,0	2972	2972
+3039u/Longbow LGB-0W.mtf	1	7	0	14	8,13,18,1,4,0,17,9,0,6,0	3,27,18,17,14,8,1,18	0	0	0	1,2568,0,0,64,66,10,3	2:1:1,2:2:6,3:1:6,3:2:0,1:10:6,1:11:0	80	0	0,0,0,0,0,0,0,0	532	532
+3060u/Eagle EGL-1M.mtf	3	6	6	0	2,0,7,2,0,3,3,8,1,2,2	1,3,1,6,0,3,3,1	2	3	3	6,392,136,1025,255,22,1,12	2:9:12	-	0	0,0,0,0,0,0,0,0	159	159
+3039u/Archer ARC-2R.mtf	8	1	5	0	9,23,10,8,10,22,8,26,10,4,6	3,22,15,13,11,11,15,15	3	5	0	0,2048,0,0,10,8,1,0	2:5:1,2:6:6,3:5:4,3:6:6	-	0	0,0,0,0,0,0,0,0	1875	1875
+XTRs/Boondoggles/Liberator LIB-4T.mtf	4	4	7	3	9,3,6,10,8,8,10,13,4,0,4	3,9,1,10,6,6,10,10	5	8	0	2,520,0,0,0,2,8,0	5:5:24,2:1:50	-	0	0,0,0,0,0,0,0,0	613	613
+3039u/Awesome AWS-8Q.mtf	3	4	6	0	0,4,0,0,0,0,0,18,5,0,0	3,5,0,17,0,4,0,17	1	2	0	0,5,255,16,0,512,63,3	-	-	0	0,0,0,0,0,0,0,0	222	222
+3050U/Cicada CDA-3P.mtf	0	4	0	18	5,6,14,0,2,0,3,3,2,1,0	3,3,10,0,5,0,1,9	4	6	0	4,1792,23,15,2,0,0,7	-	-	0	4,256,2,0,0,0,0,7	505	505
+3085u/Phoenix/Ostscout OTT-11J.mtf	2	8	1	0	9,10,8,8,7,7,7,7,4,2,2	3,11,8,8,6,6,8,8	9	14	8	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	899	899
+3050U/Gladiator (Executioner) B.mtf	3	8	0	0	9,37,20,20,9,29,40,0,9,10,10	2,30,3,20,14,16,20,0	1	2	2	0,0,0,0,0,0,0,63	2:2:0,2:3:0,2:4:0,3:6:18	20	0	0,0,0,0,0,0,0,0	1371	1371
+3039u/Hunchback HBK-4N.mtf	5	0	6	0	9,10,20,0,16,0,12,20,5,3,0	3,2,12,0,8,0,12,12	3	5	0	0,512,0,255,2,0,0,1	2:5:1,2:6:24	-	0	0,0,0,0,0,0,0,0	793	793
+3055U/Battle Hawk BH-K306.mtf	3	6	1	0	9,16,11,10,9,0,12,10,3,3,3	3,10,7,7,5,0,7,7	5	8	4	0,0,0,0,0,4095,0,16	4:8:25,1:11:10	-	0	0,0,0,0,0,0,0,0	605	605
+3058Uu/Cauldron-Born (Ebon Jaguar) C.mtf	8	6	0	0	1,13,15,4,0,8,18,0,9,8,8	3,15,4,6,0,10,8,0	1	2	0	0,0,90,26,16,1,2,63	4:5:0,5:5:1,2:4:0,2:5:0,2:6:0,2:7:0,3:4:0,3:5:5,3:6:8,3:7:0	-	0	0,0,0,0,0,0,0,0	527	527
+Shrapnel/vol 19/Dragon Fire DGR-4 6N.mtf	1	1	8	0	9,38,17,26,24,24,32,32,8,6,6	1,23,16,16,12,12,16,16	4	6	0	0,0,4,8,6,16,0,0	2:6:8,2:7:8,3:3:0,3:4:2	-	0	0,0,0,0,0,0,0,0	2002	2013
+3085u/Phoenix/Shadow Hawk IIC 8.mtf	4	8	4	0	8,4,0,3,0,5,20,20,0,0,0	3,12,0,1,0,4,11,4	1	2	3	32,2693,4095,13,4095,57,0,1	2:9:0,2:10:0	64	0	0,0,0,0,0,0,0,0	399	399
+3050U/Shogun SHG-2E.mtf	8	6	7	0	9,40,28,28,22,22,7,0,11,0,8	3,27,18,18,14,4,18,0	1	2	2	0,256,0,0,16,0,0,63	2:5:12,2:6:8,3:5:15,3:6:8	-	0	0,0,0,0,0,0,0,0	835	835
+3050U/Gladiator (Executioner) C.mtf	9	5	8	0	9,37,16,20,32,32,40,40,9,8,10	3,30,20,20,16,16,20,20	4	8	4	0,0,2,0,0,0,0,0	4:8:4,4:9:0,3:4:1,3:5:4,3:6:5	-	0	0,0,0,0,0,0,0,0	2061	2061
+Arano Restoration/Atlas II AS7-D-HT.mtf	2	8	8	0	9,47,32,32,34,34,41,41,14,10,10	3,31,21,21,17,17,21,21	3	5	0	0,0,0,0,0,0,0,0	2:7:5,2:8:6,2:9:1,2:10:15,3:10:0	-	0	0,0,0,0,0,0,0,0	1397	1397
+3050U/Thor (Summoner) H.mtf	4	4	3	0	1,12,12,0,0,0,17,4,8,7,0	1,22,15,0,0,0,15,7	4	6	5	2,68,36,1023,4095,4095,0,2	2:9:2	-	0	0,0,0,0,0,0,0,0	608	608
+3058Uu/Cestus CTS-7A.mtf	5	7	6	0	9,19,20,1,20,0,27,30,10,8,8	3,9,15,15,5,10,15,15	3	5	0	0,144,0,2048,0,256,0,8	2:5:5,2:6:2,2:7:1,2:8:3	-	0	0,0,0,0,0,0,0,0	894	894
+3050U/Ryoken (Stormcrow) A.mtf	1	2	4	0	6,10,17,12,11,16,25,25,10,9,0	1,11,13,1,9,9,13,13	5	8	0	2,12,0,0,73,32,8,0	5:8:0,5:9:0,2:4:15,3:4:6	16	0	0,0,0,0,64,0,0,0	1595	1595
+3050U/Dragon DRG-5N.mtf	3	6	0	0	2,4,8,9,11,8,0,11,5,8,7	2,15,1,10,6,3,11,12	3	5	0	7,0,0,0,0,32,10,0	2:0:1,2:1:1,3:0:13	-	0	0,0,0,0,0,0,0,0	877	877
+3145/Marik/Havoc HVC-P6.mtf	2	3	5	0	9,16,13,13,12,12,15,15,5,3,3	3,11,8,8,6,6,8,8	8	12	5	1,0,0,0,4,0,0,0	2:5:25,2:6:9	-	0	1,0,0,0,0,0,0,0	1506	1506
+3085u/Cutting Edge/Deimos Prime.mtf	5	1	6	0	6,25,28,19,3,0,2,2,7,5,6	3,16,8,17,9,13,11,5	1	2	0	36,0,276,2,299,49,7,2	4:8:0,5:8:9,2:9:1,2:10:8,3:5:0,3:6:12,1:10:12	-	0	0,0,256,0,0,32,5,0	1523	1523
+Rec Guides ilClan/Vol 26/Naga II Prime.mtf	8	7	8	16	9,17,15,15,4,13,16,16,10,9,3	3,25,11,17,13,13,17,17	2	3	0	16,64,0,4,384,4,0,0	4:7:0,4:8:0,5:6:1,5:7:3,3:6:6,3:7:4	-	0	0,0,0,0,0,0,0,0	917	917
+3060u/Cougar A.mtf	6	0	3	0	8,4,5,12,11,11,12,3,5,4,4	3,11,8,8,6,6,7,5	3	5	0	8,128,0,0,4,2,1,1	4:6:6,4:7:0,5:6:6,5:7:3	-	0	0,0,0,0,0,0,0,0	2501	2501
+Rec Guides ilClan/Vol 4/Wasp WSP-1S.mtf	1	1	3	0	6,3,3,6,5,2,5,4,2,2,1	3,6,3,5,1,3,1,4	5	8	4	32,1392,4,2,4,2,0,18	-	-	0	0,0,0,0,0,0,0,0	630	630
+3058Uu/Grendel (Mongrel) D.mtf	7	8	7	3	0,0,9,0,0,0,3,0,3,6,6	3,14,1,11,7,0,11,2	6	9	6	33,1,0,18,34,127,40,0	2:4:2,2:5:15	-	0	0,0,0,0,0,0,0,0	419	419
+Historicals/Hist LOT II/Dragoon AEM-04.mtf	8	2	8	0	9,12,8,0,13,0,23,0,10,6,6	2,22,5,15,10,0,15,0	0	0	0	8,4,9,0,36,1023,2,0	2:4:25,2:5:25,3:4:6,3:5:8	64	0	0,0,0,0,0,0,0,0	408	416
+3060u/Viking VKG-2G.mtf	0	2	7	0	4,23,0,0,0,7,8,5,4,0,0	1,9,0,19,0,7,19,19	1	2	0	36,360,4095,4,1,5,8,3	2:6:0,2:7:0,3:7:1,3:8:3	-	0	0,0,0,0,0,0,0,0	536	536
+3050U/Daishi (Dire Wolf) Widowmaker.mtf	8	4	7	8	9,25,3,21,34,22,41,2,14,10,1	3,27,21,4,15,17,21,21	2	3	0	2,258,273,8,64,7,16,0	5:10:0,5:11:5	-	0	0,0,17,0,64,2,16,0	2223	2223
+3055U/Linebacker H.mtf	7	7	0	0	6,17,22,0,8,0,0,0,10,1,6	3,16,15,15,7,10,13,0	1	2	5	2,1024,6,4,1,8,2,63	-	16	0	0,1024,0,0,0,0,0,0	779	779
+3067 Unabridged/Clan Meks/Mad Cat Mk II 2.mtf	3	5	3	0	3,7,5,1,9,27,0,18,9,6,0	3,29,19,19,9,15,0,19	1	2	2	0,256,1,13,0,0,63,1	2:6:25,2:7:5,2:8:2,3:6:10,3:7:7,3:8:8	-	0	0,0,0,0,0,0,0,0	1406	1406
+3039u/Hunchback HBK-4J.mtf	2	0	3	0	1,1,15,6,16,4,2,15,1,4,0	1,16,12,2,6,2,3,6	2	3	0	16,0,0,2,0,17,16,3	2:2:7,2:3:11	-	0	0,0,0,0,0,0,0,0	1105	1105
+3039u/Commando COM-1D.mtf	5	7	0	17	6,6,5,5,4,4,6,3,2,2,2	3,8,6,6,4,4,6,6	3	5	0	0,4,0,0,0,0,0,0	2:2:15	-	0	0,4,0,0,0,0,0,0	641	641
+3025 CCE/Medium/Vulcan VL-3T.mtf	1	3	7	0	1,2,7,2,6,0,0,0,0,1,2	1,1,7,10,3,3,8,0	1	2	3	34,261,2,6,4,34,2,15	5:5:0,2:4:24,3:6:9	-	0	0,0,0,0,0,0,0,0	239	239
+Turning Points/HTP Death to Mercenaries/Annihilator ANH-1E.mtf	0	1	2	0	1,18,7,21,14,20,3,1,10,5,9	3,17,21,21,2,1,2,5	1	2	0	33,128,40,96,20,32,0,12	-	-	0	0,0,0,0,0,0,0,0	1875	1875
+3067 Unabridged/IS Meks/Ninja-To NJT-4.mtf	5	2	2	0	6,0,5,12,1,9,0,2,10,8,8	3,1,15,10,10,1,0,15	1	2	0	1,1090,0,64,0,0,5,1	-	-	0	0,0,0,0,0,0,0,0	920	920
+3145/Steiner/Firestarter FS9-M2.mtf	2	6	7	0	9,0,1,1,11,5,15,15,5,4,0	3,5,8,8,6,6,8,4	6	9	6	0,72,0,0,2,192,0,0	-	-	0	0,72,0,0,2,192,0,0	431	431
+3085u/Cutting Edge/Ursus II.mtf	0	8	8	0	9,24,20,20,16,16,24,24,7,4,4	3,16,12,12,8,8,12,12	4	6	4	0,0,0,0,0,0,0,0	2:9:5,2:10:7	40	0	0,0,0,0,0,0,0,0	775	728
+3060u/Toyama TYM-1A.mtf	6	3	2	4	6,11,2,0,0,0,0,20,0,7,0	3,1,7,0,0,0,0,11	1	2	0	0,663,3586,4095,4095,0,63,0	4:8:0,4:9:0,3:8:0,3:9:0	20	0	0,0,0,0,0,0,0,0	329	329
+3085u/ONN/King Crab KGC-005r.mtf	3	8	4	15	9,7,30,0,17,7,6,28,15,10,10	3,31,21,21,2,10,21,3	0	0	0	0,0,0,33,256,0,1,8	2:3:3,2:4:4,2:5:0,2:6:5,3:6:5,3:7:0,3:8:5	-	0	0,0,0,0,0,0,0,0	880	880
+3039u/UrbanMech UM-R60L.mtf	5	1	8	0	6,8,6,6,4,1,8,8,4,3,3	1,10,7,1,3,5,7,7	2	3	2	0,4,0,0,0,512,0,0	3:2:1	-	0	0,0,0,0,0,0,0,0	600	600
+3039u/Victor VTR-9B.mtf	2	8	2	16	9,30,7,20,2,15,20,20,6,10,10	3,25,17,6,13,13,15,17	0	0	4	32,0,0,0,8,0,16,24	2:1:6,3:1:3,3:2:3,3:3:1	-	0	0,0,0,0,0,0,0,0	1131	1131
+3067 Unabridged/Clan Meks/Mad Cat Mk II 2.mtf	0	5	7	16	9,38,26,26,27,27,34,34,12,8,8	3,29,19,19,15,15,19,19	1	2	3	0,0,0,0,0,0,0,0	2:6:8,2:7:5,2:8:5,3:6:25,3:7:6,3:8:4	-	0	0,0,0,0,0,0,0,0	2286	2286
+Turning Points/JTP Dieron/Dasher (Fire Moth) Aletha.mtf	6	1	7	0	2,5,4,3,3,0,4,0,2,1,1	2,6,5,1,3,3,4,4	10	20	0	0,4,0,8,44,8,0,0	-	40	0	0,0,0,0,0,0,0,0	721	721
+ER 2750/BattleMaster BLR-1Gd.mtf	7	7	1	0	3,0,6,3,1,12,1,0,1,8,8	1,18,18,3,13,1,1,0	1	2	0	1,49,102,161,12,112,5,15	2:5:0,2:6:0	40	0	0,0,0,0,0,0,0,0	354	354
+3050U/Firestarter FS9-P.mtf	4	6	3	0	6,3,1,3,0,3,5,1,3,3,3	3,3,8,2,5,1,8,3	2	3	3	20,21,9,0,113,192,2,7	1:10:20	20	0	0,0,0,0,0,0,0,0	234	234
+3058Uu/Firestarter FS9-O.mtf	4	3	1	0	2,15,16,14,7,9,13,16,7,6,6	3,14,11,2,7,7,11,11	6	9	6	0,2,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	1648	1648
+3055U/Pouncer H.mtf	2	4	7	0	9,0,11,11,12,12,7,13,8,7,7	3,2,10,10,6,6,10,10	5	8	5	0,0,0,128,0,0,0,4	3:8:1	-	0	0,0,0,0,0,0,0,0	1288	1288
+XTRs/Primitives III/Thunderbolt TDR-1C.mtf	4	1	7	0	6,10,24,4,11,0,4,13,1,6,6	2,21,15,3,8,0,6,3	3	5	0	0,332,0,0,0,63,0,0	4:6:10,3:4:2,1:10:1,1:11:50	-	0	0,0,0,0,0,0,0,0	955	955
+Golden Century/Lupus A.mtf	6	6	8	0	6,4,0,2,0,0,0,0,6,0,1	3,20,0,14,0,5,0,0	0	0	0	4,547,15,0,1,370,63,63	5:6:0,5:7:0,5:8:0	-	0	0,0,0,0,0,0,0,0	154	154
+3075/Jackrabbit JKR-9R.mtf	4	3	1	0	8,1,0,2,0,0,9,8,1,0,0	1,8,0,2,0,0,6,6	5	8	0	16,25,127,1,0,2047,0,2	2:1:0	40	0	0,0,0,0,0,0,0,0	300	300
+3058Uu/Kodiak 5.mtf	2	4	2	0	8,15,32,32,32,32,34,34,15,10,10	3,31,21,21,17,1,21,21	3	5	0	0,0,0,16,1,0,0,1	3:10:2,3:11:4	-	0	0,0,0,0,0,0,0,0	3039	3039
+3050U/Zeus ZEU-9T.mtf	6	1	4	0	1,5,1,3,0,8,0,0,12,2,0	2,11,17,14,0,13,0,1	1	2	0	0,224,24,1032,4095,609,2,0	3:9:0,3:10:0	40	0	0,0,24,0,0,33,0,0	715	715
+Rec Guides ilClan/Vol 26/Hermes II HER-7A.mtf	9	6	0	0	1,4,0,0,0,0,4,0,1,0,5	1,12,5,10,0,0,10,0	1	2	0	3,290,7,1,15,31,1,63	3:6:6,3:7:10,3:8:6	-	0	0,0,0,0,0,0,0,0	388	388
+3055U/Linebacker Prime.mtf	4	6	5	9	9,25,22,22,20,20,21,12,10,4,8	3,21,5,15,10,10,15,15	4	6	0	0,32,0,0,0,0,1,0	2:3:17,3:4:12	-	0	0,0,0,0,0,0,0,0	1850	1850
+3060u/Orion IIC.mtf	7	5	3	20	0,2,9,2,15,3,20,29,11,10,5	3,1,14,16,7,12,1,3	0	0	0	0,256,10,3,0,8,1,8	2:1:0,2:2:4,2:3:0,2:4:25,3:6:8,3:7:0	-	0	0,0,0,0,0,0,0,0	972	972
+3055U/Hammer HMR-3C.mtf	1	3	0	0	0,1,4,11,7,10,10,9,2,3,3	3,9,7,7,5,5,2,7	5	8	0	32,6,128,64,18,0,4,0	3:8:24	-	0	32,6,128,64,18,0,4,0	1179	1179
+3058Uu/Enfield END-6Q.mtf	3	7	7	0	9,26,20,20,16,16,16,1,6,4,4	2,3,1,5,3,8,12,12	5	8	0	0,512,0,0,0,2,2,0	3:3:8,3:4:10	-	0	0,512,0,0,0,2,2,0	801	801
+3075/Marauder MAD-1R.mtf	1	2	3	0	1,5,3,14,6,0,0,0,1,6,6	3,14,5,10,3,1,0,16	1	2	0	16,149,0,20,32,0,0,10	3:4:0	-	0	0,0,0,0,0,0,0,0	732	732
+3050U/Black Knight BL-6-KNT.mtf	8	6	1	0	5,15,24,6,0,11,21,13,10,8,6	2,2,11,6,0,12,8,4	1	2	0	0,6,0,0,511,0,9,2	-	40	0	0,0,0,0,0,0,0,0	646	646
+3058Uu/Striker STC-2C.mtf	0	7	3	0	0,35,6,4,1,0,3,19,1,3,8	3,7,17,17,13,0,17,17	1	2	0	32,928,1,2,70,15,8,0	2:4:14	64	0	0,0,0,0,0,0,0,0	544	544
+3050U/Champion CHP-1N.mtf	3	1	1	0	1,10,14,2,0,3,4,1,3,6,6	1,20,2,14,0,10,3,14	4	6	0	0,272,10,162,31,1,0,1	2:5:15,3:6:0,3:7:0	-	0	0,0,0,0,0,0,0,0	890	890
+3145/NTNU RS/Tundra Wolf 5.mtf	2	6	4	0	6,34,24,1,0,14,2,0,12,0,1	2,23,16,16,0,2,16,0	1	2	0	16,1056,1028,512,4095,512,20,63	2:8:25,2:9:0,2:10:0,3:7:2,3:8:5,3:9:0	-	0	0,0,0,0,0,0,0,0	874	874
+3050U/Charger CGR-SA5.mtf	4	7	5	0	9,40,27,27,26,26,28,2,10,7,7	3,25,17,17,13,9,17,11	4	8	0	16,0,132,272,0,0,0,0	2:7:0,2:8:5,2:9:5,2:10:13	-	0	16,0,132,256,0,0,0,0	1281	1281
+Shrapnel/Vol 15/Mauler MAL-1KX.mtf	5	3	0	0	2,43,5,7,13,29,37,37,14,9,9	3,29,19,19,15,15,19,19	3	5	0	0,0,16,0,0,0,0,0	4:7:18,4:8:10,5:7:16,5:8:14,2:10:2,2:11:0,3:10:3,3:11:2	-	0	0,0,0,0,0,0,0,0	2402	2402
+3067/Red Shift RDS-2B.mtf	7	6	4	11	9,9,8,8,6,6,8,8,3,2,2	3,6,5,5,3,3,4,4	7	11	0	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	522	522
+3058Uu/Avatar AV1-OC.mtf	2	3	3	10	9,12,8,14,13,16,18,0,9,6,0	3,22,15,15,11,11,15,13	0	0	0	0,160,70,2,0,16,4,1	5:7:7,3:5:0,3:6:12	-	0	0,0,0,0,0,0,0,0	1061	1061
+3085u/Cutting Edge/Targe TRG-1N.mtf	1	4	5	0	8,0,5,4,5,3,11,15,4,3,2	1,12,9,1,6,5,5,9	6	12	0	0,520,0,16,0,0,8,4	3:5:5	-	0	0,0,0,0,0,0,0,0	461	461
+3060u/Nova Cat G.mtf	6	3	0	0	3,0,6,2,22,0,11,0,0,3,3	1,7,15,15,2,9,13,0	1	2	0	16,9,0,520,80,274,1,63	4:9:6,4:10:3,4:11:2,2:7:0,3:10:1,3:11:3	-	0	0,0,0,8,0,0,0,0	1091	1091
+3039u/Hussar HSR-350-D.mtf	1	3	0	0	5,6,5,5,3,3,3,3,3,2,2	3,10,7,7,5,5,7,7	8	12	0	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	1213	1213
+3067/Brigand LDT-X1.mtf	6	1	7	3	6,12,7,7,5,5,8,8,2,2,2	3,8,6,6,4,4,6,6	6	9	6	0,0,0,0,0,0,0,0	-	-	0	0,0,0,0,0,0,0,0	1368	1368
+3055U/Baboon (Howler).mtf	4	6	4	18	7,8,2,7,5,5,6,6,2,2,2	3,2,5,5,3,2,4,4	4	6	0	0,0,0,0,0,0,0,0	3:3:19,3:4:24,3:5:24	-	0	0,0,0,0,0,0,0,0	580	580
+3067 Unabridged/Clan Meks/Bowman 2.mtf	0	7	6	0	1,29,7,20,20,5,4,28,10,8,4	3,22,15,6,11,11,15,15	4	6	0	1,8,8,84,1,0,40,0	5:6:6,5:7:5,2:6:2,2:7:6	-	0	0,0,0,0,0,0,0,0	1327	1327
+Shrapnel/Vol 20/Orion ON1-Kb.mtf	6	4	7	0	9,36,3,0,24,0,32,21,10,10,0	1,20,16,0,12,0,16,14	3	5	0	4,0,5,4095,0,0,8,0	3:6:0,3:7:0,3:8:0,3:9:0,3:10:0	-	0	0,0,0,0,0,0,0,0	711	711

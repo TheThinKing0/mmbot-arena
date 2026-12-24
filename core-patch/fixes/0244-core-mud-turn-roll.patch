@@ -1,0 +1,353 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -324,6 +324,9 @@
+                   isPavementStep);
+             checkNag(rollTarget, nagReport, psrList);
+ 
++            rollTarget = entity.checkMudTurn(overallMoveType, step, md.getStepVector(), curHex);
++            checkNag(rollTarget, nagReport, psrList);
++
+             // check if we are moving recklessly
+             rollTarget = entity.checkRecklessMove(step, overallMoveType,
+                   curHex, lastPos, curPos, prevHex);
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -176,4 +176,9 @@
+     public boolean isJungleLikeWoodsForMeks() {
+         return false;
+     }
++
++    /** Whether mud slows no Mek, but makes a running biped roll after a change of facing. */
++    public boolean isMudOnlySlipperyForMeks() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -165,4 +165,10 @@
+     public boolean isJungleLikeWoodsForMeks() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core p.124 */
++    @Override
++    public boolean isMudOnlySlipperyForMeks() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9624,6 +9624,41 @@
+         return roll;
+     }
+ 
++    /**
++     * The roll of a running Mek that has changed its facing in a mud hex: one for the whole change, after its last
++     * hexside, and none for the facing chosen on standing up (Core p.124).
++     */
++    public PilotingRollData checkMudTurn(EntityMovementType moveType, MoveStep step, List<MoveStep> steps, Hex hex) {
++        PilotingRollData roll = getBasePilotingRoll(moveType);
++        boolean runs = (moveType == EntityMovementType.MOVE_RUN) || (moveType == EntityMovementType.MOVE_SPRINT);
++        if (runs && (this instanceof BipedMek) && !step.isProne() && hex.containsTerrain(Terrains.MUD)
++              && (step.getElevation() == 0)
++              && isEndOfFacingChange(step, steps)
++              && Game.rulesManager.getRulesTerrain().isMudOnlySlipperyForMeks()) {
++            roll.append(new PilotingRollData(getId(), -1, "changing facing in mud"));
++            adjustDifficultTerrainPSRModifier(roll);
++        } else {
++            roll.addModifier(TargetRoll.CHECK_FALSE, "Check false: no change of facing in mud");
++        }
++        return roll;
++    }
++
++    private static boolean isTurn(MoveStep step) {
++        return (step.getType() == MoveStepType.TURN_LEFT) || (step.getType() == MoveStepType.TURN_RIGHT);
++    }
++
++    private static boolean isEndOfFacingChange(MoveStep step, List<MoveStep> steps) {
++        int index = steps.indexOf(step);
++        if (!isTurn(step) || (index < 0) || ((index + 1 < steps.size()) && isTurn(steps.get(index + 1)))) {
++            return false;
++        }
++        while ((index >= 0) && isTurn(steps.get(index))) {
++            index--;
++        }
++        MoveStepType before = (index < 0) ? null : steps.get(index).getType();
++        return (before != MoveStepType.GET_UP) && (before != MoveStepType.CAREFUL_STAND);
++    }
++
+     /**
+      * Checks if the entity is moving into a hex that might cause it to bog down. If so, returns the target roll for the
+      * piloting skill check.
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -359,6 +359,10 @@
+                 }
+                 break;
+             case MUD:
++                if (isMekMode(moveMode)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isMudOnlySlipperyForMeks()) {
++                    break;
++                }
+                 if ((moveMode != EntityMovementMode.HOVER) && (moveMode != EntityMovementMode.WIGE)) {
+                     roll.addModifier(1, "Mud");
+                 }
+@@ -534,6 +538,10 @@
+                 if (e.hasAbility(OptionsConstants.PILOT_TM_SWAMP_BEAST)) {
+                     return 0;
+                 }
++                if ((e instanceof Mek)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isMudOnlySlipperyForMeks()) {
++                    return 0;
++                }
+                 return 1;
+             case SWAMP:
+                 mp = 2;
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4060,6 +4060,12 @@
+                 gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
+             }
+ 
++            // One roll for each change of facing, after its last hexside (Core p.124)
++            rollTarget = entity.checkMudTurn(overallMoveType, step, md.getStepVector(), curHex);
++            if (entity.canFall() && (rollTarget.getValue() != TargetRoll.CHECK_FALSE)) {
++                gameManager.doSkillCheckWhileMoving(entity, lastElevation, curPos, curPos, rollTarget, true);
++            }
++
+             // check if we are using reckless movement
+             rollTarget = entity.checkRecklessMove(step, overallMoveType, curHex, lastPos, curPos, prevHex);
+             if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MudTurnTest.java
+@@ -0,0 +1,230 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Arrays;
++import java.util.List;
++
++import megamek.client.ui.SharedUtility;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.124, 238 */
++class MudTurnTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** The Mek at the south end of a 1 x 8 strip, facing north; its next hex has the given terrain. */
++    private void place(String rules, String name, String terrain) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"\n", y, (y == 7) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++    private static final MoveStepType AHEAD = MoveStepType.FORWARDS;
++    private static final MoveStepType RIGHT = MoveStepType.TURN_RIGHT;
++
++    @Test
++    void coreCostsNothing() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        assertEquals(1, path(AHEAD).getMpUsed());
++    }
++
++    @Test
++    void coreARunningBipedRollsOnceForATurn() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        assertEquals(1, move(6, path(AHEAD, RIGHT, RIGHT, RIGHT, RIGHT)));
++        assertEquals(false, mek.isProne());
++    }
++
++    @Test
++    void coreAFailureIsAFallInThatHex() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        move(1, path(AHEAD, RIGHT, RIGHT, RIGHT, RIGHT));
++        assertEquals(true, mek.isProne());
++        assertEquals(new Coords(0, 6), mek.getPosition());
++    }
++
++    /** Piloting 5 at -1: a 4 holds. */
++    @Test
++    void coreModifierIsMinusOne() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        mek.getCrew().setPiloting(5, 0);
++        move(2, path(AHEAD, RIGHT, RIGHT, RIGHT, RIGHT));
++        assertEquals(false, mek.isProne());
++    }
++
++    @Test
++    void coreAWalkingMekDoesNotRoll() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        assertEquals(0, move(1, path(AHEAD, RIGHT)));
++    }
++
++    @Test
++    void coreARunStraightOnDoesNotRoll() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        assertEquals(0, move(1, path(AHEAD, AHEAD, AHEAD, AHEAD, AHEAD)));
++    }
++
++    @Test
++    void coreTheFacingChosenOnStandingUpNeedsNoRoll() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        mek.setPosition(new Coords(0, 6));
++        mek.setProne(true);
++        MovePath path = path(MoveStepType.GET_UP, RIGHT, MoveStepType.TURN_LEFT, AHEAD, AHEAD, AHEAD);
++        assertEquals(EntityMovementType.MOVE_RUN, path.getLastStepMovementType(), "Control: a run");
++        assertEquals(1, move(6, path), "The roll to stand up only");
++    }
++
++    @Test
++    void coreThePathPreviewShowsTheRoll() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "mud:1");
++        assertEquals(1, SharedUtility.getPSRList(path(AHEAD, RIGHT, RIGHT, RIGHT, RIGHT)).size());
++        assertEquals(0, SharedUtility.getPSRList(path(AHEAD, RIGHT)).size());
++    }
++
++    @Test
++    void coreAQuadDoesNotRoll() {
++        place(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", "mud:1");
++        MoveStepType[] steps = new MoveStepType[mek.getWalkMP() + 1];
++        Arrays.fill(steps, RIGHT);
++        steps[0] = AHEAD;
++        assertEquals(0, move(1, path(steps)));
++    }
++
++    @Test
++    void totalWarfareDoesNotRoll() {
++        place(OptionsConstants.RULES_TW, "Archer ARC-2R", "mud:1");
++        assertEquals(0, move(1, path(AHEAD, RIGHT, RIGHT, RIGHT)));
++    }
++}

@@ -1,0 +1,374 @@
+--- a/megamek/src/megamek/common/HitData.java
++++ b/megamek/src/megamek/common/HitData.java
+@@ -77,6 +77,7 @@
+     // in case of usage of Edge it is document what the previous location was
+     private HitData undoneLocation = null;
+     private boolean fallDamage = false; // did the damage come from a fall?
++    private boolean mineDamage = false; // did the damage come from a mine?
+     private HitDamageType generalDamageType;
+     private boolean capital = false;
+     private boolean damageInStandardScale;
+@@ -257,6 +258,14 @@
+         generalDamageType = HitDamageType.DAMAGE_PHYSICAL;
+     }
+ 
++    public void makeMineDamage() {
++        mineDamage = true;
++    }
++
++    public boolean isMineDamage() {
++        return mineDamage;
++    }
++
+     public boolean isFallDamage() {
+         return fallDamage;
+     }
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -86,12 +86,20 @@
+               .anyMatch(club -> club.getType().hasFlag(MiscTypeFlag.S_LANCE) && !club.isInoperable());
+     }
+ 
++    /** Does the unit have working spikes in this location? Core p.196: a hull breach does not matter. */
++    public static boolean hasSpikes(Entity entity, int location) {
++        return entity.hasWorkingMisc(MiscType.F_SPIKES, null, location)
++              || (Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach()
++              && entity.getMiscEquipment(MiscType.F_SPIKES).stream().anyMatch(spikes ->
++              (spikes.getLocation() == location) && !spikes.isDestroyed() && !spikes.isMissing()));
++    }
++
+     /** @return the torso locations with working spikes */
+     public static int spikeClusters(Entity entity) {
+         int clusters = 0;
+         for (int location = 0; location < entity.locations(); location++) {
+             if ((entity instanceof Mek mek) && mek.locationIsTorso(location)
+-                  && entity.hasWorkingMisc(MiscType.F_SPIKES, null, location)) {
++                  && hasSpikes(entity, location)) {
+                 clusters++;
+             }
+         }
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -530,4 +530,11 @@
+     public boolean isTreeClubFoundInFoliage() {
+         return true;
+     }
++
++    /**
++     * Do shields and spikes work in a breached location, and do mines ignore shields? Core pp.195-196
++     */
++    public boolean isShieldAndSpikesUnaffectedByBreach() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -624,4 +624,10 @@
+     public boolean isTreeClubFoundInFoliage() {
+         return false;
+     }
++
++    /** {@inheritDoc} Core pp.195-196 */
++    @Override
++    public boolean isShieldAndSpikesUnaffectedByBreach() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/MekWithArms.java
++++ b/megamek/src/megamek/common/units/MekWithArms.java
+@@ -127,7 +127,8 @@
+             MiscType type = m.getType();
+             if (((m.getLocation() == Mek.LOC_LEFT_ARM) || (m.getLocation() == Mek.LOC_RIGHT_ARM))
+                   && type.hasFlag(MiscType.F_SHIELD)
+-                  && !m.isInoperable()
++                  && !(Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach()
++                  ? (m.isDestroyed() || m.isMissing()) : m.isInoperable())
+                   && (getInternal(m.getLocation()) > 0)) {
+                 for (int slot = 0; slot < getNumberOfCriticalSlots(m.getLocation()); slot++) {
+                     CriticalSlot cs = getCritical(m.getLocation(), slot);
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -46,6 +46,7 @@
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.actions.SuicideImplantsAttackAction;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Coords;
+@@ -905,6 +906,8 @@
+             // or falls.
+             if (!ammoExplosion &&
+                   !hit.isFallDamage() &&
++                  !(hit.isMineDamage()
++                        && Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach()) &&
+                   !damageIS &&
+                   mek.hasShield() &&
+                   ((hit.getEffect() & HitData.EFFECT_NO_CRITICAL_SLOTS) != HitData.EFFECT_NO_CRITICAL_SLOTS)) {
+@@ -3290,7 +3293,7 @@
+             reportVec.addAll(manager.vehicleMotiveDamage((Tank) entity, hit.getMotiveMod()));
+         }
+         // Damage from any source can break spikes
+-        if (entity.hasWorkingMisc(MiscType.F_SPIKES, null, hit.getLocation()) && manager.canSpikesBreak(entity)) {
++        if (ChargeAttackAction.hasSpikes(entity, hit.getLocation()) && manager.canSpikesBreak(entity)) {
+             reportVec.add(manager.checkBreakSpikes(entity, hit.getLocation()));
+         }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -8440,6 +8440,7 @@
+                     } else { // Minesweepers cause mines to hit minesweeper loc
+                         hit = new HitData(minesweeper.getLocation());
+                     }
++                    hit.makeMineDamage();
+                     vMineReport.addAll(damageEntity(entity, hit, cur_damage));
+                 }
+ 
+@@ -8772,6 +8773,7 @@
+                     int cur_damage = Math.min(5, damage);
+                     damage = damage - cur_damage;
+                     HitData hit = entity.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
++                    hit.makeMineDamage();
+                     vMineReport.addAll(damageEntity(entity, hit, cur_damage));
+                 }
+                 vMineReport.addAll(resolvePilotingRolls(entity, true, lastPos, curPos));
+@@ -17167,7 +17169,7 @@
+         if ((ae instanceof Mek) && (!oneWeapon || (ChargeAttackAction.SPIKES.equals(weapon)))) {
+             int spikeDamage = 0;
+             for (int loc = 0; loc < ae.locations(); loc++) {
+-                if (((Mek) ae).locationIsTorso(loc) && ae.hasWorkingMisc(MiscType.F_SPIKES, null, loc)) {
++                if (((Mek) ae).locationIsTorso(loc) && ChargeAttackAction.hasSpikes(ae, loc)) {
+                     spikeDamage += 2;
+                 }
+             }
+@@ -17451,7 +17453,7 @@
+      */
+     private int checkForSpikes(Entity target, int targetLocation, int damage, Entity attacker, int attackerLocation,
+           int attackerLocation2) {
+-        if (target.hasWorkingMisc(MiscType.F_SPIKES, null, targetLocation)) {
++        if (ChargeAttackAction.hasSpikes(target, targetLocation)) {
+             Report r;
+             if (damage == 0) {
+                 // Only show damage to attacker (push attack)
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ShieldAndSpikesExceptionsTest.java
+@@ -0,0 +1,219 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.lang.reflect.Method;
++import java.util.ArrayDeque;
++import java.util.Deque;
++
++import megamek.common.HitData;
++import megamek.common.MMRandom;
++import megamek.common.PhysicalResult;
++import megamek.common.Player;
++import megamek.common.actions.AbstractAttackAction;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.195-196: mines ignore shields, and a hull breach stops neither shields nor spikes. */
++class ShieldAndSpikesExceptionsTest {
++
++    /** Rolls the scripted faces, then the usual face */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int usual = 4;
++
++        private void next(int... scripted) {
++            faces.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? usual : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private final RulesManager previousRules = Game.rulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** Two Atlases face each other on open ground, the attacker to the south. */
++    private void setUp(String rules) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(8, 8));
++        game.setCurrentRound(2);
++        attacker = atlas(1, new Coords(3, 4), 0);
++        target = atlas(2, new Coords(3, 3), 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        Compute.setRNG(dice);
++    }
++
++    private Entity atlas(int id, Coords position, int facing) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** Resolves a declared attack; the first two dice are its to-hit roll. */
++    private void resolve(AbstractAttackAction action, int... faces) throws ReflectiveOperationException {
++        dice.next(faces);
++        Method prepare = TWGameManager.class.getDeclaredMethod("preTreatPhysicalAttack", AbstractAttackAction.class);
++        prepare.setAccessible(true);
++        PhysicalResult result = (PhysicalResult) prepare.invoke(gameManager, action);
++        Method resolve = TWGameManager.class.getDeclaredMethod("resolvePhysicalAttack", PhysicalResult.class,
++              int.class);
++        resolve.setAccessible(true);
++        resolve.invoke(gameManager, result, Entity.NONE);
++    }
++
++    private MiscMounted shield() throws Exception {
++        for (int slot = 4; slot < target.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); slot++) {
++            target.setCritical(Mek.LOC_LEFT_ARM, slot, null);
++        }
++        return (MiscMounted) target.addEquipment(EquipmentType.get("ISMediumShield"), Mek.LOC_LEFT_ARM);
++    }
++
++    private static int points(Entity unit) {
++        return unit.getTotalArmor() + unit.getTotalInternal();
++    }
++
++    /** The raised medium shield takes 5 off a hit of 9 on the left leg, unless it is a mine's. */
++    @ParameterizedTest
++    @CsvSource({ "CORE, false, 4", "CORE, true, 9", "TW, true, 4" })
++    void mines(String rules, boolean mine, int damage) throws Exception {
++        setUp(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        shield().setMode("Active");
++        HitData hit = new HitData(Mek.LOC_LEFT_LEG);
++        if (mine) {
++            hit.makeMineDamage();
++        }
++        int before = points(target);
++        gameManager.damageEntity(target, hit, 9);
++        assertEquals(damage, before - points(target));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, 4", "TW, 9" })
++    void breachedArm(String rules, int damage) throws Exception {
++        setUp(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        shield().setBreached(true);
++        int before = points(target);
++        gameManager.damageEntity(target, new HitData(Mek.LOC_LEFT_ARM), 9);
++        assertEquals(damage, before - points(target));
++    }
++
++    /** A punch of 10 at the right torso */
++    @ParameterizedTest
++    @CsvSource({ "CORE, 6, 2", "TW, 10, 0" })
++    void breachedSpikes(String rules, int toTarget, int toAttacker) throws Exception {
++        setUp(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        for (int slot = 0; slot < target.getNumberOfCriticalSlots(Mek.LOC_RIGHT_TORSO); slot++) {
++            target.setCritical(Mek.LOC_RIGHT_TORSO, slot, null);
++        }
++        target.addEquipment(EquipmentType.get("Spikes"), Mek.LOC_RIGHT_TORSO).setBreached(true);
++        int attackerBefore = points(attacker);
++        int targetBefore = points(target);
++        resolve(new PunchAttackAction(1, Targetable.TYPE_ENTITY, 2, PunchAttackAction.RIGHT), 6, 6, 6, 6,
++              rules.equals("CORE") ? 2 : 4);
++        assertEquals(toTarget, targetBefore - points(target));
++        assertEquals(toAttacker, attackerBefore - points(attacker));
++    }
++}

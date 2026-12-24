@@ -18,7 +18,7 @@ use bot_sim::combat::{
 };
 use bot_sim::hex::{Board, Coord};
 use bot_sim::los::{compute_los, hit_arc, Arc, LosResult};
-use bot_sim::mech::{Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LT, LOC_RA, LOC_RT, MAX_WEAPONS};
+use bot_sim::mech::{Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LL, LOC_LT, LOC_RA, LOC_RL, LOC_RT, MAX_WEAPONS};
 use bot_sim::movement::{enumerate_moves, MoveCandidate, MoveScratch};
 use bot_sim::queen_bot::{
     arc_vulnerability_mult, choose_queen_weapon_declaration_with_focus, expected_kill_bonus,
@@ -43,6 +43,7 @@ pub const W_WATER: usize = 14;
 pub const W_REAR_EXP: usize = 15;
 pub const W_PRONE: usize = 16;
 pub const W_RUN_WATER: usize = 17;
+/// Multiplies the expected loss from a failed MASC or supercharger.
 pub const W_MASC: usize = 18;
 pub const W_RISKY: usize = 19;
 pub const W_MHEAT: usize = 20;
@@ -71,7 +72,7 @@ pub const NW: usize = 41;
 
 pub const W_DEFAULT: [f32; NW] = [
     1.30, 1.08, 0.25, 0.40, 0.22, 5.5, 1.2, 1.2, 0.30, 1.35, 1.3, 2.3, 0.55, 0.65, 1.8, 5.0, 4.5, 2.5,
-    1.5, 3.5, 0.14, 1.0, 1.0, 0.55, 0.65, 0.25, 13.0, 15.0, 17.0, 1.0, 1.2, 0.4, 12.0, 15.0, 4.0,
+    1.0, 3.5, 0.14, 1.0, 1.0, 0.55, 0.65, 0.25, 13.0, 15.0, 17.0, 1.0, 1.2, 0.4, 12.0, 15.0, 4.0,
     1.0, 15.0, 1.0, 1.0, 1.0, 1.0,
 ];
 
@@ -209,6 +210,8 @@ pub struct PlannerScratch {
     pub eval_mechs: Vec<Mech>,
     pub scored: Vec<(f32, usize)>,
     pub e_scored: Vec<(f32, usize)>,
+    /// The best move that a failed booster would leave, if a boosted move is in the menu.
+    pub plain: Option<usize>,
     /// Units still to move after the current one, in expected order; rollouts only.
     pub remaining: Vec<usize>,
     pub roll_mechs: Vec<Mech>,
@@ -218,7 +221,7 @@ impl Default for PlannerScratch {
     fn default() -> Self {
         Self {
             #[cfg(test)] reply_proof:vec![],
-            requested: vec![], rank_only:false, ids:vec![], values:vec![],
+            plain: None, requested: vec![], rank_only:false, ids:vec![], values:vec![],
             self_move: MoveScratch::default(),
             enemy_move: MoveScratch::default(),
             aux_move: MoveScratch::default(),
@@ -238,7 +241,7 @@ impl Default for PlannerScratch {
     }
 }
 
-const MAXU: usize = 16;
+const MAXU: usize = bot_sim::mech::MOST_UNITS;
 
 /// `other[e]` = enemy `e`'s best salvo summed over our other units.
 #[derive(Clone, Copy)]
@@ -268,7 +271,7 @@ fn stationary(m: &Mech) -> MoveCandidate {
         end_prone: m.prone,
         entered_water: false,
         run_path: Default::default(),
-        used_masc: false,
+        boost: 0,
     }
 }
 
@@ -283,7 +286,7 @@ fn evaluate_move(
     focus_target: Option<usize>,
     ovr: &[(usize, Mech)],
     los_cache: &mut LosCache,
-    out_spotters: &[Option<i32>; 8],
+    out_spotters: &[Option<i32>; bot_sim::mech::MOST_UNITS],
     share: Option<&ShareCtx>,
 ) -> f32 {
     let w = &cfg.w;
@@ -361,7 +364,7 @@ fn evaluate_move(
                     }
                 }
                 bm
-            } else if e_idx < 8 {
+            } else if e_idx < bot_sim::mech::MOST_UNITS {
                 out_spotters[e_idx]
             } else {
                 None
@@ -491,9 +494,9 @@ fn evaluate_move(
     }
 
     let s_b = score;
-    if dest_hex.cover() == 1 {
+    if dest_hex.shelter(hyp.prone) == 1 {
         score += w[W_WOODS1];
-    } else if dest_hex.cover() >= 2 {
+    } else if dest_hex.shelter(hyp.prone) >= 2 {
         score += w[W_WOODS2];
     }
     let s_c = score;
@@ -513,12 +516,9 @@ fn evaluate_move(
     }
     if bot_sim::game_rules::on(bot_sim::game_rules::PATHS) {
         // Every piloting roll the path requires, at the run-into-water weight
-        score -= w[W_RUN_WATER] * f32::from(bot_sim::move_paths::path_psrs(board, &mechs[mech_idx], cand));
+        score -= w[W_RUN_WATER] * f32::from(bot_sim::move_paths::path_psrs(board, &mechs[mech_idx], cand) + bot_sim::ground::price(board, &mechs[mech_idx], cand));
     } else if cand.mode == MoveMode::Run && cand.entered_water {
         score -= w[W_RUN_WATER];
-    }
-    if cand.used_masc {
-        score -= w[W_MASC] + (hyp.masc_consecutive as f32) * 2.0;
     }
     if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= w[W_RISKY];
@@ -549,10 +549,10 @@ thread_local! {
 /// Names of the recorded evaluate_move terms (they sum to the score).
 pub const TERM_NAMES: [&str; 13] = ["out", "in", "psr", "rear_shot", "coh", "range", "woods", "elev", "tmm", "rear_exp", "misc", "mheat", "total"];
 
-fn compute_out_spotters(board: &Board, mechs: &[Mech], mech_idx: usize) -> [Option<i32>; 8] {
+fn compute_out_spotters(board: &Board, mechs: &[Mech], mech_idx: usize) -> [Option<i32>; bot_sim::mech::MOST_UNITS] {
     let me = &mechs[mech_idx];
-    let mut out = [None; 8];
-    for (e_idx, enemy) in mechs.iter().enumerate().take(8) {
+    let mut out = [None; bot_sim::mech::MOST_UNITS];
+    for (e_idx, enemy) in mechs.iter().enumerate().take(bot_sim::mech::MOST_UNITS) {
         if e_idx != mech_idx && enemy.alive && enemy.team != me.team {
             out[e_idx] = find_indirect_spotter_mod(board, mechs, mech_idx, e_idx);
         }
@@ -586,6 +586,11 @@ fn compute_share_ctx(board: &Board, mechs: &[Mech], mech_idx: usize) -> ShareCtx
     sc
 }
 
+/// `boosters::weigh` in the planner's points.
+fn weigh(cfg: &PlannerConfig, m: &Mech, cands: &[MoveCandidate], scored: &mut [(f32, usize)]) {
+    bot_sim::boosters::weigh(m, cands, scored, None, f64::from(cfg.w[W_IN] * cfg.w[W_MASC]), |v| v as f32);
+}
+
 /// One-ply best move for `mechs[j]`.
 fn one_ply_best(
     cfg: &PlannerConfig,
@@ -604,12 +609,22 @@ fn one_ply_best(
     lc.reset(board, mechs.len());
     let spot = compute_out_spotters(board, mechs, j);
     let mut hyp = mechs[j];
+    let boosted = cands.iter().any(|c| c.boost != 0);
+    let mut scored = vec![];
     let mut best = (f32::NEG_INFINITY, 0usize);
     for (i, c) in cands.iter().enumerate() {
         set_hyp(&mut hyp, c);
         let s = evaluate_move(cfg, board, mechs, j, &hyp, c, focus, &[], lc, &spot, None);
-        if s > best.0 {
+        if boosted {
+            scored.push((s, i));
+        } else if s > best.0 {
             best = (s, i);
+        }
+    }
+    weigh(cfg, &mechs[j], cands, &mut scored);
+    for x in scored {
+        if x.0 > best.0 {
+            best = x;
         }
     }
     cands[best.1]
@@ -705,6 +720,10 @@ fn diverse_shortlist(scored: &[(f32, usize)], cands: &[MoveCandidate], k: usize,
         if out.len() >= k {
             break;
         }
+        // The same run with another device
+        if cands[idx].boost != 0 && out.iter().any(|&j| cands[j].same_end(&cands[idx])) {
+            continue;
+        }
         let dest = cands[idx].dest;
         if let Some(h) = hex_counts.iter_mut().find(|h| h.0 == dest) {
             if h.1 >= 2 {
@@ -792,6 +811,12 @@ pub fn choose_planned_move(
         );
         scratch.scored.push((s, i));
     }
+    scratch.plain = None;
+    if scratch.requested.is_empty() && scratch.self_cands.iter().any(|c| c.boost != 0) {
+        weigh(cfg, me, &scratch.self_cands, &mut scratch.scored);
+        scratch.plain = scratch.scored.iter().filter(|x| bot_sim::boosters::after_failure(me, &scratch.self_cands[x.1]))
+            .max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1);
+    }
     scratch
         .scored
         .sort_unstable_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -799,6 +824,7 @@ pub fn choose_planned_move(
 
     if scratch.requested.is_empty(){
         diverse_shortlist(&scratch.scored, &scratch.self_cands, cfg.top_k, &mut shortlist);
+        shortlist.extend(scratch.plain.filter(|p| !shortlist.contains(p)));
     }else{
         shortlist.extend_from_slice(&scratch.requested)
     }
@@ -856,8 +882,8 @@ pub fn choose_planned_move(
         let enemy_orig = &mechs[e_idx];
         let enemy_focus = select_lance_focus_target_los(board, mechs, enemy_orig.team);
         scratch.enemy_los_cache.reset(board, mechs.len());
-        let mut e_spotters = [None; 8];
-        for (a_idx, ally) in mechs.iter().enumerate().take(8) {
+        let mut e_spotters = [None; bot_sim::mech::MOST_UNITS];
+        for (a_idx, ally) in mechs.iter().enumerate().take(bot_sim::mech::MOST_UNITS) {
             if a_idx != e_idx && ally.alive && ally.team == me_team {
                 e_spotters[a_idx] = find_indirect_spotter_mod(board, mechs, e_idx, a_idx);
             }
@@ -872,7 +898,7 @@ pub fn choose_planned_move(
             let flank_hint = if hit_arc(me.pos, me.facing, ec.dest) == Arc::Rear { 5.0 } else { 0.0 };
             let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
-            let spot_e = if !los_e_to_me.has_los && mech_idx < 8 { e_spotters[mech_idx] } else { None };
+            let spot_e = if !los_e_to_me.has_los && mech_idx < bot_sim::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
             let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
                 || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
             let (ed, _, _, _) = memoized(cfg,board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e);
@@ -888,7 +914,7 @@ pub fn choose_planned_move(
             let e_arc_to_me = hit_arc(e_hyp.pos, e_hyp.facing, me.pos);
             let mut es = ed * 1.30 - in_me * arc_vulnerability_mult(&e_hyp, e_arc_to_me) * 0.90
                 + flank_hint
-                + (d_hex.cover() as f32) * 1.2
+                + (d_hex.shelter(ec.end_prone) as f32) * 1.2
                 + (ec.tmm() as f32) * 0.6
                 - (d_to_me as f32) * 0.30
                 - (ec.heat as f32) * 0.15;
@@ -897,6 +923,7 @@ pub fn choose_planned_move(
             }
             scratch.e_scored.push((es, j));
         }
+        weigh(cfg, enemy_orig, &scratch.enemy_cands, &mut scratch.e_scored);
         scratch
             .e_scored
             .sort_unstable_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -915,7 +942,7 @@ pub fn choose_planned_move(
             let ec = scratch.enemy_cands[ei];
             set_hyp(&mut e_hyp, &ec);
             let e_hex = board.get(e_hyp.pos);
-            let mut b = (e_hex.cover() as f32) * 1.2 + (e_hex.elevation as f32) * 0.45 + (ec.tmm() as f32) * 0.55
+            let mut b = (e_hex.shelter(ec.end_prone) as f32) * 1.2 + (e_hex.elevation as f32) * 0.45 + (ec.tmm() as f32) * 0.55
                 - (ec.heat as f32) * 0.15
                 - if ec.end_prone { 4.5 } else { 0.0 };
             let mut other_in = 0.0f32;
@@ -937,7 +964,7 @@ pub fn choose_planned_move(
                 );
                 let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
                 other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
-                let spot_ea = if !los_e_to_a.has_los && a_idx < 8 { e_spotters[a_idx] } else { None };
+                let spot_ea = if !los_e_to_a.has_los && a_idx < bot_sim::mech::MOST_UNITS { e_spotters[a_idx] } else { None };
                 let (e_to_a, _, _, _) = memoized(cfg,
                     board,
                     &e_hyp,
@@ -971,6 +998,8 @@ pub fn choose_planned_move(
         ovr.clear();
         for p in &plans {
             let mut e_hyp = mechs[p.e_idx];
+            let boosted = p.cands.iter().any(|c| c.boost != 0);
+            let mut replies = vec![];
             let mut best_resp = f32::NEG_INFINITY;
             let mut chosen = p.cands[0];
             for (ei, ec) in p.cands.iter().enumerate() {
@@ -1001,9 +1030,18 @@ pub fn choose_planned_move(
                     }
                 }
                 #[cfg(test)] scratch.reply_proof.push((ei,e_val));
-                if e_val > best_resp {
+                if boosted {
+                    replies.push((e_val, ei));
+                } else if e_val > best_resp {
                     best_resp = e_val;
                     chosen = *ec;
+                }
+            }
+            weigh(cfg, &mechs[p.e_idx], &p.cands, &mut replies);
+            for (e_val, ei) in replies {
+                if e_val > best_resp {
+                    best_resp = e_val;
+                    chosen = p.cands[ei];
                 }
             }
             set_hyp(&mut e_hyp, &chosen);
@@ -1023,6 +1061,11 @@ pub fn choose_planned_move(
             share,
         );
         ranked.push((v, c_idx));
+    }
+    if scratch.requested.is_empty() {
+        weigh(cfg, me, &scratch.self_cands, &mut ranked);
+    }
+    for &(v, c_idx) in &ranked {
         if v > best_val {
             best_val = v;
             best_cand_idx = c_idx;
@@ -1096,11 +1139,16 @@ fn route_options(
         let spot = compute_out_spotters(board, free, i);
         let mut hyp = *m;
         let mut choices = Vec::with_capacity(n + 2);
-        for c in &scratch.aux_cands {
+        let mut scored = Vec::with_capacity(scratch.aux_cands.len());
+        for (k, c) in scratch.aux_cands.iter().enumerate() {
             set_hyp(&mut hyp, c);
             let score = evaluate_move(cfg, board, free, i, &hyp, c, focus, &[],
                                 &mut scratch.aux_los_cache, &spot, None);
-            offer_hex(&mut choices, n + 1, c.dest, score);
+            scored.push((score, k));
+        }
+        weigh(cfg, m, &scratch.aux_cands, &mut scored);
+        for (score, k) in scored {
+            offer_hex(&mut choices, n + 1, scratch.aux_cands[k].dest, score);
         }
         allies.push(choices);
     }
@@ -1146,6 +1194,11 @@ fn finish_with_rollouts(
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
     scratch.ids = ranked.iter().take(cfg.roll_k).map(|&(_,i)|i).collect();
+    // A boosted move is weighed against the best run without a booster.
+    if scratch.ids.iter().any(|&i| scratch.self_cands[i].boost != 0) {
+        let plain = scratch.plain.filter(|p| !scratch.ids.contains(p));
+        scratch.ids.extend(plain);
+    }
     if scratch.rank_only || cfg.roll_k==0 {
         return scratch.self_cands[ranked[0].1];
     }
@@ -1216,6 +1269,7 @@ fn forecast_reply(
                             &mut scratch.aux_los_cache, &spot, None);
         scratch.e_scored.push((score, i));
     }
+    weigh(cfg, m, &scratch.aux_cands, &mut scratch.e_scored);
     let best = scratch.e_scored.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
     let first = scratch.aux_cands[best.1];
     let alt = scratch.e_scored.iter()
@@ -1264,7 +1318,7 @@ pub fn pick_activation(
         // A new enemy position can block a path as well as a destination: compare only moves possible before and
         // after either reply.
         let key = |m: &MoveCandidate| (m.dest.x, m.dest.y, m.facing, m.mode as u8, m.hexes_moved,
-            m.mp_spent, m.heat, m.attempt_stand, m.end_prone, m.entered_water, m.used_masc);
+            m.mp_spent, m.heat, m.attempt_stand, m.end_prone, m.entered_water, m.boost);
         for reply in &replies {
             set_hyp(&mut sim[enemy], reply);
             sim[enemy].moved_this_turn = true;
@@ -1783,6 +1837,7 @@ pub fn choose_planned_weapons(
             aim: bot_sim::combat::NO_AIM,
             single_mask: 0,
             bin: bot_sim::combat::NO_BIN,
+            other_load: 0,
         };
         if let Some(k) = choice[u] {
             let o = opts[u][k];
@@ -1860,22 +1915,23 @@ pub fn project(s:&move_planner::PublicState,m:&MoveCandidate,buf:&mut PlannerScr
     rollout_value(true,cfg,&s.board,&s.mechs,s.actor(),m,&s.order[1..],focus,
         &mut buf.roll_mechs,&mut buf.aux_move,&mut buf.aux_cands,&mut buf.aux_los_cache);
 }
-// This cache lives for one choose call. Only pose, movement fields and moved_this_turn change during it.
+// This cache lives as long as its thread, which serves one request: the simulated games ask the same volleys again and again. Only
+// pose, movement fields and moved_this_turn change during one choose call; everything else of a unit is its `state`, numbered.
 #[derive(PartialEq,Eq,Clone,Copy)]
 struct Pose {
-    id:u8, p:Coord, facing:u8, mode:u8, heat:u8, prone:bool, alive:bool,
+    state:u16, p:Coord, facing:u8, mode:u8, heat:u8, prone:bool, alive:bool, jammed:bool,
 }
 impl Pose {
     #[inline]
-    fn of(m:&Mech,shooting:bool,cover:bool)->Self{Self{id:m.id,p:m.pos,
+    fn of(m:&Mech,state:u16,shooting:bool,cover:bool)->Self{Self{state,p:m.pos,
         facing:if shooting||cover{m.facing}else{0},
         mode:if shooting{m.move_mode as u8}else{(m.tmm()+4) as u8},
         heat:if shooting{m.movement_heat}else{0},
-        prone:m.prone,alive:m.alive}}
+        prone:m.prone,alive:m.alive,jammed:shooting&&m.probe_jammed}}
     #[inline]
     fn hash(self)->u64 {
         (self.p.x as u16 as u64) ^ ((self.p.y as u16 as u64)<<16)
-          ^ ((self.id as u64)<<32) ^ ((self.facing as u64)<<40)
+          ^ (self.state as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ ((self.facing as u64)<<40)
           ^ ((self.mode as u64)<<44) ^ ((self.prone as u64)<<48) ^ ((self.heat as u64)<<56)
     }
 }
@@ -1886,16 +1942,49 @@ struct Query{
 }
 type Salvo=(f32,u32,u8,i8);
 #[derive(Default)]
-pub(super) struct Memo {
+pub(crate) struct Memo {
     slots:Vec<Option<(Query,Salvo)>>,
+    /// Every state a unit has had on this thread, and the present number of each unit by its id.
+    states:Vec<Mech>,
+    /// Whether the state's shots depend on places only through distance and arcs: no weapon in a leg, no probe.
+    plain:Vec<bool>,
+    now:Vec<u16>,
     pub(super) hit:usize,
     pub(super) miss:usize,
 }
+thread_local!{static KEPT:std::cell::RefCell<Memo>=std::cell::RefCell::new(Memo::default());}
 impl Memo {
     pub(super) fn enable(&mut self,units:&[Mech]){
         if units.iter().enumerate().all(|(i,m)|units[..i].iter().all(|prev|prev.id!=m.id)){
-            self.slots.resize(if units.len()>8{32768}else{8192},None);
+            if self.slots.is_empty(){*self=KEPT.with(|k|k.take());}
+            (self.hit,self.miss)=(0,0);
+            self.slots.resize(if units.len()>8{1<<17}else{1<<14},None);
+            self.now.clear();self.now.resize(256,0);
+            for m in units {
+                let mut state=*m;
+                (state.pos,state.facing,state.move_mode,state.hexes_moved,state.movement_heat)=(Coord::new(0,0),0,MoveMode::Stationary,0,0);
+                (state.prone,state.alive,state.probe_jammed,state.moved_this_turn)=(false,true,false,true);
+                let k=self.states.iter().rposition(|old|*old==state).unwrap_or_else(||{
+                    self.plain.push(m.probe_range==0 && m.weapons[..m.num_weapons as usize].iter().all(|w|!matches!(w.loc as usize,LOC_LL|LOC_RL)));
+                    self.states.push(state);self.states.len()-1});
+                self.now[m.id as usize]=u16::try_from(k).expect("too many unit states");
+            }
         }
+    }
+}
+thread_local!{static WORKERS:std::cell::RefCell<Vec<Memo>>=const{std::cell::RefCell::new(vec![])};}
+/// The caches of the search threads between two rounds of one request. They stay with the thread that serves it.
+pub(crate) fn worker_memos(back:Option<Vec<Memo>>)->Vec<Memo>{
+    WORKERS.with(|w|match back{Some(v)=>{w.replace(v);vec![]},None=>w.take()})
+}
+/// Gives this thread a cache and takes the one it had.
+pub(crate) fn swap_memo(m:Memo)->Memo{KEPT.with(|k|k.replace(m))}
+impl Drop for Memo {
+    fn drop(&mut self){
+        if self.slots.is_empty(){return}
+        // A second one that was in use at the same time is let go.
+        let (slots,states,plain)=(std::mem::take(&mut self.slots),std::mem::take(&mut self.states),std::mem::take(&mut self.plain));
+        let _=KEPT.try_with(|k|{let mut k=k.borrow_mut();if k.slots.is_empty(){(k.slots,k.states,k.plain)=(slots,states,plain);}});
     }
 }
 
@@ -1906,10 +1995,24 @@ fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResul
     let calc=||best_salvo_vs_target_precomputed(board,a,t,cap,los,spot,ecm);
     if c.slots.is_empty(){return calc()}
     if !los.has_los && spot.is_none(){return calc()}
-    let q=Query{attack:Pose::of(a,true,false),target:Pose::of(t,false,los.partial_cover),cap,direct:los.has_los,
+    // An LB-X autocannon chooses its load by the side it hits; other shots need the side only with partial cover.
+    let side=los.partial_cover||a.weapons[..a.num_weapons as usize].iter().any(|w|w.wtype.other_load().is_some());
+    let mut q=Query{attack:Pose::of(a,c.now[a.id as usize],true,false),target:Pose::of(t,c.now[t.id as usize],false,side),cap,direct:los.has_los,
          cover:los.partial_cover,modifier:los.modifier,light:los.intervening_light,
          heavy:los.intervening_heavy,woods:los.target_woods,spot,ecm};
-    let bits=q.attack.hash()^q.target.hash().rotate_left(23);
+    let there=board.get(t.pos);
+    if c.plain[q.attack.state as usize] && a.charge.is_none() && t.charge.is_none() && board.get(a.pos).water==0 && there.water==0 {
+        // On dry ground the volley is the same wherever distance, arcs and the target's cover are. No board has a negative row.
+        let arcs=[0,1,5].map(|turn|bot_sim::los::relative_arc(a.pos,(a.facing+turn)%6,t.pos) as u8);
+        q.attack.p=Coord::new(a.pos.distance(t.pos) as i16,-1);
+        q.attack.facing=arcs[0]+4*arcs[1]+16*arcs[2];
+        q.target.p=Coord::new(if los.has_los{0}else{there.shelter(t.prone) as i16},-1);
+        q.target.facing=if side{hit_arc(t.pos,t.facing,a.pos) as u8}else{0};
+        (q.light,q.heavy,q.woods)=(0,0,0);
+    }
+    let rest=(q.cap as u64&0xff)|(q.modifier as u64&0xff)<<8|(q.spot.map_or(255,|s|s as u64&0x7f))<<16
+        |(q.light as u64)<<24|(q.heavy as u64)<<28|(q.woods as u64)<<32|(q.direct as u64)<<36|(q.cover as u64)<<37|(q.ecm as u64)<<38;
+    let bits=q.attack.hash()^q.target.hash().rotate_left(23)^rest.wrapping_mul(0xd6e8feb86659fd93);
     let key=(bits^(bits>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let key=(key^(key>>27)).wrapping_mul(0x94d049bb133111eb);
     let i=((key^(key>>31))as usize)&(c.slots.len()-1);

@@ -1,4 +1,4 @@
-MMBot Arena 0.1.1 for Windows
+MMBot Arena 0.1.2 for Windows
 =============================
 
 This is an unofficial build. Report problems to nubattlevalue@gmail.com,
@@ -6,8 +6,8 @@ not to the MegaMek team.
 
 MegaMek, with our patches applied to more closely implement Core Rulebook
 changes, and two new computer opponents:
-  Queen v0.1.1       fast
-  Council v0.1.1     stronger, slower
+  Queen v0.1.2       fast
+  Council v0.1.2     stronger, slower
 
 Council uses up to 8 processor cores and leaves 2 free. To limit it, set the
 environment variable MEGAMEK_BOT_THREADS to a number from 1 to 8.
@@ -32,22 +32,19 @@ tested with. Before the game starts the lobby lists what does not fit:
 - A vehicle, VTOL, infantry, battle armor, ProtoMek or fighter on either side:
   Princess Fixed plays many of their turns, and the new bots do not attack it.
 - A board with terrain they do not know: Princess Fixed plays the whole game for
-  them. They know light and heavy woods, rough ground, water, roads, pavement,
-  ice, fire and smoke. They do not know buildings, bridges, rubble, jungle, low or
-  ultra woods, ultra rough, rapids, fields, swamp, mud, sand, snow, magma and
-  other special terrain. About 700 of MegaMek's 2,400 boards suit them; the lobby
-  names what it finds on yours.
-- The new bots play games with up to eight Meks, both sides together, for
-  example four against four. Destroyed Meks and reinforcements count. In a
-  larger game Princess Fixed plays all their turns.
+  them. They know light and heavy woods and jungle, low woods, rough ground,
+  rubble, sand, swamp, mud, magma, hazardous liquid, ultra sublevels, water, roads,
+  pavement, ice, fire and smoke. They do not know buildings, bridges, snow, ultra
+  woods, ultra rough, rapids, fields and other special terrain. About 890 of
+  MegaMek's 2,400 boards suit them; the lobby names what it finds on yours.
+- The new bots play games with up to 16 Meks, both sides together, for example
+  eight against eight. Destroyed Meks and reinforcements count. In a larger game
+  Princess Fixed plays all their turns.
 - They play with one player on each of two sides. With more players, or with
   hidden units, Princess Fixed plays the whole game for them. Others may watch.
-- Night, weather, wind, gravity and other planetary conditions, minefields, and
+- Weather, wind, gravity and other planetary conditions, minefields, and
   most optional rules: the new bots are not told. They play as in an ordinary
   game, and Princess Fixed plays the turns they cannot.
-- When a bot or its opponent starts at the map's edge the units walk on, and
-  Princess Fixed plays the movement and firing of the first round for the new
-  bots.
 
 The full list of what the bots can and cannot play is in BOT_SUPPORT.md.
 
@@ -70,7 +67,7 @@ Install
 -------
 Compare the download with SHA256SUMS.txt:
 
-  Get-FileHash .\MMBot-Arena-0.1.1-Windows.zip
+  Get-FileHash .\MMBot-Arena-0.1.2-Windows.zip
 
 Extract it, open PowerShell in the extracted folder and run:
 
@@ -132,6 +129,6 @@ To run without the Game Log: Play-MMBot-Arena.cmd -NoGameLog
 Licenses and source
 -------------------
 The licenses are in LICENSE-GPLv3.txt, THIRD-PARTY-NOTICES.txt, LIBRARIES.md and
-the licenses folder. The source code is in MMBot-Arena-0.1.1-Source.zip, offered
+the licenses folder. The source code is in MMBot-Arena-0.1.2-Source.zip, offered
 beside this download. It also holds the bots' results (RESULTS.md) and the single
 changes that make Princess Fixed (princess-fixes).

@@ -1,0 +1,166 @@
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -93,7 +93,8 @@
+         int toReturn = (int) Math.ceil((entity.getWeight() / 10.0) * 3.0);
+ 
+         if (DfaAttackAction.hasTalons(entity)) {
+-            toReturn = (int) (toReturn * 1.5);
++            toReturn = Game.rulesManager.getRulesPhysical().isTalonDfaDamageRoundedUp()
++                  ? (int) Math.ceil(toReturn * 1.5) : (int) (toReturn * 1.5);
+         }
+ 
+         if (targetInfantry) {
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -457,6 +457,11 @@
+         return false;
+     }
+ 
++    /** Whether the talons' damage in a death from above is rounded up (Core p.80). */
++    public boolean isTalonDfaDamageRoundedUp() {
++        return false;
++    }
++
+     /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -538,6 +538,12 @@
+         return true;
+     }
+ 
++    /** Core p.80 */
++    @Override
++    public boolean isTalonDfaDamageRoundedUp() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/TalonDeathFromAboveDamageTest.java
+@@ -0,0 +1,122 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.80: talons multiply the damage of a death from above by 1.5, rounded up. */
++class TalonDeathFromAboveDamageTest {
++
++    private RulesManager previousRules;
++    private Game game;
++    private Mek attacker;
++    private Entity target;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity unit(String name, int id, int row, int facing) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static String rules(String name) {
++        return name.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE;
++    }
++
++    /** The attacker stands on level 0, facing the target in the next hex. */
++    private void place(String rules, String attackerName, String targetName, int targetLevel) {
++        game = new Game();
++        game.initializeRulesManager(rules(rules));
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 " + targetLevel
++              + " \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = (Mek) unit(attackerName, 1, 1, 0);
++        target = unit(targetName, 2, 0, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker.getCrew().setPiloting(5, 0);
++    }
++
++    private void mountTalons() throws Exception {
++        for (int leg : new int[] { Mek.LOC_LEFT_LEG, Mek.LOC_RIGHT_LEG }) {
++            attacker.addEquipment(EquipmentType.get("Talons"), leg);
++        }
++    }
++
++    @ParameterizedTest(name = "{0}, {1} tons, talons {2}: {3}")
++    @CsvSource({ "CORE, 50, false, 15", "CORE, 50, true, 23", "CORE, 55, true, 26", "CORE, 60, true, 27",
++                 "TW, 50, true, 22" })
++    void theFractionIsRoundedUp(String rules, int tons, boolean talons, int damage) throws Exception {
++        place(rules, "Archer ARC-2R", "Atlas AS7-D", 0);
++        attacker.setWeight(tons);
++        if (talons) {
++            mountTalons();
++        }
++        assertEquals(damage, DfaAttackAction.getDamageFor(attacker, false));
++    }
++}

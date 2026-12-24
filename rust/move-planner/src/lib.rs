@@ -64,8 +64,8 @@ impl PublicState {
     /// The unit `rule` selects for the side on move. Uses public state only.
     pub fn pick(&self, rule: Activation) -> usize {
         let pool = self.eligible();
-        // A unit with an open move window keeps the move (Core p.51).
-        if activation_index() || pool.len() <= 1 || self.mechs[self.actor()].mwin.is_some() {
+        // A unit in the middle of its move goes on (Core pp.51, 204).
+        if activation_index() || pool.len() <= 1 || self.mechs[self.actor()].mid_move() {
             return self.actor();
         }
         match rule {

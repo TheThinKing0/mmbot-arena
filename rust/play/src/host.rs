@@ -151,7 +151,7 @@ fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], 
             }
             Bot::Own(p) => {
                 let units = phase_history::movement_view(&s.mechs)?;
-                let ready = if s.mechs[s.actor()].mwin.is_some() { vec![s.actor()] } else { s.eligible() };
+                let ready = if s.mechs[s.actor()].mid_move() { vec![s.actor()] } else { s.eligible() };
                 let turn = MoveTurn { board: &s.board, units: &units, side: team, round, ready: &ready, turns: &s.slots() };
                 let (i, mv) = p.movement(&turn);
                 if !ready.contains(&i) { Err("this unit has no movement turn now".into()) }
@@ -160,7 +160,7 @@ fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], 
             }
         };
         let (i, mv) = answer.map_err(|e| g.stop(team, "movement", e))?;
-        if s.mechs[s.actor()].mwin.is_none() { s.set_actor(i); }
+        if !s.mechs[s.actor()].mid_move() { s.set_actor(i); }
         if s.actor() != i { return Err(g.stop(team, "movement", "another unit has an open move")); }
         let attack = mv.run_path.attack().map_or(String::new(), |(dfa, t)|
             format!(", {} {}", if dfa == 1 { "death from above on" } else { "charging" }, s.mechs.get(t).map_or("?".into(), |_| label(s, t))));
@@ -173,7 +173,7 @@ fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], 
             phase_history::apply_cd_move(&s.board, &mut s.mechs, &mut s.order, i, mv, &mut g.dice).map_err(|e| g.stop(team, "movement", e))?;
         } else {
             combat::apply_move(&s.board, &mut s.mechs, i, mv, &mut g.dice);
-            if s.mechs[i].mwin.is_none() { s.order.remove(0); }
+            if !s.mechs[i].mid_move() { s.order.remove(0); }
             drop_dead(s);
         }
         if s.mechs[i].alive && s.mechs[i].prone && !mv.end_prone { g.note(format!("         {} falls", label(s, i))); }

@@ -1,0 +1,381 @@
+--- a/megamek/src/megamek/common/actions/AbstractAttackAction.java
++++ b/megamek/src/megamek/common/actions/AbstractAttackAction.java
+@@ -128,7 +128,7 @@
+         ToHitData toHit = new ToHitData();
+ 
+         PlanetaryConditions conditions = game.getPlanetaryConditions();
+-        if (conditions.getLight().isDay()) {
++        if (conditions.getLight().isDay() || Game.rulesManager.getRulesEnvironment().isNightWithoutEffect()) {
+             // It's the day, so just return
+             return toHit;
+         }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3500,6 +3500,9 @@
+      * @return the extra MP each hex costs
+      */
+     static int lightMovementPenalty(Light light, boolean isLightSpecialist, boolean isUsingSearchlight) {
++        if (Game.rulesManager.getRulesEnvironment().isNightWithoutEffect()) {
++            return 0;
++        }
+         return switch (light) {
+             case FULL_MOON -> (isLightSpecialist || isUsingSearchlight) ? 0 : 1;
+             case GLARE -> isLightSpecialist ? 0 : 1;
+--- a/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
++++ b/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
+@@ -790,14 +790,15 @@
+ 
+         // anything else is infantry
+ 
++        Light light = Game.rulesManager.getRulesEnvironment().isNightWithoutEffect() ? Light.DAY : getLight();
+         int lightRange;
+ 
+         // TO:AR v6 p189
+         // Illuminated?  Flat 45 hex distance
+         boolean isLowAltitudeAero = (isAero && (en.getAltitude() < 2));
+-        if (targetIlluminated && (getLight().isDuskOrFullMoonOrMoonlessOrPitchBack())) {
++        if (targetIlluminated && (light.isDuskOrFullMoonOrMoonlessOrPitchBack())) {
+             lightRange = 45;
+-        } else if (Spotlight && (getLight().isDuskOrFullMoonOrMoonlessOrPitchBack())) {
++        } else if (Spotlight && (light.isDuskOrFullMoonOrMoonlessOrPitchBack())) {
+             // Using a searchlight?  Flat 30 hex range
+             if (isMekOrVee || isAero || isLargeCraft) {
+                 lightRange = 30;
+@@ -805,7 +806,7 @@
+                 // Except infantry/handheld, 10 hexes
+                 lightRange = 10;
+             }
+-        } else if (getLight().isPitchBack()) {
++        } else if (light.isPitchBack()) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 lightRange = 3;
+             } else if (isAero) {
+@@ -815,7 +816,7 @@
+             } else {
+                 lightRange = 1;
+             }
+-        } else if (getLight().isMoonless()) {
++        } else if (light.isMoonless()) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 lightRange = 5;
+             } else if (isAero) {
+@@ -825,7 +826,7 @@
+             } else {
+                 lightRange = 2;
+             }
+-        } else if (getLight().isFullMoon()) {
++        } else if (light.isFullMoon()) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 lightRange = 10;
+             } else if (isAero) {
+@@ -835,7 +836,7 @@
+             } else {
+                 lightRange = 5;
+             }
+-        } else if (getLight().isDusk()) {
++        } else if (light.isDusk()) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 lightRange = 15;
+             } else if (isAero) {
+@@ -987,7 +988,8 @@
+     }
+ 
+     public boolean isRecklessConditions() {
+-        return !getFog().isFogNone() || getLight().isFullMoonOrGlareOrMoonlessOrSolarFlareOrPitchBack();
++        return !getFog().isFogNone() || (getLight().isFullMoonOrGlareOrMoonlessOrSolarFlareOrPitchBack()
++              && !Game.rulesManager.getRulesEnvironment().isNightWithoutEffect());
+     }
+ 
+     public static int setTempFromWeather(Weather weather, int temperature) {
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -34,4 +34,9 @@
+ 
+ 
+ public abstract class RulesEnvironment {
++
++    /** Whether darkness changes neither attacks, movement, piloting rolls nor visual range. */
++    public boolean isNightWithoutEffect() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -36,4 +36,10 @@
+ import megamek.common.rules.RulesEnvironment;
+ 
+ public class CoreRulesEnvironment extends RulesEnvironment {
++
++    /** {@inheritDoc} Core p.121 */
++    @Override
++    public boolean isNightWithoutEffect() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -11973,8 +11973,8 @@
+         if (!isActive()) {
+             return false;
+         }
+-        // If we have a searchlight, we can use it to assist
+-        return isUsingSearchlight();
++        // If we have a searchlight, we can use it to assist; it does nothing where night has no effect (Core p.121)
++        return isUsingSearchlight() && !Game.rulesManager.getRulesEnvironment().isNightWithoutEffect();
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/CoreNightTest.java
+@@ -0,0 +1,156 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.Light;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.121: night has no effect on Meks. */
++class CoreNightTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity add(int id, int owner, String name, Coords position, int facing) {
++        Entity mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(game.getPlayer(owner));
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setFacing(facing);
++        mek.setSecondaryFacing(facing);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private void place(String rules, Light light, int distance) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 16\n");
++        for (int y = 1; y <= 16; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.addPlayer(0, new Player(0, "Red"));
++        game.addPlayer(1, new Player(1, "Blue"));
++        attacker = add(1, 0, "Archer ARC-2R", new Coords(0, 15), 0);
++        target = add(2, 1, "Archer ARC-2R", new Coords(0, 15 - distance), 3);
++        game.getPlanetaryConditions().setLight(light);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    /** To-hit number of the attacker's first weapon of this name. */
++    private int toHit(String weapon) {
++        for (WeaponMounted mounted : attacker.getWeaponList()) {
++            if (mounted.getName().equals(weapon)) {
++                return WeaponAttackAction.toHit(game, attacker.getId(), target, attacker.getEquipmentNum(mounted), false)
++                      .getValue();
++            }
++        }
++        throw new AssertionError("no " + weapon);
++    }
++
++    private int mpOfThreeHexes() {
++        return new MovePath(game, attacker).addStep(MoveStepType.FORWARDS).addStep(MoveStepType.FORWARDS)
++              .addStep(MoveStepType.FORWARDS).getMpUsed();
++    }
++
++    @Test
++    void coreEveryLightIsLikeTheDay() {
++        for (Light light : Light.values()) {
++            place(OptionsConstants.RULES_CORE, Light.DAY, 6);
++            target.heat = 20;
++            int day = toHit("Medium Laser");
++            int range = game.getPlanetaryConditions().getVisualRange(attacker, false);
++            place(OptionsConstants.RULES_CORE, light, 6);
++            target.heat = 20;
++            assertEquals(day, toHit("Medium Laser"), light.name());
++            assertEquals(3, mpOfThreeHexes(), light.name());
++            assertEquals(range, game.getPlanetaryConditions().getVisualRange(attacker, false), light.name());
++            assertEquals(false, game.getPlanetaryConditions().isRecklessConditions(), light.name());
++        }
++    }
++
++    @Test
++    void corePhysicalAttacksAreLikeTheDay() {
++        place(OptionsConstants.RULES_CORE, Light.DAY, 1);
++        int day = KickAttackAction.toHit(game, 1, target, KickAttackAction.LEFT).getValue();
++        place(OptionsConstants.RULES_CORE, Light.PITCH_BLACK, 1);
++        assertEquals(day, KickAttackAction.toHit(game, 1, target, KickAttackAction.LEFT).getValue());
++    }
++
++    /** Each unit with its light on could take a turn in the Physical Attack Phase. */
++    @Test
++    void coreASearchlightGivesNoExtraTurn() {
++        for (String rules : new String[] { OptionsConstants.RULES_CORE, OptionsConstants.RULES_TW }) {
++            place(rules, Light.PITCH_BLACK, 6);
++            attacker.setExternalSearchlight(true);
++            attacker.setSearchlightState(true);
++            assertEquals(rules.equals(OptionsConstants.RULES_TW), attacker.canAssist(GamePhase.PHYSICAL), rules);
++        }
++    }
++
++    @Test
++    void totalWarfareIsUnchanged() {
++        place(OptionsConstants.RULES_TW, Light.DAY, 6);
++        int day = toHit("Medium Laser");
++        place(OptionsConstants.RULES_TW, Light.MOONLESS, 6);
++        assertEquals(day + 3, toHit("Medium Laser"));
++        assertEquals(9, mpOfThreeHexes());
++        assertEquals(5, game.getPlanetaryConditions().getVisualRange(attacker, false));
++    }
++}
+--- a/megamek/unittests/megamek/common/actions/WeaponAttackActionToHitTest.java
++++ b/megamek/unittests/megamek/common/actions/WeaponAttackActionToHitTest.java
+@@ -40,8 +40,10 @@
+ import static org.mockito.ArgumentMatchers.anyBoolean;
+ import static org.mockito.ArgumentMatchers.anyInt;
+ import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.doReturn;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.mockStatic;
++import static org.mockito.Mockito.spy;
+ import static org.mockito.Mockito.when;
+ 
+ import java.util.Collections;
+@@ -79,9 +81,12 @@
+ import megamek.common.options.PilotOptions;
+ import megamek.common.planetaryConditions.Light;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesEnvironment;
+ import megamek.common.units.*;
+ import megamek.common.weapons.handlers.AttackHandler;
+ import megamek.server.totalWarfare.TWGameManager;
++import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Disabled;
+@@ -283,8 +288,21 @@
+         }
+     }
+ 
++    /** Core p.121 gives night no effect, so the tests of darkness take that part from Total Warfare. */
++    private static void useTotalWarfareNight() {
++        CoreRulesManager rules = spy(new CoreRulesManager());
++        doReturn(new TWRulesEnvironment()).when(rules).getRulesEnvironment();
++        Game.rulesManager = rules;
++    }
++
++    @AfterEach
++    void restoreRules() {
++        new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++    }
++
+     @Test
+     void doubleBlindNightTest() {
++        useTotalWarfareNight();
+ 
+         mockPlanetaryConditions.setLight(Light.PITCH_BLACK);
+         when(mockOptions.booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)).thenReturn(true);
+@@ -423,6 +441,7 @@
+ 
+         @BeforeEach
+         void beforeEach() {
++            useTotalWarfareNight();
+             mockPlanetaryConditions.setLight(Light.PITCH_BLACK);
+             when(mockOptions.booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)).thenReturn(true);
+ 
+--- a/megamek/unittests/megamek/common/moves/NightwalkerMovementTest.java
++++ b/megamek/unittests/megamek/common/moves/NightwalkerMovementTest.java
+@@ -39,11 +39,16 @@
+ 
+ import megamek.common.GameBoardTestCase;
+ import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.Light;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Crew;
+ import megamek.common.units.EntityMovementType;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ 
+ /**
+@@ -59,6 +64,19 @@
+ 
+     private static final int WALK_MP = 8;
+ 
++    private final RulesManager previousRules = Game.rulesManager;
++
++    /** Core p.121: night has no such cost under Core Rules. */
++    @BeforeEach
++    void useTotalWarfare() {
++        Game.rulesManager = new TWRulesManager();
++    }
++
++    @AfterEach
++    void restoreRules() {
++        Game.rulesManager = previousRules;
++    }
++
+     private static final int BOARD_LENGTH = 16;
+ 
+     static {

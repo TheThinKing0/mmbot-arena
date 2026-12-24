@@ -23,7 +23,7 @@ pub enum ChargeError {
     UnsupportedTerrain,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChargeOrder {
     pub target_idx: usize,
     pub target_pos: Coord,
@@ -170,7 +170,6 @@ impl GameState {
         a.facing = facing;
         a.moved_this_turn = true;
         a.used_minimum_movement = false;
-        a.masc_consecutive = a.masc_consecutive.saturating_sub(1);
         a.charge = Some(order);
         Ok(())
     }

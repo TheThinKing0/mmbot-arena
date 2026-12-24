@@ -81,7 +81,7 @@ public enum AIType {
     public static final java.util.List<AIType> OFFERED = java.util.List.of(QUEEN, COUNCIL);
 
     /** Shown after the names Queen and Council. */
-    public static final String BOT_VERSION = "v0.1.1";
+    public static final String BOT_VERSION = "v0.1.2";
 
     private final String displayName;
     private final String radioLabel;

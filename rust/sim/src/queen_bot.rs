@@ -335,7 +335,7 @@ pub fn eval_board_state_for_mech(
     focus_target: Option<usize>,
     override_enemy: Option<(usize, &Mech)>,
     los_cache: &mut LosCache,
-    out_spotters: &[Option<i32>; 8],
+    out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
 ) -> f32 {
     let pref_r = preferred_range(hyp);
     let dest_hex = board.get(hyp.pos);
@@ -413,7 +413,7 @@ pub fn eval_board_state_for_mech(
                     }
                 }
                 bm
-            } else if e_idx < 8 {
+            } else if e_idx < crate::mech::MOST_UNITS {
                 out_spotters[e_idx]
             } else {
                 None
@@ -543,9 +543,9 @@ pub fn eval_board_state_for_mech(
         score -= range_err * if any_los { 0.30 } else { 1.35 };
     }
 
-    if dest_hex.cover() == 1 {
+    if dest_hex.shelter(hyp.prone) == 1 {
         score += 1.3;
-    } else if dest_hex.cover() >= 2 {
+    } else if dest_hex.shelter(hyp.prone) >= 2 {
         score += 2.3;
     }
     score += (dest_hex.elevation as f32) * 0.55;
@@ -564,9 +564,7 @@ pub fn eval_board_state_for_mech(
     if cand.mode == MoveMode::Run && cand.entered_water {
         score -= 2.5;
     }
-    if cand.used_masc {
-        score -= 1.5 + (hyp.masc_consecutive as f32) * 2.0;
-    }
+    score -= 2.5 * f32::from(crate::ground::count(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand)); // Core p.122
     if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= 3.5;
     }
@@ -611,7 +609,7 @@ pub fn choose_queen_move_with_focus(
             end_prone: m.prone,
             entered_water: false,
             run_path: Default::default(),
-            used_masc: false,
+            boost: 0,
         };
     }
     if scratch.self_cands.len() == 1 {
@@ -620,8 +618,8 @@ pub fn choose_queen_move_with_focus(
 
     let me = &mechs[mech_idx];
     scratch.los_cache.reset(board, mechs.len());
-    let mut out_spotters = [None; 8];
-    for (e_idx, enemy) in mechs.iter().enumerate().take(8) {
+    let mut out_spotters = [None; crate::mech::MOST_UNITS];
+    for (e_idx, enemy) in mechs.iter().enumerate().take(crate::mech::MOST_UNITS) {
         if e_idx != mech_idx && enemy.alive && enemy.team != me.team {
             out_spotters[e_idx] = find_indirect_spotter_mod(board, mechs, mech_idx, e_idx);
         }
@@ -729,8 +727,8 @@ pub fn choose_queen_move_with_focus(
     let enemy_orig = &mechs[e_idx];
     let enemy_focus = select_lance_focus_target_los(board, mechs, enemy_orig.team);
     scratch.enemy_los_cache.reset(board, mechs.len());
-    let mut e_spotters = [None; 8];
-    for (a_idx, ally) in mechs.iter().enumerate().take(8) {
+    let mut e_spotters = [None; crate::mech::MOST_UNITS];
+    for (a_idx, ally) in mechs.iter().enumerate().take(crate::mech::MOST_UNITS) {
         if a_idx != e_idx && ally.alive && ally.team == me.team {
             e_spotters[a_idx] = find_indirect_spotter_mod(board, mechs, e_idx, a_idx);
         }
@@ -752,7 +750,7 @@ pub fn choose_queen_move_with_focus(
 
         let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
         let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
-        let spot_e = if !los_e_to_me.has_los && mech_idx < 8 { e_spotters[mech_idx] } else { None };
+        let spot_e = if !los_e_to_me.has_los && mech_idx < crate::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
         let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
             || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
         let (ed, _, _, _) = best_salvo_vs_target_precomputed(
@@ -766,7 +764,7 @@ pub fn choose_queen_move_with_focus(
         let mut es = ed * 1.30
             - in_me * arc_vulnerability_mult(&e_hyp, e_arc_to_me) * 0.90
             + flank_hint
-            + (d_hex.cover() as f32) * 1.2
+            + (d_hex.shelter(ec.end_prone) as f32) * 1.2
             + (ec.tmm() as f32) * 0.6
             - (d_to_me as f32) * 0.30
             - (ec.heat as f32) * 0.15;
@@ -820,7 +818,7 @@ pub fn choose_queen_move_with_focus(
         e_hyp.prone = ec.end_prone;
 
         let e_hex = board.get(e_hyp.pos);
-        let mut base = (e_hex.cover() as f32) * 1.2
+        let mut base = (e_hex.shelter(ec.end_prone) as f32) * 1.2
             + (e_hex.elevation as f32) * 0.45
             + (ec.tmm() as f32) * 0.55
             - (ec.heat as f32) * 0.15
@@ -840,7 +838,7 @@ pub fn choose_queen_move_with_focus(
             );
             let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
             other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
-            let spot_ea = if !los_e_to_a.has_los && a_idx < 8 { e_spotters[a_idx] } else { None };
+            let spot_ea = if !los_e_to_a.has_los && a_idx < crate::mech::MOST_UNITS { e_spotters[a_idx] } else { None };
             let (e_to_a, _, _, _) = best_salvo_vs_target_precomputed(
                 board, &e_hyp, ally, 13, los_e_to_a, spot_ea,
                 is_under_enemy_ecm(board, mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(board, mechs, e_hyp.team, ally.pos),
@@ -953,14 +951,14 @@ pub fn select_secondary_split_fire(
     heat_cap: i32,
     focus: Option<usize>,
 ) -> (Option<usize>, u32) {
-    let (sec, mask, _) = select_secondary_split_fire_ex(
+    let (sec, mask, ..) = select_secondary_split_fire_ex(
         board, mechs, mech_idx, primary_target, twist, primary_mask, primary_heat, heat_cap, focus,
     );
     (sec, mask)
 }
 
 /// As `select_secondary_split_fire`, with the rate of each Ultra autocannon: (target, weapon mask, weapons that fire
-/// one shot).
+/// one shot, LB-X autocannons that fire their other load).
 #[allow(clippy::too_many_arguments)]
 pub fn select_secondary_split_fire_ex(
     board: &Board,
@@ -972,10 +970,10 @@ pub fn select_secondary_split_fire_ex(
     primary_heat: u8,
     heat_cap: i32,
     focus: Option<usize>,
-) -> (Option<usize>, u32, u32) {
+) -> (Option<usize>, u32, u32, u32) {
     let attacker = &mechs[mech_idx];
     if !attacker.alive || attacker.shutdown || attacker.pilot_unconscious || attacker.sensors_blind() {
-        return (None, 0, 0);
+        return (None, 0, 0, 0);
     }
 
     let hex = board.get(attacker.pos);
@@ -1010,6 +1008,7 @@ pub fn select_secondary_split_fire_ex(
     let mut best_sec: Option<usize> = None;
     let mut best_sec_mask = 0u32;
     let mut best_sec_single = 0u32;
+    let mut best_sec_other = 0u32;
     let mut best_sec_score = 0.0f32;
     // Item ids: weapon index, or weapon index + MAX_WEAPONS for the second shot.
     let mut items = [(0usize, 0.0f32, 0u8, 0.0f32); 2 * MAX_WEAPONS];
@@ -1037,22 +1036,18 @@ pub fn select_secondary_split_fire_ex(
             1.0
         };
 
+        let other_loads = crate::lbx::other_loads(attacker, sec, tgt_arc);
         let mut n = 0usize;
+        let mut other = 0u32;
         for w_idx in 0..(attacker.num_weapons as usize) {
             if (primary_mask & (1u32 << w_idx)) != 0 {
                 continue;
             }
-            if let Some((tn, pc, is_indirect)) = weapon_to_hit_precomputed(
-                board,
-                attacker,
-                sec,
-                w_idx,
-                twist,
-                true,
-                los,
-                spot_mod,
-                ecm,
-            ) {
+            let (attacker, shot, switched) = crate::lbx::better_load(attacker, &other_loads, w_idx, |a| {
+                weapon_to_hit_precomputed(board, a, sec, w_idx, twist, true, los, spot_mod, ecm)
+            });
+            other |= switched;
+            if let Some((tn, pc, is_indirect)) = shot {
                 let p = prob_2d6(tn);
                 if p <= 0.0 {
                     continue;
@@ -1162,10 +1157,11 @@ pub fn select_secondary_split_fire_ex(
             best_sec = Some(sec_idx);
             best_sec_mask = sec_mask;
             best_sec_single = rapid & !second;
+            best_sec_other = other & sec_mask;
         }
     }
 
-    (best_sec, best_sec_mask, best_sec_single)
+    (best_sec, best_sec_mask, best_sec_single, best_sec_other)
 }
 
 /// Weight of expected damage in Queen's fire score: focus and target health times the arc mix. Used as `k` of
@@ -1217,11 +1213,14 @@ pub fn primary_declaration(
             aim: NO_AIM,
             single_mask: s.single_mask,
             bin: crate::combat::NO_BIN,
+            other_load: s.other_load,
         },
     };
     let k = queen_fire_weight(target, tgt_arc, is_focus);
-    if let Some(p) = plan_aim(board, mechs, i, t, s.twist, false, s.mask, s.single_mask, k) {
+    let loaded = crate::lbx::switched(mechs, i, s.other_load);
+    if let Some(p) = plan_aim(board, &loaded, i, t, s.twist, false, s.mask, s.single_mask, k) {
         out.decl.aim = p.aim;
+        out.decl.other_load ^= p.switched;
         out.decl.single_mask = p.single_mask;
         out.edmg += p.edmg_delta;
         out.kill_bonus = p.kill_bonus;
@@ -1240,23 +1239,26 @@ pub fn add_split_fire(
     focus: Option<usize>,
 ) {
     let i = d.attacker_idx;
-    let (sec, mask, single) = select_secondary_split_fire_ex(
+    let (sec, mask, single, other) = select_secondary_split_fire_ex(
         board, mechs, i, d.target_idx, d.torso_twist, d.weapon_mask, primary_heat, cap, focus,
     );
     d.secondary_target_idx = sec;
     d.secondary_weapon_mask = mask;
     d.single_mask |= single;
+    d.other_load |= other;
     let Some(s) = sec else { return };
     let target = &mechs[s];
     let arc = hit_arc(target.pos, target.facing, mechs[i].pos);
     let k = queen_fire_weight(target, arc, focus == Some(s));
-    if let Some(p) = plan_aim(board, mechs, i, s, d.torso_twist, true, mask, single, k) {
+    let loaded = crate::lbx::switched(mechs, i, other);
+    if let Some(p) = plan_aim(board, &loaded, i, s, d.torso_twist, true, mask, single, k) {
         for w in 0..MAX_WEAPONS {
             if p.aim[w] != AIM_NONE {
                 d.aim[w] = p.aim[w];
             }
         }
         d.single_mask |= p.single_mask;
+        d.other_load ^= p.switched;
     }
 }
 
@@ -1289,11 +1291,13 @@ pub fn finish_declaration(board: &Board, mechs: &[Mech], d: &mut WeaponDeclarati
     }
     d.single_mask = p.decl.single_mask;
     d.aim = p.decl.aim;
-    let (sec, mask, single) = select_secondary_split_fire_ex(
+    d.other_load = p.decl.other_load;
+    let (sec, mask, single, other) = select_secondary_split_fire_ex(
         board, mechs, d.attacker_idx, d.target_idx, d.torso_twist, d.weapon_mask, p.search_heat, cap, focus,
     );
     if sec == d.secondary_target_idx && mask == d.secondary_weapon_mask {
         d.single_mask |= single;
+        d.other_load |= other;
     }
 }
 
@@ -1460,6 +1464,7 @@ pub fn run_versus_turn(
     crate::combat::queue_submerged_injury(&state.board,&mut state.mechs,&mut state.rng);
     crate::combat::recover_end_pilots(&mut state.mechs,&mut state.rng);
     crate::combat::after_wake_checks(&mut state.mechs,&mut state.rng);
+    crate::ground::next_round(&state.board, &mut state.mechs, &mut state.rng);
 
     (t0_ns, t0_m, t1_ns, t1_m)
 }

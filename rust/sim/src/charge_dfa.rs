@@ -21,7 +21,7 @@ pub fn target_ok(mechs: &[Mech], attacker: usize, target: usize) -> bool {
     if target == attacker || !t.alive || t.team == a.team || t.charge.is_some() {
         return false;
     }
-    if !(t.is_immobile() || (t.moved_this_turn && t.mwin.is_none())) {
+    if t.walk_on != 0 || !(t.is_immobile() || (t.moved_this_turn && t.mwin.is_none())) {
         return false;
     }
     !mechs.iter().any(|m| m.alive && m.charge.is_some_and(|o| !o.resolved && o.target_idx == target))
@@ -29,7 +29,7 @@ pub fn target_ok(mechs: &[Mech], attacker: usize, target: usize) -> bool {
 
 /// The unit may declare a charge or DFA this move.
 fn attacker_ok(m: &Mech) -> bool {
-    m.alive && !m.moved_this_turn && m.charge.is_none() && m.mwin.is_none() && !m.is_immobile() && !m.has_destroyed_gyro()
+    m.alive && !m.moved_this_turn && m.charge.is_none() && m.mwin.is_none() && !m.is_immobile() && !m.stuck && !m.has_destroyed_gyro()
 }
 
 /// Charge target number (Core pp.77-78): Piloting, plus Piloting minus target Piloting (4 if immobile), attacker and
@@ -46,7 +46,7 @@ pub fn charge_tn(board: &Board, attacker: &Mech, mode: MoveMode, target: &Mech) 
         _ => 0,
     };
     let wet = i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && !crate::game_rules::on(crate::game_rules::PLAYER_CHOICES) && board.get(target.pos).water == 1);
-    let tn = pilot + (pilot - tgt_p) + amm + attacker.sensor_physical_mod() + target.tmm() + i32::from(board.get(target.pos).cover()) + wet;
+    let tn = pilot + (pilot - tgt_p) + amm + attacker.sensor_physical_mod() + target.tmm() + crate::probe::target_cover(board, attacker, target) + wet;
     (tn <= 12).then_some(tn)
 }
 
@@ -119,7 +119,7 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
     out: &mut Vec<MoveCandidate>) {
     let m = &mechs[idx];
     let walk = m.effective_walk_mp();
-    let run = m.effective_run_mp();
+    let run = if m.run_only { crate::boosters::run_limit(m) } else { m.effective_run_mp() };
     let max_elev: i8 = if m.has_hip_or_leg_level_restriction() { 1 } else { 2 };
     let n = out.len();
     let mut seen: Vec<(Coord, u8, MoveMode, usize, u8, u8)> = Vec::new();
@@ -136,7 +136,7 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
         // Core p.78: no jump, and the unit must stand in the approach hex. A walking approach may step backward;
         // hexes count from the last reversal (p.63)
         let back = c.run_path.has_backward();
-        if c.end_prone || c.used_masc || (back && !crate::game_rules::on(crate::game_rules::PLAYER_CHOICES)) || c.run_path.attack().is_some() {
+        if c.end_prone || (back && !crate::game_rules::on(crate::game_rules::PLAYER_CHOICES)) || c.run_path.attack().is_some() {
             continue;
         }
         if !matches!(c.mode, MoveMode::Walk | MoveMode::Run | MoveMode::Stationary) || m.prone && !c.attempt_stand {
@@ -150,10 +150,12 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
             }
             let Some(enter) = step_mp_cost(board.get(c.dest), board.get(tm.pos), max_elev) else { continue };
             let total = u16::from(c.mp_spent) + u16::from(enter);
-            let mode = if c.mode != MoveMode::Run && total <= u16::from(walk) {
-                MoveMode::Walk
+            let (mode, boost) = if c.mode != MoveMode::Run && total <= u16::from(walk) {
+                (MoveMode::Walk, 0)
             } else if total <= u16::from(run) {
-                MoveMode::Run
+                (MoveMode::Run, 0)
+            } else if let Some(t) = crate::boosters::tiers(m).find(|t| total <= u16::from(t.1)) {
+                (MoveMode::Run, t.0)
             } else {
                 continue;
             };
@@ -162,11 +164,13 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
             }
             let hexes = if back { c.run_path.segment(c.hexes_moved, false) } else { c.hexes_moved + 1 };
             let alt = if paths {
-                (MoveCandidate::tmm_for(MoveMode::Walk, hexes) as u8, crate::move_paths::path_psrs(board, m, &c))
+                // a walk that the entry step turns into a run rolls for its turns in mud
+                let as_run = if mode == c.mode { 0 } else { crate::ground::mud_turns(board, m, &MoveCandidate { mode, ..c }) };
+                (MoveCandidate::tmm_for(MoveMode::Walk, hexes) as u8, crate::move_paths::path_cost(board, m, &c) + as_run)
             } else {
                 (0, 0)
             };
-            let mr = u8::from(mode == MoveMode::Run);
+            let mr = if mode == MoveMode::Run { 1 + boost.count_ones() as u8 } else { 0 };
             if from_source && offered.iter().any(|&(d, f, tt, qm, qh, qr)| d == c.dest && f == c.facing && tt == t
                 && qm <= mr && qh >= hexes && qr <= alt.1) {
                 continue;
@@ -191,6 +195,7 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
                 heat: if mode == MoveMode::Run { 2 } else { 1 },
                 entered_water: water,
                 run_path: c.run_path.with_attack(CHARGE, t),
+                boost,
                 ..c
             });
         }
@@ -260,12 +265,12 @@ fn append_dfas(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], out
                 mode: MoveMode::Jump,
                 hexes_moved: d,
                 mp_spent: d,
-                heat: d.max(3),
+                heat: m.jump_heat(d),
                 attempt_stand: false,
                 end_prone: false,
                 entered_water: false,
                 run_path: RunPath::default().with_attack(DFA, t),
-                used_masc: false,
+                boost: 0,
             });
         }
     }
@@ -314,7 +319,6 @@ pub fn declare(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate,
         let m = &mut mechs[idx];
         m.moved_this_turn = true;
         m.used_minimum_movement = false;
-        m.masc_consecutive = m.masc_consecutive.saturating_sub(1);
         m.pos = from;
         m.facing = mv.facing;
         m.move_mode = MoveMode::Jump;
@@ -487,7 +491,7 @@ fn submerged_share(board: &Board, t: &Mech) -> f32 {
 fn displaced_to(board: &Board, mechs: &[Mech], target: usize, dir: u8) -> (Option<Coord>, bool, u32) {
     let t = &mechs[target];
     let to = t.pos.neighbor(dir);
-    if !board.in_bounds(to) {
+    if crate::ground::lost(board, to) {
         return (None, false, 0);
     }
     let drop = floor(board, t.pos) - floor(board, to);
@@ -531,6 +535,12 @@ pub fn forecast(board: &Board, mechs: &[Mech], idx: usize, cand: &MoveCandidate)
         roll(t, 2 + heavy)
     };
     f.self_fall = if crate::displace::bare_leg_floods_at(board, a, t.pos) { 1.0 } else { roll(a, 2) };
+    // Core pp.46, 50, 122: the attacker's own way into rubble or sand
+    let to = board.get(t.pos);
+    let own = if kind == CHARGE { crate::ground::step_rolls(board.get(cand.dest), to) } else { u8::from(crate::ground::landing_rolls(to, 1)) };
+    for _ in 0..own {
+        f.self_fall = 1.0 - (1.0 - f.self_fall) * (1.0 - roll(a, 0));
+    }
     Some(f)
 }
 
@@ -552,7 +562,7 @@ pub fn attack_value(board: &Board, mechs: &[Mech], idx: usize, cand: &MoveCandid
 /// declare (Core pp.78-79). An upper bound from distance and MP, not a forecast of intent.
 pub fn charged_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> f32 {
     let mut worst = 0.0f32;
-    let edge = (0..6u8).any(|d| !board.in_bounds(hyp.pos.neighbor(d)));
+    let edge = (0..6u8).any(|d| crate::ground::lost(board, hyp.pos.neighbor(d)));
     for (e, en) in mechs.iter().enumerate() {
         if e == me || !en.alive || en.team == hyp.team || en.moved_this_turn || en.is_immobile() || en.charge.is_some() {
             continue;

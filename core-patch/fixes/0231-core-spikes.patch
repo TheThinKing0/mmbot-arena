@@ -1,0 +1,446 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -3223,6 +3223,7 @@
+                                                                    toAttacker))) {
+                         // if they answer yes, charge the target.
+                         cmd.getLastStep().setTarget(target);
++                        declareChargeWeapon(currentlySelectedEntity);
+                         if (currentlySelectedEntity.hasShield()) {
+                             boolean hasLance = false;
+                             for (MiscMounted getClub : currentlySelectedEntity.getClubs()) {
+@@ -7023,6 +7024,23 @@
+     }
+ 
+ 
++    /** Core p.78: a lance or spikes, not both, and named when the charge is declared */
++    private void declareChargeWeapon(Entity charger) {
++        if (!Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice()) {
++            return;
++        }
++        String weapon = ChargeAttackAction.NO_WEAPON;
++        if (ChargeAttackAction.hasLance(charger)
++              && clientgui.doYesNoDialog("Weapon of the charge", "Strike with the lance in this charge?")) {
++            weapon = ChargeAttackAction.LANCE;
++        } else if ((ChargeAttackAction.spikeClusters(charger) > 0)
++              && clientgui.doYesNoDialog("Weapon of the charge",
++              "Strike with the torso spikes in this charge? They may break.")) {
++            weapon = ChargeAttackAction.SPIKES;
++        }
++        cmd.setChargeWeapon(weapon);
++    }
++
+     /**
+      * Computes all the possible moves for an {@link Entity}. The {@link Entity} can either be a suggested
+      * {@link Entity} or the currently selected one.
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -37,6 +37,7 @@
+ import java.io.Serial;
+ import java.util.ListIterator;
+ 
++import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+@@ -64,6 +65,38 @@
+ public class ChargeAttackAction extends DisplacementAttackAction {
+     @Serial
+     private static final long serialVersionUID = -3549351664290057785L;
++
++    /** What a charge strikes with beside the Mek itself (Core p.78); null leaves the choice to MegaMek */
++    public static final String NO_WEAPON = "NONE";
++    public static final String LANCE = "LANCE";
++    public static final String SPIKES = "SPIKES";
++
++    private String weapon;
++
++    public @Nullable String getWeapon() {
++        return weapon;
++    }
++
++    public void setWeapon(@Nullable String weapon) {
++        this.weapon = weapon;
++    }
++
++    public static boolean hasLance(Entity entity) {
++        return entity.getClubs().stream()
++              .anyMatch(club -> club.getType().hasFlag(MiscTypeFlag.S_LANCE) && !club.isInoperable());
++    }
++
++    /** @return the torso locations with working spikes */
++    public static int spikeClusters(Entity entity) {
++        int clusters = 0;
++        for (int location = 0; location < entity.locations(); location++) {
++            if ((entity instanceof Mek mek) && mek.locationIsTorso(location)
++                  && entity.hasWorkingMisc(MiscType.F_SPIKES, null, location)) {
++                clusters++;
++            }
++        }
++        return clusters;
++    }
+ 
+     public ChargeAttackAction(Entity attacker, Targetable target) {
+         this(attacker.getId(), target.getTargetType(), target.getId(),
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -40,6 +40,7 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.Hex;
+ import megamek.common.ManeuverType;
++import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.board.Board;
+ import megamek.common.board.BoardLocation;
+ import megamek.common.board.Coords;
+@@ -109,6 +110,7 @@
+     /** Set before the first step. Core pp.44, 51 */
+     private boolean declaredRun = false;
+     private MPBoosters declaredBoosters = null;
++    private String chargeWeapon;
+     private boolean gravityConcern = false;
+     private final float gravity;
+ 
+@@ -1494,6 +1496,15 @@
+         }
+     }
+ 
++    /** @return the weapon declared for a charge (Core p.78), or null */
++    public @Nullable String getChargeWeapon() {
++        return chargeWeapon;
++    }
++
++    public void setChargeWeapon(@Nullable String chargeWeapon) {
++        this.chargeWeapon = chargeWeapon;
++    }
++
+     public boolean isMoveLegal() {
+         // Moves which end up off of the board are not legal.
+         if (!getGame().getBoard(getFinalBoardId()).contains(getFinalCoords())) {
+@@ -1771,6 +1782,7 @@
+         copy.careful = careful;
+         copy.declaredRun = declaredRun;
+         copy.declaredBoosters = declaredBoosters;
++        copy.chargeWeapon = chargeWeapon;
+         copy.containedStepTypes = new HashSet<>(containedStepTypes);
+         // copy.fliesOverEnemy = fliesOverEnemy;
+         copy.cachedEntityState = cachedEntityState; // intentional pointer copy
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -492,6 +492,11 @@
+         return false;
+     }
+ 
++    /** Whether spikes strike and break only in a charge that uses them, and prick every limb (Core pp.78, 196). */
++    public boolean areSpikesUsedByChoice() {
++        return false;
++    }
++
+     /** Whether the blade of a punching arm is extended according to the location struck (Core pp.82, 194-195). */
+     public boolean isPunchBladeUsedByLocation() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -580,6 +580,12 @@
+         return true;
+     }
+ 
++    /** Core pp.78, 196 */
++    @Override
++    public boolean areSpikesUsedByChoice() {
++        return true;
++    }
++
+     /** Core pp.82, 194-195 */
+     @Override
+     public boolean isPunchBladeUsedByLocation() {
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3349,6 +3349,7 @@
+                                                                         target.getTargetType(),
+                                                                         target.getId(),
+                                                                         target.getPosition());
++                        caa.setWeapon(md.getChargeWeapon());
+                         entity.setDisplacementAttack(caa);
+                         getGame().addDisplacementAttack(caa);
+                         charge = caa;
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -3290,7 +3290,7 @@
+             reportVec.addAll(manager.vehicleMotiveDamage((Tank) entity, hit.getMotiveMod()));
+         }
+         // Damage from any source can break spikes
+-        if (entity.hasWorkingMisc(MiscType.F_SPIKES, null, hit.getLocation())) {
++        if (entity.hasWorkingMisc(MiscType.F_SPIKES, null, hit.getLocation()) && manager.canSpikesBreak(entity)) {
+             reportVec.add(manager.checkBreakSpikes(entity, hit.getLocation()));
+         }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -319,6 +319,9 @@
+      * </p>
+      */
+     final ConcurrentLinkedQueue<Server.ReceivedPacket> cfrPacketQueue = new ConcurrentLinkedQueue<>();
++
++    private int strikesWithSpikes = Entity.NONE;
++    private int pointsBeforeSpikes;
+ 
+     public TWGameManager() {
+         EquipmentType.initializeTypes();
+@@ -13451,7 +13454,7 @@
+                       hit.getLocation(),
+                       damage,
+                       ae,
+-                      (paa.getArm() == PunchAttackAction.LEFT) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM);
++                      spikedArm(ae, (paa.getArm() == PunchAttackAction.LEFT) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM));
+                 DamageType damageType = DamageType.NONE;
+ 
+                 addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
+@@ -16502,7 +16505,7 @@
+             // TODO : What if the building collapses?
+         } else {
+             // Resolve the damage.
+-            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, false);
++            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, false, caa.getWeapon());
+         }
+         // entity isn't charging anymore
+         ae.setDisplacementAttack(null);
+@@ -16674,7 +16677,7 @@
+             // TODO : What if the building collapses?
+         } else {
+             // Resolve the damage.
+-            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, true);
++            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, true, null);
+         }
+     }
+ 
+@@ -17015,11 +17018,20 @@
+      * Handle a charge's damage
+      */
+     void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction) {
+-        resolveChargeDamage(ae, te, toHit, direction, false, true, false);
++        resolveChargeDamage(ae, te, toHit, direction, null);
++    }
++
++    void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction,
++          @Nullable String weapon) {
++        resolveChargeDamage(ae, te, toHit, direction, false, true, false, weapon);
+     }
+ 
+     private void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction, boolean glancing,
+-          boolean throughFront, boolean airMekRam) {
++          boolean throughFront, boolean airMekRam, @Nullable String declared) {
++        // Core p.78: one weapon for the charge
++        final boolean oneWeapon = Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice();
++        final String weapon = (declared != null) ? declared
++              : (ChargeAttackAction.hasLance(ae) ? ChargeAttackAction.LANCE : ChargeAttackAction.SPIKES);
+         // we hit...
+ 
+         PilotingRollData chargePSR = null;
+@@ -17130,7 +17142,8 @@
+             }
+             damageTaken -= cluster;
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+-            cluster = checkForSpikes(ae, hit.getLocation(), cluster, te, Mek.LOC_CENTER_TORSO);
++            cluster = checkForSpikes(ae, hit.getLocation(), cluster, te,
++                  oneWeapon ? Entity.LOC_NONE : Mek.LOC_CENTER_TORSO);
+ 
+             if (ae.hasShield()) {
+                 HitData hitShield = Game.rulesManager.getRulesPhysical().shieldChargeDamage(ae);
+@@ -17142,11 +17155,16 @@
+                     hit = hitShield;
+                 }
+             }
++            if (ChargeAttackAction.SPIKES.equals(weapon)) {
++                strikesWithSpikes = ae.getId();
++                pointsBeforeSpikes = ae.getTotalArmor() + ae.getTotalInternal();
++            }
+             addReport(damageEntity(ae, hit, cluster, false, DamageType.NONE, false, false, throughFront));
++            strikesWithSpikes = Entity.NONE;
+         }
+ 
+         // Damage to target
+-        if (ae instanceof Mek) {
++        if ((ae instanceof Mek) && (!oneWeapon || (ChargeAttackAction.SPIKES.equals(weapon)))) {
+             int spikeDamage = 0;
+             for (int loc = 0; loc < ae.locations(); loc++) {
+                 if (((Mek) ae).locationIsTorso(loc) && ae.hasWorkingMisc(MiscType.F_SPIKES, null, loc)) {
+@@ -17237,7 +17255,8 @@
+ 
+                 final boolean shielded = isBehindShield(te, hit);
+                 addReport(damageEntity(te, hit, cluster, false, DamageType.NONE, false, false, throughFront));
+-                if (firstCluster && !shielded && Game.rulesManager.getRulesPhysical().isLanceCharging()) {
++                if (firstCluster && !shielded && Game.rulesManager.getRulesPhysical().isLanceCharging()
++                      && (!oneWeapon || (ChargeAttackAction.LANCE.equals(weapon)))) {
+                     checkChargingLances(ae, te, hit, throughFront);
+                 }
+                 firstCluster = false;
+@@ -17368,6 +17387,12 @@
+               && (mek.getGuardingShieldArm(hit.getLocation(), hit.isRear()) != Entity.LOC_NONE);
+     }
+ 
++    /** @return the arm that takes the points of the spikes it strikes; Core p.196: not one with a claw */
++    private static int spikedArm(Entity attacker, int arm) {
++        return Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice() && (attacker instanceof Mek mek)
++              && mek.hasClaw(arm) ? Entity.LOC_NONE : arm;
++    }
++
+     /** Core p.194: each lance of a charge makes its check where the first group struck, if armor is left there. */
+     private void checkChargingLances(Entity attacker, Entity target, HitData hit, boolean throughFront) {
+         if ((target.getArmor(hit) <= 0)
+@@ -17445,7 +17470,8 @@
+             // a push
+             if (attackerLocation != Entity.LOC_NONE) {
+                 // Spikes also protect from retaliatory spike damage
+-                if (attacker.hasWorkingMisc(MiscType.F_SPIKES, null, attackerLocation)) {
++                if (attacker.hasWorkingMisc(MiscType.F_SPIKES, null, attackerLocation)
++                      && !Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice()) {
+                     r = new Report(4332);
+                     r.indent(2);
+                     r.subject = attacker.getId();
+@@ -34074,6 +34100,12 @@
+      *
+      * @return A report showing the results of the roll
+      */
++    /** Whether damage may break the spikes of this unit now; Core p.196: only if they are used in its charge */
++    boolean canSpikesBreak(Entity entity) {
++        return !Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice() || ((strikesWithSpikes == entity.getId())
++              && (entity.getTotalArmor() + entity.getTotalInternal() < pointsBeforeSpikes));
++    }
++
+     Report checkBreakSpikes(Entity e, int loc) {
+         return Game.rulesManager.getRulesPhysical().checkBreakSpikes(e, loc);
+     }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SpikesTest.java
+@@ -0,0 +1,132 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.78, 194, 196. Location rolls of 7 are the center torso. */
++class SpikesTest {
++    private CoreMeleeHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules) {
++        h = new CoreMeleeHarness(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE,
++              "Archer ARC-2R", "Atlas AS7-D");
++    }
++
++    private static void spike(Mek mek, int location) throws Exception {
++        CoreMeleeHarness.mountInSlot(mek, "Spikes", location);
++    }
++
++    /** The punch strikes the center torso. */
++    @ParameterizedTest(name = "{0}: the attacker has {1}: {2} points")
++    @CsvSource({ "CORE, nothing, 2", "CORE, spikes, 2", "CORE, claw, 0", "TW, nothing, 2", "TW, spikes, 0",
++                 "TW, claw, 2" })
++    void whoIsPricked(String rules, String item, int points) throws Exception {
++        place(rules);
++        spike(h.target, Mek.LOC_CENTER_TORSO);
++        if (item.equals("spikes")) {
++            spike(h.attacker, Mek.LOC_RIGHT_ARM);
++        } else if (item.equals("claw")) {
++            h.attacker.addEquipment(EquipmentType.get("ISClaw"), Mek.LOC_RIGHT_ARM);
++        }
++        int before = CoreMeleeHarness.points(h.attacker);
++        h.dice.next(6, 6, 6, 6, 3); // one roll for each arm
++        h.resolve(new PunchAttackAction(1, 2, PunchAttackAction.RIGHT));
++        assertEquals(points, before - CoreMeleeHarness.points(h.attacker));
++    }
++
++    private int charge(String weapon) {
++        h.attacker.delta_distance = 1;
++        ToHitData toHit = new ToHitData(2, "charge");
++        toHit.setSideTable(ToHitData.SIDE_FRONT);
++        int before = CoreMeleeHarness.points(h.target);
++        h.target.setArmor(47, Mek.LOC_CENTER_TORSO);
++        h.manager.resolveChargeDamage(h.attacker, h.target, toHit, 0, weapon);
++        return before - CoreMeleeHarness.points(h.target);
++    }
++
++    private long checks() {
++        return h.manager.getMainPhaseReport().stream().filter(report -> report.messageId == 4021).count();
++    }
++
++    /**
++     * Three clusters add 6 points; the armor-piercing check on a 7 succeeds for 1. Under Total Warfare
++     * two groups strike the attacker's own spikes, which cost the target 2 points each.
++     */
++    @ParameterizedTest(name = "{0}, lance {1}, {2}: {3} points of spikes, {4} checks")
++    @CsvSource({ "CORE, false, NONE, 0, 0", "CORE, false, SPIKES, 6, 0", "CORE, false, , 6, 0",
++                 "CORE, true, SPIKES, 6, 0",
++                 "CORE, true, LANCE, 0, 1", "CORE, true, , 0, 1", "TW, true, , 10, 0" })
++    void theWeaponOfACharge(String rules, boolean lance, String weapon, int spikes, int checks)
++          throws Exception {
++        place(rules);
++        int plain = charge(ChargeAttackAction.NO_WEAPON);
++        close();
++        place(rules);
++        for (int location : new int[] { Mek.LOC_CENTER_TORSO, Mek.LOC_LEFT_TORSO, Mek.LOC_RIGHT_TORSO }) {
++            spike(h.attacker, location);
++        }
++        if (lance) {
++            CoreMeleeHarness.mount(h.attacker, "IS Lance", Mek.LOC_RIGHT_ARM);
++        }
++        int damage = charge(weapon);
++        assertEquals(checks, checks());
++        assertEquals(plain + spikes + checks, damage);
++    }
++
++    /** The attacker's own groups strike its spiked center torso; a group of 5 points becomes 1. */
++    @ParameterizedTest(name = "{0} {1}: rolled for {2}")
++    @CsvSource({ "CORE, SPIKES, true", "CORE, NONE, false", "TW, , true" })
++    void spikesBreakOnlyWhenUsed(String rules, String weapon, boolean rolled) throws Exception {
++        place(rules);
++        spike(h.attacker, Mek.LOC_CENTER_TORSO);
++        charge(weapon);
++        assertEquals(rolled, h.manager.getMainPhaseReport().stream()
++              .anyMatch(report -> (report.messageId == 4440) || (report.messageId == 4445)));
++    }
++}

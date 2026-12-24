@@ -1,0 +1,207 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -12167,7 +12167,7 @@
+ 
+         // Issue with Vibroblades only being turned on/off during Physical phase
+         // -- Torren
+-        if (hasVibroblades()) {
++        if (hasVibroblades() && !Game.rulesManager.getRulesPhysical().isVibrobladeActivatedPerAttack()) {
+             return true;
+         }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -422,7 +422,7 @@
+ 
+             // Check the mek for vibroblades if so then check to see if any
+             // are active and what heat they will produce.
+-            if (entity.hasVibroblades()) {
++            if (entity.hasVibroblades() && !Game.rulesManager.getRulesPhysical().isVibrobladeActivatedPerAttack()) {
+                 int vibroHeat;
+ 
+                 vibroHeat = entity.getActiveVibrobladeHeat(Mek.LOC_RIGHT_ARM);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -15152,6 +15152,11 @@
+         // restore club attack
+         caa.getClub().restore();
+ 
++        if (Game.rulesManager.getRulesPhysical().isVibrobladeActivatedPerAttack() && caa.isVibrobladeActive()) {
++            ae.changeHeatBuildup(ae.getActiveVibrobladeHeat(caa.getClub().getLocation(), true),
++                  Messages.getString("HeatBreakdown.vibroblades"));
++        }
++
+         if (lastEntityId != caa.getEntityId()) {
+             // who is making the attacks
+             r = new Report(4005);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/VibrobladeAttackHeatTest.java
+@@ -0,0 +1,168 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.Mockito.doNothing;
++import static org.mockito.Mockito.spy;
++
++import java.lang.reflect.Method;
++import java.util.ArrayDeque;
++import java.util.Deque;
++
++import megamek.common.MMRandom;
++import megamek.common.PhysicalResult;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.equipment.Engine;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.196 */
++class VibrobladeAttackHeatTest {
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++
++        private ScriptedDice(int... scripted) {
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, faces.isEmpty() ? 1 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = spy(new TWGameManager());
++    private final Game game = manager.getGame();
++    private Mek mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private void place(String rules) {
++        EquipmentType.initializeTypes();
++        doNothing().when(manager).send(any(Packet.class));
++        doNothing().when(manager).send(anyInt(), any(Packet.class));
++        doNothing().when(manager).entityUpdate(anyInt());
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        mek = new BipedMek();
++        mek.setWeight(50);
++        mek.setId(1);
++        mek.setOwner(owner);
++        mek.setAutoEject(false);
++        for (int location = 0; location < mek.locations(); location++) {
++            mek.initializeInternal(20, location);
++            mek.initializeArmor(10, location);
++            if (mek.hasRearArmor(location)) {
++                mek.initializeRearArmor(10, location);
++            }
++        }
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++    }
++
++    private int heatAfterAttack(String rules, String type, boolean active) throws Exception {
++        place(rules);
++        Player foe = new Player(1, "Foe");
++        foe.setTeam(2);
++        game.addPlayer(1, foe);
++        Mek target = new BipedMek();
++        target.setId(2);
++        target.setOwner(foe);
++        game.addEntity(target);
++        target.setPosition(new Coords(0, 0));
++        MiscMounted blade = (MiscMounted) mek.addEquipment(EquipmentType.get(type), Mek.LOC_RIGHT_ARM);
++        ClubAttackAction attack = new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, blade, ToHitData.HIT_NORMAL,
++              false);
++        attack.setVibrobladeActive(active);
++        PhysicalResult result = new PhysicalResult();
++        result.aaa = attack;
++        result.toHit = new ToHitData(13, "a miss");
++        Compute.setRNG(new ScriptedDice(1, 1));
++        result.roll = Compute.rollD6(2);
++        Method resolve = TWGameManager.class.getDeclaredMethod("resolveClubAttack", PhysicalResult.class, int.class);
++        resolve.setAccessible(true);
++        resolve.invoke(manager, result, Entity.NONE);
++        return mek.heatBuildup;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "ISSmallVibroblade, true, 3", "ISMediumVibroblade, true, 5", "ISLargeVibroblade, true, 7",
++                 "ISLargeVibroblade, false, 0" })
++    void coreAnActiveAttackHeats(String type, boolean active, int heat) throws Exception {
++        assertEquals(heat, heatAfterAttack(OptionsConstants.RULES_CORE, type, active));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "RULES_CORE, 0", "RULES_TW, 7" })
++    void theModeHeatsOnlyUnderTotalWarfare(String rules, int heat) throws Exception {
++        place(rules.equals("RULES_CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        mek.setEngine(new Engine(300, Engine.NORMAL_ENGINE, 0));
++        mek.addEquipment(EquipmentType.get("ISLargeVibroblade"), Mek.LOC_RIGHT_ARM).setModeImmediately("Active");
++        new HeatResolver(manager).resolveHeat();
++        assertEquals(heat, mek.heat);
++    }
++}

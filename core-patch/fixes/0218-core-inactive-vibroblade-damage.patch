@@ -1,0 +1,192 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -151,17 +151,16 @@
+             // buzzsaw does 2d6 damage, not weight dependant
+             nDamage = Compute.d6(2);
+         } else if (mType.isVibroblade()) {
++            int activeDamage = mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE) ? 14
++                  : (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM) ? 10 : 7);
+             if (club.curMode().equals("Active")) {
+-                if (mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE)) {
+-                    nDamage = 14;
+-                } else if (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM)) {
+-                    nDamage = 10;
+-                } else {
+-                    nDamage = 7;
+-                }
++                nDamage = activeDamage;
+             } else {
+                 // when not active a vibro blade does normal sword damage
+                 nDamage = (int) (Math.ceil(entity.getWeight() / 10.0) + 1.0);
++                if (Game.rulesManager.getRulesPhysical().isInactiveVibrobladeDamageCapped()) {
++                    nDamage = Math.min(nDamage, activeDamage);
++                }
+             }
+         } else if (mType.hasFlag(MiscTypeFlag.S_CHAIN_WHIP)) {
+             nDamage = 3;
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -467,6 +467,11 @@
+         return false;
+     }
+ 
++    /** Whether an inactive vibroblade deals no more damage than the same blade active (Core p.196). */
++    public boolean isInactiveVibrobladeDamageCapped() {
++        return false;
++    }
++
+     /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -550,6 +550,12 @@
+         return true;
+     }
+ 
++    /** Core p.196 */
++    @Override
++    public boolean isInactiveVibrobladeDamageCapped() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/InactiveVibrobladeDamageTest.java
+@@ -0,0 +1,134 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core p.196: an inactive vibroblade deals sword damage, capped at its active damage before triple-strength myomer.
++ */
++class InactiveVibrobladeDamageTest {
++
++    private RulesManager previousRules;
++    private Game game;
++    private Mek attacker;
++    private Entity target;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity unit(String name, int id, int row, int facing) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static String rules(String name) {
++        return name.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE;
++    }
++
++    /** The attacker stands on level 0, facing the target in the next hex. */
++    private void place(String rules, String attackerName, String targetName, int targetLevel) {
++        game = new Game();
++        game.initializeRulesManager(rules(rules));
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 " + targetLevel
++              + " \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = (Mek) unit(attackerName, 1, 1, 0);
++        target = unit(targetName, 2, 0, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker.getCrew().setPiloting(5, 0);
++    }
++
++    private MiscMounted mount(String equipment, int location) throws Exception {
++        assertNotNull(EquipmentType.get(equipment), equipment);
++        MiscMounted mounted = (MiscMounted) attacker.addEquipment(EquipmentType.get(equipment), Entity.LOC_NONE);
++        mounted.setLocation(location);
++        return mounted;
++    }
++
++    @ParameterizedTest(name = "{0}: {1} at {2} tons, {3}, TSM {4}: {5}")
++    @CsvSource({ "CORE, ISSmallVibroblade, 100, Inactive, false, 7", "CORE, ISSmallVibroblade, 70, Inactive, true, 14",
++                 "CORE, ISSmallVibroblade, 50, Inactive, false, 6",
++                 "CORE, ISMediumVibroblade, 100, Inactive, false, 10",
++                 "CORE, ISLargeVibroblade, 100, Inactive, false, 11",
++                 "CORE, ISSmallVibroblade, 100, Active, true, 7",
++                 "TW, ISSmallVibroblade, 100, Inactive, false, 11" })
++    void theActiveDamageIsTheCap(String rules, String blade, int tons, String mode, boolean tsm, int damage)
++          throws Exception {
++        place(rules, "Archer ARC-2R", "Atlas AS7-D", 0);
++        attacker.setWeight(tons);
++        MiscMounted mounted = mount(blade, Mek.LOC_RIGHT_ARM);
++        mounted.setModeImmediately(mode);
++        if (tsm) {
++            attacker.addEquipment(EquipmentType.get("TSM"), Entity.LOC_NONE);
++            attacker.heat = 9;
++        }
++        assertEquals(damage, ClubAttackAction.getDamageFor(attacker, mounted, false, false));
++    }
++}

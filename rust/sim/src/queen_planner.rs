@@ -224,7 +224,7 @@ impl Default for PlannerScratch {
     }
 }
 
-const MAXU: usize = 16;
+const MAXU: usize = crate::mech::MOST_UNITS;
 
 /// `other[e]` = enemy `e`'s best salvo summed over our other units.
 #[derive(Clone, Copy)]
@@ -254,7 +254,7 @@ fn stationary(m: &Mech) -> MoveCandidate {
         end_prone: m.prone,
         entered_water: false,
         run_path: Default::default(),
-        used_masc: false,
+        boost: 0,
     }
 }
 
@@ -269,7 +269,7 @@ fn evaluate_move(
     focus_target: Option<usize>,
     ovr: &[(usize, Mech)],
     los_cache: &mut LosCache,
-    out_spotters: &[Option<i32>; 8],
+    out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
     share: Option<&ShareCtx>,
 ) -> f32 {
     let w = &cfg.w;
@@ -344,7 +344,7 @@ fn evaluate_move(
                     }
                 }
                 bm
-            } else if e_idx < 8 {
+            } else if e_idx < crate::mech::MOST_UNITS {
                 out_spotters[e_idx]
             } else {
                 None
@@ -471,9 +471,9 @@ fn evaluate_move(
         score -= range_err * if any_los { w[W_RANGE_LOS] } else { w[W_RANGE_NOLOS] };
     }
 
-    if dest_hex.cover() == 1 {
+    if dest_hex.shelter(hyp.prone) == 1 {
         score += w[W_WOODS1];
-    } else if dest_hex.cover() >= 2 {
+    } else if dest_hex.shelter(hyp.prone) >= 2 {
         score += w[W_WOODS2];
     }
     score += (dest_hex.elevation as f32) * w[W_ELEV];
@@ -490,12 +490,9 @@ fn evaluate_move(
     }
     if crate::game_rules::on(crate::game_rules::PATHS) {
         // Every piloting roll the path requires, at the run-into-water weight
-        score -= w[W_RUN_WATER] * f32::from(crate::move_paths::path_psrs(board, &mechs[mech_idx], cand));
+        score -= w[W_RUN_WATER] * f32::from(crate::move_paths::path_psrs(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand));
     } else if cand.mode == MoveMode::Run && cand.entered_water {
         score -= w[W_RUN_WATER];
-    }
-    if cand.used_masc {
-        score -= w[W_MASC] + (hyp.masc_consecutive as f32) * 2.0;
     }
     if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= w[W_RISKY];
@@ -511,10 +508,10 @@ fn evaluate_move(
     score
 }
 
-fn compute_out_spotters(board: &Board, mechs: &[Mech], mech_idx: usize) -> [Option<i32>; 8] {
+fn compute_out_spotters(board: &Board, mechs: &[Mech], mech_idx: usize) -> [Option<i32>; crate::mech::MOST_UNITS] {
     let me = &mechs[mech_idx];
-    let mut out = [None; 8];
-    for (e_idx, enemy) in mechs.iter().enumerate().take(8) {
+    let mut out = [None; crate::mech::MOST_UNITS];
+    for (e_idx, enemy) in mechs.iter().enumerate().take(crate::mech::MOST_UNITS) {
         if e_idx != mech_idx && enemy.alive && enemy.team != me.team {
             out[e_idx] = find_indirect_spotter_mod(board, mechs, mech_idx, e_idx);
         }
@@ -798,8 +795,8 @@ pub fn choose_planned_move(
         let enemy_orig = &mechs[e_idx];
         let enemy_focus = select_lance_focus_target_los(board, mechs, enemy_orig.team);
         scratch.enemy_los_cache.reset(board, mechs.len());
-        let mut e_spotters = [None; 8];
-        for (a_idx, ally) in mechs.iter().enumerate().take(8) {
+        let mut e_spotters = [None; crate::mech::MOST_UNITS];
+        for (a_idx, ally) in mechs.iter().enumerate().take(crate::mech::MOST_UNITS) {
             if a_idx != e_idx && ally.alive && ally.team == me_team {
                 e_spotters[a_idx] = find_indirect_spotter_mod(board, mechs, e_idx, a_idx);
             }
@@ -813,7 +810,7 @@ pub fn choose_planned_move(
             let flank_hint = if hit_arc(me.pos, me.facing, ec.dest) == Arc::Rear { 5.0 } else { 0.0 };
             let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
-            let spot_e = if !los_e_to_me.has_los && mech_idx < 8 { e_spotters[mech_idx] } else { None };
+            let spot_e = if !los_e_to_me.has_los && mech_idx < crate::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
             let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
                 || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
             let (ed, _, _, _) = best_salvo_vs_target_precomputed(board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e);
@@ -829,7 +826,7 @@ pub fn choose_planned_move(
             let e_arc_to_me = hit_arc(e_hyp.pos, e_hyp.facing, me.pos);
             let mut es = ed * 1.30 - in_me * arc_vulnerability_mult(&e_hyp, e_arc_to_me) * 0.90
                 + flank_hint
-                + (d_hex.cover() as f32) * 1.2
+                + (d_hex.shelter(ec.end_prone) as f32) * 1.2
                 + (ec.tmm() as f32) * 0.6
                 - (d_to_me as f32) * 0.30
                 - (ec.heat as f32) * 0.15;
@@ -850,7 +847,7 @@ pub fn choose_planned_move(
             let ec = scratch.enemy_cands[ei];
             set_hyp(&mut e_hyp, &ec);
             let e_hex = board.get(e_hyp.pos);
-            let mut b = (e_hex.cover() as f32) * 1.2 + (e_hex.elevation as f32) * 0.45 + (ec.tmm() as f32) * 0.55
+            let mut b = (e_hex.shelter(ec.end_prone) as f32) * 1.2 + (e_hex.elevation as f32) * 0.45 + (ec.tmm() as f32) * 0.55
                 - (ec.heat as f32) * 0.15
                 - if ec.end_prone { 4.5 } else { 0.0 };
             let mut other_in = 0.0f32;
@@ -872,7 +869,7 @@ pub fn choose_planned_move(
                 );
                 let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
                 other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
-                let spot_ea = if !los_e_to_a.has_los && a_idx < 8 { e_spotters[a_idx] } else { None };
+                let spot_ea = if !los_e_to_a.has_los && a_idx < crate::mech::MOST_UNITS { e_spotters[a_idx] } else { None };
                 let (e_to_a, _, _, _) = best_salvo_vs_target_precomputed(
                     board,
                     &e_hyp,
@@ -1196,7 +1193,7 @@ pub fn pick_activation(
         // A new enemy position can block a path as well as a destination: compare only moves possible before and
         // after either reply.
         let key = |m: &MoveCandidate| (m.dest.x, m.dest.y, m.facing, m.mode as u8, m.hexes_moved,
-            m.mp_spent, m.heat, m.attempt_stand, m.end_prone, m.entered_water, m.used_masc);
+            m.mp_spent, m.heat, m.attempt_stand, m.end_prone, m.entered_water, m.boost);
         for reply in &replies {
             set_hyp(&mut sim[enemy], reply);
             sim[enemy].moved_this_turn = true;
@@ -1716,6 +1713,7 @@ pub fn choose_planned_weapons(
             aim: crate::combat::NO_AIM,
             single_mask: 0,
             bin: crate::combat::NO_BIN,
+            other_load: 0,
         };
         if let Some(k) = choice[u] {
             let o = opts[u][k];

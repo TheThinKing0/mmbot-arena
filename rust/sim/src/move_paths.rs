@@ -24,17 +24,30 @@ pub fn floods_standing(m: &Mech, depth: u8) -> bool {
         || (depth >= 2 && bare_upper(m)))
 }
 
+/// `path_psrs` and the harm of magma and hazardous liquid on the way: what the menu weighs paths by.
+pub fn path_cost(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
+    path_psrs(board, mech, mv).saturating_add(crate::ground::harm(board, mech, mv)).min(HAZ_CAP)
+}
+
 /// Piloting rolls the path of `mv` requires, without the stand attempt; a certain fall counts `CERTAIN_FALL`. `mech`
 /// is the unit before the move. A drop walks its path standing first.
 pub fn path_psrs(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
     // A walk-on path starts in its entry hex
     if let Some((u, e)) = crate::map_entry::at_origin(board, mech, mv) {
-        let water = mv.mode == MoveMode::Run && board.get(e).water > 0;
-        return path_psrs(board, &u, mv).saturating_add(u8::from(water)).min(HAZ_CAP);
+        let h = board.get(e);
+        let entry = match mv.mode {
+            MoveMode::Run => h.water > 0 || h.rubble,
+            MoveMode::Walk => h.rubble && h.water == 0,
+            _ => false,
+        };
+        return path_psrs(board, &u, mv).saturating_add(u8::from(entry)).min(HAZ_CAP);
     }
     let deep = crate::game_rules::on(crate::game_rules::ENTRY_FLOODS);
     if deep && mv.mode == MoveMode::Jump && !mech.prone && floods_standing(mech, board.get(mv.dest).water) {
         return CERTAIN_FALL;
+    }
+    if mv.mode == MoveMode::Jump && !mech.prone {
+        return crate::ground::count(board, mech, mv);
     }
     if (mv.end_prone && mech.prone) || !matches!(mv.mode, MoveMode::Walk | MoveMode::Run) {
         return 0;
@@ -48,6 +61,7 @@ pub fn path_psrs(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
         if upper && b.water >= 2 {
             n = n.saturating_add(CERTAIN_FALL); // the whole 'Mech is submerged
         }
+        n = n.saturating_add(crate::ground::step_rolls(a, b));
         if mv.mode == MoveMode::Walk {
             if back && a.floor_elevation() != b.floor_elevation() {
                 n = n.saturating_add(1);
@@ -64,7 +78,7 @@ pub fn path_psrs(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
         }
         prior = next;
     }
-    n.min(HAZ_CAP)
+    n.saturating_add(crate::ground::mud_turns(board, mech, mv)).min(HAZ_CAP)
 }
 
 /// The modifier band doubled, plus one where one more hex (a charge's entry step) would reach the next band.
@@ -75,12 +89,18 @@ pub fn rank(mode: MoveMode, hexes: u8) -> u8 {
     2 * b + u8::from(n > b)
 }
 
+/// A plain run, one that needs one device, one that needs both.
+#[inline]
+fn run_rank(boost: u8) -> u8 {
+    1 + boost.count_ones() as u8
+}
+
 #[inline]
 pub(crate) fn mode_rank(c: &MoveCandidate) -> u8 {
     match c.mode {
         MoveMode::Walk => 0,
-        MoveMode::Run if !c.used_masc => 1,
-        _ => 2,
+        MoveMode::Run => run_rank(c.boost),
+        MoveMode::Stationary | MoveMode::Jump => 2,
     }
 }
 
@@ -92,6 +112,8 @@ struct Label {
     /// burning hexes entered
     fire: u8,
     water: bool,
+    /// the last action is a turn in mud whose roll is counted: turning on needs no other
+    turned: bool,
     path: RunPath,
 }
 
@@ -167,17 +189,17 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
     let width = board.width as usize;
     fn insert(s: &mut Scratch, k: usize, l: Label) {
         let v = &mut s.labels[k];
-        if v.iter().any(|e| e.mp <= l.mp && e.hexes >= l.hexes && e.haz <= l.haz && e.fire <= l.fire) {
+        if v.iter().any(|e| e.mp <= l.mp && e.hexes >= l.hexes && e.haz <= l.haz && e.fire <= l.fire && e.turned >= l.turned) {
             return;
         }
-        v.retain(|e| !(e.mp >= l.mp && e.hexes <= l.hexes && e.haz >= l.haz && e.fire >= l.fire));
+        v.retain(|e| !(e.mp >= l.mp && e.hexes <= l.hexes && e.haz >= l.haz && e.fire >= l.fire && e.turned <= l.turned));
         v.push(l);
         s.buckets[l.mp as usize].push((k as u32, l));
     }
     for facing in 0..6u8 {
         if seed.facings & (1 << facing) != 0 {
             let k = (seed.start_idx * 6 + facing as usize) * 2 + usize::from(seed.back);
-            insert(s, k, Label { mp: seed.start_mp, hexes: seed.hexes, haz: 0, fire: 0, water: false,
+            insert(s, k, Label { mp: seed.start_mp, hexes: seed.hexes, haz: 0, fire: 0, water: false, turned: false,
                 path: RunPath::start(seed.standing_up, facing) });
         }
     }
@@ -187,7 +209,7 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
             let (k32, l) = s.buckets[mp][cursor];
             cursor += 1;
             let k = k32 as usize;
-            if !s.labels[k].iter().any(|e| e.mp == l.mp && e.hexes == l.hexes && e.haz == l.haz && e.fire == l.fire) {
+            if !s.labels[k].iter().any(|e| e.mp == l.mp && e.hexes == l.hexes && e.haz == l.haz && e.fire == l.fire && e.turned == l.turned) {
                 continue; // dominated after it was queued
             }
             let back = k & 1 == 1;
@@ -196,10 +218,12 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
             let here = Coord::new((h % width) as i16, (h / width) as i16);
             let cur = board.hexes[h];
             if mp < budget as usize {
+                let turned = !walking && crate::ground::muddy(cur);
+                let haz = if turned && !l.turned { l.haz.saturating_add(1).min(HAZ_CAP) } else { l.haz };
                 for df in [-1i8, 1] {
                     let nf = rotate_facing(fac, df);
                     insert(s, (h * 6 + nf as usize) * 2 + usize::from(back),
-                        Label { mp: l.mp + 1, path: l.path.turn(mp, df), ..l });
+                        Label { mp: l.mp + 1, path: l.path.turn(mp, df), haz, turned, ..l });
                 }
             }
             for step_back in [false, true] {
@@ -238,23 +262,24 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
                         haz = haz.saturating_add(CERTAIN_FALL);
                     }
                 }
+                haz = haz.saturating_add(crate::ground::step_rolls(cur, to)).saturating_add(crate::ground::step_harm(to, false));
                 if upper && to.water >= 2 {
                     haz = haz.saturating_add(CERTAIN_FALL);
                 }
                 let np = if step_back { l.path.backward(mp) } else { l.path.forward(mp) };
                 let fire = l.fire.saturating_add(u8::from(to.fire != 0));
                 insert(s, (ni * 6 + fac as usize) * 2 + usize::from(step_back),
-                    Label { mp: nmp, hexes: nh, haz: haz.min(HAZ_CAP), fire, water: l.water || to.water > 0, path: np });
+                    Label { mp: nmp, hexes: nh, haz: haz.min(HAZ_CAP), fire, water: l.water || to.water > 0, turned: false, path: np });
             }
         }
     }
 }
 
-/// One search per mode of `seeds` (mode, seed, MP already paid, heat, hexes allowed to end on `start`), then append
+/// One search per entry of `seeds` (mode, seed, MP already paid, heat, boosters), then append
 /// to `out` every alternative that no entry of `out[from..]` and no other alternative dominates. With `sources`, also
 /// collect drop and charge sources.
 pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupied_any: &[bool],
-    seeds: &[(MoveMode, Seed, u8, u8)], from: usize, out: &mut Vec<MoveCandidate>, mut sources: Option<&mut Sources>) {
+    seeds: &[(MoveMode, Seed, u8, u8, u8)], from: usize, out: &mut Vec<MoveCandidate>, mut sources: Option<&mut Sources>) {
     let n_hexes = board.width as usize * board.height as usize;
     let fire_on = crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) && crate::fire_smoke::any_fire(board);
     if let Some(x) = sources.as_deref_mut() {
@@ -263,15 +288,9 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
     let pathmp = sources.is_some() && crate::game_rules::on(crate::game_rules::HIDDEN_PATHS);
     // drops need a standing unit; the MP of each seed's mode bounds them
     let want_drop = pathmp && crate::game_rules::on(crate::game_rules::DROP_PRONE) && !mech.prone;
-    let limit = |mode: MoveMode| seeds.iter().find(|s| s.0 == mode).map(|s| s.1.budget.saturating_add(s.2));
-    let (walk_limit, run_limit) = (limit(MoveMode::Walk), limit(MoveMode::Run));
-    let drop_key = |mode: MoveMode, masc: bool, mp: u8, hexes: u8, haz: u8, fire: u8| -> Option<DropKey> {
-        let lim = match mode {
-            MoveMode::Walk => walk_limit,
-            MoveMode::Run if !masc => run_limit,
-            _ => None,
-        }?;
-        (want_drop && mp < lim).then(|| (u8::from(mode != MoveMode::Walk) + u8::from(masc),
+    let drop_key = |mode: MoveMode, boost: u8, mp: u8, hexes: u8, haz: u8, fire: u8| -> Option<DropKey> {
+        let lim = seeds.iter().find(|s| s.0 == mode && s.4 == boost).map(|s| s.1.budget.saturating_add(s.2))?;
+        (want_drop && mp < lim).then(|| (if mode == MoveMode::Walk { 0 } else { run_rank(boost) },
             -(MoveCandidate::tmm_for(mode, hexes) as i8), haz, fire))
     };
     // end states that face an enemy's hex: a charge's approach
@@ -300,15 +319,15 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
                 if s.have[st].is_empty() {
                     s.touched.push(st);
                 }
-                let psrs = path_psrs(board, mech, c);
+                let psrs = path_cost(board, mech, c);
                 s.have[st].push((mode_rank(c), rank(c.mode, c.hexes_moved), psrs, c.attempt_stand, f));
-                if let Some(dk) = drop_key(c.mode, c.used_masc, c.mp_spent, c.hexes_moved, psrs, f) {
+                if let Some(dk) = drop_key(c.mode, c.boost, c.mp_spent, c.hexes_moved, psrs, f) {
                     s.have_drop[st].push(dk);
                 }
             }
         }
         s.fresh.clear();
-        for &(mode, seed, base, heat) in seeds {
+        for &(mode, seed, base, heat, boost) in seeds {
             search(board, mech, occupied_enemy, &seed, mode == MoveMode::Walk, s);
             for h in 0..n_hexes {
                 if occupied_any[h] && !(h == seed.start_idx && seed.standing_up && mech.mwin.is_some()) {
@@ -324,7 +343,7 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
                             if h == seed.start_idx && l.hexes == 0 && !seed.standing_up && facing == mech.facing {
                                 continue; // standing still is the menu's own entry
                             }
-                            let mr = if mode == MoveMode::Walk { 0 } else { 1 };
+                            let mr = if mode == MoveMode::Walk { 0 } else { run_rank(boost) };
                             let key = (mr, rank(mode, l.hexes), l.haz, seed.standing_up, l.fire);
                             match s.best.iter_mut().find(|(kk, _)| *kk == key) {
                                 Some((_, b)) => {
@@ -338,14 +357,14 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
                     }
                     for &(key, l) in &s.best {
                         let beaten = dominated(&s.have[st], key);
-                        let dk = if want_drop { drop_key(mode, false, base + l.mp, l.hexes, l.haz, l.fire) } else { None };
+                        let dk = if want_drop { drop_key(mode, boost, base + l.mp, l.hexes, l.haz, l.fire) } else { None };
                         if beaten && dk.is_none() {
                             continue;
                         }
                         let c = MoveCandidate {
                             dest, facing, mode, hexes_moved: l.hexes, mp_spent: base + l.mp, heat,
                             attempt_stand: seed.standing_up, end_prone: false, entered_water: l.water,
-                            run_path: l.path, used_masc: false,
+                            run_path: l.path, boost,
                         };
                         s.fresh.push((st, key, c, beaten, dk));
                     }
@@ -362,7 +381,7 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
                                         x.charges.push(MoveCandidate {
                                             dest, facing, mode, hexes_moved: l.hexes, mp_spent: base + l.mp, heat,
                                             attempt_stand: seed.standing_up, end_prone: false, entered_water: l.water,
-                                            run_path: l.path, used_masc: false,
+                                            run_path: l.path, boost,
                                         });
                                     }
                                 }

@@ -1,0 +1,382 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -259,7 +259,9 @@
+         // If the attacker is actively using a shield, weapons in the same location are blocked
+         if (weapon != null
+               && attacker.hasShield()
+-              && attacker.hasRaisedShield(weapon.getLocation(), weapon.isRearMounted())
++              && (attacker.hasRaisedShield(weapon.getLocation(), weapon.isRearMounted())
++              || (weapon.isSplit() && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()
++              && attacker.hasRaisedShield(weapon.getSecondLocation(), weapon.isRearMounted())))
+               && !(weapon.isRearMounted() && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield())) {
+             return Messages.getString("WeaponAttackAction.ActiveShieldBlocking");
+         }
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -487,6 +487,11 @@
+         return false;
+     }
+ 
++    /** Whether a shield covers its arm, and raised that side and the center torso, from the front only (Core p.195). */
++    public boolean isShieldCoverageByArm() {
++        return false;
++    }
++
+     /** Whether the blade of a punching arm is extended according to the location struck (Core pp.82, 194-195). */
+     public boolean isPunchBladeUsedByLocation() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -574,6 +574,12 @@
+         return true;
+     }
+ 
++    /** Core pp.195-196 */
++    @Override
++    public boolean isShieldCoverageByArm() {
++        return true;
++    }
++
+     /** Core pp.82, 194-195 */
+     @Override
+     public boolean isPunchBladeUsedByLocation() {
+--- a/megamek/src/megamek/common/units/BipedMek.java
++++ b/megamek/src/megamek/common/units/BipedMek.java
+@@ -275,6 +275,11 @@
+ 
+     @Override
+     public boolean hasRaisedShield(int location, boolean rear) {
++        // Core p.195: neither the head nor the rear
++        if ((rear || (location == Mek.LOC_HEAD))
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return false;
++        }
+ 
+         return switch (location) {
+             case Mek.LOC_CENTER_TORSO, Mek.LOC_HEAD -> {
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -62,6 +62,7 @@
+ import megamek.common.enums.TechBase;
+ import megamek.common.enums.TechRating;
+ import megamek.common.equipment.*;
++import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.enums.BombType;
+ import megamek.common.equipment.enums.MiscTypeFlag;
+ import megamek.common.exceptions.LocationFullException;
+@@ -6147,7 +6148,34 @@
+         }
+     }
+ 
++    /** @return the arm whose shield takes a hit on this location (Core p.195), or LOC_NONE, as in all other rules */
++    public int getGuardingShieldArm(int location, boolean rear) {
++        if (rear || !hasShield() || !Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return LOC_NONE;
++        }
++        for (int arm : new int[] { LOC_LEFT_ARM, LOC_RIGHT_ARM }) {
++            boolean covered = (location == arm) || (hasRaisedShield(arm) && ((location == LOC_CENTER_TORSO)
++                  || (location == ((arm == LOC_LEFT_ARM) ? LOC_LEFT_TORSO : LOC_RIGHT_TORSO))
++                  || (location == ((arm == LOC_LEFT_ARM) ? LOC_LEFT_LEG : LOC_RIGHT_LEG))));
++            if (covered && getMisc().stream().anyMatch(misc -> (misc.getLocation() == arm) && isWorkingShield(misc))) {
++                return arm;
++            }
++        }
++        return LOC_NONE;
++    }
++
++    /** Core p.196: a shield without absorbance or capacity is spent */
++    protected boolean isWorkingShield(MiscMounted misc) {
++        return misc.getType().hasFlag(MiscType.F_SHIELD) && !isLocationBad(misc.getLocation())
++              && (misc.getDamageAbsorption(this, misc.getLocation()) > 0)
++              && (misc.getCurrentDamageCapacity(this, misc.getLocation()) > 0);
++    }
++
+     public int shieldAbsorptionDamage(int damage, int location, boolean rear) {
++        if (Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            int arm = getGuardingShieldArm(location, rear);
++            return (arm == LOC_NONE) ? damage : getAbsorptionRate(arm, damage);
++        }
+         int damageAbsorption = damage;
+         if (hasRaisedShield(location, rear)) {
+             switch (location) {
+--- a/megamek/src/megamek/common/units/MekWithArms.java
++++ b/megamek/src/megamek/common/units/MekWithArms.java
+@@ -278,7 +278,8 @@
+ 
+         for (MiscMounted misc : getMisc()) {
+             MiscType type = misc.getType();
+-            if (type.hasFlag(MiscType.F_SHIELD) && type.hasFlag(shieldSize)) {
++            if (type.hasFlag(MiscType.F_SHIELD) && type.hasFlag(shieldSize) && ((Game.rulesManager == null)
++                  || !Game.rulesManager.getRulesPhysical().isShieldCoverageByArm() || isWorkingShield(misc))) {
+                 // ok so we have a shield of certain size. know which arm is it.
+                 if (misc.getLocation() == Mek.LOC_RIGHT_ARM) {
+                     raShield = 1;
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -518,4 +518,14 @@
+             }
+         }
+     }
++
++    /** Whether a mode change would raise a shield while the other arm's is raised (Core p.195: one at a time). */
++    public static boolean isSecondShieldRaised(Entity entity, Mounted<?> mounted, int newMode) {
++        return (mounted.getType() instanceof MiscType miscType) && miscType.hasFlag(MiscType.F_SHIELD)
++              && (newMode >= 0) && (newMode < miscType.getModesCount())
++              && miscType.getMode(newMode).equals(MiscType.S_ACTIVE_SHIELD)
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()
++              && entity.hasRaisedShield((mounted.getLocation() == Mek.LOC_LEFT_ARM) ? Mek.LOC_RIGHT_ARM
++              : Mek.LOC_LEFT_ARM);
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -821,6 +821,8 @@
+         // Set when the rules cap this internal explosion; its armor is vented where the last point lands
+         boolean cappedExplosion = false;
+         boolean sharedCompositePip = false;
++        // Core p.196: armor-piercing effects stop at a shield
++        boolean shieldTookPart = false;
+ 
+         // Allocate the damage
+         while (damage > 0) {
+@@ -910,7 +912,11 @@
+                 // if a shield absorbed the damage, then let's tell the world about it.
+                 if (damageNew != damage) {
+                     int absorb = damage - damageNew;
+-                    mek.damageThisPhase += absorb;
++                    if (Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++                        shieldTookPart = true;
++                    } else {
++                        mek.damageThisPhase += absorb;
++                    }
+                     damage = damageNew;
+ 
+                     report = new Report(3530);
+@@ -1271,7 +1277,7 @@
+                         }
+                     }
+                 }
+-            } else if (hit.getSpecCrit()) {
++            } else if (hit.getSpecCrit() && !shieldTookPart) {
+                 // ok, we dealt damage but didn't go on to internal
+                 // we get a chance of a crit, using Armor Piercing.
+                 // unless the armor negates it
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -15433,10 +15433,12 @@
+                 damage = checkForSpikes(te, hit.getLocation(), damage, ae, Entity.LOC_NONE);
+ 
+                 DamageType damageType = DamageType.NONE;
++                final boolean shielded = isBehindShield(te, hit);
+                 final int armorBefore = te.getArmor(hit);
+                 final int structureBefore = te.getInternal(hit);
+                 addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
+-                damagedOnlyArmor = (te.getArmor(hit) < armorBefore) && (te.getInternal(hit) == structureBefore);
++                damagedOnlyArmor = !shielded && (te.getArmor(hit) < armorBefore)
++                      && (te.getInternal(hit) == structureBefore);
+                 if (target instanceof VTOL) {
+                     // destroy rotor
+                     addReport(applyCriticalHit(te,
+@@ -17233,8 +17235,9 @@
+                 }
+                 cluster = checkForSpikes(te, hit.getLocation(), cluster, ae, Mek.LOC_CENTER_TORSO);
+ 
++                final boolean shielded = isBehindShield(te, hit);
+                 addReport(damageEntity(te, hit, cluster, false, DamageType.NONE, false, false, throughFront));
+-                if (firstCluster && Game.rulesManager.getRulesPhysical().isLanceCharging()) {
++                if (firstCluster && !shielded && Game.rulesManager.getRulesPhysical().isLanceCharging()) {
+                     checkChargingLances(ae, te, hit, throughFront);
+                 }
+                 firstCluster = false;
+@@ -17358,6 +17361,11 @@
+         }
+ 
+         addNewLines();
++    }
++
++    private static boolean isBehindShield(Entity target, HitData hit) {
++        return (target instanceof Mek mek)
++              && (mek.getGuardingShieldArm(hit.getLocation(), hit.isRear()) != Entity.LOC_NONE);
+     }
+ 
+     /** Core p.194: each lance of a charge makes its check where the first group struck, if armor is left there. */
+@@ -28477,6 +28485,13 @@
+             return;
+         }
+ 
++        if (ServerHelper.isSecondShieldRaised(entity, mounted, mode)) {
++            sendServerChat(connectionId, entity.getShortName() + ": only one shield can be raised at a time");
++            // the client has already switched its own copy
++            entityUpdate(entity.getId());
++            return;
++        }
++
+         if (ServerHelper.isSecondEcmSuiteActivation(entity, mounted, mode)) {
+             String message = entity.getShortName() + ": " + mounted.getName()
+                   + " cannot be used while another ECM suite is in use - a unit may use only one at a time"
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ShieldCoverageTest.java
+@@ -0,0 +1,163 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.HitData;
++import megamek.common.ToHitData;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.enums.MiscTypeFlag;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.common.weapons.DamageType;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.195-196. A small shield absorbs 3 points and has a capacity of 11, a medium one 5 and 18. */
++class ShieldCoverageTest {
++    private CoreMeleeHarness h;
++    private MiscMounted shield;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules, String size, String mode) throws Exception {
++        h = new CoreMeleeHarness(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE,
++              "Wolverine WVR-6R", "Archer ARC-2R");
++        shield = (MiscMounted) h.target.addEquipment(EquipmentType.get(size), Mek.LOC_LEFT_ARM);
++        shield.setModeImmediately(mode);
++    }
++
++    private int hit(HitData hit, int points) {
++        int before = CoreMeleeHarness.points(h.target);
++        h.manager.damageEntity(h.target, hit, points, false, DamageType.NONE, false, false, true);
++        return before - CoreMeleeHarness.points(h.target);
++    }
++
++    private static int location(String name) {
++        return switch (name) {
++            case "HD" -> Mek.LOC_HEAD;
++            case "CT" -> Mek.LOC_CENTER_TORSO;
++            case "LT" -> Mek.LOC_LEFT_TORSO;
++            case "LA" -> Mek.LOC_LEFT_ARM;
++            case "LL" -> Mek.LOC_LEFT_LEG;
++            case "RA" -> Mek.LOC_RIGHT_ARM;
++            default -> throw new IllegalArgumentException(name);
++        };
++    }
++
++    @ParameterizedTest(name = "{0} {1}: {2}, rear {3}: {4} points")
++    @CsvSource({ "CORE, None, LA, false, 5", "CORE, None, LT, false, 8", "CORE, Passive, LT, false, 8",
++                 "CORE, Active, LA, false, 5", "CORE, Active, LT, false, 5", "CORE, Active, CT, false, 5",
++                 "CORE, Active, LL, false, 5", "CORE, Active, RA, false, 8", "CORE, Active, HD, false, 8",
++                 "CORE, Active, LA, true, 8", "CORE, Active, LT, true, 8", "CORE, Active, LL, true, 8",
++                 "CORE, None, LA, true, 8", "TW, Active, HD, false, 5", "TW, Active, LA, true, 5",
++                 "TW, Passive, LT, false, 5" })
++    void coverage(String rules, String mode, String location, boolean rear, int damage) throws Exception {
++        place(rules, "ISSmallShield", mode);
++        h.target.setArmor(20, location(location));
++        assertEquals(damage, hit(new HitData(location(location), rear), 8));
++        assertEquals((damage == 5) ? 10 : 11, shield.getCurrentDamageCapacity(h.target, Mek.LOC_LEFT_ARM));
++    }
++
++    @ParameterizedTest(name = "{0}: {1} points counted")
++    @CsvSource({ "CORE, 14", "TW, 20" })
++    void absorbedPointsDoNotCount(String rules, int counted) throws Exception {
++        place(rules, "ISSmallShield", "Active");
++        hit(new HitData(Mek.LOC_CENTER_TORSO), 10);
++        hit(new HitData(Mek.LOC_CENTER_TORSO), 10);
++        assertEquals(counted, h.target.damageThisPhase);
++    }
++
++    @ParameterizedTest(name = "{0}: {1} shields that cost MP, then {2}")
++    @CsvSource({ "CORE, 1, 0", "TW, 1, 1" })
++    void aSpentShieldCostsNoMP(String rules, int fresh, int spent) throws Exception {
++        place(rules, "ISMediumShield", "Active");
++        assertEquals(fresh, h.target.getNumberOfShields(MiscTypeFlag.S_SHIELD_MEDIUM));
++        shield.takeDamage(17);
++        assertEquals(3, hit(new HitData(Mek.LOC_LEFT_ARM), 8));
++        assertEquals(spent, h.target.getNumberOfShields(MiscTypeFlag.S_SHIELD_MEDIUM));
++        assertEquals(8, hit(new HitData(Mek.LOC_LEFT_ARM), 8));
++    }
++
++    /** Every die shows 6 after the damage: an armor-piercing check would strike a slot. */
++    @ParameterizedTest(name = "{0} {1}: check {2}")
++    @CsvSource({ "CORE, Active, false", "CORE, None, true", "TW, Active, true" })
++    void armorPiercing(String rules, String mode, boolean check) throws Exception {
++        place(rules, "ISSmallShield", mode);
++        HitData hit = new HitData(Mek.LOC_LEFT_TORSO);
++        hit.setSpecCriticalModifier(0);
++        h.target.setArmor(20, Mek.LOC_LEFT_TORSO);
++        h.dice.next(1, 1);
++        hit(hit, 10);
++        assertEquals(check, h.dice.left() < 2);
++    }
++
++    @ParameterizedTest(name = "shield {0}: {1} checks")
++    @CsvSource({ "Active, 0", "None, 1" })
++    void aLanceDoesNotPierceAShield(String mode, int checks) throws Exception {
++        place("CORE", "ISSmallShield", mode);
++        CoreMeleeHarness.mount(h.attacker, "IS Lance", Mek.LOC_RIGHT_ARM);
++        h.dice.next(6, 6, 3, 4);
++        h.resolve(new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, h.attacker.getClubs().getFirst(),
++              ToHitData.HIT_NORMAL, false));
++        assertEquals(checks,
++              h.manager.getMainPhaseReport().stream().filter(report -> report.messageId == 4021).count());
++    }
++
++    @Test
++    void onlyOneShieldIsRaised() throws Exception {
++        place("CORE", "ISSmallShield", "None");
++        MiscMounted other = (MiscMounted) h.target.addEquipment(EquipmentType.get("ISSmallShield"), Mek.LOC_RIGHT_ARM);
++        other.setModeImmediately("None");
++        h.game.setPhase(GamePhase.FIRING);
++        for (MiscMounted each : new MiscMounted[] { shield, other }) {
++            h.manager.handlePacket(2,
++                  new Packet(PacketCommand.ENTITY_MODE_CHANGE, 2, h.target.getEquipmentNum(each), 1));
++        }
++        assertEquals(MiscType.S_ACTIVE_SHIELD, shield.curMode().getName());
++        assertEquals(MiscType.S_NO_SHIELD, other.curMode().getName(), "p.195");
++    }
++}

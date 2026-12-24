@@ -1,0 +1,176 @@
+--- a/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
++++ b/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
+@@ -134,6 +134,9 @@
+             toHitTable = ToHitData.HIT_BELOW;
+         }
+ 
++        // The full hit location tables know no random side
++        int side = (toHitTable == ToHitData.HIT_NORMAL) ? Compute.randomInt(4) : ToHitData.SIDE_RANDOM;
++
+         //Calculate damage per TO:AR p. 47 "HAZARDOUS LIQUID POOLS TABLE"
+         int totalDamage = Math.floorDiv(Compute.d6(hazardousLiquidClass.numberOfDice), hazardousLiquidClass.divisor)
+               + hazardousLiquidClass.staticExtraDamage;
+@@ -145,7 +148,7 @@
+         while (totalDamage > 0) {
+             int damage = Math.min(totalDamage, 5);
+             totalDamage = (Math.max(totalDamage - 5, 0));
+-            HitData hitData = entity.rollHitLocation(toHitTable, ToHitData.SIDE_RANDOM);
++            HitData hitData = entity.rollHitLocation(toHitTable, side);
+             reports.addAll((twGameManager.damageEntity(entity, hitData, damage)));
+ 
+         }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/HazardousLiquidProneMekTest.java
+@@ -0,0 +1,152 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.Random;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** A Mek that lies in hazardous liquid is damaged on a drawn side; the server must not stop. */
++class HazardousLiquidProneMekTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** An Archer at the south end of a 1 x 8 strip, facing north; its next hex holds hazardous liquid. */
++    private void place(String rules, int level) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d %d \"%s\" \"\"\n", y, (y == 7) ? level : 0,
++                  (y == 7) ? "hazardous_liquid:0" : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    /** The class roll is a 6, so 2D6 points are dealt. */
++    private boolean isHurt(boolean prone, int seed) {
++        place(OptionsConstants.RULES_CORE, 0);
++        mek.setPosition(new Coords(0, 6));
++        mek.setProne(prone);
++        int armor = mek.getTotalArmor();
++        Random random = new Random(seed);
++        Compute.setRNG(new MMRandom() {
++            private boolean first = true;
++
++            @Override
++            public int randomInt(int maxValue) {
++                int value = first ? maxValue - 1 : random.nextInt(maxValue);
++                first = false;
++                return value;
++            }
++
++            @Override
++            public float randomFloat() {
++                return random.nextFloat();
++            }
++        });
++        manager.doHazardousLiquidDamage(mek, false, 0);
++        return mek.getTotalArmor() < armor;
++    }
++
++    @Test
++    void aProneMekIsDamaged() {
++        for (int seed = 0; seed < 50; seed++) {
++            assertTrue(isHurt(true, seed), "seed " + seed);
++        }
++    }
++
++    @Test
++    void aStandingMekIsDamaged() {
++        for (int seed = 0; seed < 50; seed++) {
++            assertTrue(isHurt(false, seed), "seed " + seed);
++        }
++    }
++}

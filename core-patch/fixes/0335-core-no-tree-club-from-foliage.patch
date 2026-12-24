@@ -1,0 +1,124 @@
+--- a/megamek/src/megamek/common/actions/FindClubAction.java
++++ b/megamek/src/megamek/common/actions/FindClubAction.java
+@@ -89,8 +89,9 @@
+ 
+         final Hex hex = game.getHex(entity.getBoardLocation());
+         // The hex must contain woods or rubble from a medium, heavy, or hardened building, or a blown off limb
+-        if ((hex.terrainLevel(Terrains.WOODS) < 1)
+-              && (hex.terrainLevel(Terrains.JUNGLE) < 1)
++        boolean hasTrees = hex.hasVegetation() && ((hex.terrainLevel(Terrains.FOLIAGE_ELEV) != 1)
++              || Game.rulesManager.getRulesPhysical().isTreeClubFoundInFoliage());
++        if (!hasTrees
+               && (hex.terrainLevel(Terrains.RUBBLE) < Game.rulesManager.getRulesPhysical().getClubFindInRubble())
+               && (hex.terrainLevel(Terrains.ARMS) < 1)
+               && (hex.terrainLevel(Terrains.LEGS) < 1)) {
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -445,4 +445,9 @@
+      * as its one physical action. Core p.61
+      */
+     public abstract boolean canTorsoTwistInPhysicalPhase();
++
++    /** Whether a Mek can uproot a tree in foliage, woods or jungle one level high. */
++    public boolean isTreeClubFoundInFoliage() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -522,4 +522,10 @@
+     public boolean canTorsoTwistInPhysicalPhase() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.79, 122 */
++    @Override
++    public boolean isTreeClubFoundInFoliage() {
++        return false;
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/NoTreeClubFromFoliageTest.java
+@@ -0,0 +1,82 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.actions.FindClubAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.79, 122 */
++class NoTreeClubFromFoliageTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, woods:1;foliage_elev:1, false", "CORE, jungle:1;foliage_elev:1, false",
++                 "CORE, woods:1;foliage_elev:2, true", "CORE, jungle:2;foliage_elev:2, true",
++                 "CORE, woods:1;foliage_elev:1;rubble:1, true", "TW, woods:1;foliage_elev:1, true" })
++    void search(String rules, String terrain, boolean allowed) {
++        Game game = new Game();
++        game.initializeRulesManager(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"" + terrain + "\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        assertEquals(allowed, FindClubAction.canMekFindClub(game, 1));
++    }
++}

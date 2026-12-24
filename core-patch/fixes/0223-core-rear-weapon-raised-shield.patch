@@ -1,0 +1,172 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -259,7 +259,8 @@
+         // If the attacker is actively using a shield, weapons in the same location are blocked
+         if (weapon != null
+               && attacker.hasShield()
+-              && attacker.hasRaisedShield(weapon.getLocation(), weapon.isRearMounted())) {
++              && attacker.hasRaisedShield(weapon.getLocation(), weapon.isRearMounted())
++              && !(weapon.isRearMounted() && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield())) {
+             return Messages.getString("WeaponAttackAction.ActiveShieldBlocking");
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -219,4 +219,9 @@
+      * @return 1
+      */
+     public int getSecondaryTargetModifier() {return 1;}
++
++    /** Whether a rear-mounted weapon may fire from a location behind a raised shield (Core p.195). */
++    public boolean isRearWeaponFreeOfRaisedShield() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -241,4 +241,10 @@
+             }
+         }
+     }
++
++    /** Core p.195 */
++    @Override
++    public boolean isRearWeaponFreeOfRaisedShield() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -558,7 +558,9 @@
+                 if (counter.getType() == null
+                       || !counter.isReady() || counter.isMissing()
+                       // no AMS when a shield in the AMS location
+-                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false))
++                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false)
++                      && !(counter.isRearMounted()
++                      && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield()))
+                       // shutdown means no AMS
+                       || pdEnt.isShutDown()) {
+                     continue;
+--- a/megamek/src/megamek/common/weapons/handlers/mrm/MRMSaturationHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/mrm/MRMSaturationHandler.java
+@@ -186,7 +186,9 @@
+                 if (counter.getType() == null
+                       || !counter.isReady() || counter.isMissing()
+                       // no AMS when a shield in the AMS location
+-                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false))
++                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false)
++                      && !(counter.isRearMounted()
++                      && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield()))
+                       // shutdown means no AMS
+                       || pdEnt.isShutDown()) {
+                     continue;
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/RearWeaponBesideRaisedShieldTest.java
+@@ -0,0 +1,106 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.195: a raised shield bars the weapons of the locations it covers, "excepting rear-mounted weapons". */
++class RearWeaponBesideRaisedShieldTest {
++
++    private RulesManager previousRules;
++    private Game game;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id, int row) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(4, row));
++        unit.setFacing(0);
++        unit.setSecondaryFacing(0);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    @ParameterizedTest(name = "{0}: rear mount {1}, shield {2}: may fire {3}")
++    @CsvSource({ "CORE, true, Active, true", "CORE, false, Active, false", "CORE, false, None, true",
++                 "TW, true, Active, false" })
++    void onlyForwardWeaponsAreBarred(String rules, boolean rear, String shield, boolean legal) throws Exception {
++        game = new Game();
++        game.initializeRulesManager(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE);
++        game.setBoard(Board.createEmptyBoard(12, 12));
++        Entity attacker = place("Archer ARC-2R", 1, 6);
++        Entity target = place("Atlas AS7-D", 2, rear ? 8 : 4);
++        attacker.addEquipment(EquipmentType.get("ISSmallShield"), Mek.LOC_RIGHT_ARM).setModeImmediately(shield);
++        Mounted<?> laser = attacker.addEquipment(EquipmentType.get("ISMediumLaser"), Mek.LOC_RIGHT_TORSO, rear);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        ToHitData toHit = WeaponAttackAction.toHit(game, 1, target, attacker.getEquipmentNum(laser), false);
++        assertEquals(legal, toHit.getValue() != TargetRoll.IMPOSSIBLE, toHit.getDesc());
++    }
++}

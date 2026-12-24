@@ -317,6 +317,20 @@ pub struct Hex {
     pub haze: u8,
     /// Core p.79: rubble; a girder club can be found here.
     pub rubble: bool,
+    /// Core p.127: +1 MP; does not burn.
+    pub swamp: bool,
+    /// Core p.122: a roll for a ground step with a level change.
+    pub sand: bool,
+    /// Core p.124: a running 'Mech rolls after a change of facing; does not burn.
+    pub mud: bool,
+    /// Foliage (Core p.122): the hex's woods are light and one level high.
+    pub low: bool,
+    /// An ultra sublevel: what enters is destroyed.
+    pub pit: bool,
+    /// Magma (`ground.rs`): 1 crust, 2 liquid.
+    pub magma: u8,
+    /// Hazardous liquid, `water` deep.
+    pub acid: bool,
 }
 
 pub const FIRE_NEW: u8 = 1;
@@ -331,16 +345,29 @@ impl Hex {
         if s > 2 { if w > 2 { w } else { 2 } } else { s }
     }
 
+    /// A 'Mech here rises above foliage: it stands (Core p.122). Foliage in a water hex, which Core does not have, covers a
+    /// standing one too, as MegaMek plays it.
+    #[inline(always)]
+    pub const fn above_foliage(self, prone: bool) -> bool {
+        self.low && !prone && self.water == 0
+    }
+
+    /// Woods and smoke modifier for a target in this hex.
+    #[inline(always)]
+    pub const fn shelter(self, prone: bool) -> u8 {
+        if self.above_foliage(prone) { self.haze } else { self.cover() }
+    }
+
     /// Level where a BattleMech's feet rest.
     #[inline(always)]
     pub const fn floor_elevation(self) -> i8 {
         self.elevation.saturating_sub(self.water as i8)
     }
 
-    /// Top of the woods (ground + 2), if any.
+    /// Top of the woods (ground + 2, foliage + 1), if any.
     #[inline(always)]
     pub const fn woods_top(self) -> i8 {
-        self.elevation + 2
+        self.elevation + if self.low { 1 } else { 2 }
     }
 }
 
@@ -442,6 +469,13 @@ impl Board {
                     smoke: 0,
                     haze: 0,
                     rubble: false,
+                    swamp: false,
+                    sand: false,
+                    mud: false,
+                    low: false,
+                    pit: false,
+                    magma: 0,
+                    acid: false,
                 };
 
                 if let Some(q1) = tail.find('"') {
@@ -474,6 +508,13 @@ impl Board {
                                     hex.rough = true;
                                     hex.rubble |= name == "rubble";
                                 }
+                                "swamp" => hex.swamp = level == 1,
+                                "sand" => hex.sand = true,
+                                "mud" => hex.mud = true,
+                                "foliage_elev" => hex.low = level == 1,
+                                "ultra_sublevel" => hex.pit = true,
+                                "magma" => hex.magma = level.min(2),
+                                "hazardous_liquid" => hex.acid = true,
                                 "road" | "pavement" => {
                                     hex.road = true;
                                 }

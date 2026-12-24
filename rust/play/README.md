@@ -56,7 +56,7 @@ unit 2  hex 0816  facing N  gunnery 4  piloting 5  bv 1310  file mekfiles/meks/3
 
 - Paths are relative to the data folder. A board of your own can lie beside the start file.
 - `bv` is the battle value MegaMek shows for the unit with that pilot. Council uses it to weigh trades.
-- Facings are N, NE, SE, S, SW and NW. Up to 8 Meks, both sides together.
+- Facings are N, NE, SE, S, SW and NW. Up to 16 Meks, both sides together.
 - `play designs --data $data` lists the unit files that can play. Others are refused, and so is terrain the bots do not know.
 
 `starts` holds six duels, a 2v2 and a 4v4.

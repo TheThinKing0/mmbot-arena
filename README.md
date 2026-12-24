@@ -90,10 +90,10 @@ installer then stops and shows the command that unblocks them. The `README.txt` 
 While future iterations of the bots are intended to play all possible games of MegaMek, the v0.1 release is currently a
 subset of the game:
 
-- Supports 8 units total in play, enough for a 4v4 lance game
+- Supports 16 units total in play, enough for an 8v8 game
 - 2 players
 - Biped Meks using IntroTech equipment (some more advanced equipment will play, not guaranteed)
-- Standard boards with woods, rough, water, etc - no buildings, or more unusual terrain yet
+- Standard boards with woods, rough, water, etc - no buildings yet
 - Standard rules
 
 If our bots encounter something they do not know how to interface with, they use PrincessFixed as a fallback, and it

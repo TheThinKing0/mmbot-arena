@@ -1,0 +1,471 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeEnvironmentalToHitMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeEnvironmentalToHitMods.java
+@@ -115,13 +115,19 @@
+                 weatherToHitMods.addModifier(3, conditions.getWind().toString());
+             }
+ 
++            // Core p.121
++            boolean isLowVisibilityFlat = Game.rulesManager.getRulesEnvironment().isLowVisibilityFlat();
++            if (isLowVisibilityFlat && conditions.isLowVisibility() && !isSeeingThroughLowVisibility(attacker, target)) {
++                weatherToHitMods.addModifier(1, "low visibility");
++            }
++
+             // fog mods
+-            if (isEnergy && conditions.getFog().isFogHeavy()) {
++            if (!isLowVisibilityFlat && isEnergy && conditions.getFog().isFogHeavy()) {
+                 weatherToHitMods.addModifier(1, Messages.getString("WeaponAttackAction.HeavyFog"));
+             }
+ 
+             // blowing sand mods
+-            if (isEnergy && conditions.isBlowingSandActive()) {
++            if (!isLowVisibilityFlat && isEnergy && conditions.isBlowingSandActive()) {
+                 weatherToHitMods.addModifier(1, Messages.getString("WeaponAttackAction.BlowingSand"));
+             }
+         }
+@@ -149,4 +155,11 @@
+     }
+ 
+     private ComputeEnvironmentalToHitMods() {}
++
++    /** The attacker passed its sensor check of this turn, or its active probe reaches the target. Core p.121 */
++    private static boolean isSeeingThroughLowVisibility(Entity attacker, Targetable target) {
++        return attacker.isIgnoringLowVisibility() || (attacker.hasBAP(true) && (attacker.getPosition() != null)
++              && (target.getPosition() != null)
++              && (attacker.getPosition().distance(target.getPosition()) <= attacker.getBAPRange()));
++    }
+ }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -68,6 +68,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.pathfinder.CachedEntityState;
+ import megamek.common.planetaryConditions.Atmosphere;
++import megamek.common.planetaryConditions.Fog;
+ import megamek.common.planetaryConditions.Light;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.units.*;
+@@ -3640,8 +3641,8 @@
+ 
+         // Apply careful movement MP penalties for fog and light (TO pg 63)
+         if (paysCarefulMovementPenalties(game)) {
+-            // Fog
+-            switch (conditions.getFog()) {
++            // Fog; no cost as Low Visibility (Core p.121)
++            switch (Game.rulesManager.getRulesEnvironment().isLowVisibilityFlat() ? Fog.FOG_NONE : conditions.getFog()) {
+                 case FOG_LIGHT:
+                     if (!isFogSpecialist) {
+                         mp += 1;
+--- a/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
++++ b/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
+@@ -775,6 +775,11 @@
+         return hazards;
+     }
+ 
++    /** Fog or active blowing sand, which count once together (Core p.121). */
++    public boolean isLowVisibility() {
++        return isFog() || isBlowingSandActive();
++    }
++
+     public boolean isBlowingSandActive() {
+         return getBlowingSand().isBlowingSand() && getWind().isStrongerThan(Wind.LIGHT_GALE);
+     }
+@@ -859,8 +864,10 @@
+         }
+ 
+         int otherRange;
++        // Core p.121: no effect on line of sight
++        boolean isObscured = !Game.rulesManager.getRulesEnvironment().isLowVisibilityFlat();
+ 
+-        if (getFog().isFogHeavy()) {
++        if (isObscured && getFog().isFogHeavy()) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 otherRange = 5;
+             } else if (isAero) {
+@@ -870,7 +877,7 @@
+             } else {
+                 otherRange = 2;
+             }
+-        } else if (isBlowingSandActive() ||
++        } else if ((isObscured && isBlowingSandActive()) ||
+               getWeather().isGustingRainOrDownpourOrHeavySnowOrIceStormOrSleetOrHeavyHail()) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 otherRange = 10;
+@@ -901,7 +908,7 @@
+             } else {
+                 otherRange = 10;
+             }
+-        } else if (getWeather().isLightRainOrLightSnowOrLightHail() || getFog().isFogLight()) {
++        } else if (getWeather().isLightRainOrLightSnowOrLightHail() || (isObscured && getFog().isFogLight())) {
+             if (isMekOrVee || isLowAltitudeAero) {
+                 otherRange = 30;
+             } else if (isAero) {
+@@ -988,7 +995,9 @@
+     }
+ 
+     public boolean isRecklessConditions() {
+-        return !getFog().isFogNone() || (getLight().isFullMoonOrGlareOrMoonlessOrSolarFlareOrPitchBack()
++        boolean isFogReckless = !getFog().isFogNone()
++              && !Game.rulesManager.getRulesEnvironment().isLowVisibilityFlat();
++        return isFogReckless || (getLight().isFullMoonOrGlareOrMoonlessOrSolarFlareOrPitchBack()
+               && !Game.rulesManager.getRulesEnvironment().isNightWithoutEffect());
+     }
+ 
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -39,4 +39,10 @@
+     public boolean isNightWithoutEffect() {
+         return false;
+     }
++
++    /** Whether fog and blowing sand are Low Visibility: +1 to every ranged attack, which a sensor check or an active probe
++     * takes away, and nothing else. */
++    public boolean isLowVisibilityFlat() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -42,4 +42,10 @@
+     public boolean isNightWithoutEffect() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core p.121 */
++    @Override
++    public boolean isLowVisibilityFlat() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -468,6 +468,8 @@
+     protected boolean eiShutdown = false;
+     protected boolean stuckInSwamp = false;
+     protected boolean canUnstickByJumping = false;
++    /** Passed the sensor check against Low Visibility this turn (Core p.121). */
++    private boolean ignoringLowVisibility = false;
+     protected int taggedBy = -1;
+     protected boolean layingMines = false;
+     protected boolean _isEMId = false;
+@@ -8124,6 +8126,7 @@
+      */
+     @Override
+     public void newRound(int roundNumber) {
++        ignoringLowVisibility = false;
+         fell = false;
+         struck = false;
+         unloadedThisTurn = false;
+@@ -12729,6 +12732,14 @@
+     /**
+      * Is the Entity stuck in a swamp?
+      */
++    public boolean isIgnoringLowVisibility() {
++        return ignoringLowVisibility;
++    }
++
++    public void setIgnoringLowVisibility(boolean ignoringLowVisibility) {
++        this.ignoringLowVisibility = ignoringLowVisibility;
++    }
++
+     public boolean canUnstickByJumping() {
+         return canUnstickByJumping;
+     }
+@@ -14101,6 +14112,7 @@
+         setProne(false);
+         setHullDown(false);
+         setStuck(false);
++        setIgnoringLowVisibility(false);
+         setConversionMode(0);
+         setHidden(false);
+         // Without this a unit that fled the last battle still reports the edge it left by
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -32712,6 +32712,38 @@
+         }
+     }
+ 
++    /**
++     * At the start of the Ranged Attack Phase each Mek makes a sensor check; one that passes ignores Low Visibility this
++     * turn. None for a Mek that is shut down, has lost its sensors or has no conscious pilot. Core pp.113, 121
++     */
++    void rollLowVisibilitySensorChecks() {
++        if (!Game.rulesManager.getRulesEnvironment().isLowVisibilityFlat()
++              || !game.getPlanetaryConditions().isLowVisibility()) {
++            return;
++        }
++        for (Entity entity : game.getEntitiesVector()) {
++            if (!(entity instanceof Mek) || !entity.isDeployed() || entity.isOffBoard() || entity.isDestroyed()
++                  || entity.isDoomed() || entity.isShutDown() || !entity.getCrew().isActive()) {
++                continue;
++            }
++            int sensorHits = entity.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_SENSORS, Mek.LOC_HEAD)
++                  + entity.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_SENSORS, Mek.LOC_CENTER_TORSO);
++            if (sensorHits > 1) {
++                continue;
++            }
++            int targetNumber = entity.getCrew().getPiloting() + (2 * sensorHits);
++            Roll roll = entity.getCrew().rollPilotingSkill();
++            Report report = new Report(2366);
++            report.subject = entity.getId();
++            report.addDesc(entity);
++            report.add(targetNumber);
++            report.add(roll);
++            addReport(report);
++            entity.setIgnoringLowVisibility(roll.getIntValue() >= targetNumber);
++            entityUpdate(entity.getId());
++        }
++    }
++
+     /**
+      * let all Entities make their "break-free-of-swamp-stickiness" PSR
+      */
+--- a/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
+@@ -245,6 +245,9 @@
+                 gameManager.entityAllUpdate();
+                 gameManager.clearReports();
+                 gameManager.doTryUnstuck();
++                if (phase.isFiring()) {
++                    gameManager.rollLowVisibilitySensorChecks();
++                }
+                 if (phase.isMovement()) {
+                     // remind teams with a homing round landing next round to put a TAG on the target
+                     gameManager.remindHomingArtilleryInbound();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreLowVisibilityTest.java
+@@ -0,0 +1,235 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.Fog;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.121: Low Visibility. */
++class CoreLowVisibilityTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    /** Every 2D6 roll totals twice the face. */
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private OfflineGameManager manager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity add(int id, int owner, String name, Coords position, int facing) {
++        Entity mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(game.getPlayer(owner));
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setFacing(facing);
++        mek.setSecondaryFacing(facing);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private void place(String rules, Fog fog, String attackerName) {
++        manager = new OfflineGameManager();
++        game = manager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 16\n");
++        for (int y = 1; y <= 16; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.addPlayer(0, new Player(0, "Red"));
++        game.addPlayer(1, new Player(1, "Blue"));
++        attacker = add(1, 0, attackerName, new Coords(0, 15), 0);
++        target = add(2, 1, "Archer ARC-2R", new Coords(0, 9), 3);
++        attacker.getCrew().setPiloting(5, 0);
++        game.getPlanetaryConditions().setFog(fog);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    /** To-hit number of the attacker's first weapon of this name. */
++    private int toHit(String weapon) {
++        for (WeaponMounted mounted : attacker.getWeaponList()) {
++            if (mounted.getName().equals(weapon)) {
++                return WeaponAttackAction.toHit(game, attacker.getId(), target, attacker.getEquipmentNum(mounted), false)
++                      .getValue();
++            }
++        }
++        throw new AssertionError("no " + weapon);
++    }
++
++    private void check(int face) {
++        Compute.setRNG(new FixedDice(face));
++        manager.rollLowVisibilitySensorChecks();
++    }
++
++    @Test
++    void coreFogAddsOneToEveryRangedAttackAndNothingElse() {
++        for (Fog fog : new Fog[] { Fog.FOG_LIGHT, Fog.FOG_HEAVY }) {
++            for (String weapon : new String[] { "Medium Laser", "LRM 20" }) {
++                place(OptionsConstants.RULES_CORE, Fog.FOG_NONE, "Archer ARC-2R");
++                int clear = toHit(weapon);
++                int range = game.getPlanetaryConditions().getVisualRange(attacker, false);
++                place(OptionsConstants.RULES_CORE, fog, "Archer ARC-2R");
++                assertEquals(clear + 1, toHit(weapon), fog + " " + weapon);
++                assertEquals(range, game.getPlanetaryConditions().getVisualRange(attacker, false));
++                assertFalse(game.getPlanetaryConditions().isRecklessConditions());
++                assertEquals(2, new MovePath(game, attacker).addStep(MoveStepType.FORWARDS)
++                      .addStep(MoveStepType.FORWARDS).getMpUsed());
++            }
++        }
++    }
++
++    @Test
++    void coreAPassedSensorCheckTakesItAway() {
++        place(OptionsConstants.RULES_CORE, Fog.FOG_HEAVY, "Archer ARC-2R");
++        int fogged = toHit("Medium Laser");
++        check(3);
++        assertTrue(attacker.isIgnoringLowVisibility(), "6 against Piloting 5");
++        assertEquals(fogged - 1, toHit("Medium Laser"));
++        attacker.newRound(2);
++        assertFalse(attacker.isIgnoringLowVisibility(), "for one turn");
++        check(2);
++        assertFalse(attacker.isIgnoringLowVisibility(), "4 against Piloting 5");
++    }
++
++    @Test
++    void coreSensorHitsAndShutdown() {
++        place(OptionsConstants.RULES_CORE, Fog.FOG_LIGHT, "Archer ARC-2R");
++        int slot = 1;
++        attacker.getCritical(Mek.LOC_HEAD, slot).setDestroyed(true);
++        assertEquals(Mek.SYSTEM_SENSORS, attacker.getCritical(Mek.LOC_HEAD, slot).getIndex(), "Control: the sensors");
++        check(3);
++        assertFalse(attacker.isIgnoringLowVisibility(), "6 against 5 + 2");
++        check(4);
++        assertTrue(attacker.isIgnoringLowVisibility(), "8 against 5 + 2");
++        attacker.newRound(2);
++        attacker.getCritical(Mek.LOC_HEAD, 4).setDestroyed(true);
++        check(6);
++        assertFalse(attacker.isIgnoringLowVisibility(), "no sensors, no check");
++        target.setShutDown(true);
++        target.setIgnoringLowVisibility(false);
++        check(6);
++        assertFalse(target.isIgnoringLowVisibility(), "shut down, no check");
++    }
++
++    @Test
++    void coreAnActiveProbeInRangeIgnoresIt() throws Exception {
++        place(OptionsConstants.RULES_CORE, Fog.FOG_NONE, "Archer ARC-2R");
++        attacker.addEquipment(EquipmentType.get("BeagleActiveProbe"), Mek.LOC_LEFT_TORSO);
++        assertEquals(4, attacker.getBAPRange(), "Control: a working probe");
++        target.setPosition(new Coords(0, 13));
++        int near = toHit("Medium Laser");
++        target.setPosition(new Coords(0, 10));
++        int far = toHit("Medium Laser");
++        game.getPlanetaryConditions().setFog(Fog.FOG_HEAVY);
++        assertEquals(far + 1, toHit("Medium Laser"), "beyond the probe");
++        target.setPosition(new Coords(0, 13));
++        assertEquals(near, toHit("Medium Laser"), "within the probe");
++    }
++
++    @Test
++    void totalWarfareIsUnchanged() {
++        place(OptionsConstants.RULES_TW, Fog.FOG_NONE, "Archer ARC-2R");
++        int laser = toHit("Medium Laser");
++        int missiles = toHit("LRM 20");
++        place(OptionsConstants.RULES_TW, Fog.FOG_HEAVY, "Archer ARC-2R");
++        check(6);
++        assertFalse(attacker.isIgnoringLowVisibility());
++        assertEquals(missiles, toHit("LRM 20"));
++        assertTrue(toHit("Medium Laser") > laser);
++        assertEquals(6, new MovePath(game, attacker).addStep(MoveStepType.FORWARDS).addStep(MoveStepType.FORWARDS)
++              .getMpUsed());
++    }
++}

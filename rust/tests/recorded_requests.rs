@@ -4,15 +4,22 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn answer(request: &str) -> String {
+    answer_and_units(request).0
+}
+
+/// The answer, and the units as the program read them.
+fn answer_and_units(request: &str) -> (String, String) {
     let (phase, body) = request.split_once('\n').unwrap();
     let mut call = Command::new(env!("CARGO_BIN_EXE_bot-turn"));
     call.arg(std::env::var("BOT_TEST_MEKS").expect("BOT_TEST_MEKS"));
     if !phase.is_empty() {
         call.args(["--phase", phase]);
     }
-    let mut child = call.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    call.env("BOT_DUMP_UNITS", "1");
+    let mut child = call.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
-    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    let out = child.wait_with_output().unwrap();
+    (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
 }
 
 // The side's focus target, unit 202, was destroyed earlier in the round.
@@ -113,5 +120,233 @@ fn an_aimed_shot_at_the_head_of_an_immobile_unit_does_not_stop_the_shots() {
         assert!(fires(&reply), "with a computer, location {loc}: {reply}");
         let reply = aimed(&[friend.clone(), target.clone(), at(loc), lost.clone()]);
         assert!(fires(&reply), "without, location {loc}: {reply}");
+    }
+}
+
+// Enemy unit 101 fired both its LB-X autocannons with cluster rounds (row LOAD). Our unit 201 has LB-X autocannons too: it
+// fires slugs, and its reply names the bins.
+#[test]
+fn the_load_of_an_enemy_lbx_shot_does_not_stop_the_shots() {
+    let request = include_str!("enemy_cluster_shot.txt");
+    let row = "LOAD\t101\t4:2:1,5:2:1\n";
+    assert_eq!(request.matches(row).count(), 2);
+    for load in [row, "LOAD\t101\t4:2:0,5:2:1\n", "LOAD\t101\t4:2:0,5:2:0\n", ""] {
+        let reply = answer(&request.replace(row, load));
+        assert!(reply.starts_with("FIRE\t201\t") && reply.contains("\tBIN\t"), "{load}{reply}");
+    }
+    for load in ["LOAD\t101\t2:6:1\n", "LOAD\t101\t4:2\n", "LOAD\t102\t4:2:1\n"] {
+        assert!(answer(&request.replace(row, load)).starts_with("UNSUPPORTED"), "{load}");
+    }
+    // The enemy loaded both bins with cluster rounds before the game: slugs are then impossible.
+    let bins = "ROUNDS\t101\t1:10:1,1:11:1\n";
+    let reply = answer(&request.replace(row, &format!("{bins}{row}")));
+    assert!(reply.starts_with("FIRE\t201\t"), "{reply}");
+    let slug = row.replace(":1\n", ":0\n");
+    assert!(answer(&request.replace(row, &format!("{bins}{slug}"))).starts_with("UNSUPPORTED"));
+}
+
+// Every kind of request says what LB-X bins hold.
+#[test]
+fn the_rounds_in_lbx_bins_do_not_stop_the_move() {
+    let request = include_str!("lbx_rounds_move.txt");
+    assert!(request.contains("\nROUNDS\t202\t"));
+    let reply = answer(&request.replacen("\t*\t", "\tqueen\t", 1));
+    assert!(reply.starts_with("MOVE\t202\t"), "{reply}");
+}
+
+// Units after a move with a booster, as MegaMek sends them (UNIT fields from the gunnery on, PENDING if any): MASC that
+// worked, 8 hexes of a unit with Running MP 6; MASC that failed with two hits on the right leg, before and after the end of
+// the phase; a supercharger that worked, 12 hexes of 9; one that failed: itself and two engine slots.
+const BOOSTED: [(&str, &str, Option<&str>); 5] = [
+    ("Caesar CES-4R", "4\t5\t0\t0\t0\t0\t0\t1\t2\t8\t8\t9,28,22,22,22,22,27,27,11,8,8\t3,22,15,15,11,11,15,15\t4\t6\t0\t0,0,0,0,0,0,0,0\t2:4:8,2:5:8\t2024\t-\t206", None),
+    ("Caesar CES-4R", "4\t5\t0\t0\t0\t0\t0\t1\t2\t6\t6\t9,28,22,22,22,22,27,27,11,8,8\t3,22,15,15,11,11,15,15\t4\t6\t0\t0,0,0,0,0,0,0,3\t2:4:8,2:5:8\t2024\t-\t206", Some("0\t0,0,0,0,0,0,0,3")),
+    ("Caesar CES-4R", "4\t5\t0\t0\t0\t0\t0\t1\t2\t6\t6\t9,28,22,22,22,22,27,27,11,8,8\t3,22,15,15,11,11,15,15\t2\t3\t0\t0,0,0,0,0,0,0,3\t2:4:8,2:5:8\t1465\t-\t206", None),
+    ("Rook NH-3X", "4\t5\t0\t0\t0\t0\t0\t1\t2\t12\t12\t9,27,20,20,18,18,26,26,9,6,6\t3,18,13,13,9,9,13,13\t6\t9\t6\t0,0,0,0,0,0,0,0\t-\t1746\t-\t185", None),
+    ("Rook NH-3X", "4\t5\t0\t0\t0\t0\t0\t1\t2\t9\t9\t9,27,20,20,18,18,26,26,9,6,6\t3,18,13,13,9,9,13,13\t6\t9\t6\t0,1027,0,0,0,0,0,0\t-\t1432\t-\t185", None),
+];
+
+/// `request` with unit `id` replaced by a boosted one in its place.
+fn with_boosted(request: &str, id: &str, (name, fields, pending): (&str, &str, Option<&str>)) -> String {
+    let mut out = String::new();
+    for line in request.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[0] {
+            "UNIT" if f[1] == id => {
+                out += &format!("UNIT\t{id}\t{}\t{name}\t{}\t{}\t{}\t{fields}\n", f[2], f[4], f[5], f[6]);
+                if let Some(hits) = pending {
+                    out += &format!("PENDING\t{id}\t{hits}\n");
+                }
+            }
+            "CHECK" | "ROUNDS" if f[1] == id => {}
+            _ => out += &format!("{line}\n"),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_boosted_move_does_not_stop_the_bot() {
+    // The enemy 104 before our shots, our own 202 (moved by Princess Fixed) before the others', the enemy 101 before our move.
+    let shots = include_str!("spot_only_turn.txt");
+    let own = shots.replace("DECL\t202\t0\t101\t5:2\t", "DECL\t202\t0\t-1\t-\t").replace("DECL\t202\t0\t-1\t-\t-1", "DECL\t202\t1\t-1\t-\t-1");
+    let step = include_str!("lbx_rounds_move.txt").replacen("\t*\t", "\tqueen\t", 1);
+    for unit in BOOSTED {
+        for (request, id, want) in [(shots, "104", "FIRE\t201\t"), (&own, "202", "FIRE\t201\t"), (&step, "101", "MOVE\t202\t")] {
+            let reply = answer(&with_boosted(request, id, unit));
+            assert!(reply.starts_with(want), "{id} {unit:?}: {reply}");
+        }
+    }
+    // Running MP with the armed booster in it, as MegaMek counts, is another unit to the program.
+    let armed = ("Caesar CES-4R", BOOSTED[0].1.replace("\t4\t6\t0\t", "\t4\t8\t0\t"), None);
+    assert!(answer(&with_boosted(&step, "101", (armed.0, &armed.1, armed.2))).contains("MP"));
+}
+
+// Our unit ran 10 MP with a supercharger under Princess Fixed and fell; the bot ends the move.
+#[test]
+fn a_fall_in_a_boosted_move_does_not_stop_the_move() {
+    let step = include_str!("lbx_rounds_move.txt").replacen("\t*\t", "\tqueen\t", 1);
+    let fallen = BOOSTED[3].1.replacen("4\t5\t0\t0\t0\t0\t0\t1\t2\t12\t12", "4\t5\t0\t1\t0\t0\t0\t0\t0\t0\t0", 1);
+    let request = with_boosted(&step, "202", ("Rook NH-3X", &fallen, None)).replace("\nSEED", "\nWINDOW\t202\t2\t9\t10\t0\t0\nSEED");
+    let reply = answer(&request);
+    assert!(reply.starts_with("MOVE\t202\t"), "{reply}");
+}
+
+// MegaMek reports the clubs that rubble holds in every kind of request.
+#[test]
+fn rubble_does_not_stop_the_move() {
+    let step = include_str!("lbx_rounds_move.txt").replacen("\t*\t", "\tqueen\t", 1);
+    let reply = answer(&step.replacen("\nHEX\t", "\nRUBBLE\t0\t0\nHEX\t", 1));
+    assert!(reply.starts_with("MOVE\t202\t"), "{reply}");
+}
+
+// MegaMek lets a player declare two guns on one last round.
+#[test]
+fn more_enemy_shots_than_rounds_do_not_stop_the_shots() {
+    let request = include_str!("enemy_cluster_shot.txt");
+    let bins = "1:10:10,1:11:10\t1500\t-\t192";
+    assert_eq!(request.matches(bins).count(), 2);
+    let reply = answer(&request.replace(bins, "1:10:10,1:11:1\t1500\t-\t192"));
+    assert!(reply.starts_with("FIRE\t201\t"), "{reply}");
+}
+
+// Princess Fixed moved our unit 202 with MASC, the roll failed, and MegaMek asks again: the bot answers with a run, or stands
+// still in it (mode 0 on the wire).
+#[test]
+fn after_a_failed_booster_the_bot_goes_on_with_a_run() {
+    let step = include_str!("lbx_rounds_move.txt").replacen("\t*\t", "\tqueen\t", 1);
+    let waiting = BOOSTED[0].1.replacen("4\t5\t0\t0\t0\t0\t0\t1\t2\t8\t8", "4\t5\t0\t0\t0\t0\t0\t0\t0\t0\t0", 1);
+    let request = with_boosted(&step, "202", ("Caesar CES-4R", &waiting, None));
+    let reply = answer(&request.replace("\nSEED", "\nRUNONLY\t202\nSEED"));
+    let f: Vec<&str> = reply.trim_end().split('\t').collect();
+    assert!(f[0] == "MOVE" && f[1] == "202", "{reply}");
+    assert!(f[6] == "2" && f[5] != "0" && !f[7].contains(['B', 'J']) || f[5..] == ["0", "0", "H"], "{reply}");
+    // Only for a unit that has not moved.
+    assert!(answer(&request.replace("\nSEED", "\nRUNONLY\t101\nSEED")).starts_with("UNSUPPORTED"));
+}
+
+// Our unit 202 has MASC and a supercharger that work, and the enemies are out of reach of a plain run.
+#[test]
+fn the_reply_names_the_boosters() {
+    let step = include_str!("lbx_rounds_move.txt").replacen("\t*\t", "\tqueen\t", 1);
+    let waiting = BOOSTED[3].1.replacen("4\t5\t0\t0\t0\t0\t0\t1\t2\t12\t12", "4\t5\t0\t0\t0\t0\t0\t0\t0\t0\t0", 1);
+    let request = with_boosted(&step, "202", ("Rook NH-3X", &waiting, None));
+    let with = |row: &str| answer(&request.replace("\nSEED", &format!("\n{row}SEED")));
+    // Without the row, with a device that is switched off, and with one that would fail almost surely: no boost.
+    for row in ["", "BOOST\t202\t-\t0:0:3:0\n"] {
+        let reply = with(row);
+        assert!(reply.starts_with("MOVE\t202\t") && !reply.contains(":"), "{row}{reply}");
+    }
+    let reply = with("BOOST\t202\t-\t1:0:3:0\n");
+    let f: Vec<&str> = reply.trim_end().split('\t').collect();
+    assert!(f[0] == "MOVE" && ["0", "1", "2", "2:2", "3"].contains(&f[6]) && (f[5].parse::<u8>().unwrap() <= 9 || f[6] == "2:2"), "{reply}");
+    // A roll that failed: a run within the plain Running MP, and no other device.
+    let reply = with("BOOST\t202\t-\t0:0:3:2\nRUNONLY\t202\n");
+    let f: Vec<&str> = reply.trim_end().split('\t').collect();
+    assert!(f[0] == "MOVE" && (f[6] == "2" || f[5..] == ["0", "0", "H"]) && f[5].parse::<u8>().unwrap() <= 9, "{reply}");
+    for row in ["BOOST\t202\t-\n", "BOOST\t202\t-\t1:0:3\n", "BOOST\t202\t-\t1:0:3:4\n"] {
+        assert!(with(row).starts_with("UNSUPPORTED"), "{row}");
+    }
+}
+
+// The first round of a game from the map's edges: nobody is on the board yet (Core pp.37, 224). The route names the entry hex.
+#[test]
+fn a_unit_walks_on_from_its_edge() {
+    let request = include_str!("walk_on_move.txt");
+    let reply = answer(request);
+    let f: Vec<&str> = reply.trim_end().split('\t').collect();
+    let row = if request.contains("WAIT\t1\t2\t0") { "0" } else { "16" };
+    let entry = f[7].split('.').nth(1).unwrap_or_default();
+    assert!(f[0] == "MOVE" && f[1] == "1" && f[7].starts_with('E') && entry == row, "{reply}");
+    // Each waiting unit has its row; an unknown zone is refused.
+    assert!(answer(&request.replacen("WAIT\t1\t", "WAIT\t1\t1", 1)).starts_with("UNSUPPORTED"));
+}
+
+/// A request on a flat, dry board. In `rows`, | stands for a tab.
+fn flat(phase: &str, kind: &str, round: u8, actor: u8, rows: &str) -> String {
+    let mut body = format!("BOT2\t{kind}\tqueen\t{round}\t{actor}\t32\t17\n");
+    for (x, y) in (0..32).flat_map(|x| (0..17).map(move |y| (x, y))) {
+        body += &format!("HEX\t{x}\t{y}\t0\t0\t0\t0\t0\t0\t0\t0\n");
+    }
+    for row in rows.lines() {
+        body += &format!("{}\n", row.trim().replace("|", "\t"));
+    }
+    body += "END\n";
+    // Before a physical attack the client sends its view twice.
+    format!("{phase}\n{body}{}", if kind == "PHYS" { &body } else { "" })
+}
+
+// Core p.77: an attack that needs more than 12 cannot be made. Unit 102's arms are spent, so it can only kick.
+#[test]
+fn a_kick_never_needs_more_than_12() {
+    let ask = |piloting: i32, hexes: i32| answer(&flat("4365107141207193627,20,0,1,0,0", "PHYS", 20, 102, &format!(
+        "UNIT|102|0|Javelin JVN-10F 'Fire Javelin'|11|16|1|2|{piloting}|13|0|0|0|0|1|2|3|6|7,0,0,0,0,2,13,1,4,0,4|3,4,0,5,0,5,7,7|4|6|6|0,0,15,0,15,0,0,0|-|690|-|96
+        UNIT|201|1|JagerMech JM6-DD|11|15|0|2|3|4|0|0|0|0|1|2|{hexes}|{hexes}|9,16,7,17,0,3,7,0,5,5,0|3,21,15,10,8,10,15,13|4|6|0|0,0,0,0,0,0,0,0|2:4:0,2:5:23,3:4:8,3:5:45|1374|-|116
+        SHOULDER|102|0|1
+        SHOULDER|201|1|1
+        PHASE|4365107141207193627|20|0|1
+        USED|0|0
+        PHYSICAL|102|0|0|1|1|0|0|0|0
+        PHYSICAL|201|0|1|1|1|0|1|0|0
+        POOL|102")));
+    let (mut kicks, mut holds) = (0, 0);
+    for hexes in [0, 5, 10, 18, 25] {
+        let first = ask(0, hexes);
+        let least: i32 = first.split('\t').nth(6).unwrap_or_else(|| panic!("{hexes} hexes: {first}")).parse().unwrap();
+        for piloting in 0..=8 {
+            let (tn, reply) = (least + piloting, ask(piloting, hexes));
+            if tn <= 12 && reply.starts_with(&format!("PHYS\t102\t201\tKickEither\t0\t0\t{tn}\t")) {
+                kicks += 1;
+            } else {
+                // Queen also holds where a miss, and the fall that may follow, costs more than the kick is worth.
+                assert_eq!(reply.trim(), "PASS\t102", "needs {tn}");
+                holds += usize::from(tn > 12);
+            }
+        }
+    }
+    assert!(kicks > 0 && holds > 0);
+}
+
+// Core p.183: the first critical hit damages an autocannon, the second destroys it. MegaMek leaves the slot of a
+// one-slot autocannon undamaged after the first, so the UNIT row alone looks the same.
+#[test]
+fn the_first_hit_on_a_one_slot_autocannon_counts() {
+    let quickdraw = "UNIT|101|0|Quickdraw QKD-4G|20|15|1|2|6|3|0|0|0|1|1|2|2|8|4,3,7,9,0,0,15,15,8,7,7|3,20,14,14,2,9,14,14|5|8|5|0,0,0,0,16,2,0,0|2:4:6,3:4:20|1162|48|128";
+    let blackjack = "UNIT|201|1|Blackjack BJ-1|21|14|1|2|3|4|0|0|0|0|1|2|2|6|9,18,10,13,8,5,17,13,7,6,0|3,14,11,7,7,7,11,11|4|6|4|0,0,0,0,0,0,0,0|1:10:35|1430|-|136";
+    let waits = |unit: &str| unit.replace("|1|2|2|8|4,3", "|0|0|0|0|4,3");
+    let units = format!("{quickdraw}\n{blackjack}\nSHOULDER|101|0|0\nSHOULDER|201|1|1\n");
+    for (kind, phase, rows) in [
+        ("MOVE", "", format!("{}FOCUS|201|-1\nMOVECTX|0|0\nSEED|7\n", waits(&units))),
+        ("PHYS", "8519212345068824052,7,0,1,0,0", format!("{units}PHASE|8519212345068824052|7|0|1\nUSED|0|0
+            PHYSICAL|101|0|0|0|0|0|0|0|0\nPHYSICAL|201|0|1|1|1|0|1|0|0\nPOOL|101\n")),
+    ] {
+        for (row, hit) in [("", 0), ("ACHIT|201|4|3", 1), ("ACHIT|201|4|3\nACHIT|201|5|3", 2)] {
+            let (reply, seen) = answer_and_units(&flat(phase, kind, 7, 101, &format!("{rows}{row}")));
+            assert!(!reply.is_empty() && !reply.starts_with("UNSUPPORTED"), "{kind} {row}: {reply}");
+            let mek = seen.lines().find(|l| l.starts_with("MEK\t201\t")).unwrap();
+            assert_eq!(mek.matches("ac_damaged: true").count(), hit, "{kind} {row}");
+        }
+        // The Quickdraw has a laser there.
+        let reply = answer(&flat(phase, kind, 7, 101, &format!("{rows}ACHIT|101|2|2")));
+        assert!(reply.starts_with("UNSUPPORTED\tACHIT weapon"), "{reply}");
     }
 }

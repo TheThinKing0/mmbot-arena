@@ -102,7 +102,7 @@ fn data(path:&str)->String{fs::read_to_string(PathBuf::from(env::var("BOT_DATA")
 fn load(line:&str)->(PublicState,[u8;2],u64,u64,String){
     let f:Vec<_>=line.split('\t').collect();
     let n=f[6].parse::<usize>().unwrap();let n2=f[7].parse::<usize>().unwrap();
-    assert!((1..=4).contains(&n) && (1..=4).contains(&n2) && f.len()==8+n+n2);
+    assert!((1..=8).contains(&n) && (1..=8).contains(&n2) && f.len()==8+n+n2);
     let board=Board::from_megamek_board_str(&data(f[3])).unwrap();
     let mut mechs=vec![];
     for (i,t) in f[8..].iter().enumerate(){
@@ -217,7 +217,7 @@ fn features(s:&PublicState,legal:&[MoveCandidate])->(usize,usize,Vec<f32>,Vec<f3
         for x in 0..4{cand.push(f32::from(mode==x))}
         cand.push(f32::from(c.hexes_moved)/10.0);cand.push(f32::from(c.mp_spent)/12.0);cand.push(f32::from(c.heat)/10.0);
         cand.push(f32::from(c.attempt_stand));cand.push(f32::from(c.end_prone));cand.push(f32::from(c.entered_water));
-        cand.push(f32::from(c.used_masc));
+        cand.push(f32::from(c.boost!=0));
         cand.push(f32::from(c.dest.x-me.pos.x)/16.0);cand.push(f32::from(c.dest.y-me.pos.y)/16.0);
         cand.push(me.pos.distance(c.dest) as f32/10.0);
         for f in 0..6{cand.push(f32::from(c.facing==f))}
@@ -315,7 +315,7 @@ fn playout_leaf(s0:&PublicState,first:MoveCandidate,seed:u64,cfg:&PlayoutConfig,
     let mut prng=Rng::new(seed^0x6158_8C0C_A11C_E5ED);
     let (own,opp)=match wide{Some(w)=>(w.pol,opp_model(seed)),None=>(0,0)};
     // A unit with an open move window decides again before the next unit moves.
-    let i=s.actor();apply_move(&s.board,&mut s.mechs,i,first,&mut rng);if s.mechs[i].mwin.is_none(){s.order.remove(0);}
+    let i=s.actor();apply_move(&s.board,&mut s.mechs,i,first,&mut rng);if !s.mechs[i].mid_move(){s.order.remove(0);}
     drop_dead(&mut s);
     let mut r=0;
     loop{
@@ -324,7 +324,7 @@ fn playout_leaf(s0:&PublicState,first:MoveCandidate,seed:u64,cfg:&PlayoutConfig,
             let a=s.actor();
             // BOT_SEARCH_OWN_MODEL: our own team's playout policy, numbered as BOT_SEARCH_ENEMY_MODEL.
             let m=playout_move(&s,&mut prng,team,own,opp,cfg);
-            apply_move(&s.board,&mut s.mechs,a,m,&mut rng);if s.mechs[a].mwin.is_none(){s.order.remove(0);}
+            apply_move(&s.board,&mut s.mechs,a,m,&mut rng);if !s.mechs[a].mid_move(){s.order.remove(0);}
             drop_dead(&mut s);
         }
         if result(&s)!="truncated"||overlap(&s){break}
@@ -354,7 +354,7 @@ fn playout_choose(s:&PublicState,seed:u64,legal:&[MoveCandidate])->MoveCandidate
     if cfg.extra>0{
         let mut ranked:Vec<(f32,usize)>=legal.iter().enumerate().map(|(i,m)|(bot_sim::bot::score_move_candidate(&s.board,&s.mechs,s.actor(),m),i)).collect();
         ranked.sort_by(|a,b|b.0.partial_cmp(&a.0).unwrap());
-        for (_,i) in ranked{ if ids.len()>=b.ids.len()+cfg.extra{break} if !ids.iter().any(|&j|legal[j].dest==legal[i].dest&&legal[j].facing==legal[i].facing){ids.push(i)} }
+        for (_,i) in ranked{ if ids.len()>=b.ids.len()+cfg.extra{break} if !ids.iter().any(|&j|legal[j].same_end(&legal[i])){ids.push(i)} }
     }
     if ids.len()<=1{return res.path.0}
     let team=s.team();
@@ -385,8 +385,8 @@ fn base_cap(a:&Mech,t:&Mech)->i32{if t.health_frac()<0.35&&!a.has_live_ammo(){17
 fn salvo(s:&PublicState,i:usize,t:usize,cap:i32,focus:Option<usize>)->(f32,WeaponDeclaration){
     bot_sim::queen_bot::salvo_declaration(&s.board,&s.mechs,i,t,cap,focus).unwrap_or((0.0,hold(i)))
 }
-fn volley_key(v:&[WeaponDeclaration])->Vec<(usize,usize,i8,u32,Option<usize>,u32,u32,[u8;bot_sim::mech::MAX_WEAPONS])>{
-    v.iter().map(|d|(d.attacker_idx,d.target_idx,d.torso_twist,d.weapon_mask,d.secondary_target_idx,d.secondary_weapon_mask,d.single_mask,d.aim)).collect()
+fn volley_key(v:&[WeaponDeclaration])->Vec<(usize,usize,i8,u32,Option<usize>,u32,u32,[u8;bot_sim::mech::MAX_WEAPONS],u32)>{
+    v.iter().map(|d|(d.attacker_idx,d.target_idx,d.torso_twist,d.weapon_mask,d.secondary_target_idx,d.secondary_weapon_mask,d.single_mask,d.aim,d.other_load)).collect()
 }
 /// Candidate team volleys; [0] is Queen's own. Then Queen's targets under end-of-turn heat caps (effects start at 5,
 /// 8, 10, 13, shutdown at 14, ammunition at 19), then all units on one enemy.
@@ -440,7 +440,7 @@ fn playout_fire(s0:&PublicState,ours:&[WeaponDeclaration],seed:u64,cfg:&PlayoutC
             playout_activate(&mut s,team,own,opp,cfg);
             let a=s.actor();
             let m=playout_move(&s,&mut prng,team,own,opp,cfg);
-            apply_move(&s.board,&mut s.mechs,a,m,&mut rng);if s.mechs[a].mwin.is_none(){s.order.remove(0);}
+            apply_move(&s.board,&mut s.mechs,a,m,&mut rng);if !s.mechs[a].mid_move(){s.order.remove(0);}
             drop_dead(&mut s);
         }
         if result(&s)!="truncated"||overlap(&s){break}
@@ -466,15 +466,19 @@ fn parallel_map<T:Send,F:Fn(usize)->T+Sync>(n:usize,board:&bot_sim::hex::Board,f
     let next=std::sync::atomic::AtomicUsize::new(0);
     let cache=vote_weighted::fast_cache_handle();let council_before=council_on();
     let mut out:Vec<Option<T>>=(0..n).map(|_|None).collect();
+    let memos=std::sync::Mutex::new(vote_weighted::worker_memos(None));let used=std::sync::Mutex::new(vec![]);
     std::thread::scope(|sc|{
         let hs:Vec<_>=(0..k).map(|_|sc.spawn(||{
             let slot=worker_number.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             bot_sim::los::set_model_board(Some(board));vote_weighted::fast_cache_adopt(cache.clone());set_council(council_before);
+            let memo=memos.lock().unwrap().pop();vote_weighted::swap_memo(memo.unwrap_or_default());
             let mut got=vec![];
             loop{let i=next.fetch_add(1,std::sync::atomic::Ordering::Relaxed);if i>=n{break} got.push((i,f(i)));SAMPLE_COUNTS[slot].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+            let memo=vote_weighted::swap_memo(Default::default());used.lock().unwrap().push(memo);
             got})).collect();
         for h in hs{for (i,v) in h.join().unwrap(){out[i]=Some(v)}}
     });
+    vote_weighted::worker_memos(Some(used.into_inner().unwrap()));
     out.into_iter().map(|x|x.unwrap()).collect()
 }
 /// Playout scores, `batch` for each candidate. One that could not be played says nothing about its candidate: it takes
@@ -723,7 +727,7 @@ fn wide_choose(s:&PublicState,seed:u64,legal:&[MoveCandidate],base_role:u8)->Mov
     let (cpick,ballot)=if base_role==10{let r=vote_weighted::choose(s,seed,true);(r.path.0,r.ballot)}else{let r=vote_plain::choose(s,seed,true);(r.path.0,r.ballot)};
     let Some(b)=ballot else{return cpick};
     let mut ids=vec![b.winner];
-    let add=|ids:&mut Vec<usize>,i:usize|{if !ids.iter().any(|&j|legal[j].dest==legal[i].dest&&legal[j].facing==legal[i].facing){ids.push(i)}};
+    let add=|ids:&mut Vec<usize>,i:usize|{if !ids.iter().any(|&j|legal[j].same_end(&legal[i])){ids.push(i)}};
     for &i in &b.ids{add(&mut ids,i)}
     let rk=if base_role==10{vote_weighted::ranked(s,seed,w.k)}else{vote_plain_ranked::ranked(s,seed,w.k)};
     for &i in &rk{if ids.len()>=w.k.max(b.ids.len()){break} add(&mut ids,i)}
@@ -767,7 +771,7 @@ fn wide_ids(s:&PublicState,seed:u64,legal:&[MoveCandidate],base_role:u8,k:usize)
     let (cpick,ballot)=if base_role==10{let r=vote_weighted::choose(s,seed,true);(r.path.0,r.ballot)}else{let r=vote_plain::choose(s,seed,true);(r.path.0,r.ballot)};
     let Some(b)=ballot else{return vec![cpick]};
     let mut ids=vec![b.winner];
-    let add=|ids:&mut Vec<usize>,i:usize|{if !ids.iter().any(|&j|legal[j].dest==legal[i].dest&&legal[j].facing==legal[i].facing){ids.push(i)}};
+    let add=|ids:&mut Vec<usize>,i:usize|{if !ids.iter().any(|&j|legal[j].same_end(&legal[i])){ids.push(i)}};
     for &i in &b.ids{if ids.len()>=k{break} add(&mut ids,i)}
     if ids.len()<k{
         let rk=if base_role==10{vote_weighted::ranked(s,seed,k)}else{vote_plain_ranked::ranked(s,seed,k)};
@@ -826,7 +830,7 @@ thread_local!{static ACT_STAT:std::cell::Cell<(u32,u32)>=std::cell::Cell::new((0
 /// The activation decision of a model. The searches return the move too.
 fn activate(s:&mut PublicState,role:u8,seed:u64)->Option<MoveCandidate>{
     assert_ne!(role,17,"use council_move::try_decide");
-    if matches!(role,9|11|17) && !move_planner::activation_index() && s.eligible().len()>1 && s.mechs[s.actor()].mwin.is_none(){
+    if matches!(role,9|11|17) && !move_planner::activation_index() && s.eligible().len()>1 && !s.mechs[s.actor()].mid_move(){
         let (u,m)=if role==11&&shadow_on(){shadow_joint(s,seed)}
             else{let k=set_council(role==17);let r=wide_joint(s,seed,if role==11||role==17{10}else{0});set_council(k);r};
         s.set_actor(u);
@@ -1133,6 +1137,7 @@ pub mod council_fire {
                 weapon_mask: bit,
                 torso_twist: d.torso_twist,
                 single_mask: d.single_mask & bit,
+                other_load: d.other_load & bit,
                 ..hold(i)
             };
             x.aim[w] = d.aim[w];
@@ -1616,6 +1621,7 @@ pub mod private_action {
             || d.secondary_target_idx.is_some()!=(d.secondary_weapon_mask!=0) {
             return Err("invalid declaration fields");
         }
+        if d.other_load!=0 {return Err("a proposal, not a declaration");}
         if m==0 && (d.target_idx!=d.attacker_idx || d.single_mask!=0) {return Err("empty attack with payload");}
         for w in 0..MAX_WEAPONS {
             if (d.aim[w]!=AIM_NONE && d.aim[w]>=8) ||
@@ -1680,7 +1686,7 @@ pub mod private_action {
             secondary_target_idx:(t2!=255).then_some(t2 as usize),
             weapon_mask:u32::from_le_bytes(take(&mut b)?),
             secondary_weapon_mask:u32::from_le_bytes(take(&mut b)?),
-            single_mask:u32::from_le_bytes(take(&mut b)?),aim:take(&mut b)?,bin:take(&mut b)?};
+            single_mask:u32::from_le_bytes(take(&mut b)?),aim:take(&mut b)?,bin:take(&mut b)?,other_load:0};
         let [tree,standalone,n]=take(&mut b)?;
         if n as usize>MAX_WEAPONS || b.len()!=n as usize*8 {return Err("invalid payload length");}
         let mut e=Extras{hex:vec![],tree:flag(tree)?,standalone:flag(standalone)?};
@@ -1719,11 +1725,11 @@ mod recorded_move_tests {
 
     #[test]
     fn full_record_required_even_for_equal_keys() {
-        let want = "MOVE\t3\t14\t5\t5\t4\t3\t#MoveCandidate { dest: Coord { x: 14, y: 5 }, facing: 5, mode: Jump, hexes_moved: 4, mp_spent: 4, heat: 4, attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath(0, 0, 0), used_masc: false }";
+        let want = "MOVE\t3\t14\t5\t5\t4\t3\t#MoveCandidate { dest: Coord { x: 14, y: 5 }, facing: 5, mode: Jump, hexes_moved: 4, mp_spent: 4, heat: 4, attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath(0, 0, 0), boost: 0 }";
         let dry = MoveCandidate {
             dest: Coord::new(14, 5), facing: 5, mode: MoveMode::Jump, hexes_moved: 4,
             mp_spent: 4, heat: 4, attempt_stand: false, end_prone: false, entered_water: false,
-            run_path: Default::default(), used_masc: false,
+            run_path: Default::default(), boost: 0,
         };
         let wet = MoveCandidate { entered_water: true, ..dry };
         assert_eq!(wet.key(), dry.key());
@@ -1776,7 +1782,7 @@ pub mod council_move {
         phase_history::with_prefix(&auth.board.clone(),&ctx,|| {
             let mut policy=auth.clone();
             policy.mechs=phase_history::movement_view(&auth.mechs)?;
-            if policy.mechs[policy.actor()].mwin.is_none() {
+            if !policy.mechs[policy.actor()].mid_move() {
                 policy.activate(move_planner::activation_rule(10));
                 auth.set_actor(policy.actor());
             }
@@ -1793,7 +1799,7 @@ pub mod council_move {
     fn validate(s: &PublicState, loser: u8) -> Checked<()> {
         if loser > 1
             || s.order.is_empty()
-            || s.mechs.len() > 8
+            || s.mechs.len() > bot_sim::mech::MOST_UNITS
             || s.validate().is_err()
             || result(s) != "truncated"
             || overlap(s)
@@ -1804,10 +1810,10 @@ pub mod council_move {
             if m.alive && (m.pending_con_roll || m.crew2.pending_con) {
                 return Err("pending consciousness");
             }
-            if m.walk_on != 0 || (m.charge.is_some() && s.order.contains(&i)) {
+            if (m.walk_on != 0 && !s.order.contains(&i)) || (m.charge.is_some() && s.order.contains(&i)) {
                 return Err("unsupported movement order");
             }
-            if m.mwin.is_some() && s.actor() != i {
+            if m.mid_move() && s.actor() != i {
                 return Err("window not first");
             }
             if s.order.contains(&i) && (m.is_immobile() || (m.moved_this_turn && m.mwin.is_none()))
@@ -1820,7 +1826,7 @@ pub mod council_move {
         }
         if s.mechs
             .iter()
-            .all(|m| m.alive && !m.moved_this_turn && m.mwin.is_none())
+            .all(|m| m.alive && !m.moved_this_turn && !m.mid_move())
         {
             let original = compute_movement_order(&s.mechs, loser, 1 - loser);
             if !original.iter().map(|&i| s.mechs[i].team).eq(s.slots()) {
@@ -1848,7 +1854,7 @@ pub mod council_move {
         s.focus[(1 - team) as usize] = None;
         validate(&s, loser)?;
         phase_history::check_cd_state(&s.board, &s.mechs)?;
-        let forced = s.mechs[actor].mwin.is_some().then_some(actor);
+        let forced = s.mechs[actor].mid_move().then_some(actor);
         for side in [0, 1] {
             let mut ids: Vec<_> = s
                 .order
@@ -1947,7 +1953,7 @@ pub mod council_move {
                 let mut ids = vec![b.winner];
                 let add = |ids: &mut Vec<usize>, i: usize| {
                     if !ids.iter().any(|&j| {
-                        legal[j].dest == legal[i].dest && legal[j].facing == legal[i].facing
+                        legal[j].same_end(&legal[i])
                     }) {
                         ids.push(i)
                     }
@@ -2072,7 +2078,7 @@ pub mod council_move {
         } else {
             apply_move(&s.board,&mut s.mechs,i,m,dice);
             if s.mechs[i].charge.is_some(){return Err("unexpected charge or DFA");}
-            if s.mechs[i].mwin.is_none(){s.order.remove(0);}
+            if !s.mechs[i].mid_move(){s.order.remove(0);}
             drop_dead(s);
         }
         if overlap(s) {return Err("unresolved movement overlap");}
@@ -2084,7 +2090,7 @@ pub mod council_move {
         if !s.order.is_empty()
             || s.mechs
                 .iter()
-                .any(|m| m.mwin.is_some())
+                .any(|m| m.mid_move())
         {
             return Err("unfinished movement");
         }
@@ -2135,6 +2141,7 @@ pub mod council_move {
         ctx: &phase_history::Prefix,
         actor: usize,
         first: MoveCandidate,
+        failing: Option<u8>,
         seed: u64,
         w: &SearchConfig,
     ) -> Checked<f64> {
@@ -2145,7 +2152,7 @@ pub mod council_move {
             if s.team() != team || !s.eligible().contains(&actor) {
                 return Err("wrong candidate actor");
             }
-            if s.mechs[s.actor()].mwin.is_some() {
+            if s.mechs[s.actor()].mid_move() {
                 if actor != s.actor() {
                     return Err("changed actor inside window");
                 }
@@ -2154,17 +2161,20 @@ pub mod council_move {
             }
             let mut dice = Rng::new(seed);
             let mut policy = Rng::new(seed ^ 0x6158_8C0C_A11C_E5ED);
-            step(&mut s, actor, first, &mut dice)?;
+            bot_sim::boosters::decide_next(failing);
+            let done = step(&mut s, actor, first, &mut dice);
+            bot_sim::boosters::decide_next(None);
+            done?;
             let mut count = 1;
             while !s.order.is_empty() && result(&s) == "truncated" {
-                if count >= 32 {
+                if count >= 4 * bot_sim::mech::MOST_UNITS {
                     return Err("movement window limit");
                 }
                 phase_history::check_cd_state(&s.board, &s.mechs)?;
                 let mut projected = s.clone();
                 projected.mechs = phase_history::movement_view(&s.mechs)?;
                 let mut v = view(&projected, team, s.team());
-                if v.mechs[v.actor()].mwin.is_none() {
+                if !v.mechs[v.actor()].mid_move() {
                     playout_activate(&mut v, team, 11, 11, &w.mc);
                     s.set_actor(v.actor());
                 }
@@ -2235,7 +2245,7 @@ pub mod council_move {
             let mut projected = s.clone();
             projected.mechs = phase_history::movement_view(&s.mechs)?;
             let v = view(&projected, team, team);
-            let joint = v.mechs[v.actor()].mwin.is_none() && v.eligible().len() > 1;
+            let joint = !v.mechs[v.actor()].mid_move() && v.eligible().len() > 1;
             let candidates = forecast::with_orders(s, || menu(&v, seed, w, joint))?;
             let n = candidates.len();
             let mut trace = vec![];
@@ -2252,11 +2262,30 @@ pub mod council_move {
                 for _ in 0..rounds {
                     batch = (budget as usize / alive.len()).max(1);
                     let seeds: Vec<_> = (0..batch).map(|_| rng.next_u64()).collect();
-                    let flat = parallel_map(alive.len() * batch, &s.board, |x| {
-                        let (actor, m) = candidates[alive[x / batch]];
-                        leaf(s, &ctx, actor, m, seeds[x % batch], w)
+                    // Core p.204: a boosted move is played with every device working. Each way of failing is played too,
+                    // once for all moves that it leaves in the same state, and weighed by its chance.
+                    let mut jobs: Vec<_> = alive.iter().map(|&i| (i, (candidates[i].1.boost != 0).then_some(0u8))).collect();
+                    let mut parts = vec![];
+                    for (k, &i) in alive.iter().enumerate() {
+                        let (actor, m) = candidates[i];
+                        for (failed, chance) in bot_sim::boosters::outcomes(&s.mechs[actor], m.boost) {
+                            let same = |j: &(usize, Option<u8>)| j.1 == Some(failed) && candidates[j.0].0 == actor && candidates[j.0].1.boost == m.boost;
+                            let job = if failed == 0 { k } else {
+                                jobs.iter().position(same).unwrap_or_else(|| { jobs.push((i, Some(failed))); jobs.len() - 1 })
+                            };
+                            parts.push((k, job, chance));
+                        }
+                    }
+                    let played = parallel_map(jobs.len() * batch, &s.board, |x| {
+                        let (i, failing) = jobs[x / batch];
+                        let (actor, m) = candidates[i];
+                        leaf(s, &ctx, actor, m, failing, seeds[x % batch], w)
                     });
-                    let flat = without_failures(flat, batch)?;
+                    let played = without_failures(played, batch)?;
+                    let mut flat = vec![0.; alive.len() * batch];
+                    for (k, job, chance) in parts {
+                        for j in 0..batch { flat[k * batch + j] += chance * played[job * batch + j]; }
+                    }
                     for (k, &i) in alive.iter().enumerate() {
                         last[i] = 0.;
                         for j in 0..batch {
@@ -2295,7 +2324,7 @@ pub mod council_move {
             }
             let (actor, movement) = candidates[pick];
             let mut exact = s.clone();
-            if exact.mechs[exact.actor()].mwin.is_none() { exact.set_actor(actor); }
+            if !exact.mechs[exact.actor()].mid_move() { exact.set_actor(actor); }
             check_path(&exact, actor, movement)?;
             Ok(Choice {
                 actor,
@@ -2330,7 +2359,7 @@ pub mod pretender_turn {
         let mut projected = auth.clone();
         projected.mechs = phase_history::movement_view(&auth.mechs)?;
         phase_history::with_prefix(&raw.board, &prefix, || {
-            if projected.mechs[projected.actor()].mwin.is_none() {
+            if !projected.mechs[projected.actor()].mid_move() {
                 projected.activate(Activation::Princess);
                 auth.set_actor(projected.actor());
             }
@@ -2439,7 +2468,7 @@ mod queen_turn {
         let mut view=auth.clone();
         view.mechs=phase_history::movement_view(&auth.mechs)?;
         let ctx=council_move::context(&auth,loser)?;
-        if auth.mechs[auth.actor()].mwin.is_none(){
+        if !auth.mechs[auth.actor()].mid_move(){
             phase_history::with_prefix(&auth.board,&ctx,||view.activate(move_planner::activation_rule(role)));
             auth.set_actor(view.actor());
         }
@@ -2658,14 +2687,22 @@ mod bridge {
 // POOL id...: units that may take this turn
 // WEAPON eq loc slot [id]: ready weapons with MegaMek's equipment number and first critical slot
 // DECL id twist target ws target2 ws2 single aim spotter: the phase's declarations so far
+// ROUNDS id loc:slot:cluster,...: what the bins of LB-X autocannons hold, 1 cluster rounds, 0 slugs
+// LOAD id loc:slot:cluster,...: the load of each declared LB-X autocannon, 1 cluster, 0 slug
+// WAIT id zone offset: the unit walks on this round and is not on the board yet; its UNIT row has no place. MegaMek's zone
+//   (1 NW, clockwise to 8 W, 9 any edge) and how far in it lies
+// BOOST id masc supercharger: each "-" or works:level:target:state. Level: turns in a row as MegaMek counts them; target:
+//   the Avoid Number of the next roll; state: 0 not used this turn, 1 used, 2 failed with its damage still to come, 3 failed
+// RUNONLY id: a booster of the unit failed as it declared a run; it has not moved and must run
 // PHYSICAL id twist spent larm rarm [spotting [flipped]]
 // WINDOW id mode hexes paid backward entered: the actor continues its move after a fall
 // CHARGE id target dfa mp: a charge (0) or DFA (1) declared this turn
+// ACHIT id loc slot: a one-slot autocannon after its first critical hit
 // PENDING id doomed hit(8): damage MegaMek applies at the end of the phase
 // FOCUS own enemy: each side's focus target at the start of the round, or -1
 // SEED n: planning seed
 // END
-// Replies: MOVE id x y facing mp mode route|route..., ACT id, FIRE id twist target eqs [target2 eqs2] [SINGLE ...]
+// Replies: MOVE id x y facing mp mode[:boosters] route|route... (boosters: 1 MASC, 2 supercharger, 3 both), ACT id, FIRE id twist target eqs [target2 eqs2] [SINGLE ...]
 // [AIM ...] [BIN ...] [SPOT ...], PHYS id target kind twist, PASS id, FOCUS own enemy, UNSUPPORTED reason.
 use super::*;
 use bot_sim::{
@@ -2739,6 +2776,27 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64, u64)>) -> R<()> {
     }
     Ok(())
 }
+/// The names in the unit files at `unread`. The first read of a file is slow (disk, virus scanner): 4,305 files took
+/// 18 seconds one by one, so several threads share them.
+fn read_names(root: &Path, files: &[(String, u64, u64)], unread: &[usize]) -> R<Vec<(usize, String)>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || -> R<Vec<(usize, String)>> {
+        let mut out = vec![];
+        while let Some(&i) = unread.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let bytes = fs::read(root.join(&files[i].0)).map_err(|_| "cannot read a unit file")?;
+            out.push((i, java_name(&String::from_utf8_lossy(&bytes)).unwrap_or_default()));
+        }
+        Ok(out)
+    };
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..unread.len().min(8)).map(|_| s.spawn(read)).collect();
+        let mut out = vec![];
+        for t in threads {
+            out.extend(t.join().map_err(|_| "cannot read a unit file")??);
+        }
+        Ok(out)
+    })
+}
 /// name -> relative paths. Cached next to the executable by (path, size, mtime); never written into the data folder.
 fn index(root: &Path) -> R<HashMap<String, Vec<String>>> {
     let mut files = vec![];
@@ -2762,18 +2820,19 @@ fn index(root: &Path) -> R<HashMap<String, Vec<String>>> {
             }
         }
     }
-    let mut changed = old.len() != files.len();
+    let mut names: Vec<Option<String>> = files
+        .iter()
+        .map(|(rel, len, time)| old.get(rel).filter(|(l, t, _)| l == len && t == time).map(|(_, _, n)| n.clone()))
+        .collect();
+    let unread: Vec<usize> = (0..files.len()).filter(|&i| names[i].is_none()).collect();
+    let changed = old.len() != files.len() || !unread.is_empty();
+    for (i, name) in read_names(root, &files, &unread)? {
+        names[i] = Some(name);
+    }
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     let mut rows = String::new();
-    for (rel, len, time) in files {
-        let name = match old.get(&rel) {
-            Some((l, t, n)) if *l == len && *t == time => n.clone(),
-            _ => {
-                changed = true;
-                let bytes = fs::read(root.join(&rel)).map_err(|_| "cannot read a unit file")?;
-                java_name(&String::from_utf8_lossy(&bytes)).unwrap_or_default()
-            }
-        };
+    for ((rel, len, time), name) in files.into_iter().zip(names) {
+        let name = name.unwrap_or_default();
         rows += &format!("{rel}\t{len}\t{time}\t{name}\n");
         if !name.is_empty() {
             out.entry(name).or_default().push(rel);
@@ -2790,14 +2849,10 @@ fn index(root: &Path) -> R<HashMap<String, Vec<String>>> {
     Ok(out)
 }
 
-/// The index, made once: the program keeps the list of unit files while it runs.
+/// The index, made once: the program keeps the list of unit files while it runs. A second caller waits for the first.
 fn unit_files(root: &Path) -> R<&'static HashMap<String, Vec<String>>> {
-    static FILES: std::sync::OnceLock<HashMap<String, Vec<String>>> = std::sync::OnceLock::new();
-    if let Some(files) = FILES.get() {
-        return Ok(files);
-    }
-    let files = index(root)?;
-    Ok(FILES.get_or_init(|| files))
+    static FILES: std::sync::OnceLock<R<HashMap<String, Vec<String>>>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| index(root)).as_ref().map_err(String::clone)
 }
 
 /// Import a spent slot. No damage, explosions or pilot checks.
@@ -2910,7 +2965,7 @@ fn unit(t: &[&str], idx: &HashMap<String, Vec<String>>, root: &Path, _index: u8,
         m.hexes_moved = 0;
     }
     m.movement_heat = match m.move_mode {
-        MoveMode::Jump => m.hexes_moved.max(3),
+        MoveMode::Jump => m.jump_heat(m.hexes_moved),
         v => v as u8,
     };
     let armor: [u8; 11] = csv(t[18])?;
@@ -3054,6 +3109,8 @@ fn damage(b: &Board, m: &mut Mech, armor: [u8; 11], inside: [u8; 8], masks: [u16
             bot_sim::combat::live_flood_hull(m, loc);
         }
     }
+    m.settle_loads();
+    m.count_ams_ammo();
     m.armor = armor;
     m.internal = inside;
     // Lost limbs do not lie where the unit is now; LIMBS rows tell where.
@@ -3090,7 +3147,7 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
     let mut rows = vec![];
     let mut meta: Vec<Vec<String>> = vec![];
     let mut ended = false;
-    for line in lines.take(b.hexes.len() + 128) {
+    for line in lines.take(4 * b.hexes.len() + 1024) {
         let line = line.map_err(|_| "invalid utf8")?;
         let t: Vec<_> = line.split('\t').collect();
         match t[0] {
@@ -3124,8 +3181,8 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
                     put_hex_fire(b.get_mut(c), fire, smoke);
                 }
             }
-            "UNIT" | "GONE" if rows.len() < 16 => rows.push(line),
-            "MOVECTX" | "SLOTS" | "POOL" | "WEAPON" | "PHYSICAL" | "EXCLUDE" | "FOCUS" | "SEED" | "CHECK" | "WINDOW" | "SHOULDER" | "PENDING" | "CHARGE" | "DECL" | "PHASE" | "USED" | "PDECL" | "CDORDER" | "XHEX" | "XFIND" | "XSPOT" | "OWNBIN" | "HELD" | "RUBBLE" | "LIMBS" | "TAGGED" => meta.push(t.iter().map(|s| s.to_string()).collect()),
+            "UNIT" | "GONE" if rows.len() < bot_sim::mech::MOST_UNITS => rows.push(line),
+            "MOVECTX" | "SLOTS" | "POOL" | "WEAPON" | "PHYSICAL" | "EXCLUDE" | "FOCUS" | "SEED" | "CHECK" | "WINDOW" | "SHOULDER" | "PENDING" | "CHARGE" | "DECL" | "PHASE" | "USED" | "PDECL" | "CDORDER" | "XHEX" | "XFIND" | "XSPOT" | "OWNBIN" | "HELD" | "RUBBLE" | "LIMBS" | "ROUNDS" | "LOAD" | "RUNONLY" | "BOOST" | "TAGGED" | "WAIT" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS" => meta.push(t.iter().map(|s| s.to_string()).collect()),
             "END" if t.len() == 1 => {
                 ended = true;
                 break;
@@ -3151,25 +3208,65 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
             return Err("PENDING row repeated".into());
         }
     }
+    let mut waits: HashMap<i32, u8> = HashMap::new();
+    for r in meta.iter().filter(|r| r[0] == "WAIT") {
+        let [_, id, zone, offset] = r.as_slice() else { return Err("WAIT fields".into()) };
+        let (zone, offset): (usize, u8) = (number(zone)?, number(offset)?);
+        let zone = *[4u8, 0, 5, 1, 6, 2, 7, 3, 8].get(zone.wrapping_sub(1)).ok_or("WAIT zone")?;
+        if !matches!(kind.as_str(), "FOCUS" | "ACT" | "MOVE") || offset > 24 || i32::from(offset) * 2 >= i32::from(b.width.min(b.height))
+            || waits.insert(number(id)?, zone + 10 * offset).is_some() {
+            return Err("WAIT row".into());
+        }
+    }
+    let mut boosts: HashMap<i32, [bot_sim::boosters::Booster; 2]> = HashMap::new();
+    for r in meta.iter().filter(|r| r[0] == "BOOST") {
+        let [_, id, masc, supercharger] = r.as_slice() else { return Err("BOOST fields".into()) };
+        let mut both = [bot_sim::boosters::Booster::default(); 2];
+        for (b, text) in both.iter_mut().zip([masc, supercharger]).filter(|x| x.1 != "-") {
+            let v: Vec<&str> = text.split(':').collect();
+            let [works, level, _, state] = v[..] else { return Err("BOOST device".into()) };
+            let state: u8 = number(state)?;
+            if state > 3 {
+                return Err("BOOST state".into());
+            }
+            *b = bot_sim::boosters::Booster { works: flag(works)?, level: number(level)?, used: state > 0, failed: state > 1, owed: state == 2 };
+        }
+        if boosts.insert(number(id)?, both).is_some() {
+            return Err("BOOST row repeated".into());
+        }
+    }
     let window: Option<i32> = meta.iter().find(|r| r[0] == "WINDOW").and_then(|r| r.get(1)?.parse().ok());
     for line in rows {
         let t: Vec<&str> = line.split('\t').collect();
         let pending = t.get(1).and_then(|v| v.parse::<i32>().ok()).and_then(|v| pend.get(&v).copied());
-        let r = unit(&t, idx, &root, units.len() as u8, &b, pending)?;
+        let mut r = unit(&t, idx, &root, units.len() as u8, &b, pending)?;
+        // What a device can do comes from MegaMek alone.
+        r.m.boosters = boosts.get(&r.id).copied().unwrap_or_default();
         // The actor may lie in another unit's hex while it continues its move after a fall; no other overlap is
         // allowed.
         let fallen = |k: usize| window == Some(ids[k]) || window == Some(r.id);
-        if ids.contains(&r.id) || (r.m.alive && (0..units.len()).any(|k| units[k].alive && units[k].pos == r.m.pos && !fallen(k))) {
+        if ids.contains(&r.id) || (r.m.alive && !waits.contains_key(&r.id)
+            && (0..units.len()).any(|k| units[k].alive && units[k].pos == r.m.pos && !fallen(k) && !waits.contains_key(&ids[k]))) {
             return Err("ambiguous roster or overlap".into());
         }
         ids.push(r.id);
         units.push(r.m);
         views.push(r.view);
     }
-    if env::var_os("BOT_DUMP_UNITS").is_some() {
-        for (k, m) in units.iter().enumerate() {
-            eprintln!("MECH\t{}\t{m:?}", ids[k]);
+    for team in 0..2 {
+        let mut zones: Vec<u8> = waits.values().copied().collect();
+        zones.sort_unstable();
+        zones.dedup();
+        for zone in zones {
+            let k: Vec<usize> = (0..units.len()).filter(|&k| units[k].team == team && waits.get(&ids[k]) == Some(&zone)).collect();
+            if k.iter().any(|&k| !units[k].alive || units[k].moved_this_turn) {
+                return Err("WAIT of a unit that is gone or moved".into());
+            }
+            bot_sim::map_entry::park(&b, &mut units, &k, zone);
         }
+    }
+    if waits.keys().any(|id| !ids.contains(id)) {
+        return Err("WAIT of no unit".into());
     }
     import_check(&ids, &units, &views, &meta, round);
     read_charge_orders(&b, &ids, &meta, &mut units, kind == "PHYS")?;
@@ -3219,6 +3316,11 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
     bot_sim::combat::refresh_pods(&b, &mut units);
     let mut s = Snap { kind, policy, round, actor, b, units, ids, meta };
     read_items(&mut s)?;
+    if env::var_os("BOT_DUMP_UNITS").is_some() {
+        for (id, m) in s.ids.iter().zip(&s.units) {
+            eprintln!("MEK\t{id}\t{m:?}");
+        }
+    }
     Ok(s)
 }
 /// The planning seed: a SEED row, or a fixed hash of round and actor.
@@ -3420,6 +3522,14 @@ fn declared_attack(mv: &MoveCandidate) -> Option<(u8, usize)> {
 }
 fn routes(b: &Board, units: &[Mech], i: usize, mv: &MoveCandidate) -> Vec<String> {
     let m = &units[i];
+    if m.walk_on != 0 {
+        // Core p.37: "E<x>.<y>.<facing>:" names the entry hex; the steps from there follow.
+        let Some((u, e)) = bot_sim::map_entry::at_origin_beside(b, m, mv, units) else { return vec![] };
+        let mut on = units.to_vec();
+        on[i] = u;
+        let steps = if mv.mode != MoveMode::Jump && mv.dest == e && mv.facing == u.facing { vec![String::new()] } else { routes(b, &on, i, mv) };
+        return steps.into_iter().map(|r| format!("E{}.{}.{}:{r}", e.x, e.y, u.facing)).collect();
+    }
     // Core p.51: a standing unit's drop is the same move standing, then P (1 MP, same facing).
     if mv.end_prone && !m.prone {
         let mut up = mv.clone();
@@ -3432,6 +3542,9 @@ fn routes(b: &Board, units: &[Mech], i: usize, mv: &MoveCandidate) -> Vec<String
     }
     // MP already spent this turn; the route continues the same move.
     let paid = m.mwin.map_or(0, |w| w.paid);
+    if m.run_only && mv.mp_spent == 0 {
+        return vec!["H".into()];
+    }
     if mv.end_prone {
         // Prone units may hold or turn in place.
         if mv.dest == m.pos && (mv.mode == MoveMode::Stationary || (m.mwin.is_some() && mv.facing == m.facing && mv.mp_spent == paid)) {
@@ -3534,7 +3647,7 @@ fn movement_state(s: &Snap) -> R<(PublicState, u8)> {
     }
     if s.meta.iter().any(|r| !matches!(
         r[0].as_str(), "MOVECTX" | "SLOTS" | "POOL" | "FOCUS" | "WINDOW" |
-        "SEED" | "CHECK" | "SHOULDER" | "PENDING" | "HELD" | "CDORDER" | "LIMBS"
+        "SEED" | "CHECK" | "SHOULDER" | "PENDING" | "HELD" | "CDORDER" | "LIMBS" | "ROUNDS" | "RUBBLE" | "RUNONLY" | "BOOST" | "WAIT" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS"
     )) {
         return Err("unexpected movement metadata".into());
     }
@@ -3544,7 +3657,7 @@ fn movement_state(s: &Snap) -> R<(PublicState, u8)> {
     if !eligible(actor) && !(actor.alive && !actor.is_immobile() && window.is_some()) {
         return Err("ineligible movement actor".into());
     }
-    let anchor = if role(&s.policy)? == 17 && window.is_none() {
+    let anchor = if role(&s.policy)? == 17 && !actor.mid_move() {
         s.units.iter().position(|m| m.team == 0 && eligible(m)).ok_or("no unit may move")?
     } else {
         s.actor
@@ -3599,9 +3712,36 @@ fn movement_state(s: &Snap) -> R<(PublicState, u8)> {
     Ok((PublicState { board: s.b.clone(), mechs: units, order, focus: absolute_focus }, loser))
 }
 
-fn movement(s: &Snap) -> R<String> {
+/// Council's answer to an ACT request, for the MOVE request that follows it: the search is the same.
+struct Chosen { asked: Vec<u8>, turn: Turn, unit: usize, movement: MoveCandidate }
+/// What a request makes of its rows besides the board and the units: the order, the focus targets, the initiative
+/// loser and the seed.
+type Turn = (Vec<usize>, [Option<usize>; 2], u8, u64);
+static CHOSEN: std::sync::Mutex<Option<Chosen>> = std::sync::Mutex::new(None);
+
+/// Every byte of the request except its kind, its unit and the POOL row, in which an ACT and its MOVE must differ.
+fn same_turn(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut lines = raw.split_inclusive(|&c| c == b'\n');
+    let head: Vec<&[u8]> = lines.next()?.split(|&c| c == b'\t').collect();
+    if head.len() != 7 || !matches!(head[1], b"ACT" | b"MOVE") {
+        return None;
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for k in [0, 2, 3, 5, 6] {
+        out.extend_from_slice(head[k]);
+        out.push(b'\t');
+    }
+    lines.filter(|l| !l.starts_with(b"POOL\t")).for_each(|l| out.extend_from_slice(l));
+    Some(out)
+}
+
+fn movement(s: &Snap, chosen: Option<Chosen>) -> R<String> {
     let (state, loser) = movement_state(s)?;
-    let (i, mv) = super::bot_turn::try_move(&state, loser, required_seed(s)?, role(&s.policy)?)?;
+    let (role, seed) = (role(&s.policy)?, required_seed(s)?);
+    let (i, mv) = match chosen {
+        Some(c) if c.turn == (state.order.clone(), state.focus, loser, seed) => (c.unit, c.movement),
+        _ => super::bot_turn::try_move(&state, loser, seed, role)?,
+    };
     if i != s.actor {
         return Err("MOVE names another unit than the bot chose".into());
     }
@@ -3621,8 +3761,11 @@ fn movement(s: &Snap) -> R<String> {
         return Err(format!("no route for {mv:?}"));
     }
     let reply = format!(
-        "MOVE\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-        s.ids[i], mv.dest.x, mv.dest.y, mv.facing, mv.mp_spent, mv.mode as u8, paths.join("|")
+        "MOVE\t{}\t{}\t{}\t{}\t{}\t{}{}\t{}",
+        s.ids[i], mv.dest.x, mv.dest.y, mv.facing, mv.mp_spent,
+        // MegaMek keeps the declared run of a unit that then stands still.
+        if s.units[i].run_only && mv.mp_spent == 0 { 0 } else { mv.mode as u8 },
+        if mv.boost == 0 { String::new() } else { format!(":{}", mv.boost) }, paths.join("|")
     );
     if env::var_os("BOT_MOVE_LOG").as_deref() == Some(std::ffi::OsStr::new("1")) {
         eprintln!("MOVE-LOG\t{}\t{}\t{}\t{}\t{:?}", s.ids[i], required_seed(s)?, mv.key(),
@@ -3631,9 +3774,16 @@ fn movement(s: &Snap) -> R<String> {
     Ok(reply)
 }
 
-fn activation(s: &Snap) -> R<String> {
+fn activation(s: &Snap, asked: Option<Vec<u8>>) -> R<String> {
     let (state, loser) = movement_state(s)?;
-    let i = super::bot_turn::try_activate(&state, loser, role(&s.policy)?, required_seed(s)?)?;
+    let (role, seed) = (role(&s.policy)?, required_seed(s)?);
+    let i = if let (17, Some(asked)) = (role, asked) {
+        let (unit, movement) = super::bot_turn::try_move(&state, loser, seed, role)?;
+        *CHOSEN.lock().unwrap() = Some(Chosen { asked, turn: (state.order.clone(), state.focus, loser, seed), unit, movement });
+        unit
+    } else {
+        super::bot_turn::try_activate(&state, loser, role, seed)?
+    };
     if !state.order.contains(&i) || state.mechs[i].team != state.mechs[s.actor].team {
         return Err("ACT choice outside the eligible pool".into());
     }
@@ -3693,6 +3843,19 @@ fn turn_pool(s: &Snap) -> R<Option<Vec<usize>>> {
 fn read_items(s: &mut Snap) -> R<()> {
     use bot_sim::mech::MeleeWeapon;
     let mut seen = HashSet::new();
+    // The bins come first: the guns are loaded from them.
+    for row in s.meta.iter().filter(|r| r[0] == "ROUNDS") {
+        let [_, id, bins] = row.as_slice() else { return Err("ROUNDS fields".into()) };
+        let m = &mut s.units[actor_index(&s.ids, id)?];
+        for bin in bins.split(',') {
+            let (key, cluster) = bin.rsplit_once(':').ok_or("ROUNDS bin")?;
+            let CritSlot::Ammo(b) = crit_at(m, key)? else { return Err("ROUNDS of no bin".into()) };
+            if !m.set_rounds(b as usize, flag(cluster)?) {
+                return Err("ROUNDS of another weapon".into());
+            }
+        }
+        m.settle_loads();
+    }
     for row in &s.meta {
         match row[0].as_str() {
             "HELD" => {
@@ -3707,11 +3870,63 @@ fn read_items(s: &mut Snap) -> R<()> {
                     _ => return Err("HELD kind".into()),
                 };
             }
-            "RUBBLE" => {
-                let [_, x, y] = row.as_slice() else { return Err("RUBBLE fields".into()) };
+            "RUNONLY" => {
+                let [_, id] = row.as_slice() else { return Err("RUNONLY fields".into()) };
+                let m = &mut s.units[actor_index(&s.ids, id)?];
+                if m.moved_this_turn || m.mwin.is_some() {
+                    return Err("RUNONLY of a unit that moved".into());
+                }
+                m.run_only = true;
+            }
+            "LOAD" => {
+                let [_, id, guns] = row.as_slice() else { return Err("LOAD fields".into()) };
+                let i = actor_index(&s.ids, id)?;
+                for gun in guns.split(',') {
+                    let (key, cluster) = gun.rsplit_once(':').ok_or("LOAD gun")?;
+                    let w = weapon_at(&s.units[i], key)?;
+                    if !s.units[i].load_cluster(w, flag(cluster)?) {
+                        return Err("LOAD of another weapon".into());
+                    }
+                }
+            }
+            "RUBBLE" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" => {
+                let [kind, x, y] = row.as_slice() else { return Err("ground fields".into()) };
                 let hex = Coord::new(number(x)?, number(y)?);
-                if !s.b.in_bounds(hex) { return Err("RUBBLE bounds".into()); }
-                s.b.get_mut(hex).rubble = true;
+                if !s.b.in_bounds(hex) { return Err("ground bounds".into()); }
+                let h = s.b.get_mut(hex);
+                *match kind.as_str() {
+                    "RUBBLE" => &mut h.rubble,
+                    "SWAMP" => &mut h.swamp,
+                    "SAND" => &mut h.sand,
+                    "MUD" => &mut h.mud,
+                    "LOW" => &mut h.low,
+                    "ACID" => &mut h.acid,
+                    _ => &mut h.pit,
+                } = true;
+            }
+            "MAGMA" => {
+                let [_, x, y, level] = row.as_slice() else { return Err("MAGMA fields".into()) };
+                let (hex, level) = (Coord::new(number(x)?, number(y)?), number::<u8>(level)?);
+                if !s.b.in_bounds(hex) || !(1..=2).contains(&level) { return Err("MAGMA bounds".into()); }
+                s.b.get_mut(hex).magma = level;
+            }
+            "LOWVIS" => {
+                let [_, id, seen] = row.as_slice() else { return Err("LOWVIS fields".into()) };
+                let i = actor_index(&s.ids, id)?;
+                s.units[i].obscured = 1 + u8::from(flag(seen)?);
+            }
+            "STUCK" => {
+                // 1 stuck in magma, 2 stuck again once it stands up, 3 both
+                let [_, id, how] = row.as_slice() else { return Err("STUCK fields".into()) };
+                let i = actor_index(&s.ids, id)?;
+                let how: u8 = number(how)?;
+                (s.units[i].stuck, s.units[i].held_prone) = (how & 1 != 0, how & 2 != 0);
+            }
+            "WARM" => {
+                // Heat from outside so far this turn: fire and hits, and magma
+                let [_, id, outside, magma] = row.as_slice() else { return Err("WARM fields".into()) };
+                let i = actor_index(&s.ids, id)?;
+                (s.units[i].outside_heat, s.units[i].magma_heat) = (number(outside)?, number(magma)?);
             }
             "TAGGED" => {
                 // A hit with TAG in the phase before this one.
@@ -3719,8 +3934,19 @@ fn read_items(s: &mut Snap) -> R<()> {
                 let (i, t) = (actor_index(&s.ids, id)?, actor_index(&s.ids, target)?);
                 s.units[i].tagged = Some(t);
             }
+            "ACHIT" => {
+                // The first critical hit on a one-slot autocannon (Core p.183). MegaMek leaves its slot undamaged, so the
+                // slots of the UNIT row do not show it.
+                let [_, id, loc, slot] = row.as_slice() else { return Err("ACHIT fields".into()) };
+                let m = &mut s.units[actor_index(&s.ids, id)?];
+                let w = weapon_at(m, &format!("{loc}:{slot}"))?;
+                let w = &mut m.weapons[w];
+                if !w.wtype.is_autocannon() || w.wtype.spec().crit_slots != 1 { return Err("ACHIT weapon".into()); }
+                w.ac_damaged = true;
+            }
             "LIMBS" => {
-                // Severed limbs in a hex. Whose they were is not known, so each goes to a limb that is gone.
+                // Severed limbs in a hex. MegaMek keeps their number, not whose they were, and any unit may pick up any of
+                // them. So each goes to a limb that is gone, no matter which.
                 let [_, x, y, count] = row.as_slice() else { return Err("LIMBS fields".into()) };
                 let hex = Coord::new(number(x)?, number(y)?);
                 if !s.b.in_bounds(hex) { return Err("LIMBS bounds".into()); }
@@ -3753,8 +3979,8 @@ fn finish_fire_line(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32
         }
         let m = &s.units[i];
         let source = match equipment_rules::findable_club(&s.b, m) {
-            Some(MeleeWeapon::Club) => return Err("unsupported girder".into()),
             _ if equipment_rules::limb_in_hex(&s.units, m.pos).is_some() => "LIMB",
+            Some(MeleeWeapon::Club) => "GIRDER",
             Some(MeleeWeapon::TreeClub) => "TREE",
             _ => return Err("missing club source".into()),
         };
@@ -3817,7 +4043,7 @@ fn capture(s: &Snap) -> R<Captured> {
     let phase = PublicPhase {session: number(session)?, round: number(round)?, observer: number(observer)?,
                              loser: number(loser)?, used: [number(used0)?, number(used1)?]};
     if s.kind != "FIRE" || phase.session == 0 || phase.observer > 1 || phase.loser > 1
-        || s.round < 1 || phase.round != s.round as u32 || s.units.len() > 8 || s.ids.iter().any(|&id| id < 0)
+        || s.round < 1 || phase.round != s.round as u32 || s.units.len() > bot_sim::mech::MOST_UNITS || s.ids.iter().any(|&id| id < 0)
         || s.meta.iter().any(|r| matches!(r[0].as_str(), "WINDOW" | "SLOTS" | "PHYSICAL")) {
         return Err("invalid FIRE context".into());
     }
@@ -3914,7 +4140,8 @@ fn capture(s: &Snap) -> R<Captured> {
                 finders.push(match kind.as_str() {
                     "TREE" => Finder::Tree(actor(id)?),
                     "LIMB" => Finder::Limb(actor(id)?),
-                    _ => return Err("only trees and limbs are supported as clubs".into()),
+                    "GIRDER" => Finder::Girder(actor(id)?),
+                    _ => return Err("only trees, limbs and girders are supported as clubs".into()),
                 });
             }
             "XSPOT" => {
@@ -3973,7 +4200,10 @@ fn fire_alt(s: &Snap, pool: Vec<usize>, rd: &mut dyn io::BufRead, phase: Option<
         return Err("unsupported context or retry".into());
     }
     let current_pool = bot_sim::alternating_turns::fire_pool(&mechs,team,prefix.declared());
-    if pool != current_pool {return Err("inconsistent shooting pool".into())}
+    if pool != current_pool {
+        let ids = |p: &[usize]| p.iter().map(|&i| s.ids[i].to_string()).collect::<Vec<_>>().join(",");
+        return Err(format!("inconsistent shooting pool: sent {}, expected {}", ids(&pool), ids(&current_pool)).into());
+    }
     let mut f = focus(s)?;
     if team == 1 {f.swap(0,1);}
     let auth = PublicState {board:s.b.clone(), mechs:mechs.clone(), order:vec![], focus:f};
@@ -3990,13 +4220,12 @@ fn fire_alt(s: &Snap, pool: Vec<usize>, rd: &mut dyn io::BufRead, phase: Option<
         }
         let spots: Vec<_> = named_spotter(&d).into_iter().flat_map(|k|
             indirect_targets(&s.b,&mechs,&d).into_iter().map(move |t| (k,t,0))).collect();
-        finish_fire_line(s,i,&d,&map,fire_line(s,i,&d,&map,&spots)?)
+        finish_fire_line(s,i,&d,&map,fire_line(s,&mechs[i],i,&d,&map,&spots)?)
     })
 }
 
-/// The FIRE reply for attacker `i`'s declaration `d`; PASS when it fires nothing MegaMek can fire.
-fn fire_line(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], spots: &[(usize, usize, i32)]) -> R<String> {
-    let a = &s.units[i];
+/// The FIRE reply for attacker `i`'s declaration `d`, `a` being the attacker with that load in its guns; PASS when it fires nothing MegaMek can fire.
+fn fire_line(s: &Snap, a: &Mech, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], spots: &[(usize, usize, i32)]) -> R<String> {
     let eqs = |mask: u32| -> Vec<String> {
         (0..map.len()).filter(|k| mask & (1 << k) != 0).filter_map(|k| map[k].map(|e| e.to_string())).collect()
     };
@@ -4017,7 +4246,9 @@ fn fire_line(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], spo
         if (d.weapon_mask | d.secondary_weapon_mask) & (1 << w) == 0 {
             continue;
         }
-        if let Some(bin) = named_bin(d, w) {
+        // The gun may hold its other load: an LB-X autocannon always names its bin.
+        let only = || a.weapons[w].wtype.other_load().and_then(|_| bot_sim::equipment_rules::bin_options(a, w).first().copied());
+        if let Some(bin) = named_bin(d, w).or_else(only) {
             let eq = eq.ok_or("unmapped weapon with named bin")?;
             let loc = a.ammo[bin as usize].loc as usize;
             let slot = a.crits[loc].iter().position(|&c| c == CritSlot::Ammo(bin)).ok_or("unmapped ammo bin")?;
@@ -4112,6 +4343,7 @@ fn planned_spotters(b: &Board, mechs: &[Mech], decls: &[WeaponDeclaration], i: u
                     continue;
                 }
                 let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
+                    - bot_sim::probe::spotter_relief(b, a, m, tgt)
                     + i32::from(attacking[k]);
                 if best.map_or(true, |x| cost < x.0) {
                     best = Some((cost, k));
@@ -4253,9 +4485,9 @@ fn focus_request(s: &Snap) -> R<String> {
 
 fn decide() -> R<String> {
     let arg = env::args().nth(3).filter(|_|env::args().nth(2).as_deref()==Some("--phase"));
-    answer(&mut io::stdin().lock(), arg.as_deref())
+    answer(&mut io::stdin().lock(), arg.as_deref(), None, None)
 }
-fn answer(rd: &mut dyn io::BufRead, phase: Option<&str>) -> R<String> {
+fn answer(rd: &mut dyn io::BufRead, phase: Option<&str>, asked: Option<Vec<u8>>, chosen: Option<Chosen>) -> R<String> {
     let s = parse(rd)?;
     if phase.is_some() && !matches!(s.kind.as_str(), "FIRE" | "PHYS") {return Err("unexpected phase".into());}
     role(&s.policy)?;
@@ -4263,9 +4495,9 @@ fn answer(rd: &mut dyn io::BufRead, phase: Option<&str>) -> R<String> {
     bot_sim::los::set_model_board(Some(&s.b));
     match s.kind.as_str() {
         "FOCUS" => focus_request(&s),
-        "ACT" => activation(&s),
+        "ACT" => activation(&s, asked),
         "PHYS" => physical_request(&s, rd, phase),
-        "MOVE" => movement(&s),
+        "MOVE" => movement(&s, chosen),
 
         "FIRE" => fire_alt(&s, turn_pool(&s)?.ok_or("missing FIRE pool")?, rd, phase),
 
@@ -4273,7 +4505,8 @@ fn answer(rd: &mut dyn io::BufRead, phase: Option<&str>) -> R<String> {
     }
 }
 
-// One worker process per seat. Each request runs in its own thread with fresh rules, board, caches and registries.
+// One worker process per seat. Each request runs in its own thread with fresh rules, board, caches and registries;
+// CHOSEN and the list of unit files are all that outlives it.
 fn worker_answer(body: Vec<u8>) -> R<String> {
     use std::io::Cursor;
     bot_sim::move_rules::set_all_off(false);
@@ -4286,8 +4519,11 @@ fn worker_answer(body: Vec<u8>) -> R<String> {
         return Err("invalid phase argument".into());
     }
     let raw = &body[cut+1..];
+    let asked = same_turn(raw);
+    // Only the very next request may use the answer.
+    let chosen = CHOSEN.lock().unwrap().take().filter(|c| raw.starts_with(b"BOT2\tMOVE\t") && asked.as_ref() == Some(&c.asked));
     let mut rd = Cursor::new(raw);
-    let result = answer(&mut rd, (!header.is_empty()).then_some(header))?;
+    let result = answer(&mut rd, (!header.is_empty()).then_some(header), asked, chosen)?;
     if rd.position()!=raw.len() as u64 {return Err("trailing request bytes".into());}
     Ok(result)
 }
@@ -4297,6 +4533,10 @@ fn serve() -> io::Result<()> {
     let mut rd = io::stdin().lock();
     let mut tx = io::stdout().lock();
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "malformed request length");
+    // List the unit files now, not at the first request. An error is reported by the request that needs the list.
+    if let Some(root) = env::args_os().nth(1).map(PathBuf::from) {
+        std::thread::spawn(move || drop(unit_files(&root)));
+    }
     loop {
         let mut len = Vec::with_capacity(9);
         if Read::by_ref(&mut rd).take(9).read_until(b'\n', &mut len)? == 0 {return Ok(());}
@@ -4384,6 +4624,14 @@ fn import_check(ids: &[i32], units: &[Mech], views: &[Option<Mech>], meta: &[Vec
         ];
         if native[..] != java[..] {
             out.push_str(&format!("{round}\t{id}\tnative={native:?}\tjava={java:?}\n"));
+        }
+    }
+    for r in meta.iter().filter(|r| r[0] == "BOOST" && r.len() == 4) {
+        let Some(k) = r[1].parse::<i32>().ok().and_then(|id| ids.iter().position(|&v| v == id)) else { continue };
+        for (b, text) in units[k].boosters.iter().zip(&r[2..]).filter(|x| x.1 != "-") {
+            if text.split(':').nth(2) != Some(b.target().to_string().as_str()) {
+                out.push_str(&format!("{round}\t{}\tbooster target {} for {text}\n", r[1], b.target()));
+            }
         }
     }
     for r in meta.iter().filter(|r| r[0] == "SHOULDER" && r.len() == 4) {
@@ -4586,7 +4834,7 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
                     attacker_idx: i, target_idx: t, kind, physical_twist: number(twist)?,
                 });
             }
-            Some("PHASE" | "USED" | "POOL" | "CHECK" | "SHOULDER" | "RUBBLE" | "PENDING" | "CDORDER" | "LIMBS") => {}
+            Some("PHASE" | "USED" | "POOL" | "CHECK" | "SHOULDER" | "RUBBLE" | "PENDING" | "CDORDER" | "LIMBS" | "ROUNDS" | "BOOST" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS") => {}
             _ => return Err("unexpected physical metadata".into()),
         }
     }
@@ -4663,6 +4911,26 @@ fn kick_leg(board: &Board, roster: &[Mech], choice: PhysicalDeclaration) -> R<(&
     }
 }
 
+#[cfg(test)]
+#[test]
+fn a_kick_that_needs_more_than_12_has_no_leg() {
+    let file = PathBuf::from(env::var_os("BOT_TEST_MEKS").expect("BOT_TEST_MEKS")).join("3039u/Quickdraw QKD-4G.mtf");
+    let mut roster = vec![mtf::parse_mtf_file(&file, 0, 0).unwrap(), mtf::parse_mtf_file(&file, 1, 1).unwrap()];
+    (roster[0].pos, roster[1].pos, roster[0].facing) = (Coord::new(5, 5), Coord::new(5, 4), 0);
+    let board = Board::new_flat(16, 17);
+    let kick = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::Kick, physical_twist: 0 };
+    let leg = |roster: &[Mech]| kick_leg(&board, roster, kick);
+    // Piloting less 1, plus 2 for each damaged actuator of either leg (Core p.81).
+    (roster[0].piloting, roster[0].leg_upper_lower_hits) = (7, [1, 2]);
+    assert_eq!(leg(&roster).unwrap().1.unwrap().0, 12);
+    roster[0].piloting = 8;
+    assert_eq!(leg(&roster), Err("no leg can kick".into()));
+    roster[0].leg_fired_this_turn = [true, false];
+    assert_eq!(leg(&roster), Err("no leg can kick".into()));
+    roster[0].piloting = 7;
+    assert_eq!(leg(&roster).unwrap().0, "KickRight");
+}
+
 fn physical_line(
     s: &Snap, choice: PhysicalDeclaration, marked: bool, kick: Option<(&str, Option<(i32,u8)>)>
 ) -> R<String> {
@@ -4733,7 +5001,7 @@ pub mod play {
 }
 fn main() {
     if std::env::args().len() == 2 && std::env::args().nth(1).as_deref() == Some("--identity") {
-        println!("Queen v0.1.1");
+        println!("Queen v0.1.2");
         return;
     }
     if std::env::var_os("BOT_THREADS").is_some_and(|v| !(1..=MAX_THREADS).any(|n| v == *n.to_string())) {

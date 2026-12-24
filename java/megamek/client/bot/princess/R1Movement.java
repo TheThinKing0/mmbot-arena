@@ -20,7 +20,7 @@ final class R1Movement {
                 "MOVECTX requires team initiative");
         var turn = g.getTurn();
         require(actor != null && turn != null && g.getEntity(actor.getId()) == actor
-                && actor.isDeployed() && actor.getPosition() != null && !actor.isHidden()
+                && (BotWire.waiting(g, actor) || actor.isDeployed() && actor.getPosition() != null) && !actor.isHidden()
                 && !actor.isDone() && !actor.isDestroyed() && !actor.isDoomed()
                 && turn.isValid(actor.getOwnerId(), actor, g), "MOVECTX requires an active own turn");
 

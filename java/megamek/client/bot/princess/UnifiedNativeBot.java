@@ -119,7 +119,24 @@ public class UnifiedNativeBot extends PrincessFixed {
         this.manualDeploy = manualDeploy;
         this.planningSeed = resolvePlanningSeed();
         // Failure is not fatal: Princess Fixed plays instead.
-        ensureExecutableVerified();
+        if (ensureExecutableVerified()) {
+            startWorkerEarly();
+        }
+    }
+
+    /**
+     * Starts the bot program when the bot joins, so that it lists the unit files while the players are in the lobby. The
+     * first list after an install takes many seconds, which otherwise fall on the bot's first decision.
+     */
+    private void startWorkerEarly() {
+        Thread.ofPlatform().daemon().name(getName() + " program start").start(() -> {
+            try {
+                ensureWorker(verifiedExe);
+            } catch (IOException | RuntimeException failure) {
+                // The first decision starts it again and reports what is wrong.
+                LOGGER.info("{}: bot program not started early: {}", getName(), failure.getMessage());
+            }
+        });
     }
 
     private static long resolvePlanningSeed() {
@@ -137,6 +154,24 @@ public class UnifiedNativeBot extends PrincessFixed {
     @Override
     public AIType getAIType() {
         return aiType;
+    }
+
+    /**
+     * Queen and Council fight on with a crippled 'Mech and shoot at one, so Princess Fixed does too in the turns it plays
+     * for them. Without this it would turn for the map's edge and hold its fire in such a turn. Also called while
+     * Princess is built.
+     */
+    @Override
+    public void setBehaviorSettings(BehaviorSettings settings) {
+        BehaviorSettings own;
+        try {
+            own = settings.getCopy();  // the caller's may be a preset that all bots share
+        } catch (PrincessException failure) {
+            LOGGER.error("", failure);
+            return;
+        }
+        own.setForcedWithdrawal(false);
+        super.setBehaviorSettings(own);
     }
 
     public String nativeRole() {

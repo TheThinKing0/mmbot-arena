@@ -1,0 +1,487 @@
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -270,4 +270,9 @@ public abstract class RulesEquipment {
+     public int getBoosterIdleTurnDecrease(Entity unit, boolean usedTurnBefore) {
+         return usedTurnBefore ? 2 : 1;
+     }
++
++    /** The slots that take a failed booster's critical hits when they are held until the end of the movement. */
++    public List<CriticalSlot> pickHeldBoosterCriticalSlots(Entity entity, int location, int hits) {
++        return List.of();
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -49,6 +49,8 @@ import megamek.common.rolls.Roll;
+ import megamek.common.rules.RulesEquipment;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
++import megamek.common.units.QuadMek;
++import megamek.common.units.TripodMek;
+ 
+ public class CoreRulesEquipment extends RulesEquipment {
+ 
+@@ -215,51 +217,45 @@ public class CoreRulesEquipment extends RulesEquipment {
+         return hits;
+     }
+ 
+-    /**
+-     * {@inheritDoc}
+-     * Masc failure critical. Core p.204
+-     */
++    /** {@inheritDoc} Core p.204; the slots only count the hits, pickHeldBoosterCriticalSlots replaces them. */
+     @Override
+     public void doMascFailureCrits(Entity entity, HashMap<Integer, List<CriticalSlot>> vCriticalSlots, int hits) {
+-        // No hits, early return
+         if (hits == 0) {
+             return;
+         }
+-        ArrayList<Integer> legLocations = new ArrayList<>();
+-        // We need a random hit location of a leg
+-        for (int loc = 0; loc < entity.locations(); loc++) {
+-            if (entity.locationIsLeg(loc)) {
+-                legLocations.add(loc);
+-            }
++        int leg = rollBoosterFailureLeg(entity);
++        if (leg == Entity.LOC_NONE) {
++            return;
+         }
+-        int randomLeg = Compute.randomInt(legLocations.size());
+-        int selectedLeg = legLocations.get(randomLeg);
+-
+-        vCriticalSlots.put(selectedLeg, new LinkedList<>());
+-        int numCritSlots = entity.getNumberOfCriticalSlots(selectedLeg);
+-
+-        ArrayList<Integer> potentialSlots = new ArrayList<>();
++        List<CriticalSlot> intact = intactSlots(entity, leg);
++        vCriticalSlots.put(leg, new LinkedList<>(intact.subList(0, Math.min(hits, intact.size()))));
++    }
+ 
+-        // Populate the List with the potential critical slot numbers
+-        for (int critSlot = 0; critSlot < numCritSlots; critSlot++) {
+-            CriticalSlot slot = entity.getCritical(selectedLeg,critSlot);
+-            if (slot != null && slot.isHittable()) {
+-                potentialSlots.add(critSlot);
+-            }
++    /** Core pp.81, 239, Kick Location Table */
++    private static int rollBoosterFailureLeg(Entity entity) {
++        if (entity instanceof TripodMek) {
++            return List.of(Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_LEG, Mek.LOC_CENTER_LEG).get(Compute.randomInt(3));
+         }
+-        // Make sure we have enough crits to hit
+-        if (hits > potentialSlots.size()) {
+-            hits = potentialSlots.size();
++        if (!(entity instanceof Mek)) {
++            return Entity.LOC_NONE;
+         }
+-        vCriticalSlots.put(selectedLeg, new LinkedList<>());
+-        for (int hit = 0; hit < hits; hit++) {
+-            CriticalSlot slot;
+-            int slotIndex = Compute.randomInt(potentialSlots.size());
+-            slot = entity.getCritical(selectedLeg,potentialSlots.get(slotIndex));
+-            vCriticalSlots.get(selectedLeg).add(slot);
+-            // Make sure we don't hit the same one again
+-            potentialSlots.remove(slotIndex);
++        boolean right = Compute.d6() <= 3;
++        boolean front = (entity instanceof QuadMek) && (Compute.d6() <= 3);
++        if (front) {
++            return right ? Mek.LOC_RIGHT_ARM : Mek.LOC_LEFT_ARM;
+         }
++        return right ? Mek.LOC_RIGHT_LEG : Mek.LOC_LEFT_LEG;
++    }
++
++    private static List<CriticalSlot> intactSlots(Entity entity, int location) {
++        List<CriticalSlot> intact = new ArrayList<>();
++        for (int index = 0; index < entity.getNumberOfCriticalSlots(location); index++) {
++            CriticalSlot slot = entity.getCritical(location, index);
++            if ((slot != null) && slot.isHittable()) {
++                intact.add(slot);
++            }
++        }
++        return intact;
+     }
+ 
+     /**
+@@ -280,4 +276,20 @@ public class CoreRulesEquipment extends RulesEquipment {
+     public int getBoosterIdleTurnDecrease(Entity unit, boolean usedTurnBefore) {
+         return (unit instanceof Mek) ? 1 : super.getBoosterIdleTurnDecrease(unit, usedTurnBefore);
+     }
++
++    /** {@inheritDoc} Core p.204 */
++    @Override
++    public List<CriticalSlot> pickHeldBoosterCriticalSlots(Entity entity, int location, int hits) {
++        List<CriticalSlot> intact = intactSlots(entity, location);
++        if (location == Mek.LOC_CENTER_TORSO) {
++            intact.removeIf(slot -> (slot.getType() != CriticalSlot.TYPE_SYSTEM)
++                  || (slot.getIndex() != Mek.SYSTEM_ENGINE));
++            return intact.subList(0, Math.min(hits, intact.size()));
++        }
++        List<CriticalSlot> picked = new ArrayList<>();
++        while ((picked.size() < hits) && !intact.isEmpty()) {
++            picked.add(intact.remove(Compute.randomInt(intact.size())));
++        }
++        return picked;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -16831,7 +16831,8 @@ public abstract class Entity extends TurnOrdered
+                         vCriticalSlots.put(Mek.LOC_CENTER_TORSO, new LinkedList<>());
+                         for (int i = 0; (i < 12) && (hits > 0); i++) {
+                             CriticalSlot cs = getCritical(Mek.LOC_CENTER_TORSO, i);
+-                            if ((cs.getType() == CriticalSlot.TYPE_SYSTEM) &&
++                            if ((cs != null) &&
++                                (cs.getType() == CriticalSlot.TYPE_SYSTEM) &&
+                                 (cs.getIndex() == Mek.SYSTEM_ENGINE) &&
+                                 cs.isHittable()) {
+                                 vCriticalSlots.get(Mek.LOC_CENTER_TORSO).add(cs);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -6898,8 +6898,8 @@ public class TWGameManager extends AbstractGameManager {
+         return false;
+     }
+ 
+-    /** By unit id: critical hits of a failed booster roll, held until the end of the unit's movement. */
+-    private Map<Integer, Map<Integer, List<CriticalSlot>>> heldBoosterCriticalSlots = new HashMap<>();
++    /** Critical hits of a failed booster held until the end of the movement, counted by unit id and location */
++    private Map<Integer, Map<Integer, Integer>> heldBoosterCriticalSlots = new HashMap<>();
+ 
+     /**
+      * Holds a failed booster's critical hits until the end of the movement and gives the unit a new plot. Core p.204
+@@ -6913,22 +6913,23 @@ public class TWGameManager extends AbstractGameManager {
+         if (heldBoosterCriticalSlots == null) {
+             heldBoosterCriticalSlots = new HashMap<>();
+         }
+-        Map<Integer, List<CriticalSlot>> held = heldBoosterCriticalSlots.computeIfAbsent(entity.getId(),
++        Map<Integer, Integer> held = heldBoosterCriticalSlots.computeIfAbsent(entity.getId(),
+               id -> new HashMap<>());
+-        crits.forEach((loc, slots) -> held.computeIfAbsent(loc, l -> new ArrayList<>()).addAll(slots));
++        crits.forEach((loc, slots) -> held.merge(loc, slots.size(), Integer::sum));
+         md.clear();
+         return true;
+     }
+ 
+     /** Applies the held critical hits and resolves any Piloting Skill Roll they cause. Core p.204 */
+     void applyHeldBoosterCriticalSlots(Entity entity) {
+-        Map<Integer, List<CriticalSlot>> held = (heldBoosterCriticalSlots == null) ? null
++        Map<Integer, Integer> held = (heldBoosterCriticalSlots == null) ? null
+               : heldBoosterCriticalSlots.remove(entity.getId());
+         if (held == null) {
+             return;
+         }
+-        for (Map.Entry<Integer, List<CriticalSlot>> location : held.entrySet()) {
+-            for (CriticalSlot slot : location.getValue()) {
++        for (Map.Entry<Integer, Integer> location : held.entrySet()) {
++            for (CriticalSlot slot : Game.rulesManager.getRulesEquipment().pickHeldBoosterCriticalSlots(entity,
++                  location.getKey(), location.getValue())) {
+                 addReport(applyCriticalHit(entity, location.getKey(), slot, true, 0, false));
+             }
+         }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/FailedBoosterCriticalSlotsTest.java
+@@ -0,0 +1,305 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.enums.MiscTypeFlag;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.81, 204: the leg and the slots of a failed booster's critical hits */
++class FailedBoosterCriticalSlotsTest {
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private final List<Integer> sides = new ArrayList<>();
++
++        private void next(int... scripted) {
++            faces.clear();
++            sides.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            sides.add(maxValue);
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final ScriptedDice dice = new ScriptedDice();
++    private RulesManager previousRulesManager;
++    private OfflineGameManager gameManager;
++    private Game game;
++    private Entity mek;
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private void place(String rules, String name, boolean supercharger) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 12\n");
++        for (int y = 1; y <= 12; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        player.setTeam(1);
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek, name + " could not be loaded");
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 11));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        for (MiscMounted booster : mek.getMisc()) {
++            if (booster.getType().hasFlag(MiscType.F_MASC)) {
++                booster.setMode((booster.getType().hasFlag(MiscTypeFlag.S_SUPERCHARGER) == supercharger)
++                      ? "Armed" : "Off");
++            }
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(player.getId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Compute.setRNG(dice);
++    }
++
++    private MovePath forwards(int hexes) {
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < hexes; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        return path;
++    }
++
++    private void failBooster(int... faces) {
++        MovePath path = forwards(8);
++        assertTrue(path.isMoveLegal(), "Control: 8 hexes with one booster armed");
++        int[] all = new int[faces.length + 2];
++        all[0] = 1;
++        all[1] = 1;
++        System.arraycopy(faces, 0, all, 2, faces.length);
++        dice.next(all);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertTrue(mek.isMASCFailed() || mek.isSuperchargerFailed(), "The booster's roll must have failed");
++        assertFalse(mek.isDone(), "Control: a new plot follows the failure");
++    }
++
++    private boolean isDamaged(int location, int slot) {
++        CriticalSlot critical = mek.getCritical(location, slot);
++        return (critical != null) && (critical.isHit() || critical.isDestroyed());
++    }
++
++    private int damagedSlots(int location) {
++        int damaged = 0;
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(location); slot++) {
++            damaged += isDamaged(location, slot) ? 1 : 0;
++        }
++        return damaged;
++    }
++
++    private void loseSlot(int location, int slot) {
++        mek.getCritical(location, slot).setDestroyed(true);
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "1, true", "2, true", "3, true", "4, false", "5, false", "6, false" })
++    void coreKickTableNamesTheLeg(int face, boolean right) {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", false);
++        failBooster(4, 4, face);
++        new MovePathHandler(gameManager, mek, forwards(4), null).processMovement();
++        assertEquals(right ? 1 : 0, damagedSlots(Mek.LOC_RIGHT_LEG), "p.81: 1-3 is the right leg");
++        assertEquals(right ? 0 : 1, damagedSlots(Mek.LOC_LEFT_LEG), "p.81: 4-6 is the left leg");
++    }
++
++    @Test
++    void slotsAreDrawnAtTheEndOfTheMovement() {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", false);
++        failBooster(5, 5, 1);
++        assertEquals(List.of(6, 6, 6, 6, 6), dice.sides, "The failure: 2D6, 2D6 for the hits, 1D6 for the leg");
++        dice.next(2, 2);
++        gameManager.applyHeldBoosterCriticalSlots(mek);
++        assertEquals(2, damagedSlots(Mek.LOC_RIGHT_LEG), "p.204: a 10 is two critical hits, both on one leg");
++        assertEquals(0, damagedSlots(Mek.LOC_LEFT_LEG), "p.204: all on one leg");
++        assertTrue(isDamaged(Mek.LOC_RIGHT_LEG, 1) && isDamaged(Mek.LOC_RIGHT_LEG, 2), "Two different slots");
++    }
++
++    @Test
++    void coreNoCriticalHitRollsNoLeg() {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", false);
++        failBooster(3, 4);
++        assertEquals(List.of(6, 6, 6, 6), dice.sides, "No hits, no Kick Location roll");
++    }
++
++    @Test
++    void slotLostDuringTheMoveIsNotHitAgain() {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", false);
++        failBooster(4, 4, 1);
++        for (int slot : new int[] { 0, 2, 3, 4, 5 }) {
++            loseSlot(Mek.LOC_RIGHT_LEG, slot);
++        }
++        gameManager.applyHeldBoosterCriticalSlots(mek);
++        assertTrue(isDamaged(Mek.LOC_RIGHT_LEG, 1), "The hit goes to a slot that is still intact");
++    }
++
++    @Test
++    void coreHitsNeverTransfer() {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", false);
++        failBooster(6, 6, 1);
++        for (int slot : new int[] { 0, 2, 3, 4, 5 }) {
++            loseSlot(Mek.LOC_RIGHT_LEG, slot);
++        }
++        gameManager.applyHeldBoosterCriticalSlots(mek);
++        assertTrue(isDamaged(Mek.LOC_RIGHT_LEG, 1), "The first of three hits");
++        assertEquals(0, damagedSlots(Mek.LOC_LEFT_LEG), "p.204: critical hits dealt by MASC never transfer");
++        assertEquals(0, damagedSlots(Mek.LOC_RIGHT_TORSO), "p.204: critical hits dealt by MASC never transfer");
++    }
++
++    @Test
++    void coreSuperchargerHitsTheUppermostEngineSlotStillIntact() {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", true);
++        failBooster(4, 4);
++        loseSlot(Mek.LOC_CENTER_TORSO, 0);
++        gameManager.applyHeldBoosterCriticalSlots(mek);
++        assertTrue(isDamaged(Mek.LOC_CENTER_TORSO, 1), "p.204: the upper-most undamaged engine slot");
++        assertFalse(isDamaged(Mek.LOC_CENTER_TORSO, 2), "One hit only");
++    }
++
++    @Test
++    void coreSuperchargerHitsAreCountedOverEmptySlots() {
++        place(OptionsConstants.RULES_CORE, "Devastator DVS-X10 MUSE EARTH", true);
++        for (int slot = 1; slot < mek.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO); slot++) {
++            mek.setCritical(Mek.LOC_CENTER_TORSO, slot, null);
++        }
++        failBooster(6, 6);
++        gameManager.applyHeldBoosterCriticalSlots(mek);
++        assertTrue(isDamaged(Mek.LOC_CENTER_TORSO, 0), "Three hits, one engine slot left");
++    }
++
++    /** Core p.204 */
++    @ParameterizedTest
++    @CsvSource({ "1, 1, " + Mek.LOC_RIGHT_ARM, "3, 4, " + Mek.LOC_RIGHT_LEG,
++                 "4, 3, " + Mek.LOC_LEFT_ARM, "6, 6, " + Mek.LOC_LEFT_LEG })
++    void quadRollsTheSideThenFrontOrRear(int sideFace, int endFace, int leg) {
++        place(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", false);
++        Map<Integer, List<CriticalSlot>> hits = failureCrits(1, sideFace, endFace);
++        assertEquals(Set.of(leg), hits.keySet(), "p.204: one random leg");
++        assertEquals(List.of(6, 6), dice.sides, "Two D6, no slot yet");
++    }
++
++    @Test
++    void totalWarfareHitsEachLegAtOnce() {
++        place(OptionsConstants.RULES_TW, "Devastator DVS-X10 MUSE EARTH", false);
++        Map<Integer, List<CriticalSlot>> hits = failureCrits(1, 1, 1);
++        assertEquals(Set.of(Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_LEG), hits.keySet(), "Total Warfare control");
++        assertEquals(List.of(6, 6), dice.sides, "Total Warfare control: one slot draw for each leg");
++    }
++
++    private Map<Integer, List<CriticalSlot>> failureCrits(int hits, int... faces) {
++        dice.next(faces);
++        HashMap<Integer, List<CriticalSlot>> slots = new HashMap<>();
++        Game.rulesManager.getRulesEquipment().doMascFailureCrits(mek, slots, hits);
++        return slots;
++    }
++}

@@ -70,6 +70,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
     private MiscMounted club;
     private final int aiming;
     private boolean zweihandering;
+    private boolean isVibrobladeActive;
 
     /**
      * Creates new ClubAttackAction
@@ -79,6 +80,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
         super(entityId, targetId);
         this.club = club;
         aiming = aimTable;
+        isVibrobladeActive = isInActiveMode(club);
     }
 
     /**
@@ -96,7 +98,21 @@ public class ClubAttackAction extends PhysicalAttackAction {
         this.club = club;
         aiming = aimTable;
         this.zweihandering = zweihandering;
+        isVibrobladeActive = isInActiveMode(club);
+    }
 
+    private static boolean isInActiveMode(MiscMounted club) {
+        return (club != null) && club.getType().isVibroblade() && club.curMode().equals("Active");
+    }
+
+    public void setVibrobladeActive(boolean isActive) {
+        isVibrobladeActive = isActive;
+    }
+
+    /** With this attack under Core Rules (p.196), otherwise by the blade's mode. */
+    public boolean isVibrobladeActive() {
+        return Game.rulesManager.getRulesPhysical().isVibrobladeActivatedPerAttack()
+              ? isVibrobladeActive : isInActiveMode(club);
     }
 
     /**
@@ -110,6 +126,11 @@ public class ClubAttackAction extends PhysicalAttackAction {
      * @return an integer of the damage dealt
      */
     public static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry, boolean zweihandering) {
+        return getDamageFor(entity, club, targetInfantry, zweihandering, isInActiveMode(club));
+    }
+
+    public static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry, boolean zweihandering,
+          boolean isVibrobladeActive) {
         MiscType mType = club.getType();
         int nDamage = (int) Math.floor(entity.getWeight() / 5.0);
         if (mType.hasFlag(MiscTypeFlag.S_SWORD)) {
@@ -151,17 +172,16 @@ public class ClubAttackAction extends PhysicalAttackAction {
             // buzzsaw does 2d6 damage, not weight dependant
             nDamage = Compute.d6(2);
         } else if (mType.isVibroblade()) {
-            if (club.curMode().equals("Active")) {
-                if (mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE)) {
-                    nDamage = 14;
-                } else if (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM)) {
-                    nDamage = 10;
-                } else {
-                    nDamage = 7;
-                }
+            int activeDamage = mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE) ? 14
+                  : (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM) ? 10 : 7);
+            if (isVibrobladeActive) {
+                nDamage = activeDamage;
             } else {
                 // when not active a vibro blade does normal sword damage
                 nDamage = (int) (Math.ceil(entity.getWeight() / 10.0) + 1.0);
+                if (Game.rulesManager.getRulesPhysical().isInactiveVibrobladeDamageCapped()) {
+                    nDamage = Math.min(nDamage, activeDamage);
+                }
             }
         } else if (mType.hasFlag(MiscTypeFlag.S_CHAIN_WHIP)) {
             nDamage = 3;
@@ -189,7 +209,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
               || mType.hasFlag(MiscTypeFlag.S_PILE_DRIVER)
               || mType.hasFlag(MiscTypeFlag.S_WRECKING_BALL)
               || mType.hasFlag(MiscTypeFlag.S_FLAIL)
-              || (mType.isVibroblade() && club.curMode().equals("Active"))
+              || (mType.isVibroblade() && isVibrobladeActive)
               || mType.hasFlag(MiscTypeFlag.S_BUZZSAW)
               || mType.hasFlag(MiscTypeFlag.S_MINING_DRILL)
               || mType.hasFlag(MiscTypeFlag.S_ROCK_CUTTER)
@@ -277,6 +297,35 @@ public class ClubAttackAction extends PhysicalAttackAction {
     public static ToHitData toHit(Game game, int attackerId,
           Targetable target, Mounted<?> club, int aimTable, boolean zweihandering) {
         final Entity ae = game.getEntity(attackerId);
+        return toHit(game, attackerId, target, club, aimTable, zweihandering,
+              (ae == null) ? 0 : ae.getSecondaryFacing());
+    }
+
+    /**
+     * Can the attacker use the club or physical weapon after a torso twist it may still make this turn? The attacker is
+     * not changed. Core pp.61-62
+     */
+    public static boolean canAttackAfterTorsoTwist(Game game, int attackerId, Targetable target, Mounted<?> club) {
+        final Entity ae = game.getEntity(attackerId);
+        if ((ae == null) || (target == null) || !game.getPhase().isPhysical()
+              || !Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase()
+              || ae.getArmsFlipped() || !ae.canChangeSecondaryFacing()) {
+            return false;
+        }
+        for (int twist : new int[] { 1, 5 }) {
+            int torsoFacing = (ae.getFacing() + twist) % 6;
+            if (ae.isValidSecondaryFacing(torsoFacing) && (toHit(game, attackerId, target, club,
+                  ToHitData.HIT_NORMAL, false, torsoFacing).getValue() != TargetRoll.IMPOSSIBLE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** To-hit number for the specified club with the torso turned to the given facing */
+    private static ToHitData toHit(Game game, int attackerId, Targetable target, Mounted<?> club, int aimTable,
+          boolean zweihandering, int torsoFacing) {
+        final Entity ae = game.getEntity(attackerId);
         MiscType clubType;
         // arguments legal?
         if (ae == null) {
@@ -329,7 +378,8 @@ public class ClubAttackAction extends PhysicalAttackAction {
         }
 
         if (clubType.hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
-              && !((Mek) ae).hasExtendedRetractableBlade()) {
+              && !((Mek) ae).hasExtendedRetractableBlade()
+              && !Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady()) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Blade is Retracted.");
         }
 
@@ -362,14 +412,17 @@ public class ClubAttackAction extends PhysicalAttackAction {
         final boolean armMounted = (club.getLocation() == Mek.LOC_LEFT_ARM
               || club.getLocation() == Mek.LOC_RIGHT_ARM);
 
-        if (hasClaws
+        final boolean handByArm = Game.rulesManager.getRulesPhysical().isHandOfThatArmDecisive();
+        if ((hasClaws && !handByArm)
+              || (clubType.hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
+              && Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady())
               || (clubType.hasFlag(MiscTypeFlag.S_BACKHOE))
               || (clubType.hasFlag(MiscTypeFlag.S_BUZZSAW))
               || (clubType.hasFlag(MiscTypeFlag.S_CHAINSAW))
               || (clubType.hasFlag(MiscTypeFlag.S_COMBINE))
               || (clubType.hasFlag(MiscTypeFlag.S_DUAL_SAW))
               || (clubType.hasFlag(MiscTypeFlag.S_FLAIL))
-              || (clubType.hasFlag(MiscTypeFlag.S_LANCE))
+              || (clubType.hasFlag(MiscTypeFlag.S_LANCE) && !handByArm)
               || (clubType.hasFlag(MiscTypeFlag.S_MINING_DRILL))
               || (clubType.hasFlag(MiscTypeFlag.S_PILE_DRIVER))
               || (clubType.hasFlag(MiscTypeFlag.S_ROCK_CUTTER))
@@ -388,8 +441,8 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
             }
             // check if attacker has fired arm-mounted weapons
-            if (ae.weaponFiredFrom(Mek.LOC_RIGHT_ARM)
-                  || ae.weaponFiredFrom(Mek.LOC_LEFT_ARM)) {
+            if (ae.isBarredByFiring(Mek.LOC_RIGHT_ARM)
+                  || ae.isBarredByFiring(Mek.LOC_LEFT_ARM)) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Weapons fired from arm this turn");
             }
@@ -400,9 +453,8 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Shoulder actuator destroyed");
             }
-            if ((!ae.hasWorkingSystem(Mek.ACTUATOR_HAND, Mek.LOC_RIGHT_ARM) || !ae
-                  .hasWorkingSystem(Mek.ACTUATOR_HAND, Mek.LOC_LEFT_ARM))
-                  && needsHand) {
+            if (needsHand && (isHandLacking((Mek) ae, Mek.LOC_RIGHT_ARM, true, handByArm)
+                  || isHandLacking((Mek) ae, Mek.LOC_LEFT_ARM, true, handByArm))) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Hand actuator destroyed");
             }
@@ -412,7 +464,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
             }
             // check if attacker has fired arm-mounted weapons
-            if (ae.weaponFiredFrom(club.getLocation()) && armMounted) {
+            if (ae.isBarredByFiring(club.getLocation()) && armMounted) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Weapons fired from arm this turn");
             }
@@ -424,12 +476,27 @@ public class ClubAttackAction extends PhysicalAttackAction {
                       "Shoulder actuator destroyed");
             }
             if (armMounted
-                  && !ae.hasWorkingSystem(Mek.ACTUATOR_HAND,
-                  club.getLocation())
-                  && needsHand) {
+                  && needsHand
+                  && isHandLacking((Mek) ae, club.getLocation(), false, handByArm)) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Hand actuator destroyed");
             }
+        }
+
+        if ((bothArms ? (ae.hasRaisedShield(Mek.LOC_RIGHT_ARM) || ae.hasRaisedShield(Mek.LOC_LEFT_ARM))
+              : ae.hasRaisedShield(club.getLocation()))
+              && Game.rulesManager.getRulesPhysical().isAttackWithShieldedLimbBarred()) {
+            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm is behind a raised shield");
+        }
+
+        if ((aimTable != ToHitData.HIT_NORMAL) && !hasHitTableChoice(clubType)
+              && Game.rulesManager.getRulesPhysical().isHitTableChoiceLimitedByWeapon()) {
+            return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapon cannot choose a hit location table");
+        }
+
+        if ((bothArms || armMounted) && ae.getArmsFlipped()
+              && Game.rulesManager.getRulesPhysical().isClubBarredWithReversedArms()) {
+            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arms are flipped to the rear");
         }
 
         // check for no/minimal arms quirk
@@ -472,7 +539,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 clubArc = Compute.ARC_FORWARD;
             }
         }
-        if (!ComputeArc.isInArc(ae.getPosition(), ae.getSecondaryFacing(), target,
+        if (!ComputeArc.isInArc(ae.getPosition(), torsoFacing, target,
               clubArc)) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target not in arc");
         }
@@ -592,6 +659,10 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 if (target.getHeight() == 0) {
                     if (isConvertedQuadVee(target, game)) {
                         toHit.setHitTable(ToHitData.HIT_PUNCH);
+                    } else if ((aimTable != ToHitData.HIT_NORMAL) && (target instanceof Mek)
+                          && Game.rulesManager.getRulesPhysical().isHitTableChosenAgainstProneMekAbove()) {
+                        toHit.setHitTable(aimTable);
+                        toHit.addModifier(4, "called shot");
                     } else {
                         toHit.setHitTable(ToHitData.HIT_NORMAL);
                     }
@@ -609,6 +680,19 @@ public class ClubAttackAction extends PhysicalAttackAction {
 
         // done!
         return deferCover ? applyWaterCover(toHit, ae, target, club.getLocation()) : toHit;
+    }
+
+    /** Core p.81, the weapons marked "Option" */
+    public static boolean hasHitTableChoice(MiscType weapon) {
+        return weapon.isVibroblade() || weapon.hasAnyFlag(MiscTypeFlag.S_HATCHET, MiscTypeFlag.S_MACE,
+              MiscTypeFlag.S_RETRACTABLE_BLADE, MiscTypeFlag.S_SWORD);
+    }
+
+    private static boolean isHandLacking(Mek attacker, int arm, boolean bothArms, boolean handByArm) {
+        if (attacker.hasWorkingSystem(Mek.ACTUATOR_HAND, arm)) {
+            return false;
+        }
+        return !handByArm || (bothArms ? !attacker.hasClaw(arm) : attacker.hasSystem(Mek.ACTUATOR_HAND, arm));
     }
 
     public int getLeagueAimingTable() {

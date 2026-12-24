@@ -1,4 +1,4 @@
-//! Walk-on deployment (Core p.39): the loser of a 2d6 roll chooses its home edge, the winner takes the opposite one,
+//! Walk-on deployment (Core p.37): the loser of a 2d6 roll chooses its home edge, the winner takes the opposite one,
 //! and each unit enters through a hex of its edge when it moves. The entry hex costs MP as an ordinary step.
 use crate::hex::{Board, Coord};
 use crate::mech::{Mech, MoveMode};
@@ -6,10 +6,30 @@ use crate::movement::{ordinary_step, prepare_occupancy, MoveCandidate, MoveScrat
 use crate::rng::Rng;
 use crate::move_window::{ground_search_from, MoveWindow, Seed, NO_DIR};
 
-/// The hexes of home edge `edge` (0 north, 1 east, 2 south, 3 west) in a fixed order.
+/// The hexes of home edge `edge` (0 north, 1 east, 2 south, 3 west) in a fixed order. MegaMek's lobby also has corners
+/// (4 NW, 5 NE, 6 SE, 7 SW: half of each side) and "Edge" (8, all four), and a zone can lie `edge / 10` hexes further in.
 pub fn edge_hexes(board: &Board, edge: u8) -> Vec<Coord> {
     let (w, h) = (board.width as i16, board.height as i16);
-    match edge % 4 {
+    if edge > 3 {
+        let o = i16::from(edge / 10);
+        let zone = |x: i16, y: i16| {
+            let (west, east, north, south) = (x == o, x == w - 1 - o, y == o, y == h - 1 - o);
+            let inside = x >= o && x < w - o && y >= o && y < h - o;
+            match edge % 10 {
+                0 => north,
+                1 => east,
+                2 => south,
+                3 => west,
+                4 => inside && (west && y < h / 2 || north && x < w / 2),
+                5 => inside && (east && y < h / 2 || north && x > w / 2),
+                6 => inside && (east && y > h / 2 || south && x > w / 2),
+                7 => inside && (west && y > h / 2 || south && x < w / 2),
+                _ => inside && (west || east || north || south),
+            }
+        };
+        return (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| zone(x, y)).map(|(x, y)| Coord::new(x, y)).collect();
+    }
+    match edge {
         0 => (0..w).map(|x| Coord::new(x, 0)).collect(),
         1 => (0..h).map(|y| Coord::new(w - 1, y)).collect(),
         2 => (0..w).map(|x| Coord::new(x, h - 1)).collect(),
@@ -17,15 +37,16 @@ pub fn edge_hexes(board: &Board, edge: u8) -> Vec<Coord> {
     }
 }
 
-/// MP to enter hex `c` from off the map (Core p.39): a step from bare ground on its own level. Depth 1 costs 3.
+/// MP to enter hex `c` from off the map (Core pp.37, 224): a step from a hex of its own level and depth. Depth 1 costs 2.
 pub fn entry_cost(board: &Board, m: &Mech, c: Coord) -> Option<u8> {
     let h = board.get(c);
-    let land = crate::hex::Hex { elevation: h.elevation, ..Default::default() };
+    let land = crate::hex::Hex { elevation: h.elevation, water: h.water, ..Default::default() };
     ordinary_step(land, h, if m.has_hip_or_leg_level_restriction() { 1 } else { 2 }, m)
 }
 
 /// Every walking or running move through a hex of the unit's home edge, any facing in the entry hex. A unit with no
-/// entry gets one stationary move, which destroys it (p.39).
+/// entry gets one stationary move, which destroys it (p.37). MegaMek places the unit in the entry hex before it moves on,
+/// so that hex must be free, of friends too. Core pp.48-50 lets it pass there; Core patch 0206 does the same and is held.
 pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
     out.clear();
     let m = &mechs[idx];
@@ -42,7 +63,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
                 .filter_map(|&e| {
                     let i = board.index(e);
                     let c = entry_cost(board, m, e)?;
-                    (!scratch.occupied_enemy[i] && c <= limit).then_some((i, c, board.get(e).water > 0))
+                    (!scratch.occupied_any[i] && c <= limit).then_some((i, c, board.get(e).water > 0))
                 })
                 .collect();
             let seed = Seed {
@@ -63,7 +84,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
                     }
                     out.push(MoveCandidate {
                         dest, facing, mode, hexes_moved: hexes, mp_spent: mp, heat, attempt_stand: false,
-                        end_prone: false, entered_water: water, run_path: path, used_masc: false,
+                        end_prone: false, entered_water: water, run_path: path, boost: 0,
                     });
                 }
             }
@@ -73,7 +94,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
     if out.is_empty() {
         out.push(MoveCandidate {
             dest: m.pos, facing: m.facing, mode: MoveMode::Stationary, hexes_moved: 0, mp_spent: 0, heat: 0,
-            attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath::default(), used_masc: false,
+            attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath::default(), boost: 0,
         });
     }
 }
@@ -105,13 +126,18 @@ fn jump_reach(board: &Board, e: Coord, radius: u8, mp: u8) -> Vec<u8> {
     dist
 }
 
+/// Jumping MP through entry hex `e`: the jets of a unit that comes through water work as they would there (Core pp.50, 224).
+fn jump_mp_from(board: &Board, m: &Mech, e: Coord) -> u8 {
+    crate::movement::launch_mp(m, board.get(e)).min(RunPath::MAX_MP)
+}
+
 /// MP, hexes moved and heat of a jump-on that lands `d` hexes from its entry hex, which counts as one more.
 #[inline]
 fn jump_on_hexes(d: u8) -> u8 {
     d + 1
 }
 
-/// Jump-on moves (Core pp.39, 50-51). Per landing hex only distances not beaten on (movement modifier, heat). The
+/// Jump-on moves (Core pp.37, 50-51). Per landing hex only distances not beaten on (movement modifier, heat). The
 /// entry hex is the first in `edge_hexes` order from which the jump is legal; `origin` relies on this.
 fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
     let m = &mechs[idx];
@@ -123,17 +149,21 @@ fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScr
     let n = board.hexes.len();
     // reach[h]: bit d set when some edge hex reaches h at distance d
     let mut reach = vec![0u32; n];
-    for e in edge_hexes(board, m.walk_on - 1) {
-        for (h, &d) in jump_reach(board, e, mp - 1, mp).iter().enumerate() {
+    for e in edge_hexes(board, m.walk_on - 1).into_iter().filter(|&e| !scratch.occupied_any[board.index(e)]) {
+        let here = jump_mp_from(board, m, e);
+        if here == 0 {
+            continue;
+        }
+        for (h, &d) in jump_reach(board, e, here - 1, here).iter().enumerate() {
             if d != u8::MAX {
                 reach[h] |= 1 << d;
             }
         }
     }
     let band = |h: u8| MoveCandidate::tmm_for(MoveMode::Jump, h);
-    let heat = |h: u8| h.max(3);
+    let heat = |h: u8| m.jump_heat(h);
     for (h, &bits) in reach.iter().enumerate() {
-        if bits == 0 || scratch.occupied_any[h] {
+        if bits == 0 || scratch.occupied_any[h] || board.hexes[h].pit {
             continue;
         }
         let dest = Coord::new((h % board.width as usize) as i16, (h / board.width as usize) as i16);
@@ -150,22 +180,38 @@ fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScr
             for facing in 0..6u8 {
                 out.push(MoveCandidate {
                     dest, facing, mode: MoveMode::Jump, hexes_moved: k, mp_spent: k, heat: heat(k), attempt_stand: false,
-                    end_prone: false, entered_water: board.get(dest).water > 0, run_path: RunPath::default(), used_masc: false,
+                    end_prone: false, entered_water: board.get(dest).water > 0, run_path: RunPath::default(), boost: 0,
                 });
             }
         }
     }
 }
 
+/// Stand the units in `waiting`, one side's that share a zone, in separate hexes along it: where they are until they move.
+pub fn park(board: &Board, mechs: &mut [Mech], waiting: &[usize], zone: u8) {
+    let hexes = edge_hexes(board, zone);
+    for (k, &i) in waiting.iter().enumerate() {
+        let m = &mut mechs[i];
+        m.walk_on = zone + 1;
+        m.pos = hexes[(k + 1) * hexes.len() / (waiting.len() + 1)];
+        let far = [(m.pos.y, 3), (board.width as i16 - 1 - m.pos.x, 4), (board.height as i16 - 1 - m.pos.y, 0), (m.pos.x, 2)];
+        m.facing = far.into_iter().min().unwrap().1;
+    }
+}
+
 /// The entry hex and facing of a walk-on move, or None. The path's turns fix the start facing and its steps the start
 /// hex.
 pub fn origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Coord, u8)> {
+    origin_beside(board, m, mv, &[])
+}
+
+/// `origin` with the units on the board, `others`, whose hexes are no entry. Without them a jump-on may name another hex.
+fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -> Option<(Coord, u8)> {
     if m.walk_on != 0 && mv.mode == MoveMode::Jump && mv.hexes_moved > 0 {
         let d = mv.hexes_moved - 1;
-        let mp = m.effective_jump_mp().min(RunPath::MAX_MP);
-        return edge_hexes(board, m.walk_on - 1).into_iter()
-            .find(|&e| e.distance(mv.dest) == i32::from(d) && d < mp && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
-            .map(|e| (e, mv.facing));
+        return edge_hexes(board, m.walk_on - 1).into_iter().map(|e| (e, jump_mp_from(board, m, e)))
+            .find(|&(e, mp)| e.distance(mv.dest) == i32::from(d) && d < mp && !others.iter().any(|o| o.alive && o.walk_on == 0 && o.pos == e) && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
+            .map(|(e, _)| (e, mv.facing));
     }
     if m.walk_on == 0 || !matches!(mv.mode, MoveMode::Walk | MoveMode::Run) {
         return None;
@@ -185,7 +231,11 @@ pub fn origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Coord, u8)
 
 /// The waiting unit as it stands in the entry hex of `mv`.
 pub fn at_origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Mech, Coord)> {
-    let (e, f) = origin(board, m, mv)?;
+    at_origin_beside(board, m, mv, &[])
+}
+
+pub fn at_origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -> Option<(Mech, Coord)> {
+    let (e, f) = origin_beside(board, m, mv, others)?;
     let mut u = *m;
     u.walk_on = 0;
     u.pos = e;
@@ -193,10 +243,10 @@ pub fn at_origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Mech, C
     Some((u, e))
 }
 
-/// Execute a walk-on move: enter (a run into water rolls there, Core pp.45, 113), then continue as in an open window.
-/// A unit with no entry is destroyed (p.39).
+/// Execute a walk-on move: enter (a run into water and any step into rubble roll there, Core pp.45, 113, 122), then continue as in an open window.
+/// A unit with no entry is destroyed (p.37).
 pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, rng: &mut Rng, paid: &mut u8) {
-    let Some((e, f)) = origin(board, &mechs[idx], &mv) else {
+    let Some((e, f)) = origin_beside(board, &mechs[idx], &mv, mechs) else {
         let m = &mut mechs[idx];
         m.walk_on = 0;
         m.alive = false;
@@ -224,7 +274,8 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
         m.movement_heat = mv.heat;
         m.moved_this_turn = true;
     }
-    if mv.mode == MoveMode::Run && board.get(e).water > 0
+    let h = board.get(e);
+    if (mv.mode == MoveMode::Run && h.water > 0 || h.rubble && h.water == 0)
         && !crate::combat::roll_psr_at(board, &mechs[idx], e, 0, rng)
     {
         *paid = cost;
@@ -266,7 +317,7 @@ fn edge_cover(board: &Board, edge: u8) -> f32 {
     sum / cnt.max(1.0)
 }
 
-/// The home edge the loser chooses (Core p.39): the one whose cover beats the opposite edge's by the most, ties to
+/// The home edge the loser chooses (Core p.37): the one whose cover beats the opposite edge's by the most, ties to
 /// the lower index.
 pub fn choose_edge(board: &Board) -> u8 {
     let v = |e: u8| edge_cover(board, e) - edge_cover(board, (e + 2) % 4);

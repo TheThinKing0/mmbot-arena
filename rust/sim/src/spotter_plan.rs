@@ -93,6 +93,7 @@ pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
             let m = &mechs[s];
             let los = crate::los::combat_los(board, m, &mechs[t]);
             let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
+                - crate::probe::spotter_relief(board, a, m, &mechs[t])
                 + i32::from(attacking[s] && m.tagged.is_none() && !crate::equipment_rules::console_active(m)); // Core p.203
             p.spots[s] = Some(t);
             p.pairs.push((d.attacker_idx, t, cost));
@@ -112,6 +113,8 @@ pub fn value_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
     let p = plan_with_hex(board, mechs, decls, hex, orders);
     let mut v = 0.0;
     for d in decls {
+        let loaded = crate::lbx::switched(mechs, d.attacker_idx, d.other_load);
+        let mechs = &loaded[..];
         let a = &mechs[d.attacker_idx];
         let sec = d.secondary_target_idx.filter(|&s| s != d.target_idx);
         for w in 0..a.num_weapons as usize {
@@ -304,6 +307,7 @@ pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponD
     }
     set_named(&mut d, None);
     d.single_mask &= !remove;
+    d.other_load &= !remove;
     for w in 0..MAX_WEAPONS {
         if remove & (1 << w) != 0 {
             d.aim[w] = crate::combat::AIM_NONE;

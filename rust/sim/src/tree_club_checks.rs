@@ -177,6 +177,15 @@ fn a_limb_is_picked_up_and_leaves_the_hex() {
     read(&board, &ms, Finder::Limb(0)).unwrap();
     ms[1].limbs_left = [None; 4];
     read(&board, &ms, Finder::Tree(0)).unwrap();
+    // A girder from rubble goes before the tree and after the limb.
+    board.get_mut(ms[0].pos).rubble = true;
+    assert_eq!(read(&board, &ms, Finder::Tree(0)).err(), Some(refused));
+    let (_, after) = read(&board, &ms, Finder::Girder(0)).unwrap();
+    assert_eq!(after[0].melee_weapon, [W::None, W::Club]);
+    ms[1].limbs_left[0] = Some(ms[0].pos);
+    assert_eq!(read(&board, &ms, Finder::Girder(0)).err(), Some(refused));
+    ms[1].limbs_left = [None; 4];
+    board.get_mut(ms[0].pos).rubble = false;
     // Taken without one hand, a club cannot be swung.
     ms[0].arm_has_hand[0] = false;
     let (_, after) = read(&board, &ms, Finder::Tree(0)).unwrap();

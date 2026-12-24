@@ -1,0 +1,361 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
+@@ -801,6 +801,9 @@
+                             en.getLocationName(Mek.LOC_RIGHT_ARM)));
+             }
+ 
++            final int leftBladeLocations = leftBladeExtend ? chooseBladeLocations(Mek.LOC_LEFT_ARM) : 0;
++            final int rightBladeLocations = rightBladeExtend ? chooseBladeLocations(Mek.LOC_RIGHT_ARM) : 0;
++
+             boolean zweihandering = false;
+             int armChosenZwei = PunchAttackAction.RIGHT;
+             if (canZweihander) {
+@@ -849,7 +852,7 @@
+             }
+ 
+             if ((leftArm.getValue() != TargetRoll.IMPOSSIBLE) && (rightArm.getValue() != TargetRoll.IMPOSSIBLE)) {
+-                addAttack(new PunchAttackAction(currentEntity,
++                addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       PunchAttackAction.BOTH,
+@@ -858,7 +861,7 @@
+                       zweihandering));
+                 if (isMeleeMaster && !zweihandering) {
+                     // hit 'em again!
+-                    addAttack(new PunchAttackAction(currentEntity,
++                    addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                           target.getTargetType(),
+                           target.getId(),
+                           PunchAttackAction.BOTH,
+@@ -867,7 +870,7 @@
+                           zweihandering));
+                 }
+             } else if (leftArm.getValue() < rightArm.getValue()) {
+-                addAttack(new PunchAttackAction(currentEntity,
++                addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       PunchAttackAction.LEFT,
+@@ -876,7 +879,7 @@
+                       zweihandering));
+                 if (isMeleeMaster && !zweihandering) {
+                     // hit 'em again!
+-                    addAttack(new PunchAttackAction(currentEntity,
++                    addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                           target.getTargetType(),
+                           target.getId(),
+                           PunchAttackAction.LEFT,
+@@ -885,7 +888,7 @@
+                           zweihandering));
+                 }
+             } else {
+-                addAttack(new PunchAttackAction(currentEntity,
++                addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       PunchAttackAction.RIGHT,
+@@ -894,7 +897,7 @@
+                       zweihandering));
+                 if (isMeleeMaster && !zweihandering) {
+                     // hit 'em again!
+-                    addAttack(new PunchAttackAction(currentEntity,
++                    addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                           target.getTargetType(),
+                           target.getId(),
+                           PunchAttackAction.RIGHT,
+@@ -905,6 +908,33 @@
+             }
+             ready();
+         }
++    }
++
++    private int chooseBladeLocations(int arm) {
++        if (!Game.rulesManager.getRulesPhysical().isPunchBladeUsedByLocation() || !(target instanceof Entity victim)) {
++            return -1;
++        }
++        String[] names = new String[victim.locations()];
++        for (int location = 0; location < names.length; location++) {
++            names[location] = victim.getLocationName(location);
++        }
++        int[] chosen = clientgui.doChoiceDialog(Messages.getString("PhysicalDisplay.ExtendBladeDialog.title"),
++              "Extend the blade in the " + currentEntity().getLocationName(arm)
++                    + " if the punch hits one of these locations:",
++              names);
++        int locations = 0;
++        if (chosen != null) {
++            for (int location : chosen) {
++                locations |= 1 << location;
++            }
++        }
++        return locations;
++    }
++
++    private void addPunch(int leftBladeLocations, int rightBladeLocations, PunchAttackAction punch) {
++        punch.setBladeLocations(PunchAttackAction.LEFT, leftBladeLocations);
++        punch.setBladeLocations(PunchAttackAction.RIGHT, rightBladeLocations);
++        addAttack(punch);
+     }
+ 
+     private void doSearchlight() {
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -69,6 +69,9 @@
+     // booleans for retractable blade extension
+     private boolean leftBlade = false;
+     private boolean rightBlade = false;
++    /** One bit per location of the target in which the blade is wanted. */
++    private int leftBladeLocations = -1;
++    private int rightBladeLocations = -1;
+     private boolean zweihandering = false;
+ 
+     public PunchAttackAction(int entityId, int targetId, int arm) {
+@@ -116,6 +119,20 @@
+             return rightBlade;
+         }
+         return false;
++    }
++
++    public void setBladeLocations(int arm, int locations) {
++        if (arm == LEFT) {
++            leftBladeLocations = locations;
++        } else if (arm == RIGHT) {
++            rightBladeLocations = locations;
++        }
++    }
++
++    public boolean isBladeExtended(int arm, int location) {
++        int locations = (arm == LEFT) ? leftBladeLocations : rightBladeLocations;
++        return isBladeExtended(arm) && (((locations & (1 << location)) != 0)
++              || !Game.rulesManager.getRulesPhysical().isPunchBladeUsedByLocation());
+     }
+ 
+     public ToHitData toHit(Game game) {
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -482,6 +482,11 @@
+         return false;
+     }
+ 
++    /** Whether the blade of a punching arm is extended according to the location struck (Core pp.82, 194-195). */
++    public boolean isPunchBladeUsedByLocation() {
++        return false;
++    }
++
+     /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -568,6 +568,12 @@
+         return true;
+     }
+ 
++    /** Core pp.82, 194-195 */
++    @Override
++    public boolean isPunchBladeUsedByLocation() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -13465,7 +13465,7 @@
+                           false));
+                 }
+                 // check for extending retractable blades
+-                if (paa.isBladeExtended(paa.getArm())) {
++                if (paa.isBladeExtended(paa.getArm(), hit.getLocation())) {
+                     addNewLines();
+                     r = new Report(4455);
+                     r.indent(2);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PunchBladeLocationsTest.java
+@@ -0,0 +1,185 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.lang.reflect.Method;
++
++import megamek.common.MMRandom;
++import megamek.common.PhysicalResult;
++import megamek.common.Player;
++import megamek.common.actions.AbstractAttackAction;
++import megamek.common.actions.PunchAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.194-195: the blade of a punching arm may be extended once the location struck is known. */
++class PunchBladeLocationsTest {
++
++    private static final int TORSOS = (1 << Mek.LOC_CENTER_TORSO) | (1 << Mek.LOC_LEFT_TORSO)
++          | (1 << Mek.LOC_RIGHT_TORSO);
++
++    private RulesManager previousRules;
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private static PunchAttackAction punch(int arm) {
++        PunchAttackAction punch = new PunchAttackAction(1, Targetable.TYPE_ENTITY, 2, arm, true, false, false);
++        punch.setBladeLocations(PunchAttackAction.LEFT, TORSOS);
++        return punch;
++    }
++
++    @Test
++    void theWantedLocationsDecide() {
++        new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++        PunchAttackAction punch = punch(PunchAttackAction.BOTH);
++        assertTrue(punch.isBladeExtended(PunchAttackAction.LEFT, Mek.LOC_CENTER_TORSO));
++        assertFalse(punch.isBladeExtended(PunchAttackAction.LEFT, Mek.LOC_LEFT_ARM));
++        assertFalse(punch.isBladeExtended(PunchAttackAction.RIGHT, Mek.LOC_CENTER_TORSO));
++        PunchAttackAction everywhere = new PunchAttackAction(1, Targetable.TYPE_ENTITY, 2, PunchAttackAction.LEFT,
++              true, false, false);
++        assertTrue(everywhere.isBladeExtended(PunchAttackAction.LEFT, Mek.LOC_HEAD));
++    }
++
++    @Test
++    void totalWarfareExtendsInEveryLocation() {
++        new Game().initializeRulesManager(OptionsConstants.RULES_TW);
++        assertTrue(punch(PunchAttackAction.LEFT).isBladeExtended(PunchAttackAction.LEFT, Mek.LOC_LEFT_ARM));
++    }
++
++    private static Entity unit(Game game, String name, int id, int row, int facing) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** From the front a 3 on the Punch Location Table is the center torso, a 1 the right arm. */
++    @ParameterizedTest(name = "location die {0}: blade used {1}")
++    @CsvSource({ "3, true", "1, false" })
++    void theServerAsksForTheLocationStruck(int face, boolean used) throws Exception {
++        OfflineGameManager manager = new OfflineGameManager();
++        Game game = manager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        unit(game, "Archer ARC-2R", 1, 1, 0);
++        unit(game, "Atlas AS7-D", 2, 0, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        Method treat = TWGameManager.class.getDeclaredMethod("preTreatPhysicalAttack",
++              AbstractAttackAction.class);
++        treat.setAccessible(true);
++        Compute.setRNG(new MMRandom() {
++            @Override
++            public int randomInt(int maxValue) {
++                return maxValue - 1;
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        });
++        PhysicalResult result = (PhysicalResult) treat.invoke(manager, punch(PunchAttackAction.LEFT));
++        Compute.setRNG(new MMRandom() {
++            @Override
++            public int randomInt(int maxValue) {
++                return Math.min(face, maxValue) - 1;
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        });
++        Method resolve = TWGameManager.class.getDeclaredMethod("resolvePunchAttack", PhysicalResult.class, int.class);
++        resolve.setAccessible(true);
++        resolve.invoke(manager, result, Entity.NONE);
++        assertEquals(used, manager.getMainPhaseReport().stream().anyMatch(r -> r.messageId == 4455));
++    }
++}

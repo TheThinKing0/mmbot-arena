@@ -25,6 +25,8 @@ pub const ARMOR_RTR: usize = 10;
 pub const NUM_TEMPLATES: usize = 12;
 pub const MAX_WEAPONS: usize = 20;
 pub const MAX_AMMO_BINS: usize = 12;
+/// The largest game the bots play, both sides together.
+pub const MOST_UNITS: usize = 16;
 
 /// Location that receives transferred damage; `None` for HD and CT.
 #[inline(always)]
@@ -226,6 +228,27 @@ pub enum WeaponType {
     ClanERSmallPulseLaser = 105,
     ClanERMediumPulseLaser = 106,
     ClanERLargePulseLaser = 107,
+    EnhancedLRM5 = 108,
+    EnhancedLRM10 = 109,
+    EnhancedLRM15 = 110,
+    EnhancedLRM20 = 111,
+    ExtendedLRM5 = 112,
+    ExtendedLRM10 = 113,
+    ExtendedLRM15 = 114,
+    ExtendedLRM20 = 115,
+    ClanStreakLRM5 = 116,
+    ClanStreakLRM10 = 117,
+    ClanStreakLRM15 = 118,
+    ClanStreakLRM20 = 119,
+    // LB-X autocannons loaded with slugs. The rows above are those of the cluster rounds.
+    LB2XSlug = 120,
+    LB5XSlug = 121,
+    LB10XSlug = 122,
+    LB20XSlug = 123,
+    ClanLB2XSlug = 124,
+    ClanLB5XSlug = 125,
+    ClanLB10XSlug = 126,
+    ClanLB20XSlug = 127,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -301,6 +324,25 @@ const fn base_spec(
         is_flamer: false,
         is_clan: false,
     }
+}
+
+/// A launcher of an LRM type: groups of 5.
+const fn lrm(mut s: WeaponSpec, rack: u8, ammo_per_ton: u16) -> WeaponSpec {
+    s.uses_ammo = true;
+    s.ammo_per_ton = ammo_per_ton;
+    s.cluster_rack = rack;
+    s.cluster_group = 5;
+    s.is_lrm = true;
+    s
+}
+
+/// A Clan Streak LRM launcher (Core p.187): no indirect fire.
+const fn streak_lrm(s: WeaponSpec, rack: u8, ammo_per_ton: u16) -> WeaponSpec {
+    let mut s = lrm(s, rack, ammo_per_ton);
+    s.is_lrm = false;
+    s.is_streak = true;
+    s.is_clan = true;
+    s
 }
 
 /// A pulse laser with its target number modifier.
@@ -877,6 +919,27 @@ impl WeaponType {
             }
             TAG => base_spec("TAG", Special, 0, 0, 0, 5, 9, 15, 1), // Core p.200
 
+            LB2XSlug => crate::lbx::slug(LB2X.spec()),
+            LB5XSlug => crate::lbx::slug(LB5X.spec()),
+            LB10XSlug => crate::lbx::slug(LB10X.spec()),
+            LB20XSlug => crate::lbx::slug(LB20X.spec()),
+            ClanLB2XSlug => crate::lbx::slug(ClanLB2X.spec()),
+            ClanLB5XSlug => crate::lbx::slug(ClanLB5X.spec()),
+            ClanLB10XSlug => crate::lbx::slug(ClanLB10X.spec()),
+            ClanLB20XSlug => crate::lbx::slug(ClanLB20X.spec()),
+            // Core pp.186, 187, 249, 252.
+            EnhancedLRM5 => lrm(base_spec("Enhanced LRM 5", Missile, 2, 1, 3, 7, 14, 21, 2), 5, 24),
+            EnhancedLRM10 => lrm(base_spec("Enhanced LRM 10", Missile, 4, 1, 3, 7, 14, 21, 4), 10, 12),
+            EnhancedLRM15 => lrm(base_spec("Enhanced LRM 15", Missile, 5, 1, 3, 7, 14, 21, 6), 15, 8),
+            EnhancedLRM20 => lrm(base_spec("Enhanced LRM 20", Missile, 6, 1, 3, 7, 14, 21, 9), 20, 6),
+            ExtendedLRM5 => lrm(base_spec("Extended LRM 5", Missile, 3, 1, 10, 12, 22, 38, 1), 5, 18),
+            ExtendedLRM10 => lrm(base_spec("Extended LRM 10", Missile, 6, 1, 10, 12, 22, 38, 4), 10, 9),
+            ExtendedLRM15 => lrm(base_spec("Extended LRM 15", Missile, 8, 1, 10, 12, 22, 38, 6), 15, 6),
+            ExtendedLRM20 => lrm(base_spec("Extended LRM 20", Missile, 10, 1, 10, 12, 22, 38, 8), 20, 4),
+            ClanStreakLRM5 => streak_lrm(base_spec("Clan Streak LRM 5", Missile, 2, 1, 0, 7, 14, 21, 1), 5, 24),
+            ClanStreakLRM10 => streak_lrm(base_spec("Clan Streak LRM 10", Missile, 4, 1, 0, 7, 14, 21, 2), 10, 12),
+            ClanStreakLRM15 => streak_lrm(base_spec("Clan Streak LRM 15", Missile, 5, 1, 0, 7, 14, 21, 3), 15, 8),
+            ClanStreakLRM20 => streak_lrm(base_spec("Clan Streak LRM 20", Missile, 6, 1, 0, 7, 14, 21, 5), 20, 6),
             ClanLRM5 => {
                 let mut s = base_spec("Clan LRM 5", Missile, 2, 1, 0, 7, 14, 21, 1);
                 s.uses_ammo = true;
@@ -1046,6 +1109,8 @@ impl WeaponType {
                 | RAC2 | RAC5
                 | ClanUAC2 | ClanUAC5 | ClanUAC10 | ClanUAC20
                 | ClanLB2X | ClanLB5X | ClanLB10X | ClanLB20X
+                | LB2XSlug | LB5XSlug | LB10XSlug | LB20XSlug
+                | ClanLB2XSlug | ClanLB5XSlug | ClanLB10XSlug | ClanLB20XSlug
         )
     }
 
@@ -1295,13 +1360,14 @@ pub enum CritSlot {
     BAP,
     AMS,
     MASC,
+    Supercharger,
     TargetingComputer,
     Melee(u8), // 0=LA, 1=RA
     /// A C3 master, boosted C3 or C3i slot: can be hit, never networked.
     C3,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MountedWeapon {
     pub wtype: WeaponType,
     pub loc: u8,
@@ -1317,7 +1383,7 @@ pub struct MountedWeapon {
     pub loc2: Option<u8>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct AmmoBin {
     pub wtype: WeaponType,
     pub loc: u8,
@@ -1389,7 +1455,7 @@ pub enum MoveMode {
     Jump = 3,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mech {
     pub id: u8,
     pub team: u8,
@@ -1426,13 +1492,15 @@ pub struct Mech {
     pub move_mode: MoveMode,
     pub hexes_moved: u8,
     pub movement_heat: u8,
-    pub used_masc_this_turn: bool,
     pub used_minimum_movement: bool,
     /// For a charge, hexes_moved includes the target's hex.
     pub charge: Option<crate::charge::ChargeOrder>,
     /// Core p.51: open after a fall or failed stand in this unit's own move, while MP of the declared mode are left.
     pub mwin: Option<crate::move_window::MoveWindow>,
-    pub masc_consecutive: u8,
+    /// Core p.204: a booster failed as this unit declared a run. It has not moved yet, and its move must be a run.
+    pub run_only: bool,
+    /// MASC, then the supercharger.
+    pub boosters: [crate::boosters::Booster; 2],
 
     // Armour (0..8 front and limbs, 8=CTR, 9=LTR, 10=RTR)
     pub armor: [u8; 11],
@@ -1450,13 +1518,18 @@ pub struct Mech {
 
     pub has_ecm: bool,
     pub has_bap: bool,
+    /// Range of the active probe in hexes, 0 without one (Core p.197).
+    pub probe_range: u8,
+    /// The probe is half of a Watchdog CEWS: a hit on the suite takes both (Core p.201).
+    pub probe_in_suite: bool,
+    /// Hostile ECM jams the probe. Kept by `combat::refresh_pods`.
+    pub probe_jammed: bool,
     pub has_tag: bool,
     /// The unit that this one hit with TAG this turn. It spots that unit and no other, without a penalty (Core pp.70, 200).
     pub tagged: Option<usize>,
     pub has_ams: bool,
     pub ams_ammo: u16,
     pub ams_shots_this_turn: u8,
-    pub has_masc: bool,
     pub has_tsm: bool,
     pub has_stealth_armor: bool,
     pub stealth_active: bool,
@@ -1489,6 +1562,8 @@ pub struct Mech {
     pub active_heat_sinks: u8,
     pub leg_heat_sinks: u8, // heat sinks in the legs, for Depth 1 cooling
     pub active_jump_jets: u8,
+    /// Improved jump jets: two slots each, half the heat.
+    pub improved_jets: bool,
 
     pub weapons: [MountedWeapon; MAX_WEAPONS],
     pub num_weapons: u8,
@@ -1512,7 +1587,17 @@ pub struct Mech {
     pub arms_reversed: bool,
     /// Core pp.102-103: outside heat gained this turn, at most 15.
     pub outside_heat: u8,
-    /// Core p.39: 0 on the map; k = 1..=4 waits to walk on from edge k - 1 (0 north, 1 east, 2 south, 3 west). Its
+    /// Bogged down in liquid magma (`ground.rs`): no move, no kick, -2 to hit it.
+    pub stuck: bool,
+    /// Fell in liquid magma: once free and on its feet it is stuck again (Tactical Operations: Advanced Rules p.60).
+    pub held_prone: bool,
+    /// Magma heat gained this turn, outside the cap of `outside_heat`.
+    pub magma_heat: u8,
+    /// The last magma crust that broke under this unit; the board is told by the server.
+    pub sunk: Option<Coord>,
+    /// Low Visibility (Core p.121): 0 none, 1 its shots are at +1, 2 its sensor check of this turn ignores that.
+    pub obscured: u8,
+    /// Core p.37: 0 on the map; k > 0 waits to walk on from zone k - 1 of `map_entry::edge_hexes`. Its
     /// `pos` is then a parking hex that it does not occupy.
     pub walk_on: u8,
     /// Core pp.79, 90, 97: the hex where each severed limb (left arm, right arm, left leg, right leg) lies until it
@@ -1536,6 +1621,11 @@ impl Mech {
             LOC_RL => self.leg_breached[1],
             _ => false,
         }
+    }
+
+    /// Ammunition in `location` cannot be fired. It can still explode (Core p.127).
+    pub fn bins_flooded(&self, location: usize) -> bool {
+        self.hull_breached(location) || self.leg_flooded(location)
     }
 
     pub fn leg_unusable(&self, location: usize) -> bool {
@@ -1647,6 +1737,11 @@ impl Mech {
 
     /// Core p.98. A destroyed gyro restricts movement but does not make the unit immobile.
     #[inline]
+    /// The unit has begun its move, so no other may move now.
+    pub fn mid_move(&self) -> bool {
+        self.mwin.is_some() || self.run_only
+    }
+
     pub fn has_destroyed_gyro(&self) -> bool {
         self.gyro_hits >= 2
     }
@@ -1710,14 +1805,6 @@ impl Mech {
     pub fn effective_run_mp(&self) -> u8 {
         let walk = self.effective_walk_mp();
         walk.saturating_add(walk.div_ceil(2))
-    }
-
-    /// MASC doubles the adjusted Walk MP.
-    pub fn effective_masc_run_mp(&self) -> u8 {
-        if !self.has_masc || self.leg_unusable(LOC_LL) || self.leg_unusable(LOC_RL) {
-            return 0;
-        }
-        self.effective_walk_mp().saturating_mul(2)
     }
 
     pub fn effective_jump_mp(&self) -> u8 {
@@ -1786,7 +1873,7 @@ impl Mech {
         let mut total = 0u16;
         for i in 0..(self.num_ammo as usize) {
             let b = self.ammo[i];
-            if !b.destroyed && b.wtype == wtype && !self.hull_breached(b.loc as usize) {
+            if !b.destroyed && b.wtype == wtype && !self.bins_flooded(b.loc as usize) {
                 total = total.saturating_add(b.shots);
             }
         }
@@ -1800,7 +1887,7 @@ impl Mech {
         let mut best: Option<((u8, usize), usize)> = None;
         for i in 0..(self.num_ammo as usize) {
             let b = self.ammo[i];
-            if b.destroyed || b.wtype != wtype || b.shots == 0 || self.hull_breached(b.loc as usize) {
+            if b.destroyed || b.wtype != wtype || b.shots == 0 || self.bins_flooded(b.loc as usize) {
                 continue;
             }
             let loc = b.loc as usize;
@@ -1842,7 +1929,7 @@ impl Mech {
             };
         }
         for i in 0..(self.num_ammo as usize) {
-            if self.hull_breached(self.ammo[i].loc as usize) { continue; }
+            if self.bins_flooded(self.ammo[i].loc as usize) { continue; }
             let b = &mut self.ammo[i];
             if !b.destroyed && b.wtype == wtype && b.shots > 0 {
                 b.shots -= 1;
@@ -1854,15 +1941,24 @@ impl Mech {
 
     pub fn consume_ams_round(&mut self) {
         if self.ams_ammo == 0 { return; }
-        let flooded = self.hull_breaches;
-        for b in &mut self.ammo[..self.num_ammo as usize] {
-            if flooded & (1 << b.loc) != 0 { continue; }
-            if b.wtype.is_ams_ammo() && !b.destroyed && b.shots > 0 {
-                b.shots -= 1;
+        for i in 0..self.num_ammo as usize {
+            if self.ams_rounds(i) > 0 {
+                self.ammo[i].shots -= 1;
                 break;
             }
         }
         self.ams_ammo -= 1;
+    }
+
+    /// The rounds that bin `i` can give an anti-missile system.
+    fn ams_rounds(&self, i: usize) -> u16 {
+        let b = self.ammo[i];
+        if b.wtype.is_ams_ammo() && !b.destroyed && !self.bins_flooded(b.loc as usize) { b.shots } else { 0 }
+    }
+
+    /// Set `ams_ammo` from the bins, after a unit's state was imported.
+    pub fn count_ams_ammo(&mut self) {
+        self.ams_ammo = (0..self.num_ammo as usize).map(|i| self.ams_rounds(i)).sum();
     }
 
     pub fn has_live_ammo(&self) -> bool {
@@ -2194,11 +2290,11 @@ impl Mech {
             move_mode: MoveMode::Stationary,
             hexes_moved: 0,
             movement_heat: 0,
-            used_masc_this_turn: false,
             used_minimum_movement: false,
             mwin: None,
+            run_only: false,
             charge: None,
-            masc_consecutive: 0,
+            boosters: Default::default(),
             armor,
             max_armor: armor,
             internal,
@@ -2210,12 +2306,14 @@ impl Mech {
             has_case_ii: [false; 8],
             has_ecm: false,
             has_bap: false,
+            probe_range: 0,
+            probe_in_suite: false,
+            probe_jammed: false,
             has_tag: false,
             tagged: None,
             has_ams: false,
             ams_ammo: 0,
             ams_shots_this_turn: 0,
-            has_masc: false,
             has_tsm: false,
             has_stealth_armor: false,
             stealth_active: false,
@@ -2242,6 +2340,7 @@ impl Mech {
             active_heat_sinks: heat_sinks,
             leg_heat_sinks: 0,
             active_jump_jets: jump,
+            improved_jets: false,
             weapons: [MountedWeapon {
                 wtype: WeaponType::SmallLaser,
                 loc: 0,
@@ -2270,6 +2369,11 @@ impl Mech {
             console_seat: false,
             arms_reversed: false,
             outside_heat: 0,
+            stuck: false,
+            held_prone: false,
+            magma_heat: 0,
+            sunk: None,
+            obscured: 0,
             walk_on: 0,
             limbs_left: [None; 4],
             spotting: false,

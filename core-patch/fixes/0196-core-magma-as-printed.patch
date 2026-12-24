@@ -1,0 +1,423 @@
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
+@@ -957,6 +957,7 @@
+         int currentHeatBuildup = (en.heat // heat from last round
+               + en.getEngineCritHeat() // heat engine crits will add
+               + Math.min(max_ext_heat, en.heatFromExternal) // heat from external sources
++              + en.heatFromMagma
+               + en.heatBuildup) // heat we're building up this round
+               - Math.min(9, en.coolFromExternal); // cooling from external
+ 
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -186,4 +186,10 @@
+     public boolean isRubbleRolledInTheHexEntered() {
+         return false;
+     }
++
++    /** Whether magma follows Tactical Operations: Advanced Rules p.34 to the letter: no piloting modifier, heat above the
++     * cap of outside heat, damage to the rear torsos of a prone Mek. */
++    public boolean isMagmaAsPrinted() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -177,4 +177,10 @@
+     public boolean isRubbleRolledInTheHexEntered() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.202, 231 leave magma to other books */
++    @Override
++    public boolean isMagmaAsPrinted() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -489,6 +489,8 @@
+     public int heat = 0;
+     public int heatBuildup = 0;
+     public int heatFromExternal = 0;
++    /** Outside heat from magma, which has no cap (TO:AR p.35). */
++    public int heatFromMagma = 0;
+     public int coolFromExternal = 0;
+     /**
+      * Itemized record of this turn's heat buildup and dissipation, used to give the Heat Phase report a breakdown
+@@ -14113,6 +14115,7 @@
+         setHullDown(false);
+         setStuck(false);
+         setIgnoringLowVisibility(false);
++        heatFromMagma = 0;
+         setConversionMode(0);
+         setHidden(false);
+         // Without this a unit that fled the last battle still reports the edge it left by
+@@ -17922,6 +17925,22 @@
+         return addOutsideHeat(heat, LOC_NONE, false);
+     }
+ 
++    /**
++     * Adds the heat of magma, which stays apart from other outside heat where it has no cap.
++     *
++     * @return the heat added
++     */
++    public int addMagmaHeat(int heat) {
++        if (!Game.rulesManager.getRulesTerrain().isMagmaAsPrinted()) {
++            return addOutsideHeat(heat);
++        }
++        int added = (heat > 0)
++              ? Game.rulesManager.getRulesArmor().heatAfterDissipatingArmor(this, heat, LOC_NONE, false)
++              : 0;
++        heatFromMagma += added;
++        return added;
++    }
++
+     private int addOutsideHeat(int heat, int location, boolean rear) {
+         int added = (heat > 0)
+               ? Game.rulesManager.getRulesArmor().heatAfterDissipatingArmor(this, heat, location, rear)
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -325,6 +325,9 @@
+                 }
+                 break;
+             case MAGMA:
++                if (megamek.common.game.Game.rulesManager.getRulesTerrain().isMagmaAsPrinted()) {
++                    break;
++                }
+                 if (level == 2) {
+                     roll.addModifier(4, "Liquid Magma");
+                 }
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -285,6 +285,7 @@
+                 entity.heat = 0;
+                 entity.heatBuildup = 0;
+                 entity.heatFromExternal = 0;
++                entity.heatFromMagma = 0;
+                 entity.coolFromExternal = 0;
+ 
+                 if (entity.infernos.isStillBurning()) {
+@@ -408,7 +409,7 @@
+             if (entityHex != null) {
+                 int magma = entityHex.terrainLevel(Terrains.MAGMA);
+                 if ((magma > 0) && (entity.getElevation() == 0)) {
+-                    int heatToAdd = entity.addOutsideHeat(5 * magma);
++                    int heatToAdd = entity.addMagmaHeat(5 * magma);
+                     report = new Report(5032);
+                     report.subject = entity.getId();
+                     report.add(heatToAdd);
+@@ -460,6 +461,9 @@
+             entity.changeHeatBuildup(Math.min(max_ext_heat, entity.heatFromExternal),
+                   Messages.getString("HeatBreakdown.externalHeat"));
+             entity.heatFromExternal = 0;
++            // No cap on magma (TO:AR p.35)
++            entity.changeHeatBuildup(entity.heatFromMagma, Messages.getString("HeatBreakdown.externalHeat"));
++            entity.heatFromMagma = 0;
+             // remove heat we cooled down
+             entity.changeHeatBuildup(-Math.min(9, entity.coolFromExternal), Messages.getString("HeatBreakdown.cooling"));
+             entity.coolFromExternal = 0;
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -106,6 +106,8 @@
+ 
+     private boolean sideslipped = false;
+     private Coords lastPos;
++    /** Where the unit stood when this movement began. */
++    private Coords hexOfStart;
+     private Coords curPos;
+     private int curBoardId;
+     private int curFacing;
+@@ -1196,6 +1198,8 @@
+             return;
+         }
+ 
++        hexOfStart = entity.getPosition();
++
+         // check for starting in liquid magma
+         if ((startingHex.terrainLevel(Terrains.MAGMA) == 2) && (entity.getElevation() == 0)) {
+             gameManager.doMagmaDamage(entity, false);
+@@ -4224,16 +4228,17 @@
+                                                                                 // the difference will always be 0 on the "first step" of a jump,
+                                                                                 // and >0 on a step in the midst of a jump
+                                                                                 || (0 == (step.getMpUsed() - step.getMp())))) {
+-                    int heat = 0;
+-                    if (lastHex.containsTerrain(Terrains.FIRE) && !fireHeatOnEntry) {
+-                        heat += 2;
+-                    }
+-                    if (lastHex.terrainLevel(Terrains.MAGMA) == 1) {
+-                        heat += 2;
+-                    } else if (lastHex.terrainLevel(Terrains.MAGMA) == 2) {
+-                        heat += 5;
+-                    }
+-                    int addedHeat = entity.addOutsideHeat(heat);
++                    int fireHeat = (lastHex.containsTerrain(Terrains.FIRE) && !fireHeatOnEntry) ? 2 : 0;
++                    // Only for a hex entered in this move (TO:AR p.34)
++                    boolean isHexOfStart = lastPos.equals(hexOfStart)
++                          && Game.rulesManager.getRulesTerrain().isMagmaAsPrinted();
++                    int magmaHeat = isHexOfStart ? 0 : switch (lastHex.terrainLevel(Terrains.MAGMA)) {
++                        case 1 -> 2;
++                        case 2 -> 5;
++                        default -> 0;
++                    };
++                    int heat = fireHeat + magmaHeat;
++                    int addedHeat = entity.addOutsideHeat(fireHeat) + entity.addMagmaHeat(magmaHeat);
+                     report = new Report(2115);
+                     report.subject = entity.getId();
+                     report.addDesc(entity);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -33394,6 +33394,10 @@
+                 if (eruption || en.locationIsLeg(i) || en.isProne()) {
+                     h = new HitData(i);
+                     addReport(damageEntity(en, h, Compute.d6(2)));
++                    // The rear torsos are exposed too
++                    if (((Mek) en).hasRearArmor(i) && Game.rulesManager.getRulesTerrain().isMagmaAsPrinted()) {
++                        addReport(damageEntity(en, new HitData(i, true), Compute.d6(2)));
++                    }
+                 }
+             }
+         } else {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MagmaAsPrintedTest.java
+@@ -0,0 +1,240 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Tactical Operations: Advanced Rules pp.34-35, table p.31. An Archer has 10 single heat sinks. */
++class MagmaAsPrintedTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** The Mek at the south end of a 1 x 8 strip, facing north; its next hex has the given terrain. */
++    private void place(String rules, String name, String terrain) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"\n", y, (y == 7) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++
++    @Test
++    void coreMagmaDoesNotModifyPilotingRolls() {
++        for (String magma : new String[] { "magma:1", "magma:2" }) {
++            place(OptionsConstants.RULES_CORE, "Archer ARC-2R", magma);
++            PilotingRollData roll = new PilotingRollData(1, 0, "");
++            mek.addPilotingModifierForTerrain(roll, new Coords(0, 6), 0);
++            assertEquals(0, roll.getValue(), magma);
++        }
++        place(OptionsConstants.RULES_TW, "Archer ARC-2R", "magma:2");
++        PilotingRollData roll = new PilotingRollData(1, 0, "");
++        mek.addPilotingModifierForTerrain(roll, new Coords(0, 6), 0);
++        assertEquals(4, roll.getValue(), "Total Warfare unchanged");
++    }
++
++    /** Heat after a Heat Phase in liquid magma, with 20 points of other outside heat. */
++    private int heatInMagma(String rules) {
++        place(rules, "Archer ARC-2R", "magma:2");
++        mek.setPosition(new Coords(0, 6));
++        mek.heatFromExternal = 20;
++        game.setPhase(GamePhase.END);
++        Compute.setRNG(new FixedDice(6));
++        manager.heatResolver.resolveHeat();
++        assertEquals(0, mek.heatFromExternal + mek.heatFromMagma, "nothing is carried over");
++        return mek.heat;
++    }
++
++    @Test
++    void coreMagmaHeatIsAboveTheCap() {
++        assertEquals(15 + 10 - mek().getHeatCapacity(), heatInMagma(OptionsConstants.RULES_CORE));
++    }
++
++    @Test
++    void totalWarfareCapsAllOutsideHeat() {
++        assertEquals(15 - mek().getHeatCapacity(), heatInMagma(OptionsConstants.RULES_TW));
++    }
++
++    private Entity mek() {
++        return MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++    }
++
++    @Test
++    void coreLeavingMagmaCountsApart() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "magma:2");
++        move(6, path(MoveStepType.FORWARDS, MoveStepType.FORWARDS));
++        assertEquals(5, mek.heatFromMagma);
++        assertEquals(0, mek.heatFromExternal);
++    }
++
++    @Test
++    void coreOnlyHexesEnteredInThisMoveHeat() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "magma:2");
++        mek.setPosition(new Coords(0, 6));
++        move(6, path(MoveStepType.TURN_LEFT, MoveStepType.TURN_RIGHT, MoveStepType.FORWARDS));
++        assertEquals(new Coords(0, 5), mek.getPosition());
++        assertEquals(0, mek.heatFromMagma);
++    }
++
++    private int locationsBurned(String rules, boolean prone, boolean rear) {
++        place(rules, "Archer ARC-2R", "magma:2");
++        mek.setProne(prone);
++        int[] before = armor(rear);
++        Compute.setRNG(new FixedDice(1));
++        manager.doMagmaDamage(mek, false);
++        int[] after = armor(rear);
++        int burned = 0;
++        for (int i = 0; i < before.length; i++) {
++            burned += (after[i] < before[i]) ? 1 : 0;
++        }
++        return burned;
++    }
++
++    private int[] armor(boolean rear) {
++        int[] armor = new int[mek.locations()];
++        for (int i = 0; i < armor.length; i++) {
++            armor[i] = (rear && !mek.hasRearArmor(i)) ? 0 : mek.getArmor(i, rear);
++        }
++        return armor;
++    }
++
++    @Test
++    void coreAProneMekBurnsOnBothSides() {
++        assertEquals(8, locationsBurned(OptionsConstants.RULES_CORE, true, false));
++        assertEquals(3, locationsBurned(OptionsConstants.RULES_CORE, true, true));
++        assertEquals(2, locationsBurned(OptionsConstants.RULES_CORE, false, false));
++        assertEquals(0, locationsBurned(OptionsConstants.RULES_CORE, false, true));
++        assertEquals(0, locationsBurned(OptionsConstants.RULES_TW, true, true));
++    }
++}

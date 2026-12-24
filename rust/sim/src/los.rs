@@ -61,13 +61,13 @@ impl PathAccum {
         }
 
         // p.124: smoke is two levels high and counts with woods, at most 2
-        let cover = h.cover();
+        let mut cover = h.cover();
         if !underwater_combat && cover > 0 {
-            let w_top = h.woods_top();
-            if (w_top >= a_top && w_top >= t_top)
-                || (adj_attacker && w_top >= a_top)
-                || (adj_target && w_top >= t_top)
-            {
+            let veils = |top: i8| (top >= a_top && top >= t_top) || (adj_attacker && top >= a_top) || (adj_target && top >= t_top);
+            if h.low && !veils(h.woods_top()) {
+                cover = h.haze; // over the foliage, through the smoke
+            }
+            if cover > 0 && veils(if h.low && h.haze == 0 { h.woods_top() } else { h.elevation + 2 }) {
                 if cover == 1 {
                     self.light = self.light.saturating_add(1);
                 } else {
@@ -129,6 +129,28 @@ pub fn combat_arc_candidate(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Me
     // Core p.73. The last hexside the attack crosses, whatever the torso twist.
     let incoming=final_split.unwrap_or_else(||b.pos.neighbor(b.pos.direction_to(a.pos)));
     relative_arc(b.pos,b.facing,incoming)
+}
+
+/// Smoke points that the line of sight from `a` to `b` counts in hexes within `range` of `from`. In a hex attack `b` is a
+/// copy of `a` that stands for the hex, one level high.
+pub(crate) fn smoke_on_line(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech,from:Coord,range:i32)->i32 {
+    if a.pos==b.pos { return 0; }
+    let mut steps=[InterveningStep{primary:a.pos,alt:None};64];
+    let n=intervening_hexes(a.pos,b.pos,&mut steps);
+    let steps=&steps[..n];
+    let near=|c:Coord| if board.in_bounds(c) && from.distance(c)<=range { crate::probe::smoke(board.get(c)) } else { 0 };
+    if steps.iter().all(|s| near(s.primary)==0 && s.alt.map_or(true,|c| near(c)==0)) { return 0; }
+    let air=crate::charge_dfa::air_level(board,b).filter(|_|crate::attack_rules::on(crate::attack_rules::AIRBORNE_IS_DRY));
+    let low=a.id==b.id || b.prone && air.is_none();
+    let mut split=None;
+    sight_x(board,a.pos,a.prone,b.pos,low,a.id<=b.id,&mut split,air);
+    let left=steps.iter().rev().find(|s|s.alt.is_some()).is_some_and(|s|split==Some(s.primary));
+    let a_top=board.get(a.pos).floor_elevation()+if a.prone {1} else {2};
+    let b_top=air.unwrap_or(board.get(b.pos).floor_elevation())+if low {1} else {2};
+    steps.iter().map(|s| if left { s.primary } else { s.alt.unwrap_or(s.primary) }).filter(|&c| board.in_bounds(c) && {
+        let top=board.get(c).elevation+2; // smoke
+        top>=a_top && top>=b_top || a.pos.distance(c)==1 && top>=a_top || b.pos.distance(c)==1 && top>=b_top
+    }).map(near).sum()
 }
 
 /// Hit zone of target `b` for an attack from `a` (Core p.73). On a border between two zones the defender's choice
@@ -351,7 +373,7 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
     let partial_cover = total.hill_cover || water_partial_cover;
 
     // The target hex's woods do not count toward the 3 points that block.
-    let target_woods = if underwater_combat || air.is_some() { 0 } else { t_hex.cover() };
+    let target_woods = if underwater_combat || air.is_some() { 0 } else { t_hex.shelter(target_prone) };
 
     let modifier = (intervening_woods_mod as i32)
         + (target_woods as i32)

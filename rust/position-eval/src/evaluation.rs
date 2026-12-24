@@ -529,11 +529,7 @@ fn launch_mp(mech: &Mech, origin: Hex) -> u8 {
     }
     let mut usable = jump;
     for leg in [LOC_LL, LOC_RL] {
-        for slot in 0..mech.crit_counts[leg] as usize {
-            if mech.crits[leg][slot] == CritSlot::JumpJet && !mech.crit_hit[leg][slot] {
-                usable = usable.saturating_sub(1);
-            }
-        }
+        usable = usable.saturating_sub(mech.working_jets(leg));
     }
     usable
 }

@@ -1,0 +1,421 @@
+--- a/megamek/src/megamek/common/equipment/AmmoType.java
++++ b/megamek/src/megamek/common/equipment/AmmoType.java
+@@ -2116,6 +2116,14 @@ public class AmmoType extends EquipmentType {
+         return is(otherAmmoType.getAmmoType());
+     }
+ 
++    /** Is the other ammo the same munition for the same weapon? Full and half-ton bins of it are different types. */
++    public boolean isSameMunition(AmmoType other) {
++        return equalsAmmoTypeOnly(other)
++              && (getRackSize() == other.getRackSize())
++              && (getTechBase() == other.getTechBase())
++              && getMunitionType().equals(other.getMunitionType());
++    }
++
+     /**
+      * Gets a value indicating whether this {@code AmmoType} is compatible with another {@code AmmoType}.
+      * <p>
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -179,4 +179,9 @@ public abstract class RulesWeapons {
+     public boolean isAcidMissileTonFull() {
+         return false;
+     }
++
++    /** Is the munition an attack fires fixed when the attack is declared, even if its last round is spent before? */
++    public boolean isMunitionFixedAtDeclaration() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -226,4 +226,13 @@ public class CoreRulesWeapons extends RulesWeapons {
+     public boolean isAcidMissileTonFull() {
+         return true;
+     }
++
++    /**
++     * {@inheritDoc}
++     * "The munition type the weapon is firing must be announced during attack declaration" (Core p.190)
++     */
++    @Override
++    public boolean isMunitionFixedAtDeclaration() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/AmmoWeapon.java
++++ b/megamek/src/megamek/common/weapons/AmmoWeapon.java
+@@ -84,7 +84,9 @@ public abstract class AmmoWeapon extends Weapon {
+         WeaponMounted weapon = (WeaponMounted) ae.getEquipment(waa.getWeaponId());
+         AmmoMounted ammo = weapon.getLinkedAmmo();
+         if (ammo == null || ammo.getUsableShotsLeft() < 1) {
+-            ae.loadWeaponWithSameAmmo(weapon);
++            if (!AmmoWeaponHandler.reloadDeclaredMunition(ae, weapon)) {
++                ae.loadWeaponWithSameAmmo(weapon);
++            }
+             ammo = weapon.getLinkedAmmo();
+             // We need to make the WAA ammoId match the new ammo bin
+             waa.setAmmoId(ae.getEquipmentNum(ammo));
+--- a/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
+@@ -45,12 +45,15 @@ import megamek.common.compute.Compute;
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.Mounted;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.units.Entity;
+ import megamek.common.units.IBomber;
++import megamek.common.units.Mek;
+ import megamek.logging.MMLogger;
+ import megamek.server.totalWarfare.TWGameManager;
+ 
+@@ -87,7 +90,9 @@ public class AmmoWeaponHandler extends WeaponHandler {
+         }
+ 
+         if (ammo.getUsableShotsLeft() <= 0) {
+-            weaponEntity.loadWeaponWithSameAmmo(weapon);
++            if (!reloadDeclaredMunition(weaponEntity, weapon)) {
++                weaponEntity.loadWeaponWithSameAmmo(weapon);
++            }
+             ammo = (AmmoMounted) weapon.getLinked();
+         }
+         ammo.setShotsLeft(ammo.getBaseShotsLeft() - 1);
+@@ -99,6 +104,26 @@ public class AmmoWeaponHandler extends WeaponHandler {
+         super.useAmmo();
+     }
+ 
++    /**
++     * Where the munition of an attack is fixed at its declaration, reloads the weapon from the first usable bin of the
++     * munition it has linked. With no such bin the weapon stays linked to its empty one.
++     *
++     * @return false where the rules let the weapon load any munition
++     */
++    public static boolean reloadDeclaredMunition(Entity unit, WeaponMounted weapon) {
++        AmmoMounted declared = weapon.getLinkedAmmo();
++        if ((declared == null) || !(unit instanceof Mek)
++              || !Game.rulesManager.getRulesWeapons().isMunitionFixedAtDeclaration()) {
++            return false;
++        }
++        for (AmmoMounted bin : unit.getAmmo()) {
++            if (declared.getType().isSameMunition(bin.getType()) && unit.loadWeapon(weapon, bin)) {
++                break;
++            }
++        }
++        return true;
++    }
++
+     /**
+      * Checks if this attack was spawned from a rapid-fire AC handler. Spawned attacks use auto-hit and have the
+      * rapid-fire spawn marker.
+--- a/megamek/src/megamek/common/weapons/handlers/MGAWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MGAWeaponHandler.java
+@@ -112,7 +112,9 @@ public class MGAWeaponHandler extends MGHandler {
+         }
+         shotsNeedFiring = howManyShots;
+         if (ammo.getUsableShotsLeft() == 0) {
+-            weaponEntity.loadWeapon(weapon);
++            if (!reloadDeclaredMunition(weaponEntity, weapon)) {
++                weaponEntity.loadWeapon(weapon);
++            }
+             ammo = (AmmoMounted) weapon.getLinked();
+             // there will be some ammo somewhere, otherwise shot will not have
+             // been fired.
+@@ -120,7 +122,9 @@ public class MGAWeaponHandler extends MGHandler {
+         while (shotsNeedFiring > ammo.getUsableShotsLeft()) {
+             shotsNeedFiring -= ammo.getBaseShotsLeft();
+             ammo.setShotsLeft(0);
+-            weaponEntity.loadWeapon(weapon);
++            if (!reloadDeclaredMunition(weaponEntity, weapon)) {
++                weaponEntity.loadWeapon(weapon);
++            }
+             ammo = (AmmoMounted) weapon.getLinked();
+         }
+         ammo.setShotsLeft(ammo.getBaseShotsLeft() - shotsNeedFiring);
+--- a/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
+@@ -112,7 +112,9 @@ public class UltraWeaponHandler extends AmmoWeaponHandler {
+         // We _may_ be able to reload from another ammo source, but in case
+         // a previous attack burned through all the ammo, this attack may be SOL.
+         if (ammo.getUsableShotsLeft() == 0) {
+-            weaponEntity.loadWeapon(weapon);
++            if (!reloadDeclaredMunition(weaponEntity, weapon)) {
++                weaponEntity.loadWeapon(weapon);
++            }
+             ammo = (AmmoMounted) weapon.getLinked();
+         }
+     }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DeclaredMunitionReloadTest.java
+@@ -0,0 +1,267 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Tank;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.72, 190: an attack fires the munition it was declared with, or nothing */
++class DeclaredMunitionReloadTest {
++
++    private static final class Fours extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, 4) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity shooter;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, boolean vehicle, int id, int y) {
++        Player owner = new Player(id, "P" + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, vehicle);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, y));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void prepare(String rules, boolean vehicle, int distance) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 10\n");
++        for (int y = 1; y <= 10; y++) {
++            board.append(String.format("hex 01%02d 0 \"\" \"\"\n", y));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        shooter = place(vehicle ? "Vedette Medium Tank" : "Archer ARC-2R", vehicle, 1, 9);
++        target = place("Atlas AS7-D", false, 2, 9 - distance);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private static AmmoType munition(String base, AmmoType.Munitions munition) {
++        AmmoType plain = (AmmoType) EquipmentType.get(base);
++        assertNotNull(plain, base);
++        return AmmoType.getMunitionsFor(plain.getAmmoType()).stream()
++              .filter(a -> (a.getBaseAmmo() == plain) && a.getMunitionType().contains(munition))
++              .findFirst().orElseThrow();
++    }
++
++    private AmmoMounted bin(EquipmentType type, int location, int rounds) throws Exception {
++        assertNotNull(type);
++        AmmoMounted bin = (AmmoMounted) shooter.addEquipment(type,
++              (shooter instanceof Tank) ? Tank.LOC_BODY : location);
++        bin.setShotsLeft(rounds);
++        return bin;
++    }
++
++    private WeaponMounted weapon(String name, int location, AmmoMounted bin) throws Exception {
++        WeaponMounted weapon = (WeaponMounted) shooter.addEquipment(EquipmentType.get(name),
++              (shooter instanceof Tank) ? Tank.LOC_TURRET : location);
++        weapon.setLinked(bin);
++        return weapon;
++    }
++
++    /** @return the number of attacks that were resolved */
++    private int fire(WeaponMounted... weapons) {
++        for (WeaponMounted weapon : weapons) {
++            game.addAction(new WeaponAttackAction(shooter.getId(), target.getId(), shooter.getEquipmentNum(weapon)));
++        }
++        Compute.setRNG(new Fours());
++        manager.resolveOnlyWeaponAttacks();
++        int attacks = game.getAttacksVector().size();
++        manager.handleAttacks();
++        return attacks;
++    }
++
++    private int twoLaunchersOnOneRound(String rules, boolean vehicle) throws Exception {
++        prepare(rules, vehicle, 7);
++        AmmoMounted srm = bin(EquipmentType.get("ISMML5 SRM Ammo"), Mek.LOC_RIGHT_LEG, 20);
++        AmmoMounted lrm = bin(EquipmentType.get("ISMML5 LRM Ammo"), Mek.LOC_LEFT_LEG, 1);
++        WeaponMounted first = weapon("ISMML5", Mek.LOC_LEFT_ARM, lrm);
++        WeaponMounted second = weapon("ISMML5", Mek.LOC_RIGHT_ARM, lrm);
++        int attacks = fire(first, second);
++        assertEquals(0, lrm.getUsableShotsLeft());
++        assertEquals((attacks == 1) ? 20 : 19, srm.getUsableShotsLeft(), "SRM rounds");
++        assertEquals(attacks * first.getType().getHeat(), shooter.heatBuildup, "Heat");
++        return attacks;
++    }
++
++    @Test
++    void coreSecondLauncherDoesNotSwitchFromLrmToSrm() throws Exception {
++        assertEquals(1, twoLaunchersOnOneRound(OptionsConstants.RULES_CORE, false));
++    }
++
++    @Test
++    void totalWarfareSecondLauncherFiresTheOtherMissiles() throws Exception {
++        assertEquals(2, twoLaunchersOnOneRound(OptionsConstants.RULES_TW, false));
++    }
++
++    @Test
++    void vehicleSecondLauncherFiresTheOtherMissiles() throws Exception {
++        assertEquals(2, twoLaunchersOnOneRound(OptionsConstants.RULES_CORE, true));
++    }
++
++    @Test
++    void coreSecondAutocannonDoesNotSwitchFromPrecisionToStandard() throws Exception {
++        prepare(OptionsConstants.RULES_CORE, false, 7);
++        AmmoMounted standard = bin(EquipmentType.get("ISAC5 Ammo"), Mek.LOC_RIGHT_LEG, 20);
++        AmmoMounted precision = bin(munition("ISAC5 Ammo", AmmoType.Munitions.M_PRECISION), Mek.LOC_LEFT_LEG, 1);
++        assertEquals(1, fire(weapon("ISAC5", Mek.LOC_LEFT_ARM, precision),
++              weapon("ISAC5", Mek.LOC_RIGHT_ARM, precision)));
++        assertEquals(20, standard.getUsableShotsLeft());
++    }
++
++    @Test
++    void coreSecondLbxDoesNotSwitchFromClusterToSlug() throws Exception {
++        prepare(OptionsConstants.RULES_CORE, false, 7);
++        AmmoMounted slug = bin(EquipmentType.get("ISLBXAC10 Ammo"), Mek.LOC_RIGHT_LEG, 10);
++        AmmoMounted cluster = bin(EquipmentType.get("ISLBXAC10 CL Ammo"), Mek.LOC_LEFT_LEG, 1);
++        assertEquals(1, fire(weapon("ISLBXAC10", Mek.LOC_LEFT_ARM, cluster),
++              weapon("ISLBXAC10", Mek.LOC_RIGHT_ARM, cluster)));
++        assertEquals(10, slug.getUsableShotsLeft());
++    }
++
++    @Test
++    void coreAnotherBinOfTheSameMunitionIsUsed() throws Exception {
++        prepare(OptionsConstants.RULES_CORE, false, 7);
++        AmmoMounted srm = bin(EquipmentType.get("ISMML5 SRM Ammo"), Mek.LOC_RIGHT_LEG, 20);
++        AmmoMounted last = bin(EquipmentType.get("ISMML5 LRM Ammo"), Mek.LOC_LEFT_LEG, 1);
++        AmmoMounted full = bin(EquipmentType.get("ISMML5 LRM Ammo"), Mek.LOC_LEFT_LEG, 24);
++        assertEquals(2, fire(weapon("ISMML5", Mek.LOC_LEFT_ARM, last), weapon("ISMML5", Mek.LOC_RIGHT_ARM, last)));
++        assertEquals(23, full.getUsableShotsLeft());
++        assertEquals(20, srm.getUsableShotsLeft());
++    }
++
++    @Test
++    void coreAHalfTonBinHoldsTheSameMunition() throws Exception {
++        prepare(OptionsConstants.RULES_CORE, false, 2);
++        AmmoMounted half = bin(EquipmentType.get("ISMG Ammo (100)"), Mek.LOC_LEFT_LEG, 1);
++        AmmoMounted full = bin(EquipmentType.get("ISMG Ammo (200)"), Mek.LOC_RIGHT_LEG, 200);
++        assertEquals(2, fire(weapon("ISMG", Mek.LOC_LEFT_ARM, half), weapon("ISMG", Mek.LOC_RIGHT_ARM, half)));
++        assertEquals(199, full.getUsableShotsLeft());
++    }
++
++    private AmmoMounted[] burst(String rules, int linkedRounds, int lastRounds) throws Exception {
++        prepare(rules, false, 7);
++        AmmoMounted linked = bin(EquipmentType.get("ISRotaryAC2 Ammo"), Mek.LOC_LEFT_LEG, linkedRounds);
++        AmmoMounted caseless = bin(munition("ISRotaryAC2 Ammo", AmmoType.Munitions.M_CASELESS), Mek.LOC_LEFT_LEG, 90);
++        AmmoMounted last = bin(EquipmentType.get("ISRotaryAC2 Ammo"), Mek.LOC_RIGHT_LEG, lastRounds);
++        WeaponMounted rotary = weapon("ISRotaryAC2", Mek.LOC_LEFT_ARM, linked);
++        assertTrue(rotary.setModeImmediately("6-shot") >= 0);
++        assertEquals(1, fire(rotary));
++        return new AmmoMounted[] { linked, caseless, last };
++    }
++
++    @Test
++    void coreBurstOverflowsIntoTheNextBinOfTheSameMunition() throws Exception {
++        AmmoMounted[] bins = burst(OptionsConstants.RULES_CORE, 2, 45);
++        assertEquals(0, bins[0].getUsableShotsLeft());
++        assertEquals(90, bins[1].getUsableShotsLeft(), "Caseless ammunition is another munition");
++        assertEquals(41, bins[2].getUsableShotsLeft());
++    }
++
++    @Test
++    void coreBurstEndsWithTheMunition() throws Exception {
++        AmmoMounted[] bins = burst(OptionsConstants.RULES_CORE, 2, 1);
++        assertEquals(0, bins[0].getUsableShotsLeft());
++        assertEquals(90, bins[1].getUsableShotsLeft());
++        assertEquals(0, bins[2].getUsableShotsLeft());
++    }
++
++    @Test
++    void totalWarfareBurstOverflowsIntoAnyBin() throws Exception {
++        AmmoMounted[] bins = burst(OptionsConstants.RULES_TW, 2, 45);
++        assertEquals(86, bins[1].getUsableShotsLeft());
++        assertEquals(45, bins[2].getUsableShotsLeft());
++    }
++}

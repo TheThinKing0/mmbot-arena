@@ -20,7 +20,7 @@ thread_local! {
     static ENTERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `map_entry::commit` continues a walk-on move from its entry hex (Core p.39); its MP indices count that hex.
+/// `map_entry::commit` continues a walk-on move from its entry hex (Core p.37); its MP indices count that hex.
 pub(crate) fn set_entering(on: bool) {
     ENTERING.with(|c| c.set(on));
 }
@@ -210,10 +210,7 @@ pub fn ground_search_from(board: &Board, mech: &Mech, occupied_enemy: &[bool], s
 pub fn mode_limit(m: &Mech) -> u8 {
     match m.move_mode {
         MoveMode::Walk => m.effective_walk_mp(),
-        MoveMode::Run if m.used_masc_this_turn && crate::game_rules::on(crate::game_rules::COCKPITS_AND_BOOSTERS) => {
-            m.effective_masc_run_mp().max(m.effective_run_mp())
-        }
-        MoveMode::Run => m.effective_run_mp(),
+        MoveMode::Run => crate::boosters::run_limit(m),
         _ => 0,
     }
 }
@@ -253,10 +250,10 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
         end_prone: true,
         entered_water: false,
         run_path: RunPath::default(),
-        used_masc: false,
+        boost: 0,
     };
     out.push(stop);
-    if m.is_immobile() {
+    if m.is_immobile() || m.stuck {
         return;
     }
     for df in [-1i8, 1, -2, 2, 3] {
@@ -304,13 +301,13 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
                     end_prone: false,
                     entered_water: water,
                     run_path: path,
-                    used_masc: false,
+                    boost: 0,
                 });
             }
         }
         // alternative paths, as in an ordinary move
         if crate::game_rules::on(crate::game_rules::PATHS) {
-            let seeds = [(m.move_mode, seed, w.paid, m.movement_heat)];
+            let seeds = [(m.move_mode, seed, w.paid, m.movement_heat, 0)];
             crate::move_paths::append(board, m, &scratch.occupied_enemy, &scratch.occupied_any, &seeds, 1, out, None);
         }
     }

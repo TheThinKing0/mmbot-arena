@@ -1,0 +1,331 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -320,6 +320,10 @@
+                   lastPos, curPos, isLastStep, isPavementStep);
+             checkNag(rollTarget, nagReport, psrList);
+ 
++            rollTarget = entity.checkSandMove(step, overallMoveType, prevHex, lastElevation, curHex, lastPos, curPos,
++                  isPavementStep);
++            checkNag(rollTarget, nagReport, psrList);
++
+             // check if we are moving recklessly
+             rollTarget = entity.checkRecklessMove(step, overallMoveType,
+                   curHex, lastPos, curPos, prevHex);
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -166,4 +166,9 @@
+     public boolean isSwampOnlySlowForMeks() {
+         return false;
+     }
++
++    /** Whether a Mek rolls when it enters sand with a level change, and other rolls there take no modifier. */
++    public boolean isSandRolledForLevelChange() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -153,4 +153,10 @@
+     public boolean isSwampOnlySlowForMeks() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.48, 122 */
++    @Override
++    public boolean isSandRolledForLevelChange() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9607,6 +9607,23 @@
+         return roll;
+     }
+ 
++    /** The roll of a Mek that enters a sand hex on the ground with a level change (Core p.122). */
++    public PilotingRollData checkSandMove(MoveStep step, EntityMovementType moveType, Hex lastHex, int lastElevation,
++          Hex curHex, Coords lastPos, Coords curPos, boolean isPavementStep) {
++        PilotingRollData roll = getBasePilotingRoll(moveType);
++        if (!lastPos.equals(curPos) && (moveType != EntityMovementType.MOVE_JUMP) && !isPavementStep
++              && (this instanceof Mek) && canFall() && curHex.containsTerrain(Terrains.SAND)
++              && (step.getElevation() == 0) && (lastHex.getLevel() + lastElevation != curHex.getLevel())
++              && Game.rulesManager.getRulesTerrain().isSandRolledForLevelChange()) {
++            addPilotingModifierForTerrain(roll, curPos, step.getBoardId());
++            roll.append(new PilotingRollData(getId(), 0, "entering sand with a level change"));
++            adjustDifficultTerrainPSRModifier(roll);
++        } else {
++            roll.addModifier(TargetRoll.CHECK_FALSE, "Check false: not entering sand with a level change");
++        }
++        return roll;
++    }
++
+     /**
+      * Checks if the entity is moving into a hex that might cause it to bog down. If so, returns the target roll for the
+      * piloting skill check.
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -332,6 +332,10 @@
+                 roll.addModifier(1, "Tundra");
+                 break;
+             case SAND:
++                if (isMekMode(moveMode)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isSandRolledForLevelChange()) {
++                    break;
++                }
+                 roll.addModifier(1, "Sand");
+                 break;
+             case SNOW:
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4053,6 +4053,13 @@
+                 gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
+             }
+ 
++            // The Mek has entered the hex and falls there (Core pp.113, 115)
++            rollTarget = entity.checkSandMove(step, overallMoveType, prevHex, lastElevation, curHex, lastPos, curPos,
++                  isPavementStep);
++            if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++                gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
++            }
++
+             // check if we are using reckless movement
+             rollTarget = entity.checkRecklessMove(step, overallMoveType, curHex, lastPos, curPos, prevHex);
+             if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SandEntryTest.java
+@@ -0,0 +1,235 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.client.ui.SharedUtility;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.48, 113, 115, 122. Every die shows the given face, so the number of rolls and their result are known. */
++class SandEntryTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String SAND = "sand:1";
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** A Wolverine with Piloting 5 at the south end of a 1 x 8 strip on level {@code from}, facing the hex under test. */
++    private void place(String rules, int from, int to, String terrain) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d %d \"%s\" \"\"\n", y, (y == 7) ? to : from, (y == 7) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    /** The modifier of a roll made in the hex under test. */
++    private int terrainModifier() {
++        Coords start = mek.getPosition();
++        mek.setPosition(new Coords(0, 6));
++        PilotingRollData roll = mek.getBasePilotingRoll();
++        int before = roll.getValue();
++        mek.addPilotingModifierForTerrain(roll);
++        mek.setPosition(start);
++        return roll.getValue() - before;
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++    @Test
++    void coreAStepUpRollsAtPlusZero() {
++        place(OptionsConstants.RULES_CORE, 0, 1, SAND);
++        MovePath path = path(MoveStepType.FORWARDS);
++        assertEquals(2, path.getMpUsed(), "Sand costs no MP");
++        assertEquals(1, move(3, path), "6 against 5 holds");
++        assertFalse(mek.isProne());
++        assertEquals(new Coords(0, 6), mek.getPosition());
++    }
++
++    @Test
++    void coreAStepDownRolls() {
++        place(OptionsConstants.RULES_CORE, 1, 0, SAND);
++        assertEquals(1, move(3, path(MoveStepType.FORWARDS)));
++        assertFalse(mek.isProne());
++    }
++
++    @Test
++    void coreAFailureIsAFallInTheSand() {
++        place(OptionsConstants.RULES_CORE, 0, 1, SAND);
++        int armor = mek.getTotalArmor();
++        move(2, path(MoveStepType.FORWARDS));
++        assertTrue(mek.isProne(), "4 against 5 fails");
++        assertEquals(new Coords(0, 6), mek.getPosition());
++        assertEquals(6, armor - mek.getTotalArmor(), "A fall of no levels: 55 tons / 10");
++    }
++
++    @Test
++    void coreThePathPreviewShowsTheRoll() {
++        place(OptionsConstants.RULES_CORE, 0, 1, SAND);
++        assertEquals(1, SharedUtility.getPSRList(path(MoveStepType.FORWARDS)).size());
++        place(OptionsConstants.RULES_CORE, 0, 0, SAND);
++        assertEquals(0, SharedUtility.getPSRList(path(MoveStepType.FORWARDS)).size());
++    }
++
++    @Test
++    void coreNoRollOnTheSameLevel() {
++        place(OptionsConstants.RULES_CORE, 0, 0, SAND);
++        assertEquals(0, move(1, path(MoveStepType.FORWARDS)));
++    }
++
++    @Test
++    void coreNoRollForAJump() {
++        place(OptionsConstants.RULES_CORE, 0, 1, SAND);
++        assertEquals(0, move(1, path(MoveStepType.START_JUMP, MoveStepType.FORWARDS)));
++    }
++
++    @Test
++    void coreNoRollAlongARoad() {
++        place(OptionsConstants.RULES_CORE, 0, 1, "sand:1;pavement:1");
++        game.getBoard().getHex(0, 7).addTerrain(new Terrain(Terrains.PAVEMENT, 1));
++        assertEquals(0, move(1, path(MoveStepType.FORWARDS)));
++    }
++
++    @Test
++    void coreAddsNothingToOtherRolls() {
++        place(OptionsConstants.RULES_CORE, 0, 1, SAND);
++        assertEquals(0, terrainModifier());
++    }
++
++    @Test
++    void totalWarfareAddsOneToOtherRollsAndHasNoEntryRoll() {
++        place(OptionsConstants.RULES_TW, 0, 1, SAND);
++        assertEquals(1, terrainModifier());
++        assertEquals(0, move(1, path(MoveStepType.FORWARDS)));
++    }
++}

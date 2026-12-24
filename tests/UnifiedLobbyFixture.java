@@ -81,7 +81,7 @@ public final class UnifiedLobbyFixture {
     private static final String QKD_4G_REL = "mekfiles/meks/3039u/Quickdraw QKD-4G.mtf";
     private static final String HBK_4G_REL = "mekfiles/meks/3039u/Hunchback HBK-4G.mtf";
     private static final String RAVEN_1X_REL = "mekfiles/meks/3039u/Raven RVN-1X.mtf";
-    private static final String DAISHI_B_REL = "mekfiles/meks/3050U/Daishi (Dire Wolf) B.mtf";
+    private static final String DAISHI_C_REL = "mekfiles/meks/3050U/Daishi (Dire Wolf) C.mtf";
     private static final String SCORPION_1N_REL = "mekfiles/meks/3039u/Scorpion SCP-1N.mtf";
     private static final String DEMOLISHER_REL = "mekfiles/meks/vehicles/3039u/Demolisher Heavy Tank (Mk. I).blk";
 
@@ -132,14 +132,14 @@ public final class UnifiedLobbyFixture {
             require(row[3].equals(threads.invoke(null, row[0], row[1], row[2])), "bot threads for " + java.util.Arrays.toString(row));
         }
         require(AIType.OFFERED.equals(List.of(AIType.QUEEN, AIType.COUNCIL)), "Expected Queen and Council in the Add Bot window");
-        require("Queen v0.1.1".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
-        require("Queen v0.1.1 (Fast)".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
-        require("Queen v0.1.1".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
+        require("Queen v0.1.2".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
+        require("Queen v0.1.2 (Fast)".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
+        require("Queen v0.1.2".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
         require(AIType.QUEEN.isNativeBot(), "QUEEN must be native");
 
-        require("Council v0.1.1".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
-        require("Council v0.1.1 (Stronger, slower)".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
-        require("Council v0.1.1".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
+        require("Council v0.1.2".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
+        require("Council v0.1.2 (Stronger, slower)".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
+        require("Council v0.1.2".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
         require(AIType.COUNCIL.isNativeBot(), "COUNCIL must be native");
 
         require("Caspar".equals(AIType.CASPAR.displayName()), "CASPAR displayName mismatch");
@@ -587,9 +587,9 @@ public final class UnifiedLobbyFixture {
 
         Game daishiGame = newCoreGame();
         daishiGame.addPlayer(1, p1);
-        daishiGame.addEntity(loadEntity(dataDir, DAISHI_B_REL, 1, p1));
+        daishiGame.addEntity(loadEntity(dataDir, DAISHI_C_REL, 1, p1));
         List<String> daishiIssues = LobbyCompatibility.issues(daishiGame, cleanMap);
-        require(!daishiIssues.isEmpty(), "Expected LobbyCompatibility to flag Daishi B");
+        require(!daishiIssues.isEmpty(), "Expected LobbyCompatibility to flag Daishi C");
         assertSoftWording(daishiIssues);
 
         // Not bipeds
@@ -662,14 +662,12 @@ public final class UnifiedLobbyFixture {
         p1.setTeam(1);
         p2.setTeam(2);
 
-        // Walking on from an edge
-        String edge = " and Princess Fixed plays the movement and firing of the first round for the new bots.";
+        // Walking on from an edge: the bots do it themselves
         p1.setStartingPos(Board.START_N);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), "An opponent starts at the map's edge: their units walk on," + edge);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
         p2.setStartingPos(Board.START_S);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), "A bot starts at the map's edge: its units walk on," + edge);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
         p1.setStartingPos(Board.START_ANY);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), "A bot starts at the map's edge: its units walk on," + edge);
         p2.setStartingPos(Board.START_ANY);
 
         // Map size

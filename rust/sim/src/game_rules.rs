@@ -20,7 +20,7 @@ pub const MINIMUM_STAND: u32 = 16;
 pub const SPOTTER_CHOICE: u32 = 32;
 /// Fire and smoke (Core pp.102, 123-124).
 pub const FIRE_AND_SMOKE: u32 = 64;
-/// Walk-on deployment (Core p.39).
+/// Walk-on deployment (Core p.37).
 pub const WALK_ON_ENTRY: u32 = 128;
 /// Alternating, visible fire declarations (Core pp.39, 56, 61).
 pub const ALTERNATING_FIRE: u32 = 256;
@@ -200,7 +200,7 @@ pub enum Declarations {
     Alternating = 1,
 }
 
-/// How units enter the map (Core p.39).
+/// How units enter the map (Core p.37).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deployment {
     /// Placed by the scenario before the first turn.
@@ -253,7 +253,7 @@ impl RulesOptions {
         }
     }
 
-    /// These options with walk-on deployment (Core p.39) when its stage is on.
+    /// These options with walk-on deployment (Core p.37) when its stage is on.
     pub fn with_walk_on(self) -> Self {
         if self.stages & WALK_ON_ENTRY == 0 {
             return self;

@@ -1,7 +1,7 @@
 // The planner's two-ply ranking of its best k moves, best first. `base_cfg()` is the module's extra planner
 // configuration ("" for the plain vote).
 pub fn ranked(s:&PublicState,seed:u64,k:usize)->Vec<usize>{
-    let mut d=Decision::new(s,seed,true);
+    let mut d=Decision::new(s,seed,false);
     if d.legal.len()<=1{return vec![]}
     let mut cfg=fast::PlannerConfig::parse(&format!("{},roll={},top_k={}",base_cfg(),k.clamp(1,64),k.clamp(12,64))).unwrap();
     cfg.memo.get_mut().enable(&s.mechs);
@@ -24,14 +24,16 @@ pub fn fast_choose(s:&PublicState,seed:u64)->MoveCandidate{
     let mut plan=Decision::new(s,seed,true);
     if plan.legal.len()<=1{return plan.control(None)}
     plan.control(None);
-    let mut scores=vec![];let (mut best,mut held)=(f32::NEG_INFINITY,0);
-    for id in plan.scratch.ids.clone(){let v=plan.queen_score(id);scores.push((id,v));if v>best{held=id;best=v;}}
+    let mut scores=vec![];let (mut best,mut held)=(f64::NEG_INFINITY,0);
+    for id in plan.scratch.ids.clone(){let v=plan.queen_score(id);scores.push((id,v));}
+    for (id,v) in plan.held(&scores){if v>best{held=id;best=v;}}
     let first=pretender::choose(s);
     let fi=plan.legal.iter().position(|&m|m==first).unwrap();
     if fi==held{return plan.legal[held]}
-    let mut ids=vec![fi,held];ids.sort_unstable();
+    let mut ids=vec![fi,held];ids.sort_unstable();plan.with_plain(&mut ids);
     let p=ids.iter().map(|&id|bot_sim::bot::score_move_candidate(&s.board,&s.mechs,s.actor(),&plan.legal[id]) as f64).collect();
     let q=ids.iter().map(|&id|scores.iter().find(|x|x.0==id).map_or_else(||f64::from(plan.queen_score(id)),|v|f64::from(v.1))).collect();
     let r=ids.iter().map(|&id|plan.mark(id)).collect();
-    plan.legal[policy::decide(&ids,&vec![p,q,r])]
+    let rows=vec![plan.weigh(&ids,p,1.05),plan.weigh(&ids,q,plan.queen_point()),plan.weigh(&ids,r,plan.share())];
+    plan.legal[policy::decide(&ids,&rows)]
 }

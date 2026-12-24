@@ -35,8 +35,6 @@ fn exhaustive(s: &PublicState) -> (MoveCandidate, Vec<(usize, f32)>) {
         return (fallback, vec![]);
     }
     let mut scores = vec![];
-    let mut best = f32::NEG_INFINITY;
-    let mut selected = fallback;
     for &id in &base.ids {
         let (candidate, v) = control(s, Some(id), false);
         assert_eq!(v.values.len(), 1);
@@ -44,14 +42,20 @@ fn exhaustive(s: &PublicState) -> (MoveCandidate, Vec<(usize, f32)>) {
         assert_eq!(candidate, base.self_cands[id]);
         let value = v.values[0].1;
         assert!(value.is_finite());
-        scores.push((id, value));
-        if value > best {
-            best = value;
-            selected = candidate
-        }
+        scores.push((value, id));
     }
     assert!(!scores.is_empty());
-    (selected, scores)
+    let cfg = fast::PlannerConfig::default();
+    fast::weigh(&cfg, &s.mechs[s.actor()], &base.self_cands, &mut scores);
+    let mut best = f32::NEG_INFINITY;
+    let mut selected = fallback;
+    for &(value, id) in &scores {
+        if value > best {
+            best = value;
+            selected = base.self_cands[id]
+        }
+    }
+    (selected, scores.into_iter().map(|(v, id)| (id, v)).collect())
 }
 
 fn spatial(s: &PublicState, seed: u64) -> (MoveCandidate, Vec<(usize, f64)>) {

@@ -10,7 +10,7 @@ import megamek.common.units.Entity;
 import megamek.common.units.Mek;
 import megamek.common.units.Targetable;
 
-/** A tree or limb found on the field, with an ordinary swing: no aim, no zweihander. */
+/** A tree, limb or girder found on the field, with an ordinary swing: no aim, no zweihander. */
 final class LeagueTreeClub {
     private LeagueTreeClub() {}
 
@@ -20,7 +20,8 @@ final class LeagueTreeClub {
 
     static boolean found(MiscMounted club) {
         return club != null && (EquipmentTypeLookup.TREE_CLUB.equals(club.getType().getInternalName())
-                || EquipmentTypeLookup.LIMB_CLUB.equals(club.getType().getInternalName()));
+                || EquipmentTypeLookup.LIMB_CLUB.equals(club.getType().getInternalName())
+                || EquipmentTypeLookup.GIRDER_CLUB.equals(club.getType().getInternalName()));
     }
 
     private static MiscMounted held(Entity actor) {

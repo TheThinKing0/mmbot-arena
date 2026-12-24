@@ -1,0 +1,245 @@
+--- a/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
++++ b/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
+@@ -293,6 +293,19 @@
+     }
+ 
+     /**
++     * Checks whether a movement path leaves a unit off the board. A unit that is not on the board can only walk on, so
++     * a path without a {@code DEPLOY} step does nothing (issue #9901).
++     *
++     * @param entity   the moving unit, as the server knows it
++     * @param movePath the path the client sent
++     *
++     * @return {@code true} if the unit is not on the board and the path has no {@code DEPLOY} step
++     */
++    static boolean staysOffBoard(Entity entity, MovePath movePath) {
++        return !entity.isDeployed() && (entity.getPosition() == null) && !movePath.contains(MoveStepType.DEPLOY);
++    }
++
++    /**
+      * An airborne unit cannot be hidden; only one grounded at the start of the scenario can (TW errata v12.0, p.260,
+      * Airborne Units). The lobby lets a VTOL or WiGE be set hidden because it may still deploy landed, so the check
+      * can only be made here, once its deployment elevation is known. A hidden unit that deploys in the air deploys
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -4770,6 +4770,15 @@
+                 return;
+             }
+ 
++            if (DeploymentServerHelper.staysOffBoard(entity, movePath)) {
++                // It must count as moved. Otherwise it takes the turns of the player's other units as well
++                LOGGER.info("[WalkOnDeploy] {} does not walk on this round", entity.getShortName());
++                entity.setDone(true);
++                entityUpdate(entity.getId());
++                endCurrentTurn(entity);
++                return;
++            }
++
+             // looks like mostly everything's okay
+             Coords positionBeforeMovement = entity.getPosition();
+             MovePathHandler handler = new MovePathHandler(this, entity, movePath, losCache);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/WalkOnSkippedTurnTest.java
+@@ -0,0 +1,202 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.GameBoardTestCase;
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Crew;
++import megamek.common.units.CrewType;
++import megamek.common.units.Entity;
++import megamek.server.Server;
++import megamek.utils.ServerFactory;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** A Mek that does not walk on uses its own turn, not those of the player's other Meks (issues #9901 and #10011). */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class WalkOnSkippedTurnTest extends GameBoardTestCase {
++    private static final int PLAYER_ID = 0;
++    private static final int ENEMY_ID = 1;
++    private static final int MEKS = 3;
++    private static final Coords EDGE = new Coords(1, 0);
++
++    static {
++        initializeBoard("WALK_ON_SKIPPED", """
++              size 3 3
++              hex 0101 0 "" ""
++              hex 0201 0 "" ""
++              hex 0301 0 "" ""
++              hex 0102 0 "" ""
++              hex 0202 0 "" ""
++              hex 0302 0 "" ""
++              hex 0103 0 "" ""
++              hex 0203 0 "" ""
++              hex 0303 0 "" ""
++              end""");
++    }
++
++    private RulesManager previousRulesManager;
++    private TWGameManager gameManager;
++    private Server server;
++
++    @BeforeEach
++    void setUp() throws Exception {
++        previousRulesManager = Game.rulesManager;
++        setBoard("WALK_ON_SKIPPED");
++        gameManager = new TWGameManager();
++        gameManager.setGame(getGame());
++        getGame().initializeRulesManager(OptionsConstants.RULES_CORE);
++        server = ServerFactory.createServer(gameManager);
++        getGame().setCurrentRound(1);
++        List<GameTurn> turns = new ArrayList<>();
++        for (int side : new int[] { PLAYER_ID, ENEMY_ID }) {
++            Player player = new Player(side, "Player " + side);
++            player.setTeam(side + 1);
++            getGame().addPlayer(side, player);
++            for (int i = 0; i < MEKS; i++) {
++                addMek(player, i);
++            }
++        }
++        for (int i = 0; i < MEKS; i++) {
++            turns.add(new GameTurn(PLAYER_ID));
++            turns.add(new GameTurn(ENEMY_ID));
++        }
++        getGame().setPhase(GamePhase.MOVEMENT);
++        getGame().setTurnVector(turns);
++        getGame().setTurnIndex(0, PLAYER_ID);
++    }
++
++    @AfterEach
++    void tearDown() {
++        Game.rulesManager = previousRulesManager;
++        if (server != null) {
++            server.die();
++        }
++    }
++
++    /** The player's Meks 0 to 2 wait off the board; the enemy's 3 to 5 stand on it. */
++    private void addMek(Player owner, int index) {
++        BipedMek mek = new BipedMek();
++        mek.setId((owner.getId() * MEKS) + index);
++        mek.setChassis("Mek " + mek.getId());
++        mek.setModel("");
++        mek.setOwner(owner);
++        mek.setCrew(new Crew(CrewType.SINGLE));
++        mek.setOriginalWalkMP(4);
++        mek.setDeployRound(1);
++        if (owner.getId() == PLAYER_ID) {
++            mek.setStartingPos(Board.START_N);
++        } else {
++            mek.setPosition(new Coords(index, 2));
++            mek.setDeployed(true);
++        }
++        getGame().addEntity(mek);
++    }
++
++    private void send(int entityId, MovePath path) {
++        int owner = getGame().getEntity(entityId).getOwnerId();
++        gameManager.handlePacket(owner, new Packet(PacketCommand.ENTITY_MOVE, entityId, path));
++    }
++
++    private void skip(int entityId) {
++        send(entityId, new MovePath(getGame(), getGame().getEntity(entityId)));
++    }
++
++    @Test
++    void aMekThatStaysOffTheBoardUsesItsOwnTurn() {
++        Entity mek = getGame().getEntity(0);
++        assertTrue(Game.rulesManager.getRulesGame().canWalkOnThisRound(mek), "It waits to walk on");
++        assertEquals(0, getGame().getFirstDeployableEntityNum(getGame().getTurn()), "A bot takes this Mek first");
++
++        skip(0);
++
++        assertFalse(mek.isDeployed());
++        assertTrue(mek.isDone(), "It has had its turn");
++        assertEquals(1, getGame().getTurnIndex(), "One turn is over");
++        skip(3);
++        assertEquals(1, getGame().getFirstDeployableEntityNum(getGame().getTurn()), "The next turn is another Mek's");
++    }
++
++    @Test
++    void theOthersWalkOnAfterIt() {
++        skip(0);
++        for (int i = 1; i < MEKS; i++) {
++            skip(MEKS + i - 1);
++            Entity mek = getGame().getEntity(getGame().getFirstDeployableEntityNum(getGame().getTurn()));
++            mek.setPosition(new Coords(i, 0));  // the client stands its own copy there; the server's has no position
++            MovePath walkOn = new MovePath(getGame(), mek);
++            walkOn.addStep(MoveStepType.DEPLOY);
++            mek.setPosition(null);
++            send(mek.getId(), walkOn);
++        }
++        assertFalse(getGame().getEntity(0).isDeployed());
++        assertTrue(getGame().getEntity(1).isDeployed());
++        assertTrue(getGame().getEntity(2).isDeployed());
++    }
++
++    @Test
++    void aMekThatWalksOnIsPlaced() {
++        Entity mek = getGame().getEntity(0);
++        mek.setPosition(EDGE);
++        MovePath walkOn = new MovePath(getGame(), mek);
++        walkOn.addStep(MoveStepType.DEPLOY);
++        mek.setPosition(null);
++
++        send(0, walkOn);
++
++        assertTrue(mek.isDeployed(), "Control: a walk-on is played");
++        assertEquals(EDGE, mek.getPosition());
++    }
++}

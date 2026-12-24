@@ -12,6 +12,7 @@ struct Shooter {
     gunnery: u8,
     sensors: u8,
     tc: bool,
+    probe: i32,
     modifiers: [i32; 4],
     cooling: u64,
     mounts: Vec<(WeaponType, u8, bool, bool, u16, bool)>,
@@ -39,6 +40,7 @@ impl Shooter {
             gunnery: a.gunnery,
             sensors: a.sensor_hits,
             tc: a.has_targeting_computer,
+            probe: bot_sim::probe::range(a),
             modifiers: [
                 a.attacker_move_mod(),
                 a.heat_fire_mod(),

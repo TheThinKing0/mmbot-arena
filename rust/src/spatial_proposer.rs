@@ -1,6 +1,7 @@
 // Proposes moves scored directly from geometry and rules, for the spatial vote.
 use move_planner::PublicState;
 use bot_sim::{
+    boosters,
     combat::{kick_to_hit, leg_hit_frac, prob_2d6, weapon_to_hit_precomputed},
     hex::{facing_diff, Board, Coord},
     los::{compute_los, hit_arc, weapon_in_arc, Arc},
@@ -317,6 +318,7 @@ fn equivalent(a: &Facts, b: &Facts, legal: &[MoveCandidate]) -> bool {
     let x = legal[a.id];
     let y = legal[b.id];
     x.dest == y.dest
+        && (x.boost != 0) == (y.boost != 0)
         && x.end_prone == y.end_prone
         && x.tmm() == y.tmm()
         && x.heat == y.heat
@@ -340,6 +342,27 @@ fn best(
     })
 }
 
+/// A boosted move is worth its facts if the roll succeeds, else those of the best run without a booster (Core p.204).
+fn weigh_boosted(s: &PublicState, legal: &[MoveCandidate], rows: &mut [Facts]) {
+    if legal.iter().all(|c| c.boost == 0) {
+        return;
+    }
+    let m = &s.mechs[s.actor()];
+    let column = |rows: &mut [Facts], point: f64, field: fn(&mut Facts) -> &mut f32| {
+        let mut v: Vec<(f32, usize)> = rows.iter_mut().enumerate().map(|(i, r)| (*field(r), i)).collect();
+        boosters::weigh(m, legal, &mut v, None, point, |x| x as f32);
+        v.into_iter().for_each(|(x, i)| *field(&mut rows[i]) = x);
+    };
+    column(rows, 1., |r| &mut r.exchange);
+    column(rows, 0., |r| &mut r.goals[0]);
+    column(rows, 0., |r| &mut r.goals[1]);
+    column(rows, 0., |r| &mut r.goals[2]);
+    column(rows, 0., |r| &mut r.goals[3]);
+    column(rows, 0., |r| &mut r.goals[4]);
+    column(rows, 0., |r| &mut r.goals[5]);
+    column(rows, 0., |r| &mut r.goals[6]);
+}
+
 /// Reserve a nomination per active goal, then select the largest gain in represented goals.
 pub fn propose(s: &PublicState) -> Menu {
     s.validate().unwrap();
@@ -361,6 +384,7 @@ pub fn propose(s: &PublicState) -> Menu {
             .or_insert_with(|| space(&s.board, &m, &opponents));
         rows.push(facts(s, id, &m, &opponents, sight))
     }
+    weigh_boosted(s, &legal, &mut rows);
     let n = rows.len();
     let anchor = best(0..n, &rows, |i| rows[i].exchange).unwrap();
     let mut normalized = vec![[0.0f32; 7]; n];

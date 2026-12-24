@@ -1,0 +1,301 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -317,7 +317,7 @@
+             // check if we've moved into rubble
+             boolean isLastStep = md.getLastStep().equals(step);
+             rollTarget = entity.checkRubbleMove(step, overallMoveType, curHex,
+-                  lastPos, curPos, isLastStep, isPavementStep);
++                  md.getHexEnteredFrom(step, lastPos), curPos, isLastStep, isPavementStep);
+             checkNag(rollTarget, nagReport, psrList);
+ 
+             rollTarget = entity.checkSandMove(step, overallMoveType, prevHex, lastElevation, curHex, lastPos, curPos,
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -2228,4 +2228,22 @@
+     public BoardLocation getFlightPathHex() {
+         return flightPathHex;
+     }
++
++    /**
++     * The hex from which a step enters its own. The last step of a jump enters the landing hex, also when that step is a
++     * turn (Core p.50).
++     *
++     * @param step    a step of this path
++     * @param lastPos the position before the step
++     */
++    public Coords getHexEnteredFrom(MoveStep step, Coords lastPos) {
++        if (isJumping() && (getEntity() instanceof Mek) && step.equals(getLastStep())
++              && Game.rulesManager.getRulesTerrain().isRubbleRolledInTheHexEntered()) {
++            Coords start = getStartCoords();
++            if ((start != null) && lastPos.equals(step.getPosition())) {
++                return start;
++            }
++        }
++        return lastPos;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -181,4 +181,9 @@
+     public boolean isMudOnlySlipperyForMeks() {
+         return false;
+     }
++
++    /** Whether a Mek rolls for rubble, and falls, in the hex it has entered; also after a jump that ends with a turn. */
++    public boolean isRubbleRolledInTheHexEntered() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -171,4 +171,10 @@
+     public boolean isMudOnlySlipperyForMeks() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.50, 113, 115 */
++    @Override
++    public boolean isRubbleRolledInTheHexEntered() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4041,7 +4041,8 @@
+             boolean isWalkOnEntry = (step.getType() == MoveStepType.DEPLOY) && (entity instanceof Mek)
+                   && (!md.isJumping() || isLastStep)
+                   && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard();
+-            Coords enteredFrom = isWalkOnEntry ? curPos.translated((curFacing + 3) % 6) : lastPos;
++            Coords enteredFrom = isWalkOnEntry ? curPos.translated((curFacing + 3) % 6)
++                  : md.getHexEnteredFrom(step, lastPos);
+             rollTarget = entity.checkRubbleMove(step,
+                                                 overallMoveType,
+                                                 curHex,
+@@ -4050,7 +4051,11 @@
+                                                 isLastStep,
+                                                 isPavementStep);
+             if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+-                gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
++                if ((entity instanceof Mek) && Game.rulesManager.getRulesTerrain().isRubbleRolledInTheHexEntered()) {
++                    gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
++                } else {
++                    gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
++                }
+             }
+ 
+             // The Mek has entered the hex and falls there (Core pp.113, 115)
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/RubbleEntryFallTest.java
+@@ -0,0 +1,212 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.client.ui.SharedUtility;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.50, 113, 115, 122. Every die shows the given face, so the number of rolls and their result are known. */
++class RubbleEntryFallTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String RUBBLE = "rubble:1";
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** A Wolverine with Piloting 5 at the south end of a 1 x 8 strip on level {@code from}, facing the hex under test. */
++    private void place(String rules, int from, int to, String terrain) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d %d \"%s\" \"\"\n", y, (y == 7) ? to : from, (y == 7) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++    @Test
++    void coreAJumpThatEndsWithATurnRolls() {
++        place(OptionsConstants.RULES_CORE, 0, 0, RUBBLE);
++        MovePath path = path(MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.TURN_RIGHT);
++        assertEquals(1, SharedUtility.getPSRList(path).size());
++        assertEquals(1, move(3, path));
++        assertFalse(mek.isProne());
++    }
++
++    @Test
++    void coreAJumpStraightOnRollsOnce() {
++        place(OptionsConstants.RULES_CORE, 0, 0, RUBBLE);
++        assertEquals(1, move(3, path(MoveStepType.START_JUMP, MoveStepType.FORWARDS)));
++    }
++
++    @Test
++    void coreAFailedLandingIsAFallOfNoLevels() {
++        place(OptionsConstants.RULES_CORE, 2, 0, RUBBLE);
++        int armor = mek.getTotalArmor();
++        move(2, path(MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.TURN_RIGHT));
++        assertFallInTheRubble(armor);
++    }
++
++    @Test
++    void coreAJumpOnTheSpotDoesNotRoll() {
++        place(OptionsConstants.RULES_CORE, 0, 0, RUBBLE);
++        mek.setPosition(new Coords(0, 6));
++        assertEquals(0, move(1, path(MoveStepType.START_JUMP, MoveStepType.TURN_RIGHT)));
++    }
++
++    @Test
++    void coreAFailedClimbIntoRubbleIsAFallThere() {
++        place(OptionsConstants.RULES_CORE, 0, 1, RUBBLE);
++        int armor = mek.getTotalArmor();
++        move(2, path(MoveStepType.FORWARDS));
++        assertFallInTheRubble(armor);
++    }
++
++    @Test
++    void coreAFailedStepDownIsAFallOfNoLevels() {
++        place(OptionsConstants.RULES_CORE, 1, 0, RUBBLE);
++        int armor = mek.getTotalArmor();
++        move(2, path(MoveStepType.FORWARDS));
++        assertFallInTheRubble(armor);
++    }
++
++    private void assertFallInTheRubble(int armorBefore) {
++        assertTrue(mek.isProne());
++        assertEquals(new Coords(0, 6), mek.getPosition());
++        assertEquals(6, armorBefore - mek.getTotalArmor(), "55 tons / 10, for no levels");
++    }
++
++    @Test
++    void totalWarfareIsUnchanged() {
++        place(OptionsConstants.RULES_TW, 0, 0, RUBBLE);
++        assertEquals(0, move(1, path(MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.TURN_RIGHT)));
++    }
++}

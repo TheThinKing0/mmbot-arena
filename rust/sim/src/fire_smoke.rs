@@ -46,7 +46,7 @@ pub fn set_haze(h: &mut Hex) {
 /// p.123: woods or jungle without a building, ice or water.
 #[inline]
 pub fn flammable(h: Hex) -> bool {
-    h.woods > 0 && h.building_class == 0 && h.ice.is_none() && h.water == 0
+    h.woods > 0 && h.building_class == 0 && h.ice.is_none() && h.water == 0 && !h.swamp && !h.mud
 }
 
 /// Flammable, not burning, not under Rain.
@@ -58,6 +58,11 @@ pub fn ignitable(h: Hex) -> bool {
 /// True when some hex burns.
 pub fn any_fire(board: &Board) -> bool {
     board.hexes.iter().any(|h| h.fire != 0)
+}
+
+/// True when some hex burns or holds magma.
+fn any_heat(board: &Board) -> bool {
+    board.hexes.iter().any(|h| h.fire != 0 || h.magma != 0)
 }
 
 /// Heat Phase heat of a fire in `h` (p.102). With the option `fire_now` a fire lit this turn heats too (p.136).
@@ -95,11 +100,12 @@ pub fn entered(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
 /// heats this turn.
 pub fn extra(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
     ENTRY_HEAT * entered(board, mech, mv) + burn_heat(board.get(mv.dest))
+        + crate::ground::heat_left(board, mech, None, mv, u8::MAX) + crate::ground::magma_heat(board, mech, mv.dest)
 }
 
 /// Add each entry's fire heat to its heat.
 pub fn price_menu(board: &Board, mech: &Mech, out: &mut [MoveCandidate]) {
-    if !crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) || !any_fire(board) {
+    if !crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) || !any_heat(board) {
         return;
     }
     for c in out.iter_mut() {
@@ -109,13 +115,10 @@ pub fn price_menu(board: &Board, mech: &Mech, out: &mut [MoveCandidate]) {
 
 /// After a move, take the menu's fire heat off the movement heat and book the burning hexes entered as outside heat.
 pub fn settle_move(board: &Board, before: &Mech, after: &mut Mech, mv: &MoveCandidate, paid: u8) {
-    if !crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) || !any_fire(board) {
+    if !crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) || !any_heat(board) {
         return;
     }
     after.movement_heat = after.movement_heat.saturating_sub(extra(board, before, mv));
-    if after.move_mode == MoveMode::Stationary && mv.mode != MoveMode::Stationary {
-        return; // MASC failure: no move
-    }
     let n = match mv.mode {
         MoveMode::Jump => u8::from(after.pos == mv.dest && entered(board, before, mv) > 0),
         MoveMode::Walk | MoveMode::Run => {
@@ -144,20 +147,23 @@ pub fn settle_move(board: &Board, before: &Mech, after: &mut Mech, mv: &MoveCand
         crate::game_rules::count(crate::game_rules::C_FIRE_HEAT);
     }
     after.outside_heat = after.outside_heat.saturating_add(ENTRY_HEAT * n);
+    after.magma_heat = after.magma_heat.saturating_add(crate::ground::heat_left(board, before, after.sunk, mv, paid));
 }
 
-/// Outside heat of the turn, capped at 15; clears the count.
+/// Outside heat of the turn, capped at 15, and the heat of magma, which is not; clears the counts.
 pub fn heat_phase_outside(board: &Board, mech: &mut Mech) -> i16 {
     if !crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) {
         return 0;
     }
     let burn = burn_heat(board.get(mech.pos));
+    let magma = mech.magma_heat.saturating_add(crate::ground::magma_heat(board, mech, mech.pos));
+    mech.magma_heat = 0;
     if burn > 0 {
         crate::game_rules::count(crate::game_rules::C_FIRE_HEAT);
     }
     let total = mech.outside_heat.saturating_add(burn);
     mech.outside_heat = 0;
-    i16::from(total.min(OUTSIDE_CAP))
+    i16::from(total.min(OUTSIDE_CAP)) + i16::from(magma)
 }
 
 /// Target number of `att`'s weapon `w_idx` against `hex` (Core pp.63-65, 123): immobile target -4, no terrain of the

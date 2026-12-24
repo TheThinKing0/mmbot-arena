@@ -1,0 +1,208 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -454,6 +454,12 @@
+             }
+         }
+ 
++        if ((bothArms ? (ae.hasRaisedShield(Mek.LOC_RIGHT_ARM) || ae.hasRaisedShield(Mek.LOC_LEFT_ARM))
++              : ae.hasRaisedShield(club.getLocation()))
++              && Game.rulesManager.getRulesPhysical().isAttackWithShieldedLimbBarred()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm is behind a raised shield");
++        }
++
+         if ((aimTable != ToHitData.HIT_NORMAL) && !hasHitTableChoice(clubType)
+               && Game.rulesManager.getRulesPhysical().isHitTableChoiceLimitedByWeapon()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapon cannot choose a hit location table");
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -280,6 +280,11 @@
+             if (!attackingEntity.hasWorkingSystem(Mek.ACTUATOR_HIP, legLoc)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Hip destroyed");
+             }
++        }
++
++        if (attackingEntity.hasRaisedShield((leg == LEFT) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM)
++              && Game.rulesManager.getRulesPhysical().isAttackWithShieldedLimbBarred()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Leg is behind a raised shield");
+         }
+ 
+         // check if attacker has fired leg-mounted weapons
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -197,6 +197,11 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
+         }
+ 
++        if ((ae.hasRaisedShield(Mek.LOC_RIGHT_ARM) || ae.hasRaisedShield(Mek.LOC_LEFT_ARM))
++              && Game.rulesManager.getRulesPhysical().isAttackWithShieldedLimbBarred()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm is behind a raised shield");
++        }
++
+         // check for no/minimal arms quirk
+         if (ae.hasQuirk(OptionsConstants.QUIRK_NEG_NO_ARMS)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No/minimal arms");
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -477,6 +477,11 @@
+         return false;
+     }
+ 
++    /** Whether a raised shield bars attacks with every limb it covers (Core p.195). */
++    public boolean isAttackWithShieldedLimbBarred() {
++        return false;
++    }
++
+     /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -562,6 +562,12 @@
+         return true;
+     }
+ 
++    /** Core p.195 */
++    @Override
++    public boolean isAttackWithShieldedLimbBarred() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/RaisedShieldBarsLimbsTest.java
+@@ -0,0 +1,133 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.195: a raised shield bars attacks with the arm and leg it covers. */
++class RaisedShieldBarsLimbsTest {
++
++    private RulesManager previousRules;
++    private Game game;
++    private Mek attacker;
++    private Entity target;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity unit(String name, int id, int row, int facing) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static String rules(String name) {
++        return name.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE;
++    }
++
++    /** The attacker stands on level 0, facing the target in the next hex. */
++    private void place(String rules, String attackerName, String targetName, int targetLevel) {
++        game = new Game();
++        game.initializeRulesManager(rules(rules));
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 " + targetLevel
++              + " \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = (Mek) unit(attackerName, 1, 1, 0);
++        target = unit(targetName, 2, 0, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker.getCrew().setPiloting(5, 0);
++    }
++
++    private MiscMounted mount(String equipment, int location) throws Exception {
++        assertNotNull(EquipmentType.get(equipment), equipment);
++        MiscMounted mounted = (MiscMounted) attacker.addEquipment(EquipmentType.get(equipment), Entity.LOC_NONE);
++        mounted.setLocation(location);
++        return mounted;
++    }
++
++    private static boolean isLegal(ToHitData toHit) {
++        return toHit.getValue() != TargetRoll.IMPOSSIBLE;
++    }
++
++    @ParameterizedTest(name = "{0}, shield {1}: club {2}, right kick {3}, left kick {4}, push {5}")
++    @CsvSource({ "CORE, None, true, true, true, true", "CORE, Active, false, false, true, false",
++                 "TW, Active, true, true, true, true" })
++    void theCoveredLimbsMakeNoAttack(String rules, String mode, boolean club, boolean right, boolean left,
++          boolean push) throws Exception {
++        place(rules, "Archer ARC-2R", "Atlas AS7-D", 0);
++        attacker.addEquipment(EquipmentType.get("ISSmallShield"), Mek.LOC_RIGHT_ARM).setModeImmediately(mode);
++        assertEquals(mode.equals("Active"), attacker.hasRaisedShield(Mek.LOC_RIGHT_ARM));
++        MiscMounted hatchet = mount("Hatchet", Mek.LOC_RIGHT_ARM);
++        assertEquals(club, isLegal(ClubAttackAction.toHit(game, 1, target, hatchet, ToHitData.HIT_NORMAL, false)));
++        assertEquals(right, isLegal(KickAttackAction.toHit(game, 1, target, KickAttackAction.RIGHT)));
++        assertEquals(left, isLegal(KickAttackAction.toHit(game, 1, target, KickAttackAction.LEFT)));
++        assertEquals(push, isLegal(PushAttackAction.toHit(game, 1, target)));
++    }
++}

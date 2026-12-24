@@ -1,6 +1,6 @@
 # Core patch: changes to MegaMek's Core Rules
 
-The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 120 small changes. MMBot Arena
+The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 168 small changes. MMBot Arena
 contains all of them, and each is a separate patch file in `fixes/`. They apply under the rules system **Core Rules**.
 Total Warfare games play as before, except for the corrections that say "every rules system".
 
@@ -44,6 +44,32 @@ and `make-patched.sh` do this.
 - 0204: Running onto the map into water, or entering rubble there, needs the usual Piloting Skill Roll
   (pp. 52, 224; new in 0.1.1)
 - 0205: Minimum Movement is only for a Mek that has spent no MP this turn (p. 49; new in 0.1.1)
+- 0243: A swamp costs a Mek 1 more MP, also under water, and nothing else: no bogging down and no harder rolls
+  (p. 127; new in 0.1.2)
+- 0333: A Mek rolls at +0 when it walks or runs into sand with a level change. Sand no longer makes other rolls harder
+  (pp. 48, 113, 122; new in 0.1.2)
+- 0334: Light and heavy jungle cost a Mek what woods cost, and no longer make its rolls harder (pp. 48, 122; new in 0.1.2)
+- 0244: Mud costs a Mek no MP and no longer makes its rolls harder. A running Mek that changes its facing in mud rolls at
+  -1 (p. 124; new in 0.1.2)
+- 0190: A jump into rubble needs its roll also when the Mek turns after landing. A Mek that fails the roll for rubble falls
+  in the rubble, for no levels (pp. 50, 113, 115; new in 0.1.2)
+- 0192: A Mek that falls into an ultra sublevel is destroyed, as one that walks in, under every rules system (p. 231; new in
+  0.1.2)
+- 0193: A prone Mek in hazardous liquid no longer stops the game, under every rules system (new in 0.1.2)
+- 0196: Magma does not modify piloting rolls. Its heat is not capped and counts only for hexes entered this turn. A prone Mek
+  also burns on its rear torsos (Tactical Operations: Advanced Rules pp. 34-35; new in 0.1.2)
+- 0197: A Mek that fell in liquid magma needs three rolls to get out: free, up, and free again (Tactical Operations: Advanced
+  Rules p. 60; new in 0.1.2)
+- 0198: Hazardous liquid hits only the legs of a Mek that stands at Depth 1, and any location deeper or prone. Its damage can be
+  0 (Tactical Operations: Advanced Rules p. 47; new in 0.1.2)
+- 0262: A turn without MASC or a supercharger lowers its count of turns in use by one, not two (p. 180; new in 0.1.2)
+- 0263: The leg hit by a failed MASC is rolled on the Kick Location Table. A failed MASC or supercharger hits slots that are
+  still intact at the end of the movement (pp. 81, 204; new in 0.1.2)
+- 0264: A Mek that walks onto the map into a hex dearer than its Running MP does so by Minimum Movement, which is a run. It
+  counted as standing still (pp. 49, 224; new in 0.1.2)
+- 0265: A Mek that jumps onto the map through water jumps with the jets that are dry there. The move was offered with all
+  jets and then lost (pp. 50, 224; new in 0.1.2)
+- 0266: A burning hex heats a Mek that enters the map through it (pp. 102, 224; new in 0.1.2)
 
 ### Falls and displacement
 
@@ -109,6 +135,38 @@ and `make-patched.sh` do this.
 - 0115: A picked-up club beside a fully submerged Mek no longer stops the game. This corrects 0061, under every rules
   system (p. 77; new in 0.1.1)
 - 0180: A Mek that has lost an arm can no longer pick up a club, under every rules system (p. 79; new in 0.1.1)
+- 0191: A charger that advances and a death from above attacker that lands roll for rubble, and the charger for sand with a
+  level change (pp. 46, 50, 78-80, 122; new in 0.1.2)
+- 0335: Foliage, one level high, gives no tree to use as a club (pp. 79, 122; new in 0.1.2)
+- 0210: A claw attack takes +0, not the punch's -1 as well (pp. 81-82, 194; new in 0.1.2)
+- 0211: A hand missing by design does not stop a hatchet, sword or mace. A destroyed hand stops every physical weapon
+  but the retractable blade, and a claw stands in only for the hand of its own arm (pp. 79, 82, 195; new in 0.1.2)
+- 0212: A retractable blade is always ready and no longer rules out punches and pushes (pp. 194-195; new in 0.1.2)
+- 0213: Reversed arms cannot use a physical weapon (p. 62; new in 0.1.2)
+- 0214: A lance and a club always use the standard hit table (pp. 79, 81, 194; new in 0.1.2)
+- 0215: A physical weapon may choose its hit table for +4 also against a prone Mek one level higher (pp. 77, 81; new in
+  0.1.2)
+- 0216: Talons round the damage of a death from above up (p. 80; new in 0.1.2)
+- 0217: A Mek with a built-in physical weapon may pick up a club (p. 79; new in 0.1.2)
+- 0218: A deactivated vibroblade deals no more than an activated one (p. 196; new in 0.1.2)
+- 0219: A vibroblade is activated or not with each attack. MegaMek asks when the attack is declared (p. 196; new in
+  0.1.2)
+- 0220: A vibroblade makes heat only when it attacks activated (p. 196; new in 0.1.2)
+- 0221: A raised shield also bars kicks, pushes, clubs and physical weapons with the limbs behind it (p. 195; new in
+  0.1.2)
+- 0222: The locations in which a punch extends a retractable blade can be chosen (p. 195; new in 0.1.2)
+- 0223: Weapons and anti-missile systems mounted to the rear work behind a raised shield (p. 195; new in 0.1.2)
+- 0224: The armor-piercing check of a lance follows the damage, also when that takes the last armor. In a charge each
+  lance makes its own (p. 194; new in 0.1.2)
+- 0230: A shield covers its arm, and raised also the center torso and its side, never the head or the rear. What it
+  absorbs forces no roll, a worn-out one costs no MP, and only one can be raised (pp. 195-196; new in 0.1.2)
+- 0231: Spikes break only when used in a charge, which uses either a lance or spikes, named with it. A claw takes no
+  damage from spikes (pp. 78, 196; new in 0.1.2)
+- 0232: Actuator enhancement systems help charges and pushes (p. 206; new in 0.1.2)
+- 0233: Firing TAG does not bar physical attacks with that arm (p. 200; new in 0.1.2)
+- 0234: A Mek that needs its unused torso twist to use a club or physical weapon gets its physical attack turn (pp.
+  61-62; new in 0.1.2)
+- 0235: Mines ignore shields. Shields and spikes work in a breached location (pp. 195-196; new in 0.1.2)
 
 ### Ranged attacks
 
@@ -132,6 +190,14 @@ and `make-patched.sh` do this.
 - 0227: An ECM suite in a location blown off this phase works until the phase ends (pp. 86, 95; new in 0.1.1)
 - 0229: The expected damage of guided missiles looks for ECM at their target, not at an unrelated unit. Anti-missile
   systems choose their targets by it, under every rules system (pp. 192, 200, 206; new in 0.1.1)
+- 0194: Night has no effect on Meks: no modifier, no MP, no rolls (p. 121; new in 0.1.2)
+- 0195: Fog and blowing sand add 1 to every ranged attack and do nothing else. At the start of the Ranged Attack Phase each
+  Mek makes a sensor check to ignore this for the turn. An active probe ignores it within its range (pp. 113, 121; new in
+  0.1.2)
+- 0260: A weapon whose bin runs empty reloads only with the ammunition its attack was declared with. If none is left, the
+  attack is not made (pp. 72, 190; new in 0.1.2)
+- 0261: An attack cannot be declared with a round that an earlier attack of the Mek already uses (pp. 61, 72; new in 0.1.2)
+- 0237: A ton of acid missiles holds as many shots as standard missiles (p. 192; new in 0.1.2)
 
 ### Damage and critical hits
 
@@ -158,6 +224,7 @@ and `make-patched.sh` do this.
   (pp. 96, 107, 110, 117)
 - 0063: A voluntary shutdown or restart takes effect in the Heat Phase. It is still declared during movement
   (pp. 104-105, errata v0.2)
+- 0236: Each critical hit on a partial wing takes 1 point of its cooling, not all of it at once (p. 204; new in 0.1.2)
 
 ### Fire and smoke
 
@@ -188,6 +255,14 @@ and `make-patched.sh` do this.
 - 0116: A connection lost while a phase starts no longer stops the game, under every rules system (new in 0.1.1)
 - 0117: A player who joins or returns no longer ends the current phase, under every rules system (new in 0.1.1)
 - 0119: A unit forced off the map takes the pilots it picked up with it, under every rules system (new in 0.1.1)
+- 0207: A destroyed Gauss rifle or other explosive equipment no longer lowers a Mek's Battle Value during the game, under
+  every rules system (new in 0.1.2)
+- 0208: Equipment on a blown-off limb or in a breached location no longer counts for a Mek's Battle Value during the game,
+  under every rules system (new in 0.1.2)
+- 0240: A unit that skips walking onto the map no longer uses up the turns of the player's other units, under every rules
+  system (new in 0.1.2)
+- 0241: A bot that joins in the End Phase, or has an error there, no longer stops the game, under every rules system (new
+  in 0.1.2)
 
 ## Known limits
 

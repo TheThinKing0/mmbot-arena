@@ -1,0 +1,124 @@
+--- a/megamek/src/megamek/common/battleValue/HeatTrackingBVCalculator.java
++++ b/megamek/src/megamek/common/battleValue/HeatTrackingBVCalculator.java
+@@ -210,11 +210,12 @@
+     }
+ 
+     /**
+-     * @return True when the given mounted may count as explosive for BV purposes.
++     * @return True when the given mounted may count as explosive for BV purposes. Destroyed or lost equipment can no
++     *       longer explode.
+      */
+     protected boolean countsAsExplosive(Mounted<?> mounted) {
+         EquipmentType eType = mounted.getType();
+-        if (mounted.isWeaponGroup() || (mounted.getLocation() == Entity.LOC_NONE)
++        if (mounted.isInoperable() || mounted.isWeaponGroup() || (mounted.getLocation() == Entity.LOC_NONE)
+               || !eType.isExplosive(mounted, true)) {
+             return false;
+         } else if ((eType instanceof AmmoType) && (mounted.getUsableShotsLeft() == 0)) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/battleValue/DestroyedExplosiveEquipmentBVTest.java
+@@ -0,0 +1,104 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.battleValue;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.equipment.Engine;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Explosive equipment that is destroyed or lost no longer lowers the Battle Value. */
++class DestroyedExplosiveEquipmentBVTest {
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    private static Mek mek() {
++        Mek mek = new BipedMek();
++        mek.setChassis("Test");
++        mek.setModel("Battle Value");
++        mek.setWeight(100.0);
++        mek.setOriginalWalkMP(3);
++        mek.setEngine(new Engine(300, Engine.NORMAL_ENGINE, 0));
++        mek.addCockpit();
++        mek.addGyro();
++        mek.addEngineCrits();
++        mek.autoSetInternal();
++        for (int location = 0; location < mek.locations(); location++) {
++            mek.initializeArmor(20, location);
++        }
++        return mek;
++    }
++
++    private static Mounted<?> add(Mek mek, String name) throws Exception {
++        return mek.addEquipment(EquipmentType.get(name), Mek.LOC_RIGHT_TORSO);
++    }
++
++    @ParameterizedTest
++    @ValueSource(strings = { "ISGaussRifle", "Mek Taser", "CLImprovedSmallHeavyLaser" })
++    void aDestroyedWeaponCostsNothing(String name) throws Exception {
++        Mek mek = mek();
++        Mounted<?> weapon = add(mek, name);
++        weapon.setHit(true);
++        mek.applyDamage();
++        assertEquals(mek().calculateBattleValue(), mek.calculateBattleValue());
++    }
++
++    @ParameterizedTest
++    @ValueSource(strings = { "ISGaussRifle", "Mek Taser", "CLImprovedSmallHeavyLaser" })
++    void aBreachedWeaponCostsNothing(String name) throws Exception {
++        Mek mek = mek();
++        add(mek, name).setBreached(true);
++        assertEquals(mek().calculateBattleValue(), mek.calculateBattleValue());
++    }
++
++    @ParameterizedTest
++    @ValueSource(strings = { "ISGaussRifle", "Mek Taser", "CLImprovedSmallHeavyLaser" })
++    void aWorkingWeaponKeepsItsPenalty(String name) throws Exception {
++        Mek exposed = mek();
++        add(exposed, name);
++        Mek safe = mek();
++        add(safe, name);
++        safe.addEquipment(EquipmentType.get("ISCASEII"), Mek.LOC_RIGHT_TORSO);
++        assertTrue(exposed.calculateBattleValue() < safe.calculateBattleValue());
++    }
++}

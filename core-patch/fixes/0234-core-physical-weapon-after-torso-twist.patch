@@ -1,0 +1,188 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -297,6 +297,35 @@
+     public static ToHitData toHit(Game game, int attackerId,
+           Targetable target, Mounted<?> club, int aimTable, boolean zweihandering) {
+         final Entity ae = game.getEntity(attackerId);
++        return toHit(game, attackerId, target, club, aimTable, zweihandering,
++              (ae == null) ? 0 : ae.getSecondaryFacing());
++    }
++
++    /**
++     * Can the attacker use the club or physical weapon after a torso twist it may still make this turn? The attacker is
++     * not changed. Core pp.61-62
++     */
++    public static boolean canAttackAfterTorsoTwist(Game game, int attackerId, Targetable target, Mounted<?> club) {
++        final Entity ae = game.getEntity(attackerId);
++        if ((ae == null) || (target == null) || !game.getPhase().isPhysical()
++              || !Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase()
++              || ae.getArmsFlipped() || !ae.canChangeSecondaryFacing()) {
++            return false;
++        }
++        for (int twist : new int[] { 1, 5 }) {
++            int torsoFacing = (ae.getFacing() + twist) % 6;
++            if (ae.isValidSecondaryFacing(torsoFacing) && (toHit(game, attackerId, target, club,
++                  ToHitData.HIT_NORMAL, false, torsoFacing).getValue() != TargetRoll.IMPOSSIBLE)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** To-hit number for the specified club with the torso turned to the given facing */
++    private static ToHitData toHit(Game game, int attackerId, Targetable target, Mounted<?> club, int aimTable,
++          boolean zweihandering, int torsoFacing) {
++        final Entity ae = game.getEntity(attackerId);
+         MiscType clubType;
+         // arguments legal?
+         if (ae == null) {
+@@ -510,7 +539,7 @@
+                 clubArc = Compute.ARC_FORWARD;
+             }
+         }
+-        if (!ComputeArc.isInArc(ae.getPosition(), ae.getSecondaryFacing(), target,
++        if (!ComputeArc.isInArc(ae.getPosition(), torsoFacing, target,
+               clubArc)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target not in arc");
+         }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -6544,7 +6544,8 @@
+             for (Mounted<?> club : entityWithClubs.getClubs()) {
+                 if (club != null) {
+                     if (ClubAttackAction.toHit(game, entityId, target, club,
+-                          ToHitData.HIT_NORMAL, false).getValue() != TargetRoll.IMPOSSIBLE) {
++                          ToHitData.HIT_NORMAL, false).getValue() != TargetRoll.IMPOSSIBLE
++                          || ClubAttackAction.canAttackAfterTorsoTwist(game, entityId, target, club)) {
+                         return true;
+                     }
+                 }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/PhysicalWeaponAfterTorsoTwistTest.java
+@@ -0,0 +1,126 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.61-62: a torso twist brings a physical weapon to bear. */
++class PhysicalWeaponAfterTorsoTwistTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    /** Two Atlases face each other on open ground, the attacker to the south. */
++    private void setUp(String rules) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(8, 8));
++        game.setCurrentRound(2);
++        attacker = atlas(1, new Coords(3, 4), 0);
++        target = atlas(2, new Coords(3, 3), 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private Entity atlas(int id, Coords position, int facing) {
++        Player player = new Player(id, "Player " + id);
++        player.setTeam(id);
++        game.addPlayer(id, player);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(player);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    /** The target lies prone behind the attacker's right side: no punch or kick can reach it. */
++    @ParameterizedTest
++    @CsvSource({ "CORE, false, true", "CORE, true, false", "TW, false, false" })
++    void proneTargetToTheRear(String rules, boolean twistUsed, boolean allowed) throws Exception {
++        setUp(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        attacker.setWeight(50);
++        MiscMounted hatchet = (MiscMounted) attacker.addEquipment(EquipmentType.get("Hatchet"), Mek.LOC_RIGHT_ARM);
++        target.setPosition(attacker.getPosition().translated(3));
++        target.setProne(true);
++        game.setPhase(GamePhase.FIRING);
++        attacker.setAlreadyTwisted(twistUsed);
++        game.setPhase(GamePhase.PHYSICAL);
++        assertEquals(TargetRoll.IMPOSSIBLE, ClubAttackAction.toHit(game, 1, target, hatchet, ToHitData.HIT_NORMAL,
++              false).getValue(), "without a twist");
++        assertEquals(allowed, ClubAttackAction.canAttackAfterTorsoTwist(game, 1, target, hatchet));
++        assertEquals(allowed, attacker.isEligibleForPhysical(), "a turn in the Physical Attack Phase");
++        assertEquals(attacker.getFacing(), attacker.getSecondaryFacing(), "the check turns nothing");
++        if (allowed) {
++            attacker.setSecondaryFacing(1);
++            assertEquals(attacker.getCrew().getPiloting() - 1 - 2, ClubAttackAction.toHit(game, 1, target, hatchet,
++                  ToHitData.HIT_NORMAL, false).getValue(), "hatchet -1, prone -2");
++        }
++    }
++}

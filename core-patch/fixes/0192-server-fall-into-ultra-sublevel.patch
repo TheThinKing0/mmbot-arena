@@ -1,0 +1,204 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9921,6 +9921,14 @@
+             src = origSrc;
+             dest = origDest;
+         }
++        if (destHex.containsTerrain(Terrains.ULTRA_SUBLEVEL) && isUnitEffectedByHazardousGround(entity, false)) {
++            // Nothing that falls in there comes out again
++            entity.setPosition(dest);
++            entity.setElevation(0);
++            vPhaseReport.addAll(destroyEntity(entity, I18n.getText("TWGameManager.report.ultra_sublevel.text"), false,
++                  false));
++            return vPhaseReport;
++        }
+         final int srcHeightAboveFloor = entitySrcElevation + srcHex.depth(false);
+         int fallElevation = Math.abs((srcHex.floor() + srcHeightAboveFloor) -
+               (destHex.containsTerrain(Terrains.ICE) ?
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/UltraSublevelTest.java
+@@ -0,0 +1,184 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** MapPack: Alien Worlds: a unit that enters an ultra sublevel on the ground is destroyed. Core p.231 names it so too. */
++class UltraSublevelTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** An Archer at the south end of a 1 x 8 strip, facing north; its next hex is an ultra sublevel. */
++    private void place(String rules, int level) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d %d \"%s\" \"\"\n", y, (y == 7) ? level : 0,
++                  (y == 7) ? "ultra_sublevel:0" : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++    private boolean isGone() {
++        return mek.isDestroyed() || mek.isDoomed();
++    }
++
++    /** From two levels down the displacement is a fall. */
++    @ParameterizedTest
++    @ValueSource(ints = { 0, -1, -2, -4 })
++    void aMekPushedInIsDestroyed(int level) {
++        for (String rules : new String[] { OptionsConstants.RULES_CORE, OptionsConstants.RULES_TW }) {
++            place(rules, level);
++            Compute.setRNG(new FixedDice(6));
++            manager.addReport(manager.doEntityDisplacement(mek, new Coords(0, 7), new Coords(0, 6), null));
++            assertTrue(isGone(), rules);
++        }
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = { 0, -1, -2 })
++    void aMekThatWalksInIsDestroyed(int level) {
++        place(OptionsConstants.RULES_CORE, level);
++        move(6, path(MoveStepType.FORWARDS));
++        assertTrue(isGone());
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = { 0, -2 })
++    void aMekThatStaysOutLives(int level) {
++        place(OptionsConstants.RULES_CORE, level);
++        move(6, path(MoveStepType.TURN_RIGHT));
++        assertFalse(isGone());
++    }
++}

@@ -1,0 +1,288 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3696,6 +3696,8 @@
+                 (moveMode != EntityMovementMode.QUAD_SWIM) &&
+                 getClearance() == 0) {
+                 mp += destHex.movementCost(getEntity());
++            } else if (isSwampUnderWater(destHex)) {
++                mp += destHex.getTerrain(Terrains.SWAMP).movementCost(getEntity());
+             }
+ 
+             // if this is an amphibious unit crossing water, increment movement cost by 1
+@@ -4759,6 +4761,13 @@
+         return false;
+     }
+ 
++    /** Core p.127: does the Mek walk on the bottom of a water hex that is a swamp too? */
++    private boolean isSwampUnderWater(Hex hex) {
++        return (entity instanceof Mek) && !movementMode.isBipedSwim() && !movementMode.isQuadSwim()
++              && (elevation < 0) && (elevation == -hex.depth()) && hex.containsTerrain(Terrains.SWAMP)
++              && Game.rulesManager.getRulesTerrain().isSwampOnlySlowForMeks();
++    }
++
+     /**
+      * In hexes with buildings, returns the elevation relative to the roof. Otherwise, returns the elevation relative to
+      * the surface.
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -161,4 +161,9 @@
+     public boolean isEveryRubbleOrdinary() {
+         return false;
+     }
++
++    /** Whether swamp only slows a Mek: no bogging down and no Piloting Skill Roll modifier. */
++    public boolean isSwampOnlySlowForMeks() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -147,4 +147,10 @@
+         }
+         return getRoadElevationCostDifference(srcHex, destHex, deltaElevation);
+     }
++
++    /** {@inheritDoc} Core p.127 */
++    @Override
++    public boolean isSwampOnlySlowForMeks() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -340,6 +340,10 @@
+                 }
+                 break;
+             case SWAMP:
++                if (isMekMode(moveMode)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isSwampOnlySlowForMeks()) {
++                    break;
++                }
+                 if ((moveMode == EntityMovementMode.BIPED) || (moveMode == EntityMovementMode.QUAD)) {
+                     roll.addModifier(1, "Swamp");
+                 } else {
+@@ -617,6 +621,10 @@
+         };
+     }
+ 
++    private static boolean isMekMode(EntityMovementMode moveMode) {
++        return moveMode.isBiped() || moveMode.isTripod() || moveMode.isQuad();
++    }
++
+     public int getBogDownModifier(EntityMovementMode moveMode, boolean largeVee) {
+         // hovercraft and WiGE don't bog down. Naval units never touch the floor and thus don't bog down.
+         if (moveMode.isHoverOrWiGE() || moveMode.isNaval()) {
+@@ -625,6 +633,10 @@
+ 
+         switch (type) {
+             case SWAMP:
++                if ((level <= 1) && isMekMode(moveMode)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isSwampOnlySlowForMeks()) {
++                    return TargetRoll.AUTOMATIC_SUCCESS;
++                }
+                 // if this is quicksand, then you automatically fail
+                 if (level > 1) {
+                     return TargetRoll.AUTOMATIC_FAIL;
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SwampEntryTest.java
+@@ -0,0 +1,200 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.127 */
++class SwampEntryTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** The Mek at the south end of a 1 x 8 strip, facing north; its next hex has the given terrain. */
++    private void place(String rules, String name, String terrain) {
++        game.initializeRulesManager(rules);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"\n", y, (y == 7) ? terrain : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MovePath path) {
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++    @Test
++    void coreCostsOneMoreMPAndNoRoll() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "swamp:1");
++        MovePath path = path(MoveStepType.FORWARDS);
++        assertEquals(2, path.getMpUsed());
++        assertEquals(0, move(1, path));
++        assertEquals(false, mek.isStuck());
++        assertEquals(new Coords(0, 6), mek.getPosition());
++    }
++
++    @Test
++    void coreCostsOneMoreMPUnderWater() {
++        for (String name : new String[] { "Archer ARC-2R", "../../megamek/common/units/Barghest BGS-1T" }) {
++            for (int depth = 1; depth <= 2; depth++) {
++                place(OptionsConstants.RULES_CORE, name, "water:" + depth);
++                int cost = path(MoveStepType.FORWARDS).getMpUsed();
++                assertEquals(1 + 2 * depth, cost);
++                place(OptionsConstants.RULES_CORE, name, "swamp:1;water:" + depth);
++                assertEquals(cost + 1, path(MoveStepType.FORWARDS).getMpUsed());
++            }
++        }
++        place(OptionsConstants.RULES_TW, "Archer ARC-2R", "swamp:1;water:1");
++        assertEquals(3, path(MoveStepType.FORWARDS).getMpUsed(), "Total Warfare control");
++    }
++
++    @Test
++    void coreAJumpDoesNotGetStuck() {
++        place(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "swamp:1");
++        move(1, path(MoveStepType.START_JUMP, MoveStepType.FORWARDS));
++        assertEquals(false, mek.isStuck());
++    }
++
++    @Test
++    void coreAddsNothingToOtherRolls() {
++        place(OptionsConstants.RULES_CORE, "Archer ARC-2R", "swamp:1");
++        mek.setPosition(new Coords(0, 6));
++        PilotingRollData roll = mek.getBasePilotingRoll();
++        int base = roll.getValue();
++        mek.addPilotingModifierForTerrain(roll);
++        assertEquals(base, roll.getValue());
++    }
++
++    @Test
++    void totalWarfareBogsDown() {
++        place(OptionsConstants.RULES_TW, "Archer ARC-2R", "swamp:1");
++        assertTrue(move(1, path(MoveStepType.FORWARDS)) > 0);
++        assertEquals(true, mek.isStuck());
++    }
++}

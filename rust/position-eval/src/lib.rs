@@ -2,7 +2,7 @@
 //! stay independent.
 use bot_sim::{
     hex::{Coord, Hex},
-    mech::{CritSlot, LOC_LL, LOC_RL},
+    mech::{LOC_LL, LOC_RL},
     movement::MoveCandidate,
 };
 include!("evaluation.rs");
@@ -19,7 +19,6 @@ struct Mobility {
     gyro: bool,
     walk: u8,
     run: u8,
-    masc: u8,
     launch: u8,
 }
 impl Mobility {
@@ -32,7 +31,6 @@ impl Mobility {
             gyro: m.has_destroyed_gyro(),
             walk: m.effective_walk_mp(),
             run: m.effective_run_mp(),
-            masc: m.effective_masc_run_mp(),
             launch: launch_mp(m, board.get(m.pos)),
         }
     }

@@ -1,0 +1,201 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -412,8 +412,8 @@
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
+             }
+             // check if attacker has fired arm-mounted weapons
+-            if (ae.weaponFiredFrom(Mek.LOC_RIGHT_ARM)
+-                  || ae.weaponFiredFrom(Mek.LOC_LEFT_ARM)) {
++            if (ae.isBarredByFiring(Mek.LOC_RIGHT_ARM)
++                  || ae.isBarredByFiring(Mek.LOC_LEFT_ARM)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Weapons fired from arm this turn");
+             }
+@@ -435,7 +435,7 @@
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
+             }
+             // check if attacker has fired arm-mounted weapons
+-            if (ae.weaponFiredFrom(club.getLocation()) && armMounted) {
++            if (ae.isBarredByFiring(club.getLocation()) && armMounted) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Weapons fired from arm this turn");
+             }
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -201,7 +201,7 @@
+         }
+ 
+         // check if attacker has fired arm-mounted weapons
+-        if (ae.weaponFiredFrom(armLoc)) {
++        if (ae.isBarredByFiring(armLoc)) {
+             return "Weapons fired from arm this turn";
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -208,7 +208,7 @@
+         }
+ 
+         // check if attacker has fired arm-mounted weapons
+-        if (ae.weaponFiredFrom(Mek.LOC_RIGHT_ARM) || ae.weaponFiredFrom(Mek.LOC_LEFT_ARM)) {
++        if (ae.isBarredByFiring(Mek.LOC_RIGHT_ARM) || ae.isBarredByFiring(Mek.LOC_LEFT_ARM)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapons fired from arm this turn");
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -497,6 +497,11 @@
+         return false;
+     }
+ 
++    /** Whether an arm that fired TAG may still make physical attacks (Core p.200). */
++    public boolean isArmFreeAfterTag() {
++        return false;
++    }
++
+     /** Whether the blade of a punching arm is extended according to the location struck (Core pp.82, 194-195). */
+     public boolean isPunchBladeUsedByLocation() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -586,6 +586,12 @@
+         return true;
+     }
+ 
++    /** Core p.200 */
++    @Override
++    public boolean isArmFreeAfterTag() {
++        return true;
++    }
++
+     /** Core pp.82, 194-195 */
+     @Override
+     public boolean isPunchBladeUsedByLocation() {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -5552,6 +5552,16 @@
+         return false;
+     }
+ 
++    /** @return whether a weapon fired from this location bars it from physical attacks; Core p.200: not TAG */
++    public boolean isBarredByFiring(int loc) {
++        if (!Game.rulesManager.getRulesPhysical().isArmFreeAfterTag()) {
++            return weaponFiredFrom(loc);
++        }
++        return getWeaponList().stream().anyMatch(weapon -> weapon.isUsedThisRound()
++              && !weapon.getType().hasFlag(WeaponType.F_TAG)
++              && ((weapon.getLocation() == loc) || (weapon.isSplit() && (weapon.getSecondLocation() == loc))));
++    }
++
+     /**
+      * @return True when a weapon has been fired from the specified location this turn.
+      */
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/TagArmPhysicalAttackTest.java
+@@ -0,0 +1,106 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.200. The weapon was fired from the right arm. */
++class TagArmPhysicalAttackTest {
++    private final RulesManager previous = Game.rulesManager;
++    private final Game game = new Game();
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    private Entity unit(int id, int row, int facing) {
++        Player owner = new Player(id, "Player " + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    @ParameterizedTest(name = "{0}: {1}, then a {2}: {3}")
++    @CsvSource({ "CORE, ISTAG, punch, true", "CORE, ISTAG, hatchet, true", "CORE, ISTAG, push, true",
++                 "CORE, ISMediumLaser, punch, false", "CORE, ISMediumLaser, hatchet, false",
++                 "CORE, ISMediumLaser, push, false", "TW, ISTAG, punch, false" })
++    void afterFiring(String rules, String weapon, String attack, boolean legal) throws Exception {
++        game.initializeRulesManager(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE);
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Mek attacker = (Mek) unit(1, 1, 0);
++        Entity target = unit(2, 0, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        attacker.addEquipment(EquipmentType.get(weapon), Mek.LOC_RIGHT_ARM).setUsedThisRound(true);
++        ToHitData toHit;
++        if (attack.equals("hatchet")) {
++            MiscMounted hatchet = (MiscMounted) attacker.addEquipment(EquipmentType.get("Hatchet"), Entity.LOC_NONE);
++            hatchet.setLocation(Mek.LOC_RIGHT_ARM);
++            toHit = ClubAttackAction.toHit(game, 1, target, hatchet, ToHitData.HIT_NORMAL, false);
++        } else if (attack.equals("push")) {
++            toHit = PushAttackAction.toHit(game, 1, target);
++        } else {
++            toHit = PunchAttackAction.toHit(game, 1, target, PunchAttackAction.RIGHT, false);
++        }
++        assertEquals(legal, toHit.getValue() != TargetRoll.IMPOSSIBLE, toHit.getDesc());
++    }
++}

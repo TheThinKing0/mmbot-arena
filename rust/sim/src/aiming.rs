@@ -42,7 +42,7 @@ pub fn score_delta(a: &Mech, p: &AimPlan) -> f32 {
 }
 
 /// Chance of each location on the hit table (Core p.74), in 36ths.
-fn shares(arc: Arc) -> [f32; 8] {
+pub(crate) fn shares(arc: Arc) -> [f32; 8] {
     let mut s = [0.0; 8];
     let set: [(usize, u8); 8] = match arc {
         Arc::Front | Arc::Rear => {
@@ -74,9 +74,11 @@ const LEG_WORTH: f32 = 0.5;
 
 /// What losing `loc` costs `t`, as a share of a kill.
 fn worth(t: &Mech, loc: usize) -> f32 {
-    if matches!(loc, LOC_LL | LOC_RL) {
-        return LEG_WORTH;
-    }
+    if matches!(loc, LOC_LL | LOC_RL) { LEG_WORTH } else { part(t, loc) }
+}
+
+/// The share of its fire that `t` loses with `loc`.
+pub(crate) fn part(t: &Mech, loc: usize) -> f32 {
     let arm = match loc {
         LOC_LT => LOC_LA,
         LOC_RT => LOC_RA,
@@ -227,7 +229,7 @@ pub fn plan_aim(
         return None;
     }
     crate::los::count_rule(crate::los::RULE_AIMED_SHOT);
-    let mut plan = AimPlan { aim: NO_AIM, single_mask, edmg_delta: now.1 - base.1, kill_bonus: now.2, heat_saved: 0 };
+    let mut plan = AimPlan { aim: NO_AIM, single_mask, edmg_delta: now.1 - base.1, kill_bonus: now.2, heat_saved: 0, switched: 0 };
     for (s, &c) in shots.iter().zip(&pick) {
         if let Some(l) = s.choices[c].aim {
             plan.aim[s.w] = l as u8;

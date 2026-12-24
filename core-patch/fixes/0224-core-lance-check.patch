@@ -1,0 +1,522 @@
+--- a/megamek/src/megamek/common/HitData.java
++++ b/megamek/src/megamek/common/HitData.java
+@@ -71,6 +71,7 @@
+     private boolean specCrit;
+     private int motiveMod = 0;
+     private int glancing;
++    private boolean continuesHit;
+     private boolean fromFront; // True if attack came in through hex in
+     // front of target
+     // in case of usage of Edge it is document what the previous location was
+@@ -177,6 +178,15 @@
+         specCrit = false;
+     }
+ 
++    /** Whether this damage belongs to a hit that has already injured the MekWarrior */
++    public boolean continuesHit() {
++        return continuesHit;
++    }
++
++    public void setContinuesHit(boolean continuesHit) {
++        this.continuesHit = continuesHit;
++    }
++
+     public void makeGlancingBlow() {
+         glancing = -2;
+     }
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -482,6 +482,11 @@
+         return false;
+     }
+ 
++    /** Whether a lance makes its armor-piercing check after the damage, if that struck only armor (Core p.194). */
++    public boolean isLanceCheckedAfterDamage() {
++        return false;
++    }
++
+     /** Whether the blade of a punching arm is extended according to the location struck (Core pp.82, 194-195). */
+     public boolean isPunchBladeUsedByLocation() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -568,6 +568,12 @@
+         return true;
+     }
+ 
++    /** Core p.194 */
++    @Override
++    public boolean isLanceCheckedAfterDamage() {
++        return true;
++    }
++
+     /** Core pp.82, 194-195 */
+     @Override
+     public boolean isPunchBladeUsedByLocation() {
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -795,7 +795,7 @@
+           ModsInfo mods) {
+         // This is good for shields if a shield absorbs the hit it shouldn't affect the pilot. TC SRM's that hit the
+         // head do external and internal damage, but it's one hit and shouldn't cause 2 hits to the pilot.
+-        mods.isHeadHit = (!mek.hasTorsoMountedCockpit() &&
++        mods.isHeadHit = (!mek.hasTorsoMountedCockpit() && !hit.continuesHit() &&
+               (hit.getLocation() == Mek.LOC_HEAD) &&
+               ((hit.getEffect() & HitData.EFFECT_NO_CRITICAL_SLOTS) != HitData.EFFECT_NO_CRITICAL_SLOTS));
+         int entityId = mek.getId();
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -15362,6 +15362,7 @@
+         }
+ 
+         if (te != null) {
++            boolean damagedOnlyArmor = false;
+             HitData hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
+             // Core p.77
+             if (ae instanceof Mek && te instanceof Mek && toHit.getCover() == LosEffects.COVER_HORIZONTAL
+@@ -15432,7 +15433,10 @@
+                 damage = checkForSpikes(te, hit.getLocation(), damage, ae, Entity.LOC_NONE);
+ 
+                 DamageType damageType = DamageType.NONE;
++                final int armorBefore = te.getArmor(hit);
++                final int structureBefore = te.getInternal(hit);
+                 addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
++                damagedOnlyArmor = (te.getArmor(hit) < armorBefore) && (te.getInternal(hit) == structureBefore);
+                 if (target instanceof VTOL) {
+                     // destroy rotor
+                     addReport(applyCriticalHit(te,
+@@ -15446,8 +15450,9 @@
+ 
+             // A lance hitting a mek/Vehicle may cause 1 point of
+             // internal damage
++            final boolean lanceAfterDamage = Game.rulesManager.getRulesPhysical().isLanceCheckedAfterDamage();
+             if (caa.getClub().getType().hasFlag(MiscTypeFlag.S_LANCE) &&
+-                  (te.getArmor(hit) > 0) && Game.rulesManager.getRulesArmor()
++                  (lanceAfterDamage ? damagedOnlyArmor : (te.getArmor(hit) > 0)) && Game.rulesManager.getRulesArmor()
+                   .checkLancePenetration(te.getArmorType(hit.getLocation()))) {
+                 Roll diceRoll2 = Compute.rollD6(2);
+                 // Pierce checking report
+@@ -15459,7 +15464,13 @@
+                 addReport(r);
+ 
+                 if (diceRoll2.getIntValue() >= Game.rulesManager.getRulesPhysical().getLanceTarget()) {
+-                    hit.makeGlancingBlow();
++                    if (lanceAfterDamage) {
++                        // without the through-armor critical hit the blow may have had
++                        hit = new HitData(hit.getLocation(), hit.isRear());
++                        hit.setContinuesHit(true);
++                    } else {
++                        hit.makeGlancingBlow();
++                    }
+                     addReport(damageEntity(te, hit, 1, false, DamageType.NONE, true, false, throughFront));
+                 }
+             }
+@@ -17222,45 +17233,11 @@
+                 }
+                 cluster = checkForSpikes(te, hit.getLocation(), cluster, ae, Mek.LOC_CENTER_TORSO);
+ 
+-                if (Game.rulesManager.getRulesPhysical().isLanceCharging() && firstCluster) {
+-                    boolean hasLance = false;
+-                    boolean secondLance = false;
+-                    for (MiscMounted getClub : ae.getClubs()) {
+-                        if (getClub.getType().hasFlag(MiscTypeFlag.S_LANCE) &&
+-                              !getClub.isInoperable() &&
+-                              (te.getArmor(hit) > 0) &&
+-                              (te.getArmorType(hit.getLocation()) != EquipmentType.T_ARMOR_ANTI_PENETRATIVE_ABLATION)) {
+-                            if (hasLance) {
+-                                secondLance = true;
+-                            }
+-                            hasLance = true;
+-                        }
+-                    }
+-                    if (hasLance) {
+-                        Roll diceRoll2 = Compute.rollD6(2);
+-                        firstCluster = false;
+-                        // Core p.194 details the 2nd lance impact and needing a 5+
+-                        if (diceRoll2.getIntValue() >= 5) {
+-                            addReport(damageEntity(te, hit, 1, false, DamageType.NONE, true, false, throughFront));
+-                        } else {
+-                            if (secondLance) {
+-                                Roll diceRoll3 = Compute.rollD6(2);
+-                                if (diceRoll3.getIntValue() >= 5) {
+-                                    hit.setEffect(HitData.EFFECT_CRITICAL);
+-                                    addReport(damageEntity(te,
+-                                          hit,
+-                                          1,
+-                                          false,
+-                                          DamageType.NONE,
+-                                          true,
+-                                          false,
+-                                          throughFront));
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+                 addReport(damageEntity(te, hit, cluster, false, DamageType.NONE, false, false, throughFront));
++                if (firstCluster && Game.rulesManager.getRulesPhysical().isLanceCharging()) {
++                    checkChargingLances(ae, te, hit, throughFront);
++                }
++                firstCluster = false;
+             }
+         }
+ 
+@@ -17381,6 +17358,31 @@
+         }
+ 
+         addNewLines();
++    }
++
++    /** Core p.194: each lance of a charge makes its check where the first group struck, if armor is left there. */
++    private void checkChargingLances(Entity attacker, Entity target, HitData hit, boolean throughFront) {
++        if ((target.getArmor(hit) <= 0)
++              || !Game.rulesManager.getRulesArmor().checkLancePenetration(target.getArmorType(hit.getLocation()))) {
++            return;
++        }
++        for (MiscMounted club : attacker.getClubs()) {
++            if (!club.getType().hasFlag(MiscTypeFlag.S_LANCE) || club.isInoperable()) {
++                continue;
++            }
++            Roll diceRoll = Compute.rollD6(2);
++            Report r = new Report(4021);
++            r.indent(2);
++            r.subject = attacker.getId();
++            r.add(target.getLocationAbbr(hit));
++            r.add(diceRoll);
++            addReport(r);
++            if (diceRoll.getIntValue() >= 5) {
++                HitData pierced = new HitData(hit.getLocation(), hit.isRear());
++                pierced.setContinuesHit(true);
++                addReport(damageEntity(target, pierced, 1, false, DamageType.NONE, true, false, throughFront));
++            }
++        }
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreMeleeHarness.java
+@@ -0,0 +1,188 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.List;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.EntityAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++
++/** An attacker at 0102 that faces north and a target at 0101 that faces it, in the Physical Attack Phase */
++class CoreMeleeHarness {
++
++    static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        public void sendServerChat(int connectionId, String message) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    /** Rolls the given faces first, then 3 and 4 in turn; keeps the size of every die drawn */
++    static final class Dice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        final List<Integer> drawn = new ArrayList<>();
++        private int spare;
++
++        void next(int... scripted) {
++            faces.clear();
++            drawn.clear();
++            for (int face : scripted) {
++                faces.add(face);
++            }
++        }
++
++        int left() {
++            return faces.size();
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            drawn.add(maxValue);
++            int face = faces.isEmpty() ? 3 + (spare++ % 2) : faces.poll();
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    static final String CLEAR = "0 \"\"";
++
++    final OfflineGameManager manager = new OfflineGameManager();
++    final Game game = manager.getGame();
++    final Dice dice = new Dice();
++    final Mek attacker;
++    final Mek target;
++    private final RulesManager previous = Game.rulesManager;
++
++    CoreMeleeHarness(String rules, String attackerName, String targetName) {
++        this(rules, attackerName, targetName, CLEAR, 0);
++    }
++
++    CoreMeleeHarness(String rules, String attackerName, String targetName, String targetHex, int targetElevation) {
++        EquipmentType.initializeTypes();
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 3\nhex 0101 " + targetHex + " \"\"\nhex 0102 " + CLEAR
++              + " \"\"\nhex 0103 " + CLEAR + " \"\"\nend"));
++        attacker = unit(attackerName, 1, 1, 0, 0);
++        target = unit(targetName, 2, 0, targetElevation, 3);
++        game.setupTeams();
++        game.setPhase(GamePhase.PHYSICAL);
++        Compute.setRNG(dice);
++    }
++
++    void close() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previous;
++    }
++
++    private Mek unit(String name, int id, int row, int elevation, int facing) {
++        Player owner = new Player(id, "Player " + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit, name);
++        unit.setId(id);
++        unit.setOwner(owner);
++        unit.getCrew().setPiloting(5, 0);
++        unit.getCrew().setGunnery(4, 0);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setElevation(elevation);
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        ((Mek) unit).setAutoEject(false);
++        return (Mek) unit;
++    }
++
++    /** Mounts the item without critical slots */
++    static Mounted<?> mount(Mek unit, String equipment, int location) throws Exception {
++        assertNotNull(EquipmentType.get(equipment), equipment);
++        Mounted<?> mounted = unit.addEquipment(EquipmentType.get(equipment), Entity.LOC_NONE);
++        mounted.setLocation(location);
++        return mounted;
++    }
++
++    /** Mounts the item in the last critical slot of the location, whatever was there */
++    static Mounted<?> mountInSlot(Mek unit, String equipment, int location) throws Exception {
++        Mounted<?> mounted = mount(unit, equipment, location);
++        unit.setCritical(location, unit.getNumberOfCriticalSlots(location) - 1, new CriticalSlot(mounted));
++        return mounted;
++    }
++
++    void resolve(EntityAction attack) {
++        game.addAction(attack);
++        manager.resolvePhysicalAttacks();
++    }
++
++    static int points(Entity unit) {
++        return unit.getTotalArmor() + unit.getTotalInternal();
++    }
++}
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/LanceCheckTest.java
+@@ -0,0 +1,133 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import java.util.stream.IntStream;
++
++import megamek.common.ToHitData;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.117, 194. A Wolverine's lance deals 11 points; location rolls of 7 are the center torso, 12 the head. */
++class LanceCheckTest {
++    private CoreMeleeHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules, int lances) throws Exception {
++        h = new CoreMeleeHarness(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE,
++              "Wolverine WVR-6R", "Atlas AS7-D");
++        for (int arm = 0; arm < lances; arm++) {
++            CoreMeleeHarness.mount(h.attacker, "IS Lance", (arm == 0) ? Mek.LOC_RIGHT_ARM : Mek.LOC_LEFT_ARM);
++        }
++    }
++
++    private void strike(int... dice) {
++        h.dice.next(dice);
++        h.resolve(new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, (MiscMounted) h.attacker.getClubs().getFirst(),
++              ToHitData.HIT_NORMAL, false));
++    }
++
++    private int structureLost(int location) {
++        return h.target.getOInternal(location) - h.target.getInternal(location);
++    }
++
++    @ParameterizedTest(name = "{0}: armor {1}, check {2}: structure lost {3}")
++    @CsvSource({ "CORE, 20, 9, 1", "CORE, 20, 8, 0", "CORE, 11, 9, 1", "CORE, 11, 8, 0", "CORE, 10, 12, 1",
++                 "TW, 11, 12, 0" })
++    void aHitOnArmorAlone(String rules, int armor, int check, int lost) throws Exception {
++        place(rules, 1);
++        h.target.setArmor(armor, Mek.LOC_CENTER_TORSO);
++        int low = Math.max(1, check - 6);
++        // attack 12, location 7, the check; then no critical hit
++        strike(6, 6, 3, 4, low, check - low, 1, 1, 1, 1);
++        assertEquals(lost, structureLost(Mek.LOC_CENTER_TORSO));
++    }
++
++    @Test
++    void thePointInTheHeadIsNoSecondHitOnThePilot() throws Exception {
++        place("CORE", 1);
++        h.target.setArmor(20, Mek.LOC_HEAD);
++        strike(6, 6, 6, 6, 6, 6, 1, 1);
++        assertEquals(1, structureLost(Mek.LOC_HEAD));
++        assertEquals(1, h.target.getCrew().getHits());
++    }
++
++    /** The check of 9 deals the point; the critical hit check of 9 has the -2 of a glancing blow in TW only. */
++    @ParameterizedTest(name = "{0}: slot struck {1}")
++    @CsvSource({ "CORE, true", "TW, false" })
++    void onlyCoreDropsTheMinusTwo(String rules, boolean struck) throws Exception {
++        place(rules, 1);
++        strike(6, 6, 3, 4, 6, 6, 4, 5);
++        assertEquals(1, structureLost(Mek.LOC_CENTER_TORSO));
++        long slots = IntStream.range(0, h.target.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO))
++              .filter(slot -> h.target.getCritical(Mek.LOC_CENTER_TORSO, slot).isDamaged()).count();
++        assertEquals(struck, slots > 0);
++    }
++
++    /** Location 2: one check for the through-armor critical hit, one for the point of structure. */
++    @Test
++    void aThroughArmorCriticalHitIsNotRepeated() throws Exception {
++        place("CORE", 1);
++        strike(6, 6, 1, 1, 1, 1, 6, 6, 1, 1, 1, 1);
++        assertEquals(1, structureLost(Mek.LOC_CENTER_TORSO));
++        assertEquals(2, h.manager.getMainPhaseReport().stream().filter(report -> report.messageId == 6305).count());
++    }
++
++    /** The first group strikes the center torso; the check needs 5+. */
++    @ParameterizedTest(name = "{0} lances, armor {1}: {2} checks")
++    @CsvSource({ "1, 20, 1", "2, 20, 2", "2, 5, 0", "2, 6, 2" })
++    void aCharge(int lances, int armor, int checks) throws Exception {
++        place("CORE", lances);
++        h.attacker.delta_distance = 1;
++        h.target.setArmor(armor, Mek.LOC_CENTER_TORSO);
++        ToHitData toHit = new ToHitData(2, "charge");
++        toHit.setSideTable(ToHitData.SIDE_FRONT);
++        // The attacker's own damage takes no dice here: it is one of 5 points or less for each group
++        h.manager.resolveChargeDamage(h.attacker, h.target, toHit, 0);
++        assertEquals(checks,
++              h.manager.getMainPhaseReport().stream().filter(report -> report.messageId == 4021).count());
++    }
++}

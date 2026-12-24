@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs MMBot Arena 0.1.1, or with -CheckOnly checks that everything needed is present.
+    Installs MMBot Arena 0.1.2, or with -CheckOnly checks that everything needed is present.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 # Under -File, Windows PowerShell leaves $PSScriptRoot empty in parameter defaults.
 if (!$PackageDir) { $PackageDir = $PSScriptRoot }
 
-$ReleaseVersion = '0.1.1'
+$ReleaseVersion = '0.1.2'
 $RequiredBots = @('bots/queen.exe', 'bots/council.exe')
 
 function Get-Sha256Hex([string]$Path) {
@@ -68,7 +68,7 @@ function Find-SystemJava21 {
 
 $manifestPath = Join-Path $PackageDir 'manifest.json'
 if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.1.1 folder."
+    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.1.2 folder."
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([string]$manifest.version -cne $ReleaseVersion) {
@@ -421,7 +421,7 @@ if ($shortcut) {
     $sc = $shell.CreateShortcut($shortcutPath)
     $sc.TargetPath = Join-Path $InstallDir 'Play-MMBot-Arena.cmd'
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = 'MMBot Arena 0.1.1 with two new bots'
+    $sc.Description = 'MMBot Arena 0.1.2 with two new bots'
     try {
         $iconPath = Join-Path $InstallDir 'MMBot-Arena.ico'
         New-ShortcutIcon $iconPath
@@ -433,7 +433,7 @@ if ($shortcut) {
 }
 
 Write-Output ''
-Write-Output "MMBot Arena 0.1.1 is installed in $InstallDir"
+Write-Output "MMBot Arena 0.1.2 is installed in $InstallDir"
 if ($shortcut) {
     Write-Output 'Start it with the "MMBot Arena" shortcut on your Desktop, or with Play-MMBot-Arena.cmd in that folder.'
 } else {

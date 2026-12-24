@@ -19,12 +19,24 @@ pub mod move_paths;
 pub mod spotter_plan;
 pub mod fire_smoke;
 pub mod equipment_rules;
+pub mod ground;
 pub mod map_entry;
 pub mod alternating_turns;
+pub mod boosters;
 
 pub mod phase_history;
 mod split_weapons;
 pub mod guidance;
+pub mod aim_plan;
 pub mod aiming;
+pub mod probe;
+mod jump_jets;
+pub mod lbx;
+pub mod battle_value;
+mod load_worth;
+#[cfg(test)]
+mod aim_plan_checks;
 #[cfg(test)]
 mod new_design_checks;
+#[cfg(test)]
+mod leg_bins_checks;

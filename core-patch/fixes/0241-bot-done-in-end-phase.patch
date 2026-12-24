@@ -1,0 +1,161 @@
+--- a/megamek/src/megamek/client/bot/BotClient.java
++++ b/megamek/src/megamek/client/bot/BotClient.java
+@@ -884,13 +884,7 @@
+                     // the other three concealment systems, Nova CEWS and the radical heat sink. The end
+                     // phase is the right moment because the turn's heat has been resolved by then, so
+                     // each unit is being judged on the heat it actually finished the turn carrying.
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - start", getName(), phase);
+-                    heatEquipmentManager.manageOwnedUnits();
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - finished", getName(), phase);
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - start", getName(), phase);
+-                    endOfTurnProcessing();
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - finished", getName(),
+-                          phase);
++                    finishTurn(phase);
+                     // intentional fallthrough: all reports must click "done", otherwise the game
+                     // never moves on.
+                 case INITIATIVE_REPORT:
+@@ -939,6 +933,27 @@
+         }
+     }
+ 
++    /**
++     * The bot's own work at the end of a round. An error in it is logged and goes no further: the server waits for
++     * this bot's Done in the End Phase, so the caller must get to send it.
++     */
++    private void finishTurn(GamePhase phase) {
++        try {
++            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - start", getName(), phase);
++            heatEquipmentManager.manageOwnedUnits();
++            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - finished", getName(), phase);
++            // A bot that joined after the last phase that sets it up has not been set up yet
++            initialize();
++            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - start", getName(), phase);
++            endOfTurnProcessing();
++            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - finished", getName(), phase);
++        } catch (Exception ex) {
++            LOGGER.error(ex, "finishTurn");
++            DONE_LEDGER_LOGGER.error("[DoneLedger] {}: end of turn work for {} threw: {}", getName(), phase,
++                  ex.toString());
++        }
++    }
++
+     protected abstract void postMovementProcessing();
+ 
+     private void runEndGame() {
+--- /dev/null
++++ b/megamek/unittests/megamek/client/bot/princess/BotDoneInEndPhaseTest.java
+@@ -0,0 +1,113 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.client.bot.princess;
++
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.mockito.ArgumentMatchers.anyBoolean;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.doNothing;
++import static org.mockito.Mockito.doThrow;
++import static org.mockito.Mockito.spy;
++import static org.mockito.Mockito.verify;
++
++import java.util.UUID;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Crew;
++import megamek.common.units.CrewType;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++/** The End Phase waits for every bot's Done, so a bot sends it whatever happens in its own work (issue #9978). */
++class BotDoneInEndPhaseTest {
++    private Princess princess;
++
++    @BeforeEach
++    void setUp() {
++        princess = spy(new Princess("TestPrincess", UUID.randomUUID().toString(), 1));
++        doNothing().when(princess).sendDone(anyBoolean());
++        doNothing().when(princess).sendChat(anyString());
++        doNothing().when(princess).sendDishonoredData();
++        princess.getGame().setBoard(BoardLoader.initializeBoard("""
++              size 1 2
++              hex 0101 0 "" ""
++              hex 0102 0 "" ""
++              end"""));
++        for (int id = 0; id < 2; id++) {
++            Player player = new Player(id, "Player " + id);
++            player.setTeam(id + 1);
++            princess.getGame().addPlayer(id, player);
++            BipedMek mek = new BipedMek();
++            mek.setId(id);
++            mek.setOwner(player);
++            mek.setCrew(new Crew(CrewType.SINGLE));
++            mek.setOriginalWalkMP(4);
++            mek.setPosition(new Coords(0, id));
++            mek.setDeployed(true);
++            princess.getGame().addEntity(mek);
++        }
++        princess.getGame().setupTeams();
++        princess.setLocalPlayerNumber(0);
++    }
++
++    @AfterEach
++    void tearDown() {
++        princess.die();
++    }
++
++    @Test
++    void aBotThatJoinsInTheEndPhaseSendsDone() {
++        assertNull(princess.getMemory().getFriendlyHeatMap(), "It has not been set up");
++
++        princess.changePhase(GamePhase.END_REPORT);
++
++        verify(princess).sendDone(true);
++        assertNotNull(princess.getMemory().getFriendlyHeatMap(), "It is set up now");
++        verify(princess).updateFriendlyHeatMap();
++    }
++
++    @Test
++    void anErrorInTheBotsOwnWorkDoesNotHoldUpTheGame() {
++        doThrow(new IllegalStateException("test")).when(princess).endOfTurnProcessing();
++
++        princess.changePhase(GamePhase.END_REPORT);
++
++        verify(princess).sendDone(true);
++    }
++}

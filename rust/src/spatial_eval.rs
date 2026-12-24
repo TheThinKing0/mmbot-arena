@@ -2,7 +2,7 @@
 // one post-movement board.
 use bot_sim::{
     hex::{Coord, Hex},
-    mech::{CritSlot, LOC_LL, LOC_RL},
+    mech::{LOC_LL, LOC_RL},
     movement::MoveCandidate,
 };
 // Evaluation of a forecast post-movement position. Declarations and phase seeds are held fixed when alternatives are
@@ -558,11 +558,7 @@ fn launch_mp(mech: &Mech, origin: Hex) -> u8 {
     }
     let mut usable = jump;
     for leg in [LOC_LL, LOC_RL] {
-        for slot in 0..mech.crit_counts[leg] as usize {
-            if mech.crits[leg][slot] == CritSlot::JumpJet && !mech.crit_hit[leg][slot] {
-                usable = usable.saturating_sub(1);
-            }
-        }
+        usable = usable.saturating_sub(mech.working_jets(leg));
     }
     usable
 }
@@ -582,6 +578,7 @@ struct Shooter {
     gunnery: u8,
     sensors: u8,
     tc: bool,
+    probe: i32,
     modifiers: [i32; 4],
     cooling: u64,
     mounts: Vec<(WeaponType, u8, bool, bool, u16, bool)>,
@@ -609,6 +606,7 @@ impl Shooter {
             gunnery: a.gunnery,
             sensors: a.sensor_hits,
             tc: a.has_targeting_computer,
+            probe: bot_sim::probe::range(a),
             modifiers: [
                 a.attacker_move_mod(),
                 a.heat_fire_mod(),
@@ -677,7 +675,6 @@ struct Mobility {
     gyro: bool,
     walk: u8,
     run: u8,
-    masc: u8,
     launch: u8,
 }
 impl Mobility {
@@ -690,7 +687,6 @@ impl Mobility {
             gyro: m.has_destroyed_gyro(),
             walk: m.effective_walk_mp(),
             run: m.effective_run_mp(),
-            masc: m.effective_masc_run_mp(),
             launch: launch_mp(m, board.get(m.pos)),
         }
     }

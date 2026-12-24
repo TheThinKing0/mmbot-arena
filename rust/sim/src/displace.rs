@@ -52,7 +52,7 @@ fn destroy(m: &mut Mech, off_map: bool) {
 pub fn displace(board: &Board, mechs: &mut [Mech], unit: usize, dir: u8, psr: Option<i32>, chain: bool, immediate: bool, rng: &mut Rng) -> Displaced {
     let from = mechs[unit].pos;
     let to = from.neighbor(dir);
-    if !board.in_bounds(to) {
+    if crate::ground::lost(board, to) {
         destroy(&mut mechs[unit], true);
         return Displaced::Destroyed;
     }
@@ -72,6 +72,10 @@ pub fn displace(board: &Board, mechs: &mut [Mech], unit: usize, dir: u8, psr: Op
         domino(board, mechs, unit, v, dir, immediate, rng);
     }
     mechs[unit].pos = to;
+    (mechs[unit].stuck, mechs[unit].held_prone) = (false, false);
+    if drop < 2 {
+        crate::ground::shoved(board, &mut mechs[unit], false, immediate, rng);
+    }
     if drop >= 2 {
         apply_fall(board, &mut mechs[unit], drop as u8, immediate, rng);
     } else if wet_leg(board, &mut mechs[unit], immediate, rng) {
@@ -100,6 +104,7 @@ pub fn domino(board: &Board, mechs: &mut [Mech], intruder: usize, target: usize,
         let options = dodge_options(board, mechs, target, origin);
         if let Some(x) = dodge_choice(board, mechs, target, dir, &options) {
             mechs[target].pos = x;
+            crate::ground::shoved(board, &mut mechs[target], false, immediate, rng);
             wet_leg(board, &mut mechs[target], immediate, rng);
             count(C_DODGE);
             return;
@@ -116,7 +121,7 @@ pub fn domino(board: &Board, mechs: &mut [Mech], intruder: usize, target: usize,
 pub fn dodge_options(board: &Board, mechs: &[Mech], target: usize, origin: Coord) -> Vec<Coord> {
     let t = &mechs[target];
     let mut out = Vec::new();
-    if t.prone || t.is_immobile() {
+    if t.prone || t.is_immobile() || t.stuck {
         return out;
     }
     let restricted = t.has_hip_or_leg_level_restriction();
@@ -155,7 +160,7 @@ pub fn dodge_choice(board: &Board, mechs: &[Mech], target: usize, dir: u8, optio
         pts * push_off_danger(board, mechs, target, &h)
     };
     let y = t.pos.neighbor(dir);
-    let forced = if !board.in_bounds(y) || level(board, y) - level(board, t.pos) >= 3 {
+    let forced = if crate::ground::lost(board, y) || level(board, y) - level(board, t.pos) >= 3 {
         pts
     } else {
         let drop = level(board, t.pos) - level(board, y);
@@ -179,7 +184,7 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
     let here = mechs[target].pos;
     let levels = (level(board, from) - level(board, here)).max(0) as u8;
     let t = mechs[target];
-    let tn = 7 + t.earned_tmm() + i32::from(board.get(here).cover());
+    let tn = 7 + t.earned_tmm() + i32::from(board.get(here).shelter(t.prone));
     if i32::from(rng.roll_2d6()) >= tn {
         let hex = board.get(here);
         let height = if t.prone { 1 } else { 2 };
@@ -272,6 +277,10 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
         let empty: Vec<Coord> = closest.iter().copied().filter(|&n| occupant(mechs, n, faller).is_none()).collect();
         let pool = if empty.is_empty() { closest } else { empty };
         let n = pool[rng.gen_range(pool.len())];
+        if board.get(n).pit {
+            destroy(&mut mechs[faller], true);
+            return;
+        }
         let levels = (level(board, from) - level(board, n)).max(0) as u8;
         if let Some(v) = occupant(mechs, n, faller) {
             domino(board, mechs, faller, v, here.direction_to(n), immediate, rng);
@@ -327,7 +336,7 @@ pub fn push_to_hit(board: &Board, attacker: &Mech, target: &Mech) -> Option<i32>
         + attacker.attacker_move_mod()
         + i32::from(attacker.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + target.tmm()
-        + i32::from(board.get(target.pos).cover())
+        + crate::probe::target_cover(board, attacker, target)
         + i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && board.get(target.pos).water == 1)
         + 2 * shoulders_out(attacker);
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }
@@ -358,6 +367,7 @@ pub fn resolve_push(board: &Board, mechs: &mut [Mech], attacker: usize, target: 
         Displaced::Moved | Displaced::Destroyed => {
             if mechs[attacker].alive && occupant(mechs, from, attacker).is_none() {
                 mechs[attacker].pos = from;
+                crate::ground::shoved(board, &mut mechs[attacker], false, false, rng);
                 crate::combat::immerse(board, &mut mechs[attacker]);
             }
         }
@@ -374,7 +384,7 @@ pub fn push_off_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> 
     let pos = hyp.pos;
     let mut best = 0.0f32;
     for dir in 0..6u8 {
-        if board.in_bounds(pos.neighbor(dir)) {
+        if !crate::ground::lost(board, pos.neighbor(dir)) {
             continue;
         }
         let h = pos.neighbor(opposite_facing(dir));
@@ -406,7 +416,7 @@ pub fn push_off_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> 
                     continue;
                 }
             };
-            let tn = i32::from(e.piloting) - 1 + amm + hyp.tmm() + i32::from(board.get(pos).cover())
+            let tn = i32::from(e.piloting) - 1 + amm + hyp.tmm() + crate::probe::target_cover(board, e, hyp)
                 + 2 * shoulders_out(e);
             best = best.max(prob_2d6(tn));
         }
@@ -422,16 +432,16 @@ pub fn push_value(board: &Board, mechs: &[Mech], attacker: usize, target: usize)
     let dest = t.pos.neighbor(a.facing);
     let fall_pts = |levels: i32| f32::from(t.fall_damage()) * (levels + 1) as f32 + 2.5;
     let p_fail = 1.0 - prob_2d6(i32::from(t.piloting) + t.psr_forecast_mod());
-    let gain = if !board.in_bounds(dest) {
+    let gain = if crate::ground::lost(board, dest) {
         remaining_points(t)
     } else {
         let drop = i32::from(board.get(t.pos).floor_elevation()) - i32::from(board.get(dest).floor_elevation());
         let p_fail = if bare_leg_floods_at(board, t, dest) { 1.0 } else { p_fail };
-        if drop >= 2 { fall_pts(drop) } else { p_fail * fall_pts(0) }
+        crate::ground::entry_damage(board.get(dest), false) + if drop >= 2 { fall_pts(drop) } else { p_fail * fall_pts(0) }
     };
     // The target in its new hex, the attacker in the old one.
     let mut after = mechs.to_vec();
-    if board.in_bounds(dest) {
+    if !crate::ground::lost(board, dest) {
         after[target].pos = dest;
     } else {
         after[target].alive = false;
@@ -444,5 +454,5 @@ pub fn push_value(board: &Board, mechs: &[Mech], attacker: usize, target: usize)
     } else {
         0.0
     };
-    gain - own - own_fall
+    gain - own - own_fall - crate::ground::entry_damage(board.get(t.pos), false)
 }

@@ -1,0 +1,156 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -171,4 +171,9 @@
+     public boolean isSandRolledForLevelChange() {
+         return false;
+     }
++
++    /** Whether jungle slows a Mek as woods of its level do, and adds nothing to its rolls. */
++    public boolean isJungleLikeWoodsForMeks() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -159,4 +159,10 @@
+     public boolean isSandRolledForLevelChange() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.48, 122 */
++    @Override
++    public boolean isJungleLikeWoodsForMeks() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -310,6 +310,10 @@
+     public void applyPilotingModifier(EntityMovementMode moveMode, PilotingRollData roll, boolean enteringRubble) {
+         switch (type) {
+             case JUNGLE:
++                if ((level < 3) && isMekMode(moveMode)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isJungleLikeWoodsForMeks()) {
++                    break;
++                }
+                 if (level == 3) {
+                     roll.addModifier(level, "Ultra Jungle");
+                 }
+@@ -482,6 +486,10 @@
+                 return Math.max(0, mp);
+             case JUNGLE:
+                 mp = level + 1;
++                if ((level < 3) && (e instanceof Mek) && isMekMode(moveMode)
++                      && megamek.common.game.Game.rulesManager.getRulesTerrain().isJungleLikeWoodsForMeks()) {
++                    mp = level;
++                }
+                 if (isCrossCountry && e.isGround() && e.isCombatVehicle()) {
+                     mp *= 2;
+                 }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/JungleMekTest.java
+@@ -0,0 +1,104 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.48, 122 */
++class JungleMekTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private Game game;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    /** A Wolverine in the given row, facing north; the first row is jungle. */
++    private Entity wolverine(String rules, int row, int level) {
++        game = new Game();
++        game.initializeRulesManager(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"jungle:" + level
++              + ";foliage_elev:2\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, row));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.MOVEMENT);
++        return mek;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, 1, 2", "CORE, 2, 3", "TW, 1, 3", "TW, 2, 4" })
++    void costOfAStep(String rules, int level, int mp) {
++        Entity mek = wolverine(rules, 1, level);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        assertEquals(mp, path.getMpUsed());
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, 1, 0", "CORE, 2, 0", "TW, 1, 1", "TW, 2, 2" })
++    void modifierOfOtherRolls(String rules, int level, int modifier) {
++        Entity mek = wolverine(rules, 0, level);
++        PilotingRollData roll = mek.getBasePilotingRoll();
++        int base = roll.getValue();
++        mek.addPilotingModifierForTerrain(roll);
++        assertEquals(modifier, roll.getValue() - base);
++    }
++}

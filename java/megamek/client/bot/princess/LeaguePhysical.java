@@ -120,10 +120,14 @@ final class LeaguePhysical {
         return !units.contains(unit) || !units.contains(target) || action instanceof ChargeAttackAction && target.isProne();
     }
 
-    /** Removes the attacks that ended from this client's game, or all of them, as the server has done. */
+    /** Removes the attacks that ended from this client's game, or all of them, as the server has done. Precognition keeps a
+     *  game of its own with the same units and its own list; a unit without an attack looks it up again in the game it was last
+     *  put into, which may be that one. */
     static void forgetCharges(Game game, boolean all) {
-        for (var entry : List.copyOf(game.getChargesVector())) {
-            if (all || entry instanceof DisplacementAttackAction action && ended(game, action)) game.removeDisplacementAttack(entry);
+        var games = new HashSet<Game>(List.of(game));
+        for (var unit : game.getEntitiesVector()) if (unit.getGame() != null) games.add(unit.getGame());
+        for (var kept : games) for (var entry : List.copyOf(kept.getChargesVector())) {
+            if (all || entry instanceof DisplacementAttackAction action && ended(game, action)) kept.removeDisplacementAttack(entry);
         }
         for (var unit : game.getEntitiesVector()) {
             var action = unit.getDisplacementAttack();

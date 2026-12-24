@@ -1,7 +1,7 @@
 //! Legal moves: walk, run, jump, prone, stand, stay.
 
 use crate::hex::{opposite_facing, rotate_facing, Board, Coord, Hex};
-use crate::mech::{CritSlot, Mech, MoveMode, LOC_LL, LOC_RL};
+use crate::mech::{Mech, MoveMode, LOC_LL, LOC_RL};
 
 /// Two bits per MP, up to 32 MP. Each action is stored at its starting MP; extra terrain MP stay zero. A stand takes
 /// two MP, so its four bits hold the chosen facing.
@@ -76,6 +76,38 @@ impl RunPath {
         self.1 != 0
     }
 
+    /// The changes of facing, each once, after its last hexside: (hex, facing after it, MP spent). The facing chosen on
+    /// standing up is none.
+    pub(crate) fn turns(self, mut pos: Coord, mut facing: u8, standing_up: bool) -> impl Iterator<Item = (Coord, u8, u8)> {
+        let mut bits = self.0;
+        let mut spent = if standing_up { 2 } else { 0 };
+        if standing_up {
+            facing = (bits & 15) as u8;
+            bits >>= 4;
+        }
+        let mut turning = false;
+        std::iter::from_fn(move || {
+            while bits != 0 || turning {
+                let action = bits & 3;
+                if turning && action < 2 {
+                    turning = false;
+                    return Some((pos, facing, spent));
+                }
+                match action {
+                    1 => pos = pos.neighbor(if self.1 >> spent & 1 != 0 { opposite_facing(facing) } else { facing }),
+                    2 | 3 => {
+                        facing = rotate_facing(facing, if action == 2 { -1 } else { 1 });
+                        turning = true;
+                    }
+                    _ => {}
+                }
+                bits >>= 2;
+                spent += 1;
+            }
+            None
+        })
+    }
+
     /// Entered hex and facing, once per step, in execution order.
     pub fn entries(self, pos: Coord, facing: u8, standing_up: bool) -> impl Iterator<Item = (Coord, u8)> {
         self.steps(pos, facing, standing_up).map(|(p, f, _, _)| (p, f))
@@ -125,8 +157,8 @@ pub struct MoveCandidate {
     pub entered_water: bool,
     /// Ordered ground actions, including turns before a water entry.
     pub run_path: RunPath,
-    /// True if MASC was engaged (Core pp.180, 204).
-    pub used_masc: bool,
+    /// Devices activated for this run (Core p.204): `boosters::MASC`, `SUPERCHARGER` or both.
+    pub boost: u8,
 }
 
 impl MoveCandidate {
@@ -148,13 +180,18 @@ impl MoveCandidate {
         }
     }
 
-    /// The move named by its content, for traces: end hex, facing, mode, hexes, MP, heat, stand, prone, MASC and
+    /// The move named by its content, for traces: end hex, facing, mode, hexes, MP, heat, stand, prone, boosters and
     /// path.
     pub fn key(&self) -> String {
         let RunPath(a, b, c) = self.run_path;
         format!("{},{},{},{},{},{},{},{},{},{},{:x}.{:x}.{}", self.dest.x, self.dest.y, self.facing, self.mode as u8,
             self.hexes_moved, self.mp_spent, self.heat, u8::from(self.attempt_stand), u8::from(self.end_prone),
-            u8::from(self.used_masc), a, b, c)
+            self.boost, a, b, c)
+    }
+
+    /// Ends as `other` does, for a search that takes one move per end. A boosted run may fail, so it is another choice.
+    pub fn same_end(&self, other: &Self) -> bool {
+        self.dest == other.dest && self.facing == other.facing && (self.boost != 0) == (other.boost != 0)
     }
 
     /// Target movement modifier this move earns.
@@ -187,12 +224,12 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
 
     let road_to_road = from.road && to.road;
     let allowed_elev = if road_to_road { max_elev + 1 } else { max_elev };
-    if floor_diff > allowed_elev as u8 {
+    if floor_diff > allowed_elev as u8 || to.pit {
         return None;
     }
 
     let cost: i32 = if to.water > 0 {
-        1 + i32::from(to.water.min(2)) + i32::from(floor_diff)
+        1 + i32::from(to.water.min(2)) + i32::from(floor_diff) + crate::ground::swamp_mp(from, to)
     } else {
         let mut elev_cost = floor_diff as i32;
         if road_to_road && elev_cost > 0 {
@@ -204,10 +241,10 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
         } else if to.woods >= 2 {
             c += 2;
         }
-        if to.rough {
+        if to.rough && !(to.rubble && road_to_road) {
             c += 1;
         }
-        c
+        c + crate::ground::swamp_mp(from, to)
     };
 
     // Core pp.48, 132. Ground steps only.
@@ -233,7 +270,7 @@ pub(crate) fn ordinary_step(from: Hex, to: Hex, max_elev: i8, m: &Mech) -> Optio
 
 /// Core p.49. A legal first step beyond the MP available is a complete run and cannot be extended.
 fn minimum_forward(board: &Board, m: &Mech, occupied: &[bool], max_elev: i8) -> Option<MoveCandidate> {
-    let run = m.effective_run_mp();
+    let run = crate::boosters::run_limit(m);
     if run == 0 || m.prone || m.has_destroyed_gyro() {
         return None;
     }
@@ -245,7 +282,7 @@ fn minimum_forward(board: &Board, m: &Mech, occupied: &[bool], max_elev: i8) -> 
     let cost = ordinary_step(board.get(m.pos), to, max_elev, m)?;
     (cost > run).then_some(MoveCandidate {
         dest, facing: m.facing, mode: MoveMode::Run, hexes_moved: 1, mp_spent: cost, heat: 2,
-        attempt_stand: false, end_prone: false, entered_water: to.water > 0, used_masc: false,
+        attempt_stand: false, end_prone: false, entered_water: to.water > 0, boost: 0,
         run_path: RunPath::default().forward(0),
     })
 }
@@ -279,11 +316,7 @@ pub(crate) fn launch_mp(mech: &Mech, origin: Hex) -> u8 {
     let mut usable = jump;
     for leg in [LOC_LL, LOC_RL] {
         if mech.leg_flooded(leg) { continue; }
-        for slot in 0..mech.crit_counts[leg] as usize {
-            if mech.crits[leg][slot] == CritSlot::JumpJet && !mech.crit_hit[leg][slot] {
-                usable = usable.saturating_sub(1);
-            }
-        }
+        usable = usable.saturating_sub(mech.working_jets(leg));
     }
     usable
 }
@@ -398,7 +431,23 @@ pub fn enumerate_moves(
 ) {
     list_moves(board, mechs, mech_idx, scratch, out);
     if mech_idx < mechs.len() {
+        if mechs[mech_idx].run_only {
+            as_runs(out);
+        }
+        // A 'Mech that fell in magma can do no more than stand up where it is
+        let m = &mechs[mech_idx];
+        if m.held_prone {
+            out.retain(|c| !c.attempt_stand || c.dest == m.pos && c.facing == m.facing && c.hexes_moved == m.hexes_moved * u8::from(m.mwin.is_some()));
+        }
         crate::fire_smoke::price_menu(board, &mechs[mech_idx], out);
+    }
+}
+
+/// The menu of a declared run (Core pp.44-45): no jump and no backward step; standing still is a run of 0 hexes.
+fn as_runs(out: &mut Vec<MoveCandidate>) {
+    out.retain(|c| c.mode != MoveMode::Jump && !c.run_path.has_backward());
+    for c in out.iter_mut() {
+        (c.mode, c.heat) = (MoveMode::Run, 2);
     }
 }
 
@@ -419,7 +468,7 @@ fn list_moves(
         crate::move_window::window_menu(board, mechs, mech_idx, scratch, out);
         return;
     }
-    // Core p.39: a waiting unit walks on from its home edge
+    // Core p.37: a waiting unit walks on from its home edge
     if mech.walk_on != 0 {
         crate::map_entry::menu(board, mechs, mech_idx, scratch, out);
         return;
@@ -436,17 +485,16 @@ fn list_moves(
         end_prone: mech.prone,
         entered_water: false,
         run_path: RunPath::default(),
-        used_masc: false,
+        boost: 0,
     });
 
-    if mech.is_immobile() {
+    if mech.is_immobile() || mech.stuck {
         return;
     }
 
     let eff_walk = mech.effective_walk_mp();
-    let eff_run = mech.effective_run_mp();
-    let eff_masc_run = mech.effective_masc_run_mp();
-    let max_run_mp = eff_run.max(eff_masc_run);
+    // A unit whose booster failed keeps the MP of the one that did not (Core p.204).
+    let eff_run = if mech.run_only { crate::boosters::run_limit(mech) } else { mech.effective_run_mp() };
     let eff_jump = launch_mp(mech, board.get(mech.pos));
     if eff_walk == 0 && eff_jump == 0 {
         return;
@@ -492,7 +540,7 @@ fn list_moves(
                     end_prone: true,
                     entered_water: false,
                     run_path: RunPath::default(),
-                    used_masc: false,
+                    boost: 0,
                 });
             } else if crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && df.unsigned_abs() <= eff_run {
                 // Core pp.44, 51: a prone unit declares walk or run first, so a declared run may turn up to its
@@ -508,13 +556,13 @@ fn list_moves(
                     end_prone: true,
                     entered_water: false,
                     run_path: RunPath::default(),
-                    used_masc: false,
+                    boost: 0,
                 });
             }
         }
         if (mech.internal[crate::mech::LOC_LA] == 0 && mech.internal[crate::mech::LOC_RA] == 0
             && (mech.leg_unusable(LOC_LL) || mech.leg_unusable(LOC_RL)))
-            || mech.has_destroyed_gyro() || (eff_walk < 2 && max_run_mp < 2) {
+            || mech.has_destroyed_gyro() || (eff_walk < 2 && eff_run < 2) {
             return;
         }
     }
@@ -523,7 +571,7 @@ fn list_moves(
     let attempt_stand = mech.prone;
 
     // Walk (Core p.46: backward level changes are allowed unless hip or leg damage forbids them).
-    if eff_walk >= stand_cost && eff_walk > 0 {
+    if eff_walk >= stand_cost && eff_walk > 0 && !mech.run_only {
         let max_mp = eff_walk.min(RunPath::MAX_MP);
         if crate::move_rules::on(crate::move_rules::MOST_HEXES_PATH) {
             // Core p.63: the search state holds the direction of the last step, so ties in MP go to the most hexes
@@ -682,15 +730,15 @@ fn list_moves(
                     end_prone: false,
                     entered_water: scratch.walk_water[st],
                     run_path: scratch.run_path[st],
-                    used_masc: false,
+                    boost: 0,
                 });
             }
         }
     }
 
-    // Run and MASC (Core p.90: a one-legged 'Mech can run 2 MP).
-    if max_run_mp > eff_walk && max_run_mp >= stand_cost {
-        let max_mp = max_run_mp.min(RunPath::MAX_MP);
+    // Run (Core p.90: a one-legged 'Mech can run 2 MP).
+    if (eff_run > eff_walk || mech.run_only) && eff_run >= stand_cost {
+        let max_mp = eff_run.min(RunPath::MAX_MP);
         let n_states = n_hexes * 6;
         for s in 0..n_states {
             scratch.run_mp[s] = u8::MAX;
@@ -786,12 +834,12 @@ fn list_moves(
             for fac in 0..6u8 {
                 let st = h_idx * 6 + (fac as usize);
                 let mp = scratch.run_mp[st];
-                if mp == u8::MAX || mp <= eff_walk {
+                if mp == u8::MAX || mp <= if mech.run_only { 0 } else { eff_walk } {
                     continue;
                 }
                 let r_hexes = scratch.run_hexes[st];
                 let w_mp = scratch.walk_mp[st];
-                if eff_walk >= stand_cost && w_mp != u8::MAX && r_hexes <= scratch.walk_hexes[st] {
+                if eff_walk >= stand_cost && !mech.run_only && w_mp != u8::MAX && r_hexes <= scratch.walk_hexes[st] {
                     continue;
                 }
                 out.push(MoveCandidate {
@@ -805,7 +853,7 @@ fn list_moves(
                     end_prone: false,
                     entered_water: scratch.run_water[st],
                     run_path: scratch.run_path[st],
-                    used_masc: mp > eff_run,
+                    boost: 0,
                 });
             }
         }
@@ -818,14 +866,19 @@ fn list_moves(
             budget: 0, hexes: 0, back: false, standing_up: attempt_stand, backward_ok: true, max_elev,
             restricted: hip_or_leg_restricted,
         };
-        let mut seeds = [(MoveMode::Walk, base, 0, 0); 2];
+        let mut seeds = [(MoveMode::Walk, base, 0, 0, 0); 4];
         let mut n_seeds = 0;
-        if eff_walk >= stand_cost && eff_walk > 0 {
-            seeds[n_seeds] = (MoveMode::Walk, crate::move_window::Seed { budget: eff_walk, ..base }, 0, 1);
+        if eff_walk >= stand_cost && eff_walk > 0 && !mech.run_only {
+            seeds[n_seeds] = (MoveMode::Walk, crate::move_window::Seed { budget: eff_walk, ..base }, 0, 1, 0);
             n_seeds += 1;
         }
-        if eff_run > eff_walk && eff_run >= stand_cost {
-            seeds[n_seeds] = (MoveMode::Run, crate::move_window::Seed { budget: eff_run, backward_ok: false, ..base }, 0, 2);
+        if (eff_run > eff_walk || mech.run_only) && eff_run >= stand_cost {
+            seeds[n_seeds] = (MoveMode::Run, crate::move_window::Seed { budget: eff_run, backward_ok: false, ..base }, 0, 2, 0);
+            n_seeds += 1;
+        }
+        // Core pp.45, 204: with MASC, a supercharger or both, wherever that gains on a walk or a plain run.
+        for (boost, mp) in crate::boosters::tiers(mech).filter(|t| t.1 >= stand_cost) {
+            seeds[n_seeds] = (MoveMode::Run, crate::move_window::Seed { budget: mp, backward_ok: false, ..base }, 0, 2, boost);
             n_seeds += 1;
         }
         crate::move_paths::append(board, mech, &scratch.occupied_enemy, &scratch.occupied_any, &seeds[..n_seeds], 0, out,
@@ -835,13 +888,15 @@ fn list_moves(
     }
     // Core pp.44, 51: a prone unit may declare a run to keep MP for later stand attempts.
     if attempt_stand && crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) && eff_walk >= stand_cost && eff_run > eff_walk {
-        for offset in 0..6 {
-            let facing = (mech.facing + offset) % 6;
-            out.push(MoveCandidate {
-                dest: mech.pos, facing, mode: MoveMode::Run, hexes_moved: 0, mp_spent: stand_cost,
-                heat: 2, attempt_stand: true, end_prone: false, entered_water: false,
-                run_path: RunPath::start(true, facing), used_masc: false,
-            });
+        for boost in std::iter::once(0).chain(crate::boosters::tiers(mech).map(|t| t.0)) {
+            for offset in 0..6 {
+                let facing = (mech.facing + offset) % 6;
+                out.push(MoveCandidate {
+                    dest: mech.pos, facing, mode: MoveMode::Run, hexes_moved: 0, mp_spent: stand_cost,
+                    heat: 2, attempt_stand: true, end_prone: false, entered_water: false,
+                    run_path: RunPath::start(true, facing), boost,
+                });
+            }
         }
     }
     if let Some(step) = minimum_forward(board, mech, &scratch.occupied_any, max_elev) {
@@ -849,7 +904,7 @@ fn list_moves(
     }
     // Core p.51: drop to the ground at the end of any ground move, for 1 MP.
     if crate::game_rules::on(crate::game_rules::DROP_PRONE) && !mech.prone {
-        append_drops(board, mech, eff_walk, eff_run, eff_masc_run, &scratch.path_sources.drops, out);
+        append_drops(board, mech, eff_walk, eff_run, &scratch.path_sources.drops, out);
     }
     // Jump: standing only, any final facing.
     emit_jump_moves(board, mech, eff_jump, scratch, out);
@@ -858,11 +913,12 @@ fn list_moves(
     if crate::attack_rules::on(crate::attack_rules::CHARGES | crate::attack_rules::DFA) {
         crate::charge_dfa::append_attacks(board, mechs, mech_idx, &scratch.path_sources.charges, out);
     }
+    crate::boosters::name_devices(mech, out);
 }
 
 /// Core p.51: a unit that did not jump may drop to the ground for 1 MP, without damage. For every standing ground
 /// move with 1 MP left, the same move ending prone. `sources` are extra paths used only for drops.
-fn append_drops(board: &Board, mech: &Mech, walk: u8, run: u8, masc_run: u8, sources: &[MoveCandidate],
+fn append_drops(board: &Board, mech: &Mech, walk: u8, run: u8, sources: &[MoveCandidate],
     out: &mut Vec<MoveCandidate>) {
     let risky_run = mech.gyro_hits > 0 || mech.legs_forcing_running_psr() > 0;
     let n = out.len();
@@ -878,7 +934,7 @@ fn append_drops(board: &Board, mech: &Mech, walk: u8, run: u8, masc_run: u8, sou
         let (mode, limit) = match c.mode {
             MoveMode::Stationary => (MoveMode::Walk, walk),
             MoveMode::Walk => (MoveMode::Walk, walk),
-            MoveMode::Run if c.used_masc => (MoveMode::Run, masc_run),
+            MoveMode::Run if c.boost != 0 => (MoveMode::Run, crate::boosters::run_mp(mech, c.boost.count_ones())),
             MoveMode::Run => (MoveMode::Run, run),
             MoveMode::Jump => continue,
         };
@@ -903,7 +959,7 @@ fn append_drops(board: &Board, mech: &Mech, walk: u8, run: u8, masc_run: u8, sou
 
 /// Dominance key of a drop, lower is better: mode, minus the movement band, piloting rolls.
 pub fn drop_key(board: &Board, mech: &Mech, c: &MoveCandidate) -> (u8, i8, u8) {
-    (crate::move_paths::mode_rank(c), -(MoveCandidate::tmm_for(c.mode, c.hexes_moved) as i8), crate::move_paths::path_psrs(board, mech, c))
+    (crate::move_paths::mode_rank(c), -(MoveCandidate::tmm_for(c.mode, c.hexes_moved) as i8), crate::move_paths::path_cost(board, mech, c))
 }
 
 /// Which of `drops` to keep: per hex and facing, those no other drop equals or beats; on equal keys the earlier one.
@@ -993,7 +1049,7 @@ fn append_jump_in_place(board: &Board, mech: &Mech, eff_jump: u8, out: &mut Vec<
             end_prone: false,
             entered_water: here.water > 0,
             run_path: RunPath::default(),
-            used_masc: false,
+            boost: 0,
         });
     }
 }
@@ -1025,10 +1081,10 @@ fn emit_jump_moves(
                     continue;
                 }
                 let dest_hex = board.hexes[d_idx];
-                if scratch.jump_parent[d_idx] == u8::MAX {
+                if scratch.jump_parent[d_idx] == u8::MAX || dest_hex.pit {
                     continue;
                 }
-                let heat = dist.max(3) as u8;
+                let heat = mech.jump_heat(dist as u8);
                 for fac in 0..6u8 {
                     out.push(MoveCandidate {
                         dest,
@@ -1041,7 +1097,7 @@ fn emit_jump_moves(
                         end_prone: false,
                         entered_water: dest_hex.water > 0,
                         run_path: RunPath::default(),
-                        used_masc: false,
+                        boost: 0,
                     });
                 }
             }
@@ -1267,7 +1323,7 @@ fn enumerate_moves_full_inner(
         return;
     }
     if mech.walk_on != 0 {
-        crate::map_entry::menu(board, mechs, mech_idx, scratch, out); // Core p.39
+        crate::map_entry::menu(board, mechs, mech_idx, scratch, out); // Core p.37
         return;
     }
 
@@ -1282,17 +1338,15 @@ fn enumerate_moves_full_inner(
         end_prone: mech.prone,
         entered_water: false,
         run_path: RunPath::default(),
-        used_masc: false,
+        boost: 0,
     });
 
-    if mech.is_immobile() {
+    if mech.is_immobile() || mech.stuck {
         return;
     }
 
     let eff_walk = mech.effective_walk_mp();
     let eff_run = mech.effective_run_mp();
-    let eff_masc_run = mech.effective_masc_run_mp();
-    let max_run_mp = eff_run.max(eff_masc_run);
     let eff_jump = launch_mp(mech, board.get(mech.pos));
     if eff_walk == 0 && eff_jump == 0 {
         return;
@@ -1321,7 +1375,7 @@ fn enumerate_moves_full_inner(
                     end_prone: true,
                     entered_water: false,
                     run_path: RunPath::default(),
-                    used_masc: false,
+                    boost: 0,
                 });
             } else if crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && df.unsigned_abs() <= eff_run {
                 // Core pp.44, 51: a prone unit declares walk or run first, so a declared run may turn up to its
@@ -1337,13 +1391,13 @@ fn enumerate_moves_full_inner(
                     end_prone: true,
                     entered_water: false,
                     run_path: RunPath::default(),
-                    used_masc: false,
+                    boost: 0,
                 });
             }
         }
         if (mech.internal[crate::mech::LOC_LA] == 0 && mech.internal[crate::mech::LOC_RA] == 0
             && (mech.leg_unusable(LOC_LL) || mech.leg_unusable(LOC_RL)))
-            || mech.has_destroyed_gyro() || (eff_walk < 2 && max_run_mp < 2) {
+            || mech.has_destroyed_gyro() || (eff_walk < 2 && eff_run < 2) {
             return;
         }
     }
@@ -1351,7 +1405,7 @@ fn enumerate_moves_full_inner(
     let stand_cost: u8 = if mech.prone { 2 } else { 0 };
     let attempt_stand = mech.prone;
 
-    let fwd_cap = max_run_mp.max(eff_walk);
+    let fwd_cap = eff_run.max(eff_walk);
     if fwd_cap > 0 && fwd_cap >= stand_cost {
         run_longest_path_dijkstra(
             board,
@@ -1402,7 +1456,7 @@ fn enumerate_moves_full_inner(
                     end_prone: false,
                     entered_water: scratch.pareto_water[st],
                     run_path: scratch.run_path[st],
-                    used_masc: mp > eff_run,
+                    boost: 0,
                 });
             }
         }
@@ -1464,7 +1518,7 @@ fn enumerate_moves_full_inner(
                     end_prone: false,
                     entered_water: scratch.pareto_water[st],
                     run_path: scratch.run_path[st],
-                    used_masc: false,
+                    boost: 0,
                 });
             }
         }
@@ -1498,7 +1552,7 @@ pub fn compute_unit_reach(
     let start_idx = board.index(mech.pos);
     out_facing_mask[start_idx] |= 1u8 << (mech.facing % 6);
 
-    if mech.is_immobile() {
+    if mech.is_immobile() || mech.stuck {
         return;
     }
 
@@ -1610,7 +1664,7 @@ pub fn compute_unit_reach(
                 if scratch.occupied_any[d_idx] {
                     continue;
                 }
-                if scratch.jump_parent[d_idx] == u8::MAX {
+                if scratch.jump_parent[d_idx] == u8::MAX || board.hexes[d_idx].pit {
                     continue;
                 }
                 out_facing_mask[d_idx] |= 0x3F;
@@ -1652,7 +1706,7 @@ impl Window {
             attempt_stand: false,
             end_prone: true,
             entered_water: false,
-            used_masc: false,
+            boost: 0,
             run_path: RunPath::default(),
         };
         out.push(stop);

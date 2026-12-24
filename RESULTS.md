@@ -3,6 +3,8 @@
 The three bots of this release played each other in MegaMek itself, with the Core patch: PrincessFixed, Queen v0.1 and
 Council v0.1. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](princess-fixes/PRINCESS_FIXES.md).
 
+Note: All results are from release 0.1, future results will be provided for updated bots soon.
+
 Each cell is the score of the bot in that row against the bot in that column. A draw counts as half a win.
 
 ## 1v1
@@ -81,17 +83,33 @@ decision in ten takes longer than the time under Slow.
 
 | Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
 |---|---:|---:|---:|---:|
-| PrincessFixed | 334 ms | 1,192 ms | 11 ms | 58 ms |
-| Queen v0.1 | 62 ms | 207 ms | 23 ms | 100 ms |
-| Council v0.1 | 176 ms | 830 ms | 21 ms | 114 ms |
+| PrincessFixed | 370 ms | 1,153 ms | 10 ms | 67 ms |
+| Queen v0.1.2 | 70 ms | 261 ms | 23 ms | 128 ms |
+| Council v0.1.2 | 112 ms | 315 ms | 23 ms | 127 ms |
 
 4v4
 
 | Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
 |---|---:|---:|---:|---:|
-| PrincessFixed | 201 ms | 1,073 ms | 6.3 ms | 55 ms |
-| Queen v0.1 | 108 ms | 413 ms | 15 ms | 120 ms |
-| Council v0.1 | 499 ms | 2,090 ms | 20 ms | 108 ms |
+| PrincessFixed | 202 ms | 1,030 ms | 5.2 ms | 55 ms |
+| Queen v0.1.2 | 111 ms | 433 ms | 14 ms | 93 ms |
+| Council v0.1.2 | 220 ms | 832 ms | 21 ms | 113 ms |
+
+6v6
+
+| Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
+|---|---:|---:|---:|---:|
+| PrincessFixed | 182 ms | 529 ms | 4.2 ms | 47 ms |
+| Queen v0.1.2 | 288 ms | 865 ms | 12 ms | 84 ms |
+| Council v0.1.2 | 766 ms | 2,429 ms | 30 ms | 133 ms |
+
+8v8
+
+| Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
+|---|---:|---:|---:|---:|
+| PrincessFixed | 89 ms | 387 ms | 3.3 ms | 53 ms |
+| Queen v0.1.2 | 429 ms | 1,226 ms | 14 ms | 73 ms |
+| Council v0.1.2 | 695 ms | 3,910 ms | 45 ms | 170 ms |
 
 Council can use up to eight threads and gives the same answer on any number. The other bots use one thread.
 

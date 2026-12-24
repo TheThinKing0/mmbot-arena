@@ -85,7 +85,7 @@ impl Mech {
 }
 
 /// One MechWarrior's damage monitor (Core p.40); a command console has a second (p.203).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Warrior {
     pub hits: u8,
     pub unconscious: bool,
@@ -319,7 +319,7 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
         + i32::from(a.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + t.tmm() - if t.prone { 2 } else { 0 }
         + crate::combat::contact_modifier(board, a, t, crate::combat::Contact::Weapon)?
-        + i32::from(board.get(t.pos).cover())
+        + crate::probe::target_cover(board, a, t)
         + actuators;
     // above 12 still counts for the turn list, as for the other physical attacks
     if tn > 12 && !game_rules::physical_no_cap() { None } else { Some(tn) }
@@ -337,7 +337,7 @@ pub(crate) fn terrain_club(board: &crate::hex::Board, hex: crate::hex::Coord) ->
     let h = board.get(hex);
     if h.rubble {
         Some(MeleeWeapon::Club)
-    } else if h.woods > 0 {
+    } else if h.woods > 0 && !h.low {
         Some(MeleeWeapon::TreeClub)
     } else {
         None
@@ -466,7 +466,7 @@ pub fn choose_bin(m: &Mech, wtype: crate::mech::WeaponType) -> Option<Option<usi
     for i in 0..m.num_ammo as usize {
         let b = m.ammo[i];
         let loc = b.loc as usize;
-        if b.destroyed || b.wtype != wtype || b.shots == 0 || m.hull_breached(loc) {
+        if b.destroyed || b.wtype != wtype || b.shots == 0 || m.bins_flooded(loc) {
             continue;
         }
         let exposed = matches!(loc, LOC_CT | LOC_LT | LOC_RT) && (m.armor[loc] == 0 || m.armor[loc + 7] == 0);
@@ -484,7 +484,7 @@ pub fn bin_usable(m: &Mech, wtype: crate::mech::WeaponType, i: usize) -> bool {
         return false;
     }
     let b = m.ammo[i];
-    !b.destroyed && b.wtype == wtype && b.shots > 0 && !m.hull_breached(b.loc as usize)
+    !b.destroyed && b.wtype == wtype && b.shots > 0 && !m.bins_flooded(b.loc as usize)
 }
 
 /// Remaining-ammunition class of a bin: 0 = 2 shots or fewer, 1 = more.

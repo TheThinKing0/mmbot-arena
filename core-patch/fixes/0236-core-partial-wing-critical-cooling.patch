@@ -1,0 +1,159 @@
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -114,4 +114,9 @@
+      * Is a Mek destroyed when it has no working ranged weapon and is immobile? If false, it stays in play. Core p.99
+      */
+     public abstract boolean isDisarmedImmobileMekDestroyed();
++
++    /** Whether each critical hit takes 1 point from a partial wing's cooling, instead of the first taking all of it. */
++    public boolean isPartialWingCoolingLostByPoints() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -281,4 +281,10 @@
+     public boolean isDisarmedImmobileMekDestroyed() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core p.204 */
++    @Override
++    public boolean isPartialWingCoolingLostByPoints() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2383,6 +2383,14 @@
+         for (MiscMounted mounted : getMisc()) {
+             MiscType miscType = mounted.getType();
+             // A heat sink the player has switched off dissipates nothing until it is switched back on
++            if (includePartialWing && (miscType != null) && miscType.hasFlag(MiscType.F_PARTIAL_WING)
++                  && Game.rulesManager.getRulesUnits().isPartialWingCoolingLostByPoints()) {
++                int lost = getBadCriticalSlots(CriticalSlot.TYPE_EQUIPMENT, getEquipmentNum(mounted), LOC_RIGHT_TORSO)
++                      + getBadCriticalSlots(CriticalSlot.TYPE_EQUIPMENT, getEquipmentNum(mounted), LOC_LEFT_TORSO);
++                capacity += Math.max(0, getPartialWingHeatBonus() - lost);
++                includePartialWing = false;
++                continue;
++            }
+             if ((miscType == null) || mounted.isDestroyed() || mounted.isBreached() || mounted.isModeTurnedOff()
+                   || isInLostLocation(mounted)) {
+                 continue;
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PartialWingCriticalCoolingTest.java
+@@ -0,0 +1,114 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.CriticalSlot;
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.equipment.Engine;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.103, 204 */
++class PartialWingCriticalCoolingTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = new TWGameManager();
++    private final Game game = manager.getGame();
++    private Mek mek;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    /** A Mek without heat sinks: the Heat Phase leaves it with the heat it built up. */
++    private void place(String rules) {
++        EquipmentType.initializeTypes();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        mek = new BipedMek();
++        mek.setOwner(owner);
++        mek.setPosition(new Coords(0, 0));
++        mek.setWeight(100);
++        mek.setEngine(new Engine(300, Engine.NORMAL_ENGINE, 0));
++        mek.autoSetInternal();
++        game.addEntity(mek);
++    }
++
++    private Mounted<?> mount(String type, int location, String mode) throws Exception {
++        Mounted<?> mounted = mek.addEquipment(EquipmentType.get(type), location);
++        if (mode != null) {
++            mounted.setModeImmediately(mode);
++        }
++        return mounted;
++    }
++
++    private int cooling(String rules, int criticalHits) throws Exception {
++        place(rules);
++        Mounted<?> wing = mek.addEquipment(EquipmentType.get("ISPartialWing"), Entity.LOC_NONE);
++        for (int slot = 0; slot < 6; slot++) {
++            CriticalSlot critical = new CriticalSlot(wing);
++            critical.setDestroyed(slot < criticalHits);
++            mek.setCritical((slot % 2 == 0) ? Mek.LOC_LEFT_TORSO : Mek.LOC_RIGHT_TORSO, 6 + slot / 2, critical);
++        }
++        wing.setDestroyed(criticalHits > 0);
++        return mek.getHeatCapacity();
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "0, 3", "1, 2", "2, 1", "3, 0", "5, 0" })
++    void core(int criticalHits, int cooling) throws Exception {
++        assertEquals(cooling, cooling(OptionsConstants.RULES_CORE, criticalHits));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "0, 3", "1, 0" })
++    void totalWarfare(int criticalHits, int cooling) throws Exception {
++        assertEquals(cooling, cooling(OptionsConstants.RULES_TW, criticalHits));
++    }
++}
