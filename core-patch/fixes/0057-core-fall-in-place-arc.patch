@@ -50,7 +50,7 @@
       * Get location names.
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9719,7 +9719,7 @@
+@@ -9746,7 +9746,7 @@
  
          int direction;
          if (src.equals(dest)) {

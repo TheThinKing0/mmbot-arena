@@ -64,7 +64,7 @@
  
      /** @param direction the direction in which the faller entered the hex */
      private record PendingFallDomino(Coords hex, int direction) {
-@@ -12982,10 +12988,23 @@
+@@ -13009,10 +13015,23 @@
              }
          }
          deferPushDisplacements();
@@ -91,7 +91,7 @@
          }
          physicalResults.removeAllElements();
      }
-@@ -15668,13 +15687,18 @@
+@@ -15695,13 +15714,18 @@
       */
      private void deferPushDisplacements() {
          physicalAttacksStartHexes = new HashMap<>();
@@ -111,7 +111,7 @@
          }
          List<PhysicalResult> pushes = new ArrayList<>();
          for (PhysicalResult result : physicalResults) {
-@@ -15693,6 +15717,50 @@
+@@ -15720,6 +15744,50 @@
      private boolean isMovedSincePhysicalAttacksBegan(Entity entity) {
          Coords start = (physicalAttacksStartHexes == null) ? null : physicalAttacksStartHexes.get(entity.getId());
          return (start != null) && !start.equals(entity.getPosition());
@@ -162,7 +162,7 @@
      }
  
      /**
-@@ -17089,40 +17157,14 @@
+@@ -17116,40 +17184,14 @@
                  }
                  addReport(reports);
              }
@@ -210,7 +210,7 @@
          }
  
          // if the target is an industrial mek, it needs to check for crits at the end of
-@@ -17130,6 +17172,76 @@
+@@ -17157,6 +17199,76 @@
          if ((te instanceof Mek) && ((Mek) te).isIndustrial()) {
              ((Mek) te).setCheckForCrit(true);
          }
@@ -287,7 +287,7 @@
      }
  
      /**
-@@ -17685,6 +17797,106 @@
+@@ -17712,6 +17824,106 @@
      }
  
      /**
@@ -394,7 +394,7 @@
       * Handle a death from above attack
       */
      private void resolveDfaAttack(PhysicalResult pr, int lastEntityId) {
-@@ -17839,11 +18051,18 @@
+@@ -17866,11 +18078,18 @@
          // if the DFA misses do the effects and exit
          if (targetEntity != null && rollValue < toHit.getValue()) {
              Coords dest = targetEntity.getPosition();
@@ -414,7 +414,7 @@
              if (targetDest != null) {
                  // move target to preferred hex
                  addReport(doEntityDisplacement(targetEntity, dest, targetDest, null));
-@@ -17958,28 +18177,8 @@
+@@ -17985,28 +18204,8 @@
                        0,
                        false));
              }
@@ -445,7 +445,7 @@
              }
  
          }
-@@ -18006,7 +18205,14 @@
+@@ -18033,7 +18232,14 @@
          }
  
          boolean landsBeforeItsDamage = (ae instanceof Mek) && (target.getTargetType() == Targetable.TYPE_ENTITY)
@@ -461,7 +461,7 @@
          if (landsBeforeItsDamage) {
              landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
          }
-@@ -18024,6 +18230,9 @@
+@@ -18051,6 +18257,9 @@
              addReport(damageEntity(ae, hit, cluster));
              damageTaken -= cluster;
          }
@@ -471,7 +471,7 @@
  
          if (ae.hasQuirk(OptionsConstants.QUIRK_NEG_WEAK_LEGS)) {
              addNewLines();
-@@ -18043,6 +18252,16 @@
+@@ -18070,6 +18279,16 @@
          // That's it for target buildings.
          if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
                (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) {

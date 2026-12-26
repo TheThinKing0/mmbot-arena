@@ -94,3 +94,130 @@ fn anti_missile_rounds_in_a_flooded_location_are_not_fired() {
         assert_eq!(m.ams_ammo, ton - 1);
     }
 }
+
+// Core p.127: "All components in a breached location that can take critical hits become nonfunctional". Hitman HM-1 has its MASC in the
+// right leg, Perseus P1 D an ECM suite in the left one and a probe in the right one. A leg that is not flooded keeps its own.
+#[test]
+fn a_flooded_leg_stops_its_booster_computer_ecm_and_probe() {
+    mek(WeaponType::SRM6, &[]); // the rules
+    let root = std::path::PathBuf::from(std::env::var("BOT_TEST_MEKS").expect("BOT_TEST_MEKS"));
+    fn find(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).find_map(|p| {
+            if p.is_dir() { find(&p, name) } else { p.file_name().is_some_and(|n| n == name).then_some(p) }
+        })
+    }
+    let load = |name: &str| crate::mtf::parse_mtf_file(&find(&root, name).expect(name), 1, 0).unwrap();
+    let state = |m: &Mech| (m.boosters[0].works, m.has_targeting_computer, m.has_ecm, m.has_bap);
+    let flooded = |m: &Mech, leg: usize| {
+        let mut m = *m;
+        live_flood_hull(&mut m, leg);
+        assert!(m.crit_hit[leg].iter().all(|h| !h), "a breach is no critical hit");
+        state(&m)
+    };
+    let hitman = load("Hitman HM-1.mtf");
+    let (_, computer, ecm, probe) = state(&hitman);
+    assert!(hitman.boosters[0].works);
+    assert_eq!((flooded(&hitman, LOC_LL), flooded(&hitman, LOC_RL)), (state(&hitman), (false, computer, ecm, probe)));
+    let perseus = load("Perseus P1 D.mtf");
+    let (masc, computer, ..) = state(&perseus);
+    assert!(perseus.has_ecm && perseus.has_bap);
+    assert_eq!((flooded(&perseus, LOC_LL), flooded(&perseus, LOC_RL)), ((masc, computer, false, true), (masc, computer, true, false)));
+    // No design we play has the computer in a leg.
+    let mut m = mek(WeaponType::SRM6, &[]);
+    let slot = m.crit_counts[LOC_RL] as usize - 1;
+    (m.has_targeting_computer, m.crits[LOC_RL][slot]) = (true, crate::mech::CritSlot::TargetingComputer);
+    assert_eq!((flooded(&m, LOC_LL).1, flooded(&m, LOC_RL).1), (true, false));
+}
+
+// Core pp.81, 204; Core patch 0263: the critical hits of a failed MASC go to the leg that the front column of the Kick Location Table
+// names, 1-3 right, 4-6 left. The simulator read the die the other way round, so a replay of MegaMek's dice hit the other leg.
+#[test]
+fn a_failed_masc_hits_the_leg_the_kick_table_names() {
+    let board = Board::new_flat(12, 12);
+    let mut seen = [0; 2];
+    for seed in 0..400 {
+        let mut m = mek(WeaponType::SRM6, &[]);
+        m.boosters[0].owed = true;
+        let mut dice = crate::rng::Rng::new(seed);
+        let (hits, leg) = (dice.roll_2d6() >= 8, dice.d6());
+        crate::boosters::settle(&board, &mut m, &mut crate::rng::Rng::new(seed));
+        let hit = [LOC_RL, LOC_LL].map(|l| m.crit_hit[l].iter().any(|&h| h));
+        assert_eq!(hit, if hits { [leg <= 3, leg > 3] } else { [false; 2] }, "seed {seed}, die {leg}");
+        seen[usize::from(leg > 3)] += i32::from(hits);
+    }
+    assert!(seen[0] > 40 && seen[1] > 40, "{seen:?}");
+}
+
+// Core p.81: "Weapons mounted in that leg cannot have fired that turn." A flamer fired at a hex counts too.
+#[test]
+fn a_leg_flamer_fired_at_a_hex_bars_that_leg_from_a_kick() {
+    let board = Board::new_flat(12, 12);
+    for (side, leg) in [LOC_LL, LOC_RL].into_iter().enumerate() {
+        let mut m = mek(WeaponType::SRM6, &[]);
+        m.weapons[0].wtype = WeaponType::Flamer;
+        m.weapons[0].loc = leg as u8;
+        let mut foe = m;
+        (foe.id, foe.team, foe.pos) = (11, 1, Coord::new(5, 4));
+        let start = [m, foe];
+        let mut ms = start;
+        let kick = |ms: &[Mech; 2], leg| crate::combat::kick_to_hit_with_leg(&board, &ms[0], &ms[1], leg).is_some();
+        assert!(kick(&ms, 0) && kick(&ms, 1));
+        let shot = crate::fire_smoke::HexAttack { attacker: 0, w_idx: 0, hex: Coord::new(5, 3), secondary: false, twist: 0 };
+        crate::fire_smoke::resolve(&board, &start, &mut ms, &[shot], &mut crate::rng::Rng::new(1));
+        assert!(ms[0].weapon_heat_this_turn > 0, "it fired");
+        assert_eq!([kick(&ms, 0), kick(&ms, 1)], [side != 0, side != 1]);
+    }
+}
+
+// Core p.127: "All components in a breached location that can take critical hits become nonfunctional", whatever the location. No
+// stock design has a supercharger or an anti-missile system in a leg.
+#[test]
+fn a_breach_stops_every_component_of_any_location() {
+    use crate::{boosters::Booster, mech::{CritSlot, LOC_LA, LOC_RA}};
+    for loc in [LOC_LT, LOC_RT, LOC_LA, LOC_RA, LOC_LL, LOC_RL] {
+        let start = |slot: CritSlot| {
+            let mut m = mek(WeaponType::SRM6, &[]);
+            m.boosters = [Booster { works: true, ..Default::default() }; 2];
+            (m.has_targeting_computer, m.has_ecm, m.has_bap, m.probe_in_suite) = (true, true, true, false);
+            assert!(m.add_ams(loc, false));
+            m.crit_hit[loc] = Default::default();
+            m.crits[loc][0] = slot;
+            m.crit_counts[loc] = m.crit_counts[loc].max(1);
+            m
+        };
+        // What works: MASC, supercharger, computer, ECM suite, probe. The anti-missile system asks for the breach itself.
+        let works = |m: &Mech| [m.boosters[0].works, m.boosters[1].works, m.has_targeting_computer, m.has_ecm, m.has_bap];
+        for (k, slot) in [CritSlot::MASC, CritSlot::Supercharger, CritSlot::TargetingComputer, CritSlot::ECM, CritSlot::BAP].into_iter().enumerate() {
+            let mut m = start(slot);
+            assert!(works(&m) == [true; 5] && m.has_ams());
+            live_flood_hull(&mut m, loc);
+            assert_eq!(works(&m), std::array::from_fn(|i| i != k), "{slot:?} in {loc}");
+            assert!(!m.has_ams() && !m.crit_hit[loc][0] && m.alive, "{loc}");
+            // Of another location it stops nothing.
+            let mut m = start(slot);
+            live_flood_hull(&mut m, if loc == LOC_LL { LOC_RL } else { LOC_LL });
+            assert!(works(&m) == [true; 5] && m.has_ams());
+        }
+    }
+}
+
+// Core pp.90, 127, 203: the life support of a torso-mounted cockpit is in the side torsos. It is lost with either of them, breached or
+// destroyed. MegaMek counts the slots of both too (`HeatResolver`).
+#[test]
+fn a_lost_side_torso_takes_the_life_support_of_a_torso_cockpit() {
+    mek(WeaponType::SRM6, &[]); // the rules
+    let root = std::path::PathBuf::from(std::env::var("BOT_TEST_MEKS").expect("BOT_TEST_MEKS"));
+    fn find(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).find_map(|p| {
+            if p.is_dir() { find(&p, name) } else { p.file_name().is_some_and(|n| n == name).then_some(p) }
+        })
+    }
+    let start = crate::mtf::parse_mtf_file(&find(&root, "Grasshopper GHR-7P.mtf").unwrap(), 1, 0).unwrap();
+    assert!(start.torso_cockpit() && !start.life_support_hit);
+    for (lose, lost) in [(LOC_LT, true), (LOC_RT, true), (LOC_LL, false)] {
+        let (mut wet, mut gone) = (start, start);
+        live_flood_hull(&mut wet, lose);
+        destroy_location(&mut gone, lose);
+        assert_eq!((wet.life_support_hit, gone.life_support_hit), (lost, lost), "{lose}");
+    }
+}

@@ -56,7 +56,7 @@
  
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -9316,7 +9316,8 @@
+@@ -9317,7 +9317,8 @@
          else if (conditions.isRecklessConditions() && !lastPos.equals(curPos) && moved) {
              roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
              // ice conditions
@@ -66,7 +66,7 @@
              roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
          } else if (curHex.containsTerrain(Terrains.BLACK_ICE)) {
              roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
-@@ -13637,7 +13638,7 @@
+@@ -13654,7 +13655,7 @@
              return;
          }
  

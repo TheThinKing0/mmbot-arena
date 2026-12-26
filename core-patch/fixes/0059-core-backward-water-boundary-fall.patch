@@ -33,7 +33,7 @@
       *
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4833,13 +4833,17 @@
+@@ -4838,13 +4838,17 @@
                  // it falls into the lower hex. The caveat is if it already fell from some other
                  // PSR in this
                  // invocation of processMovement, then it can't fall again.
@@ -55,7 +55,7 @@
                                                          curPos,
                                                          curPos,
                                                          rollTarget,
-@@ -4848,6 +4852,10 @@
+@@ -4853,6 +4857,10 @@
                      rollTarget = entity.getBasePilotingRoll(overallMoveType);
                      rollTarget.addModifier(0, "moving backwards over an elevation change");
                      gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);

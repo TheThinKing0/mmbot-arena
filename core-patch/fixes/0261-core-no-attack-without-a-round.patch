@@ -62,7 +62,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -10990,6 +10990,11 @@ public class TWGameManager extends AbstractGameManager {
+@@ -11017,6 +11017,11 @@ public class TWGameManager extends AbstractGameManager {
                  LOGGER.error("Attack packet has wrong attacker");
                  continue;
              }

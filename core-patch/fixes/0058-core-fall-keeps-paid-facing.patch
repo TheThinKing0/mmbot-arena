@@ -32,7 +32,7 @@
       * @param reduceMPbyShield what the shield reduction is
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -3643,6 +3643,11 @@
+@@ -3648,6 +3648,11 @@
              curPos = step.getPosition();
              if (!(step.isUsingMekJumpBooster() && step.isJumping())) {
                  curFacing = step.getFacing();
@@ -44,7 +44,7 @@
              }
              // check if a building PSR will be needed later, before setting the
              // new elevation
-@@ -4817,6 +4822,11 @@
+@@ -4822,6 +4827,11 @@
  
              // moving backwards over elevation change
              if ((entity instanceof Mek) && !movesAsVehicle && isBackwardLevelChange(step, curHex)) {

@@ -24,7 +24,7 @@
          if (targetInfantry) {
 --- a/megamek/src/megamek/common/actions/PunchAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
-@@ -466,7 +466,8 @@
+@@ -464,7 +464,8 @@
          }
  
          // underwater damage is half, round down Core p.77
@@ -135,7 +135,7 @@
          if ((damage > 0) && (entity instanceof Tank bulldozerTank)) {
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -17450,7 +17450,9 @@
+@@ -17477,7 +17477,9 @@
              // be at ANY elevation underwater, and VTOLs can be well above the surface.
              targetEntity = (Entity) target;
              Hex hex = board.getHex(targetEntity.getPosition());

@@ -88,7 +88,7 @@ public final class SessionExport {
             if (channel == null) {
                 throw new IOException("Recording is already open");
             }
-            for (String name : new String[] {CONSENT, "session.json", "frames.jsonl", "events.jsonl", "flags.jsonl"}) {
+            for (String name : new String[] {CONSENT, "session.json", "frames.jsonl", "events.jsonl", "turns.jsonl", "flags.jsonl"}) {
                 Files.deleteIfExists(session.resolve(name));
             }
         }
@@ -190,8 +190,21 @@ public final class SessionExport {
             includeFlags, includeNotes, false);
     }
 
+    /** With turns.jsonl if the ZIP can then still be sent, else without it. */
     private static Path saveTo(Path frames, Path flags, Path destination, boolean includeFlags,
             boolean includeNotes, boolean recovering) throws IOException {
+        if (Files.isRegularFile(frames.resolveSibling("turns.jsonl"), LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                return saveTo(frames, flags, destination, includeFlags, includeNotes, recovering, true);
+            } catch (IOException withoutTurns) {
+                // Too large, or a turn row that cannot be read: the rest of the game is worth more.
+            }
+        }
+        return saveTo(frames, flags, destination, includeFlags, includeNotes, recovering, false);
+    }
+
+    private static Path saveTo(Path frames, Path flags, Path destination, boolean includeFlags,
+            boolean includeNotes, boolean recovering, boolean turns) throws IOException {
         Path directory = destination.getParent();
         Files.createDirectories(directory);
         Path sessionFile = frames.resolveSibling("session.json");
@@ -203,6 +216,7 @@ public final class SessionExport {
         Path temporary = Files.createTempFile(directory, ".game-log-", ".tmp");
         var samples = new HashMap<String, Sample>();
         var roster = new HashMap<Integer, Unit>();
+        var seen = new HashMap<Integer, JsonNode>();
         int flagCount = 0;
         try {
             try (var archive = new ZipOutputStream(Files.newOutputStream(temporary))) {
@@ -269,7 +283,7 @@ public final class SessionExport {
 
                         byte[] lineBytes;
                         if (hasSession) {
-                            lineBytes = JSON.writeValueAsBytes(row);
+                            lineBytes = JSON.writeValueAsBytes(format.equals(GameLogCapture.FORMAT) ? changes((ObjectNode) row, seen) : row);
                         } else {
                             var sample = JSON.createObjectNode().put("sample", index)
                                 .put("round", round).put("phase", phase).put("width", width).put("height", height);
@@ -290,9 +304,12 @@ public final class SessionExport {
                 require(!samples.isEmpty());
                 archive.closeEntry();
 
-                if (hasSession && Files.isRegularFile(events, LinkOption.NOFOLLOW_LINKS)) {
-                    entry(archive, "events.jsonl");
-                    try (var input = Files.newBufferedReader(events, StandardCharsets.UTF_8)) {
+                for (Path rows : turns ? new Path[] {events, frames.resolveSibling("turns.jsonl")} : new Path[] {events}) {
+                    if (!hasSession || !Files.isRegularFile(rows, LinkOption.NOFOLLOW_LINKS)) {
+                        continue;
+                    }
+                    entry(archive, rows.getFileName().toString());
+                    try (var input = Files.newBufferedReader(rows, StandardCharsets.UTF_8)) {
                         JsonNode row;
                         while ((row = nextRow(input, recovering)) != null) {
                             byte[] line = JSON.writeValueAsBytes(row);
@@ -324,13 +341,16 @@ public final class SessionExport {
                     + "Flags included: " + flagCount + "\n"
                     + "Notes enabled: " + (includeFlags && includeNotes ? "yes" : "no") + "\n\n"
                     + "Contains the map, game options, unit designs, pilot skills, armor, damage, weapons, ammo, "
-                    + "every unit's moves and declared attacks, the bots' reasons, and a random ID.\n"
+                    + "every unit's moves and declared attacks, the bots' reasons, the version of the bots, and a random ID.\n"
                     + "Does not contain player names, pilot names or chat, unless typed in included notes.\n"
                     + "Unit names, map names and positions could identify a game.\n";
                 archive.write(review.getBytes(StandardCharsets.UTF_8));
                 archive.closeEntry();
             }
             long zipSize = Files.size(temporary);
+            if (turns && zipSize > GameLogUploader.MAX_UPLOAD_BYTES) {
+                throw new IOException("Too large to send with turns.jsonl.");
+            }
             if (zipSize > MAX_ZIP_BYTES) {
                 throw new IOException("Compressed game log ZIP exceeds the 2 MB size limit (" + zipSize + " bytes).");
             }
@@ -338,6 +358,24 @@ public final class SessionExport {
         } finally {
             Files.deleteIfExists(temporary);
         }
+    }
+
+    /** The frame with only those fields of each unit that are not as in the unit's view before; its id always. */
+    private static ObjectNode changes(ObjectNode frame, Map<Integer, JsonNode> seen) {
+        var views = JSON.createArrayNode();
+        for (JsonNode view : frame.path("views")) {
+            JsonNode before = seen.put(view.path("id").asInt(), view);
+            var changed = views.addObject().put("id", view.path("id").asInt());
+            for (var fields = view.fields(); fields.hasNext(); ) {
+                var field = fields.next();
+                if (before == null || !field.getValue().equals(before.get(field.getKey()))) {
+                    changed.set(field.getKey(), field.getValue());
+                }
+            }
+        }
+        ObjectNode result = frame.deepCopy();
+        result.set("views", views);
+        return result;
     }
 
     private static ObjectNode position(JsonNode view, Unit unit, int width, int height) throws IOException {

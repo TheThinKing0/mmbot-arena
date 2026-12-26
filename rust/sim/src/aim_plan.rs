@@ -4,6 +4,7 @@ use crate::aiming::{part, shares};
 use crate::bot::AimPlan;
 use crate::combat::{aimed_shot, is_rapid_fire, prob_2d6, rapid_fire_shots, weapon_to_hit_full, AimedShot, NO_AIM};
 use crate::hex::Board;
+use crate::loads::Reload;
 use crate::los::Arc;
 use crate::mech::{
     inward_location, CritSlot, Mech, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_HD, LOC_LL, LOC_LT, LOC_RL, LOC_RT,
@@ -11,7 +12,7 @@ use crate::mech::{
 
 /// What the aims are chosen for, in points of damage: a kill, and all the damage that one still needs. In duels with a target that stands still for a turn, 100 and 50 killed at once twice as often at short range
 /// as release 0.1, and needed the fewest volleys of the weights tried.
-const KILL: f32 = 100.0;
+pub(crate) const KILL: f32 = 100.0;
 const PROGRESS: f32 = 50.0;
 /// A leg, all the target's guns, and the last leg: without it the target stays immobile, for aimed shots every turn.
 const LEG: f32 = 10.0;
@@ -36,11 +37,17 @@ pub fn set_on(v: bool) {
     ON.with(|c| c.set(v));
 }
 
+thread_local! { static KILLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Whether the shot planner counts a volley's calculated chance to kill (`kill_chance`) at `KILL` points in place of
+/// `queen_bot::expected_kill_bonus`; a test setting. Returns what it was.
+pub fn weigh_kills(v: bool) -> bool { KILLS.with(|c| c.replace(v)) }
+pub(crate) fn kills_weighed() -> bool { KILLS.with(|c| c.get()) }
+
 /// One way to fire a weapon: its aim, its load, and what may land: (chance, points, chance of each location).
 #[derive(Clone)]
 struct Way {
     aim: Option<usize>,
-    switched: bool,
+    switched: Reload,
     single: bool,
     damage: f32,
     groups: Vec<(f32, u8, [f32; 8])>,
@@ -150,7 +157,8 @@ fn at_least(n: u8, mean: f32) -> f32 {
 }
 
 /// What a volley does beside its damage: the chance of a kill, else the share of a kill's damage that it does, and losses.
-fn outcome(volley: &[&Way], places: &[Option<Place>; 8], engine_hits: u8) -> [f32; 3] {
+/// `through`: where a location roll of 2 hits, if critical hits through the armor count (Core p.86).
+fn outcome(volley: &[&Way], places: &[Option<Place>; 8], engine_hits: u8, through: Option<usize>) -> [f32; 3] {
     let (mut lives, mut progress, mut losses) = (1.0f32, 0.0f32, 0.0f32);
     for (l, place) in places.iter().enumerate() {
         let Some(p) = place else { continue };
@@ -174,6 +182,9 @@ fn outcome(volley: &[&Way], places: &[Option<Place>; 8], engine_hits: u8) -> [f3
             }
             top = (top + d).min(p.left);
         }
+        if through == Some(l) {
+            rolls += volley.iter().flat_map(|w| &w.groups).map(|g| g.0).sum::<f32>() / 36.0;
+        }
         let gone = chance[p.left];
         let hits = rolls * HITS_PER_ROLL;
         let by_hits = at_least(1, hits * p.fatal).max(at_least(3u8.saturating_sub(engine_hits).max(1), hits * p.engine));
@@ -188,6 +199,58 @@ fn outcome(volley: &[&Way], places: &[Option<Place>; 8], engine_hits: u8) -> [f3
     [1.0 - lives, lives * progress, lives * losses]
 }
 
+/// (chance beside a hit, points) of each group of damage that weapon `w` of `a_idx` deals, and the points of one shot or missile.
+fn parts(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, w: usize, indirect: bool, double: bool) -> (Vec<(f32, u8)>, u8) {
+    let (a, t) = (&mechs[a_idx], &mechs[t_idx]);
+    let wt = a.weapons[w].wtype;
+    let spec = wt.spec();
+    let distance = crate::combat::damage_distance(board, a, w, t);
+    let full = wt.expected_damage_on_hit_with_mod(distance, crate::guidance::cluster_mod(board, mechs, a, w, t, indirect));
+    let one = wt.damage_at_range(distance);
+    let parts = if spec.cluster_rack > 0 {
+        let size = f32::from(spec.cluster_group.max(1)); // in points
+        let (n, last) = ((full / size) as usize, full % size);
+        let whole = std::iter::repeat_n((1.0, size as u8), n);
+        whole.chain((last > 0.0).then_some((last / size, size as u8))).collect()
+    } else if double {
+        vec![(1.0, one), (full / f32::from(one) - 1.0, one)]
+    } else if is_rapid_fire(&spec) || spec.max_shots <= 1 {
+        vec![(1.0, one)]
+    } else {
+        vec![(full / f32::from(one) / f32::from(spec.max_shots), one); usize::from(spec.max_shots)]
+    };
+    (parts, one)
+}
+
+/// The chance of each location for an unaimed hit.
+fn lands_on(board: &Board, a: &Mech, t: &Mech, w: usize, cover: bool, table: &[f32; 8]) -> [f32; 8] {
+    let wet = crate::combat::strikes_wet_legs(board, a, t, w);
+    let leg = |l: usize| matches!(l, LOC_LL | LOC_RL);
+    std::array::from_fn(|l| match (leg(l), wet, cover) {
+        (true, true, _) => 0.5,
+        (false, true, _) | (true, _, true) => 0.0,
+        _ => table[l],
+    })
+}
+
+/// The chance that an unaimed volley destroys its target at once: by the damage to each location, the head included, and by ammunition,
+/// engine and cockpit hits, through intact armor too.
+pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, twist: i8, mask: u32, single_mask: u32) -> f32 {
+    let (a, t) = (&mechs[a_idx], &mechs[t_idx]);
+    let arc = crate::los::combat_arc(board, a, t);
+    let table = shares(arc);
+    let volley: Vec<Way> = (0..a.num_weapons as usize).filter(|w| mask >> w & 1 == 1).filter_map(|w| {
+        let (tn, cover, indirect) = weapon_to_hit_full(board, mechs, a_idx, t_idx, w, twist, false)?;
+        let wt = a.weapons[w].wtype;
+        let double = is_rapid_fire(&wt.spec()) && single_mask >> w & 1 == 0 && a.ammo_for(wt) >= 2;
+        let (hit, plain) = (prob_2d6(tn), lands_on(board, a, t, w, cover, &table));
+        let groups = parts(board, mechs, a_idx, t_idx, w, indirect, double).0.into_iter().filter(|g| g.1 > 0);
+        Some(Way { aim: None, switched: Reload::NONE, single: false, damage: 0.0, groups: groups.map(|(c, d)| (hit * c, d, plain)).collect() })
+    }).collect();
+    let through = match arc { Arc::Left => LOC_LT, Arc::Right => LOC_RT, _ => LOC_CT };
+    outcome(&volley.iter().collect::<Vec<_>>(), &places(t, arc), t.engine_hits, Some(through))[0]
+}
+
 /// The aims for the weapons of `mask`; each weapon may have its own, an LB-X autocannon may change its load for it, and an
 /// Ultra autocannon may give up its second shot. `k` weighs expected damage. `None`: the ordinary volley is worth as much.
 #[allow(clippy::too_many_arguments)]
@@ -200,13 +263,13 @@ pub fn plan(
     }
     let arc = crate::los::combat_arc(board, a, t);
     let table = shares(arc);
-    let other = crate::lbx::guns(&crate::lbx::other_loads(a, t, arc));
-    let switched = crate::lbx::switched(mechs, a_idx, other);
+    let turns: Vec<_> = crate::loads::turns(&crate::loads::other_loads(a, t, arc)).into_iter()
+        .map(|r| (r, crate::loads::switched(mechs, a_idx, r))).collect();
     let mut guns: Vec<(usize, Vec<Way>)> = vec![];
     for w in (0..a.num_weapons as usize).filter(|w| mask >> w & 1 == 1) {
         let mut ways: Vec<Way> = vec![];
-        for turn in 0..=(other >> w & 1) as usize {
-            let mechs = if turn == 0 { mechs } else { &switched[..] };
+        for (turn, mechs) in turns.iter().map(|(r, m)| (r.only(1 << w), &m[..])).enumerate()
+            .filter(|(k, (r, _))| *k == 0 || !r.is_none()).map(|x| x.1) {
             let a = &mechs[a_idx];
             let Some((tn, cover, indirect)) = weapon_to_hit_full(board, mechs, a_idx, t_idx, w, twist, secondary) else {
                 continue;
@@ -215,33 +278,12 @@ pub fn plan(
             let spec = wt.spec();
             let rapid = is_rapid_fire(&spec);
             let double = rapid && single_mask >> w & 1 == 0 && a.ammo_for(wt) >= 2;
-            let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t),
-                crate::guidance::cluster_mod(board, mechs, a, w, t, indirect));
-            let one = wt.damage_at_range(crate::combat::damage_distance(board, a, w, t));
-            // (chance beside a hit, points) of what one attack deals.
-            let parts: Vec<(f32, u8)> = if spec.cluster_rack > 0 {
-                let size = f32::from(one) * f32::from(spec.cluster_group.max(1));
-                let (n, last) = ((full / size) as usize, full % size);
-                let whole = std::iter::repeat_n((1.0, size as u8), n);
-                whole.chain((last > 0.0).then_some((last / size, size as u8))).collect()
-            } else if double {
-                vec![(1.0, one), (full / f32::from(one) - 1.0, one)]
-            } else if rapid || spec.max_shots <= 1 {
-                vec![(1.0, one)]
-            } else {
-                vec![(full / f32::from(one) / f32::from(spec.max_shots), one); usize::from(spec.max_shots)]
-            };
-            let wet = crate::combat::strikes_wet_legs(board, a, t, w);
-            let leg = |l: usize| matches!(l, LOC_LL | LOC_RL);
-            let plain: [f32; 8] = std::array::from_fn(|l| match (leg(l), wet, cover) {
-                (true, true, _) => 0.5,
-                (false, true, _) | (true, _, true) => 0.0,
-                _ => table[l],
-            });
+            let (parts, one) = parts(board, mechs, a_idx, t_idx, w, indirect, double);
+            let plain = lands_on(board, a, t, w, cover, &table);
             let lands: f32 = plain.iter().sum();
             let sum = |p: &[(f32, u8)]| p.iter().map(|x| x.0 * f32::from(x.1)).sum::<f32>();
             let hit = prob_2d6(tn);
-            ways.push(Way { aim: None, switched: turn == 1, single: false, damage: hit * lands * sum(&parts),
+            ways.push(Way { aim: None, switched: turn, single: false, damage: hit * lands * sum(&parts),
                 groups: parts.iter().map(|&(c, d)| (hit * c, d, plain)).collect() });
             if !rapid && rapid_fire_shots(a, w, single_mask >> w & 1 == 1) != 1 {
                 continue; // Core p.70: only a single shot can be aimed
@@ -250,7 +292,7 @@ pub fn plan(
                 let AimedShot::At(_, tn) = aimed_shot(board, a, t, w, loc as u8, 1, tn, cover, indirect) else { continue };
                 let hit = prob_2d6(tn);
                 let on = std::array::from_fn(|l| 0.5 * plain[l] / lands + 0.5 * f32::from(l == loc));
-                ways.push(Way { aim: Some(loc), switched: turn == 1, single: double, damage: hit * f32::from(one), groups: vec![(hit, one, on)] });
+                ways.push(Way { aim: Some(loc), switched: turn, single: double, damage: hit * f32::from(one), groups: vec![(hit, one, on)] });
             }
         }
         if !ways.is_empty() {
@@ -264,7 +306,7 @@ pub fn plan(
     let value = |pick: &[usize]| {
         let volley: Vec<&Way> = guns.iter().zip(pick).map(|(g, &i)| &g.1[i]).collect();
         let damage = volley.iter().map(|w| w.damage).sum::<f32>();
-        let [kill, progress, losses] = outcome(&volley, &places, t.engine_hits);
+        let [kill, progress, losses] = outcome(&volley, &places, t.engine_hits, None);
         // Between targets the planners weigh a kill as `queen_bot::expected_kill_bonus` does.
         (k * damage + KILL * kill + PROGRESS * progress + losses, damage, 7.5 * kill + 4.0 * progress * progress)
     };
@@ -301,7 +343,7 @@ pub fn plan(
         return None;
     }
     // Damage given up for a better chance of a kill does not make the target worth less.
-    let mut plan = AimPlan { aim: NO_AIM, single_mask, edmg_delta: (now.1 - base.1).max(0.0), kill_bonus: now.2, heat_saved: 0, switched: 0 };
+    let mut plan = AimPlan { aim: NO_AIM, single_mask, edmg_delta: (now.1 - base.1).max(0.0), kill_bonus: now.2, heat_saved: 0, switched: Reload::NONE };
     for ((w, ways), &i) in guns.iter().zip(&pick) {
         let way = &ways[i];
         if let Some(loc) = way.aim {
@@ -312,7 +354,7 @@ pub fn plan(
             plan.single_mask |= 1 << w;
             plan.heat_saved += a.weapons[*w].wtype.spec().heat;
         }
-        plan.switched |= u32::from(way.switched) << w;
+        plan.switched |= way.switched;
     }
     Some(plan)
 }

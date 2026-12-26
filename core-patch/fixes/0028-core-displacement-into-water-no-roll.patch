@@ -32,7 +32,7 @@
       * @param direction The direction the violation is coming from
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -10029,7 +10029,8 @@
+@@ -10056,7 +10056,8 @@
                (entity.getMovementMode() != EntityMovementMode.WIGE) &&
                (entity.getMovementMode() != EntityMovementMode.INF_UMU)) {
              displacementReport.addAll(destroyEntity(entity, "a watery grave", false));

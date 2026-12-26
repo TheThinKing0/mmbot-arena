@@ -12,12 +12,15 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import megamek.client.bot.AIType;
 import megamek.client.bot.BotClient;
 import megamek.common.CriticalSlot;
@@ -26,25 +29,28 @@ import megamek.common.units.EntityMovementType;
 import megamek.common.Player;
 import megamek.common.board.Board;
 import megamek.common.equipment.AmmoMounted;
+import megamek.common.equipment.Minefield;
 import megamek.common.equipment.Mounted;
 import megamek.common.equipment.WeaponMounted;
 import megamek.common.game.Game;
+import megamek.common.interfaces.ILocationExposureStatus;
 import megamek.common.options.GameOptions;
 import megamek.common.options.IOption;
 import megamek.common.options.OptionsConstants;
 import megamek.common.rules.core.CoreRulesManager;
 import megamek.common.turns.SpecificEntityTurn;
 import megamek.common.units.BipedMek;
+import megamek.common.units.Crew;
 import megamek.common.units.Entity;
 import megamek.common.units.Mek;
 import megamek.common.units.QuadMek;
 import megamek.common.units.Terrain;
 import megamek.common.units.Terrains;
 
-/** Writes the Game Log's frames. They never hold player names, pilot names, chat or file paths. */
+/** Writes the Game Log's session.json and frames. They never hold player names, pilot names, chat or file paths. */
 public final class GameLogCapture {
-    public static final String FORMAT = "gamelog-v3";
-    public static final String VERSION = "0.1.2";
+    public static final String FORMAT = "gamelog-v4";
+    public static final String VERSION = "0.1.3";
     public static final int MAX_UNITS = 24;
 
     private static final int[] FRONT_LOCS = {
@@ -64,10 +70,45 @@ public final class GameLogCapture {
     };
 
     static final ObjectMapper JSON = new ObjectMapper();
+    /** Which build this is: bot-build.json, written by stage_unified.py. */
+    private static final JsonNode BUILD = readBuild();
+    // Only release overrides. Never enumerate the environment (even a variable name can contain private text).
+    private static final List<String> SETTINGS = List.of("QUEEN_TEST_BUNDLE", "BOT_POSITION_SCORE", "BOT_CONTACT",
+            "BOT_COUNCIL_PLAN", "BOT_QUEEN_PLAN");
+    private static final Pattern PLAN_PART = Pattern.compile(
+            "(?:dice|vote|mirror|even|expect|luck|ends|quick|extra|voice|falls|heads)=\\d+|(?:move|fire)=\\d+(?:,\\d+){3}|margin=-?\\d+(?:\\.\\d+)?");
+    private static final Pattern QUEEN_PART = Pattern.compile("(?:moves|shots|score|contact|kills)=\\d+|first=(?:share|loss|forecast)");
+
+    private static boolean knownSetting(String name, String value) {
+        if (value == null || value.length() > 256) return false;
+        return switch (name) {
+            case "QUEEN_TEST_BUNDLE" -> value.equals("1") || value.equals("2");
+            case "BOT_POSITION_SCORE", "BOT_CONTACT" -> value.matches("[0-9]{1,10}");
+            case "BOT_COUNCIL_PLAN", "BOT_QUEEN_PLAN" -> value.isEmpty() || java.util.Arrays.stream(value.split(";", -1))
+                    .allMatch(part -> PLAN_PART.matcher(part).matches() || name.equals("BOT_QUEEN_PLAN") && QUEEN_PART.matcher(part).matches());
+            default -> false;
+        };
+    }
 
     public record CapturedFrame(ObjectNode frame, long decisionCursor) {}
 
     private GameLogCapture() {}
+
+    private static JsonNode readBuild() {
+        try (var in = GameLogCapture.class.getResourceAsStream("/bot-build.json")) {
+            if (in != null) {
+                return JSON.readTree(in);
+            }
+        } catch (IOException unreadable) {
+            // Recorded as unknown.
+        }
+        return JSON.createObjectNode().put("tag", "unknown").put("core", "unknown");
+    }
+
+    /** The version sent with a log: the release's number, or one that names the commit of a candidate kit. */
+    static String clientVersion() {
+        return BUILD.path("clientVersion").asText(VERSION);
+    }
 
     static Path localOutput() {
         String local = System.getenv("LOCALAPPDATA");
@@ -97,59 +138,65 @@ public final class GameLogCapture {
         }
     }
 
+    /** A normal wait for a public position, distinct from a recorder failure. */
+    static final class Unavailable extends IllegalStateException {
+        Unavailable(String message) { super(message); }
+    }
+
     static List<Entity> roster(Game g) {
         if (g.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)) {
-            throw new IllegalStateException("Double blind is unsupported");
+            throw new Unavailable("Double blind is unsupported");
         }
         switch (g.getPhase()) {
             case MOVEMENT, INITIATIVE_REPORT, MOVEMENT_REPORT, FIRING_REPORT, PHYSICAL_REPORT, END_REPORT -> {}
-            default -> throw new IllegalStateException("Waiting for a public movement or report phase");
+            default -> throw new Unavailable("Waiting for a public movement or report phase");
         }
         if (g.getPhase().isSimultaneous(g)) {
-            throw new IllegalStateException("Simultaneous movement is unsupported");
+            throw new Unavailable("Simultaneous movement is unsupported");
         }
         if (!OptionsConstants.RULES_CORE.equals(g.getOptions().getOption(OptionsConstants.RULES_SYSTEM).stringValue())
                 || !(Game.rulesManager instanceof CoreRulesManager)) {
-            throw new IllegalStateException("The Game log requires Core Rules");
+            throw new Unavailable("The Game log requires Core Rules");
         }
         var all = new TreeMap<Integer, Entity>();
         for (Entity e : g.getEntitiesVector()) {
             if (e.isHidden()) {
-                throw new IllegalStateException("Hidden units are unsupported");
+                throw new Unavailable("Hidden units are unsupported");
             }
             if (!(e instanceof BipedMek || e instanceof QuadMek)) {
-                throw new IllegalStateException("Unsupported unit · " + e.getClass().getSimpleName());
+                throw new Unavailable("Unsupported unit · " + e.getClass().getSimpleName());
             }
             if ((!e.isDeployed() || e.getPosition() == null) && GameLogCapture.alive(e)) {
-                throw new IllegalStateException("Waiting for deployment");
+                throw new Unavailable("Waiting for deployment");
             }
             all.put(e.getId(), e);
         }
         for (Entity e : g.getOutOfGameEntitiesVector()) {
             if (e.isHidden()) {
-                throw new IllegalStateException("Hidden units are unsupported");
+                throw new Unavailable("Hidden units are unsupported");
             }
             if (e instanceof Mek) {
                 all.putIfAbsent(e.getId(), e);
             }
         }
         if (all.size() > MAX_UNITS) {
-            throw new IllegalStateException("Game log supports up to 24 units");
+            throw new Unavailable("Game log supports up to 24 units");
         }
         if (all.values().stream().map(GameLogCapture::side).distinct().count() != 2) {
-            throw new IllegalStateException("Waiting for two sides");
+            throw new Unavailable("Waiting for two sides");
         }
         return List.copyOf(all.values());
     }
 
-    static String key(Game game, List<Entity> units) {
+    /** Changes when there is something new to record. */
+    static String key(Game game, int round, List<Entity> units) {
         var b = new StringBuilder();
-        b.append(game.getCurrentRound()).append('/').append(game.getPhase()).append('/').append(game.getTurnIndex());
+        b.append(round).append('/').append(game.getPhase()).append('/').append(game.getTurnIndex());
         for (var u : units) {
             b.append('|').append(u.getId()).append('/').append(u.getPosition())
                 .append('/').append(u.getFacing()).append('/').append(u.getHeat()).append('/').append(u.getTotalArmor())
                 .append('/').append(u.getTotalInternal()).append('/').append(u.isProne()).append('/').append(u.isShutDown())
-                .append('/').append(u.isDone()).append('/').append(u.getCrew().getHits()).append('/').append(u.moved)
+                .append('/').append(u.isDone()).append('/').append(crew(JSON.createObjectNode(), u.getCrew())).append('/').append(u.moved)
                 .append('/').append(GameLogCapture.alive(u)).append('/').append(u.getSecondaryFacing())
                 .append('/').append(u.getAlreadyTwisted());
         }
@@ -173,11 +220,12 @@ public final class GameLogCapture {
             String anonPlayerId) {
         var units = roster(g);
         if (units.stream().noneMatch(u -> GameLogCapture.side(u) == side)) {
-            throw new IllegalStateException("A player seat is required");
+            throw new Unavailable("A player seat is required");
         }
         ObjectNode root = JSON.createObjectNode();
         root.put("format", FORMAT);
         root.put("version", VERSION);
+        root.putObject("build").put("tag", BUILD.path("tag").asText()).put("core", BUILD.path("core").asText());
         root.put("anonPlayerId", GameLogSettings.validOrNewUuid(anonPlayerId));
 
         // Hexes that are not level 0 and clear
@@ -185,25 +233,27 @@ public final class GameLogCapture {
         ObjectNode boardNode = root.putObject("board");
         boardNode.put("width", board.getWidth());
         boardNode.put("height", board.getHeight());
-        ArrayNode boardsArr = boardNode.putArray("boards");
+        var sheets = new ArrayList<String>();
         try {
             var ms = g.getMapSettings();
             if (ms != null && ms.getBoardsSelectedVector() != null && !ms.getBoardsSelectedVector().isEmpty()) {
                 for (String name : ms.getBoardsSelectedVector()) {
                     if (name != null && !name.isBlank()) {
-                        boardsArr.add(name);
+                        sheets.add(name);
                     }
                 }
             }
         } catch (RuntimeException ignored) {
             // The board's own name is used below.
         }
-        if (boardsArr.isEmpty()) {
+        if (sheets.isEmpty()) {
             String bName = board.getBoardName();
             if (bName != null && !bName.isBlank()) {
-                boardsArr.add(bName);
+                sheets.add(bName);
             }
         }
+        ArrayNode boardsArr = boardNode.putArray("boards");
+        GameLogDesigns.maps(sheets).forEach(boardsArr::add);
         ArrayNode hexesArr = boardNode.putArray("hexes");
         for (int y = 0; y < board.getHeight(); y++) {
             for (int x = 0; x < board.getWidth(); x++) {
@@ -226,7 +276,7 @@ public final class GameLogCapture {
 
         ObjectNode optsNode = root.putObject("options");
         GameOptions opts = g.getOptions();
-        optsNode.put("rulesSystem", opts.getOption(OptionsConstants.RULES_SYSTEM).stringValue());
+        optsNode.put("rulesSystem", OptionsConstants.RULES_CORE);  // checked by roster
         ObjectNode nonDefault = optsNode.putObject("nonDefault");
         Enumeration<IOption> en = opts.getOptions();
         while (en != null && en.hasMoreElements()) {
@@ -236,11 +286,14 @@ public final class GameLogCapture {
             }
             String current = String.valueOf(opt.stringValue());
             String def = String.valueOf(opt.getDefault());
-            if (!current.equals(def) && !looksLikeLocalPath(current)) {
+            if (!current.equals(def) && safeOption(opt.getName(), current)) {
                 nonDefault.put(opt.getName(), current);
             }
         }
 
+        root.set("conditions", conditions(g));
+
+        Map<Integer, String> custom = GameLogDesigns.labels(g);
         ArrayNode rosterArr = root.putArray("roster");
         for (int i = 0; i < units.size(); i++) {
             Entity e = units.get(i);
@@ -250,16 +303,129 @@ public final class GameLogCapture {
             unitNode.put("player", e.getOwnerId());
             unitNode.put("you", GameLogCapture.side(e) == side);
             unitNode.put("botType", detectBotType(g, e.getOwner(), side, localBots, localPlayerId));
-            unitNode.put("chassis", e.getChassis() != null ? e.getChassis() : "");
-            unitNode.put("model", e.getModel() != null ? e.getModel() : "");
+            String label = custom.get(e.getId());
+            unitNode.put("chassis", label != null ? label : e.getChassis() != null ? e.getChassis() : "");
+            unitNode.put("model", label == null && e.getModel() != null ? e.getModel() : "");
             unitNode.put("bv", e.calculateBattleValue());
             unitNode.put("tonnage", e.getWeight());
             unitNode.put("walkMp", e.getOriginalWalkMP());
             unitNode.put("jumpMp", e.getOriginalJumpMP());
             unitNode.put("gunnery", e.getCrew() != null ? e.getCrew().getGunnery() : 4);
             unitNode.put("piloting", e.getCrew() != null ? e.getCrew().getPiloting() : 5);
+            asDesigned(unitNode, e);
+        }
+
+        ArrayNode players = root.putArray("players");
+        for (Player player : g.getPlayersList()) {
+            if (units.stream().anyMatch(u -> u.getOwnerId() == player.getId())) {
+                players.addObject().put("player", player.getId()).put("team", player.getTeam());
+            }
+        }
+        ArrayNode bots = root.putArray("bots");
+        for (Player player : g.getPlayersList()) {
+            if (localBots != null && localBots.get(player.getName()) instanceof BotClient bot) {
+                var row = bots.addObject().put("player", player.getId());
+                describeBot(row, bot.getAIType());
+                if (bot instanceof UnifiedNativeBot nativeBot) row.put("program", nativeBot.verifiedSha256);
+            }
         }
         return root;
+    }
+
+    /** Armor, internal structure, equipment by location and slot as designed. */
+    private static void asDesigned(ObjectNode row, Entity e) {
+        ArrayNode armor = row.putArray("designArmor");
+        for (int loc : FRONT_LOCS) {
+            armor.add(Math.max(0, e.getOArmor(loc)));
+        }
+        for (int loc : REAR_LOCS) {
+            armor.add(Math.max(0, e.getOArmor(loc, true)));
+        }
+        ArrayNode internal = row.putArray("designInternal");
+        for (int loc : FRONT_LOCS) {
+            internal.add(Math.max(0, e.getOInternal(loc)));
+        }
+        if (e instanceof Mek mek) {
+            try {
+                row.put("design", GameLogDesigns.design(mek));
+            } catch (RuntimeException unwritable) {
+                // The rest of the log does without.
+            }
+        }
+    }
+
+    /** Weather and the other planetary conditions, by MegaMek's own names. */
+    static ObjectNode conditions(Game g) {
+        var now = g.getPlanetaryConditions();
+        return JSON.createObjectNode()
+            .put("weather", now.getWeather().name())
+            .put("wind", now.getWind().name())
+            .put("windDirection", now.getWindDirection().name())
+            .put("windMin", now.getWindMin().name())
+            .put("windMax", now.getWindMax().name())
+            .put("shiftingWindDirection", now.shiftingWindDirection())
+            .put("shiftingWindStrength", now.shiftingWindStrength())
+            .put("light", now.getLight().name())
+            .put("fog", now.getFog().name())
+            .put("blowingSand", now.getBlowingSand().name())
+            .put("temperature", now.getTemperature())
+            .put("atmosphere", now.getAtmosphere().name())
+            .put("taint", now.getAtmosphericTaint().name())
+            .put("gravity", now.getGravity())
+            .put("emi", now.getEMI().name())
+            .put("terrainAffected", now.isTerrainAffected());
+    }
+
+    private static final String[] MINES = {"conventional", "commandDetonated", "vibrabomb", "active", "emp", "inferno", "tripwire", "pitfall"};
+
+    /** The minefields this player knows of, as [x, y, kind, density, setting, player number]. */
+    static ArrayNode minefields(Game g) {
+        var known = new ArrayList<Minefield>();
+        for (var hexes = g.getMinedCoords(); hexes.hasMoreElements(); ) {
+            known.addAll(g.getMinefields(hexes.nextElement()));
+        }
+        known.sort(Comparator.comparingInt((Minefield m) -> m.getCoords().getY()).thenComparingInt(m -> m.getCoords().getX())
+            .thenComparingInt(Minefield::getType).thenComparingInt(Minefield::getPlayerId));
+        ArrayNode rows = JSON.createArrayNode();
+        for (Minefield m : known) {
+            rows.addArray().add(m.getCoords().getX()).add(m.getCoords().getY())
+                .add(m.getType() >= 0 && m.getType() < MINES.length ? MINES[m.getType()] : "type" + m.getType())
+                .add(m.getDensity()).add(m.getSetting()).add(m.getPlayerId());
+        }
+        return rows;
+    }
+
+    /** The build of a bot that plays on this computer: Queen and Council also have a program and its settings. */
+    private static void describeBot(ObjectNode row, AIType type) {
+        row.put("botType", labelForAIType(type)).put("build", BUILD.path("tag").asText());
+        String role = type == null ? null : type.nativeRole();
+        if (role == null) {
+            return;
+        }
+        JsonNode built = BUILD.path("settings").path(role);
+        ObjectNode settings = JSON.createObjectNode();
+        for (String name : SETTINGS) {
+            String value = System.getenv(name);
+            JsonNode preset = built.path(name);
+            if (knownSetting(name, value)) settings.put(name, value);
+            else if (value == null && (preset.isTextual() || preset.isNumber()) && knownSetting(name, preset.asText())) settings.set(name, preset);
+        }
+        row.set("settings", built.isObject() || !settings.isEmpty() ? settings : null);  // null: staged without a word on them
+    }
+
+    /**
+     * "crew": hits taken and whether unconscious, for each crew member; "inCommand": the one who pilots; and that one's skills.
+     * Six hits are death. Names stay out: players type them.
+     */
+    private static ObjectNode crew(ObjectNode view, Crew crew) {
+        if (crew == null) {
+            return view;
+        }
+        ArrayNode members = view.putArray("crew");
+        for (int i = 0; i < crew.getSlotCount(); i++) {
+            members.addArray().add(crew.getHits(i)).add(crew.isUnconscious(i));
+        }
+        return view.put("inCommand", crew.getCurrentPilotIndex()).put("gunnery", crew.getGunnery()).put("piloting", crew.getPiloting());
     }
 
     private static String detectBotType(
@@ -305,7 +471,15 @@ public final class GameLogCapture {
         };
     }
 
-    private static String formatTerrain(Hex hex) {
+    private static final java.util.Set<Integer> INCLINES = java.util.Set.of(Terrains.INCLINE_TOP, Terrains.INCLINE_BOTTOM, Terrains.INCLINE_HIGH_TOP,
+        Terrains.INCLINE_HIGH_BOTTOM);
+
+    /**
+     * The hex's terrain as a board file has it: name, level and, where it has a say in the game, exits: the sides to which a road, a bridge, a
+     * building or a cliff goes on. A game's map can be built again from this and the levels, also a generated one or one of several sheets.
+     * Inclines are left out: MegaMek works them out from the levels, only to draw them, and only if the player's display settings ask for it.
+     */
+    static String formatTerrain(Hex hex) {
         int[] types = hex.getTerrainTypes();
         if (types == null || types.length == 0) {
             return "";
@@ -313,7 +487,7 @@ public final class GameLogCapture {
         StringBuilder sb = new StringBuilder();
         for (int type : types) {
             Terrain t = hex.getTerrain(type);
-            if (t == null) {
+            if (t == null || INCLINES.contains(type)) {
                 continue;
             }
             if (!sb.isEmpty()) {
@@ -324,17 +498,28 @@ public final class GameLogCapture {
             int lvl = t.getLevel();
             if (lvl != Terrain.LEVEL_NONE) {
                 sb.append(':').append(lvl);
+                if (t.hasExitsSpecified() || t.getExits() != 0 || Terrains.exitableTerrain(type)) {
+                    sb.append(':').append(t.getExits());
+                }
             }
         }
         return sb.toString();
     }
 
-    private static boolean looksLikeLocalPath(String value) {
-        if (value == null) {
-            return false;
-        }
-        String lower = value.toLowerCase(Locale.ROOT);
-        return lower.contains(":\\") || lower.contains("/users/") || lower.contains("\\users\\");
+    private static boolean safeOption(String name, String value) {
+        if (value.equals("true") || value.equals("false") || value.matches("-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?")) return true;
+        // Imported CHOICE options can contain arbitrary strings. Only keep the choices offered for this key.
+        return switch (name) {
+            case OptionsConstants.RULES_SYSTEM -> List.of(OptionsConstants.RULES_CORE, OptionsConstants.RULES_TW).contains(value);
+            case OptionsConstants.ALLOWED_TECH_LEVEL -> List.of(megamek.common.TechConstants.T_SIMPLE_NAMES).contains(value);
+            case OptionsConstants.GAME_MASTER_VOTE_THRESHOLD -> List.of(OptionsConstants.GAME_MASTER_VOTE_UNANIMOUS,
+                    OptionsConstants.GAME_MASTER_VOTE_MAJORITY).contains(value);
+            case OptionsConstants.ADVANCED_GHOST_TARGET_MODE -> List.of(OptionsConstants.GHOST_TARGET_MODE_LEGACY,
+                    OptionsConstants.GHOST_TARGET_MODE_STANDARD).contains(value);
+            case OptionsConstants.ADVANCED_NEURAL_INTERFACE_MODE -> List.of(OptionsConstants.NEURAL_INTERFACE_MODE_OFF,
+                    OptionsConstants.NEURAL_INTERFACE_MODE_PILOT_ONLY, OptionsConstants.NEURAL_INTERFACE_MODE_FULL_TRACKING).contains(value);
+            default -> false;
+        };
     }
 
     static ObjectNode capture(Game g, int side) {
@@ -344,7 +529,7 @@ public final class GameLogCapture {
     public static CapturedFrame captureWithDecisions(Game g, int side, long decisionCursor) {
         var units = roster(g);
         if (units.stream().noneMatch(u -> GameLogCapture.side(u) == side)) {
-            throw new IllegalStateException("A player seat is required");
+            throw new Unavailable("A player seat is required");
         }
         int activeId = (g.getTurn() instanceof SpecificEntityTurn st) ? st.getEntityNum() : -1;
         var rec = JSON.createObjectNode()
@@ -375,6 +560,7 @@ public final class GameLogCapture {
                 .put("unit", "Mek " + (i + 1))
                 .put("x", e.getPosition().getX())
                 .put("y", e.getPosition().getY())
+                .put("elevation", e.getElevation())
                 .put("facing", e.getFacing())
                 .put("secondaryFacing", e.getSecondaryFacing())
                 .put("armor", Math.max(0, e.getTotalArmor()))
@@ -385,9 +571,12 @@ public final class GameLogCapture {
                 .put("destroyed", e.isDestroyed())
                 .put("immobile", e.isImmobile())
                 .put("moved", moveType != EntityMovementType.MOVE_NONE)
+                .put("done", e.isDone())
                 .put("mpUsed", Math.max(0, e.mpUsed))
                 .put("moveType", moveType.name())
                 .put("hexesMoved", Math.max(0, e.delta_distance));
+
+            crew(v, e.getCrew());
 
             ArrayNode armorLocs = v.putArray("armorLocs");
             for (int loc : FRONT_LOCS) {
@@ -400,6 +589,13 @@ public final class GameLogCapture {
             ArrayNode internalLocs = v.putArray("internalLocs");
             for (int loc : FRONT_LOCS) {
                 internalLocs.add(Math.max(0, e.getInternal(loc)));
+            }
+
+            ArrayNode breached = v.putArray("breached");
+            for (int loc : FRONT_LOCS) {
+                if (e.getLocationStatus(loc) == ILocationExposureStatus.BREACHED) {
+                    breached.add(e.getLocationAbbr(loc));
+                }
             }
 
             ArrayNode weaponsArr = v.putArray("weapons");
@@ -444,23 +640,41 @@ public final class GameLogCapture {
             }
         }
         if (views.isEmpty()) {
-            throw new IllegalStateException("No active units");
+            throw new Unavailable("No active units");
         }
 
-        BotDecisionLog.DrainResult drained = BotDecisionLog.drainSince(decisionCursor);
-        ArrayNode decisionsArr = rec.putArray("decisions");
+        return new CapturedFrame(rec, decisions(g, decisionCursor, rec));
+    }
+
+    // Only fixed text from UnifiedNativeBot, even if a future caller passes a program reply.
+    private static final java.util.Set<String> REASONS = java.util.Set.of("", "Double Blind is on", "hidden units",
+            "the bot program is not running", "a unit or rule it does not support", "its route could not be played",
+            "it took too long to decide", "a situation it does not support");
+    private static final java.util.Set<String> PHASES = java.util.Set.of("GAME", "DEPLOYMENT", "MOVEMENT", "FIRING", "PHYSICAL",
+            "deployment", "movement", "firing", "physical", "turn");
+    private static final Pattern SUMMARY = Pattern.compile("move|fire|physical|target=-?\\d+ weapons=\\d+"
+            + "|dest=Coords \\(-?\\d+, -?\\d+\\); \\d+ f=\\d+"
+            + "|dest=\\((?:-?\\d+,-?\\d+|-,-)\\) f=-?\\d+ mp=\\d+ MOVE_(?:NONE|WALK|RUN|JUMP|SPRINT|SKID|CAREFUL_STAND)"
+            + "|kind=(?:physical|(?:Punch|Kick|Club|Push|Charge|Dfa|BrushOff|Thrash)AttackAction) target=-?\\d+ actions=\\d+");
+
+    /** Puts the bots' reasons since the given one into the row, and says which is the last. */
+    static long decisions(Game g, long since, ObjectNode row) {
+        BotDecisionLog.DrainResult drained = BotDecisionLog.drainSince(since);
+        ArrayNode decisionsArr = row.putArray("decisions");
         for (BotDecisionLog.Entry entry : drained.entries()) {
+            String reason = GameLogDesigns.scrub(g, entry.reason());
+            String summary = GameLogDesigns.scrub(g, entry.summary());
             decisionsArr.addObject()
                 .put("seq", entry.seq())
                 .put("round", entry.round())
-                .put("phase", entry.phase())
+                .put("phase", PHASES.contains(entry.phase()) ? entry.phase() : "unknown")
                 .put("entityId", entry.entityId())
-                .put("botType", entry.botType())
+                .put("botType", AIType.OFFERED.stream().anyMatch(type -> type.displayName().equals(entry.botType())) ? entry.botType() : "unknown")
                 .put("fallback", entry.fallback())
-                .put("reason", entry.reason())
-                .put("summary", entry.summary());
+                .put("reason", REASONS.contains(reason) ? reason : "unknown")
+                .put("summary", SUMMARY.matcher(summary).matches() ? summary : "");
         }
-        return new CapturedFrame(rec, drained.cursor());
+        return drained.cursor();
     }
 
     static void append(Path file, JsonNode node) throws IOException {

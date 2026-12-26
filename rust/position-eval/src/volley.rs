@@ -16,6 +16,8 @@ struct Shooter {
     modifiers: [i32; 4],
     cooling: u64,
     mounts: Vec<(WeaponType, u8, bool, bool, u16, bool)>,
+    /// Rounds of every load of the launchers whose load follows the distance.
+    loads: Vec<u16>,
 }
 impl Shooter {
     fn new(a: &Mech, net: f64) -> Self {
@@ -49,6 +51,7 @@ impl Shooter {
             ],
             cooling: net.to_bits(),
             mounts,
+            loads: a.weapons[..a.num_weapons as usize].iter().flat_map(|w| w.wtype.loads()).map(|&x| a.ammo_for(x)).collect(),
         }
     }
 }
@@ -65,9 +68,11 @@ pub(super) struct Target {
     spot: Option<i32>,
     ecm: bool,
     guided: bool,
+    /// What heat does to it, if the shooter has a plasma weapon: it follows the target's heat, guns and armour.
+    heat: u64,
 }
 impl Target {
-    pub(super) fn new(b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
+    pub(super) fn new(board: &Board, a: &Mech, b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
         Self {
             pos: b.pos,
             prone: b.prone,
@@ -79,6 +84,11 @@ impl Target {
             spot,
             ecm,
             guided,
+            heat: if a.weapons[..a.num_weapons as usize].iter().any(|w| w.wtype.is_plasma()) {
+                bot_sim::heat_worth::key(board, b)
+            } else {
+                0
+            },
         }
     }
 }

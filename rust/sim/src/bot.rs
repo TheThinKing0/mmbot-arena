@@ -2,13 +2,14 @@
 
 use crate::combat::{
     check_pilot_wakeup, compute_movement_order, find_indirect_spotter_mod,
-    is_under_enemy_ecm, kick_to_hit, leg_hit_frac, melee_to_hit, prob_2d6,
+    is_under_enemy_ecm, kick_to_hit, leg_hit_frac, melee_to_hit_on, prob_2d6,
     punch_to_hit_with_twist, resolve_physical_phase, resolve_weapon_phase,
-    roll_initiative, weapon_to_hit_precomputed, GameState, PhysicalDeclaration, PhysicalKind,
+    roll_initiative, GameState, PhysicalDeclaration, PhysicalKind,
     WeaponDeclaration,
 };
-use crate::combat::{aimed_shot, is_rapid_fire, torso_hit_fracs, weapon_to_hit_full, AimedShot, NO_AIM};
+use crate::combat::{aimed_shot, is_rapid_fire, torso_hit_fracs, weapon_to_hit_full, AimedShot, PhysTable, NO_AIM};
 use crate::hex::{Board, Coord};
+use crate::loads::Reload;
 use crate::los::{compute_los, hit_arc, Arc, LosResult};
 use crate::mech::{Mech, MoveMode, LOC_LA, LOC_RA, MAX_WEAPONS};
 use crate::movement::{enumerate_moves, MoveCandidate, MoveScratch};
@@ -204,7 +205,7 @@ pub struct Salvo {
     pub twist: i8,
     pub single_mask: u32,
     /// LB-X autocannons of `mask` that fire their other load.
-    pub other_load: u32,
+    pub other_load: Reload,
 }
 
 /// Ammunition is scarce below this many two-shot volleys of every ready gun of the type.
@@ -251,7 +252,7 @@ pub fn best_salvo_vs_target_precomputed_ex(
     } else if hex.water == 1 {
         attacker.leg_heat_sinks.min(6)
     } else {
-        0
+        crate::ground::snow_cooling(hex, attacker)
     };
     let cooling = (attacker.base_cooling() as i32) + (water_bonus as i32);
     let stealth_heat = if attacker.stealth_active { 10 } else { 0 };
@@ -276,8 +277,8 @@ pub fn best_salvo_vs_target_precomputed_ex(
     let mut best_heat = 0u8;
     let mut best_twist = 0i8;
     let mut best_single = 0u32;
-    let mut best_other = 0u32;
-    let other_loads = crate::lbx::other_loads(attacker, target, tgt_hit_arc);
+    let mut best_other = Reload::NONE;
+    let other_loads = crate::loads::other_loads(attacker, target, tgt_hit_arc);
 
     // Item ids: weapon index, or weapon index + MAX_WEAPONS for the second shot.
     let mut items = [(0usize, 0.0f32, 0u8, 0.0f32); 2 * MAX_WEAPONS];
@@ -288,15 +289,30 @@ pub fn best_salvo_vs_target_precomputed_ex(
     } else {
         &[None]
     };
+    // Whether a weapon can fire at all does not hang on the twist: asked once for each weapon, of the attacker and of its copies
+    // with the other loads (`Loads::place`). The shared facts name no weapon and no load, so one set serves them all.
+    let fit = |unit: &Mech| (0..unit.num_weapons as usize).fold(0u32, |m, w| m | u32::from(crate::combat::fit_to_fire(unit, target, w)) << w);
+    let mut fits = [fit(attacker), 0, 0];
+    if let Some(o) = &other_loads {
+        for (k, unit) in o.mechs().enumerate() { fits[k + 1] = fit(unit); }
+    }
+    let facts = crate::combat::PairFacts::default();
     for &twist in twists { for &propped in prop {
         let mut n = 0usize;
-        let mut other = 0u32;
+        let mut plasma = [None; MAX_WEAPONS];
+        let mut heats = crate::heat_worth::Heats::on(board, target);
+        let mut other = Reload::NONE;
         for w_idx in 0..(attacker.num_weapons as usize) {
             if propped.is_some_and(|a| attacker.weapons[w_idx].limb() == a) {
                 continue;
             }
-            let (attacker, shot, switched) = crate::lbx::better_load(attacker, &other_loads, w_idx, |a| {
-                weapon_to_hit_precomputed(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, enemy_ecm_affects)
+            let (attacker, shot, switched) = crate::loads::better_load(attacker, &other_loads, w_idx, |a| {
+                let shot = if fits[other_loads.as_ref().map_or(0, |o| o.place(a))] >> w_idx & 1 == 0 { None } else {
+                    crate::combat::weapon_to_hit_fit(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, enemy_ecm_affects, &facts)
+                };
+                #[cfg(feature = "check_hits")]
+                assert_eq!(shot, crate::combat::weapon_to_hit_precomputed(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, enemy_ecm_affects));
+                shot
             });
             other |= switched;
             if let Some((tn, pc, is_indirect)) = shot {
@@ -312,8 +328,8 @@ pub fn best_salvo_vs_target_precomputed_ex(
                     spec.cluster_mod as i32
                 };
                 if !enemy_ecm_affects {
-                    if !is_indirect && w.has_artemis_iv && (spec.is_lrm || spec.is_srm) {
-                        cmod += 2;
+                    if !is_indirect && w.guided() {
+                        cmod += w.guidance_bonus();
                     } else if target.narc_attached && (spec.is_lrm || spec.is_srm) {
                         cmod += 2;
                     }
@@ -321,7 +337,9 @@ pub fn best_salvo_vs_target_precomputed_ex(
                     cmod = 0;
                 }
                 let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, target), cmod) * hit_scale;
+                let points = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, target), cmod) * hit_scale;
+                let edmg = points + p * hit_scale * crate::heat_worth::of(board, w.wtype, target);
+                plasma[w_idx] = w.wtype.is_plasma().then_some((p * hit_scale, points));
                 if is_rapid_fire(&spec) {
                     crate::los::count_rule(crate::los::RULE_SINGLE_SHOT);
                     let one = p * (w.wtype.damage_at_range(dist) as f32) * hit_scale;
@@ -362,6 +380,7 @@ pub fn best_salvo_vs_target_precomputed_ex(
         let mut second = 0u32;
 
         for i in 0..n {
+            crate::heat_worth::reprice(&mut items[..n], i, &plasma, &mut heats, |w| attacker.weapons[w].wtype);
             let (id, edmg, wh, _) = items[i];
             let w_idx = id % MAX_WEAPONS;
             if id >= MAX_WEAPONS {
@@ -388,6 +407,9 @@ pub fn best_salvo_vs_target_precomputed_ex(
             }
             if wh == 0 || heat_sum + (wh as i32) <= max_weapon_heat {
                 mask |= 1u32 << w_idx;
+                if let Some((hit, _)) = plasma[w_idx] {
+                    heats.add(attacker.weapons[w_idx].wtype, hit);
+                }
                 dmg_sum += edmg;
                 heat_sum += wh as i32;
                 if is_rapid_fire(&spec) {
@@ -402,7 +424,7 @@ pub fn best_salvo_vs_target_precomputed_ex(
             best_heat = heat_sum as u8;
             best_twist = twist;
             best_single = rapid & !second;
-            best_other = other & mask;
+            best_other = other.only(mask);
         }
     } }
 
@@ -428,7 +450,7 @@ pub struct AimPlan {
     /// Heat saved by Ultra autocannons switched to one shot.
     pub heat_saved: u8,
     /// LB-X autocannons that change the load they were planned with.
-    pub switched: u32,
+    pub switched: Reload,
 }
 
 /// The aim against an immobile target (Core p.70), or None; `aiming::plan_aim` is the choice that also aims at targets that
@@ -475,6 +497,7 @@ pub fn plan_aim(
     let mut shots = [Shot::default(); MAX_WEAPONS];
     let mut n = 0usize;
     let mut any_double = false;
+    let mut heats = crate::heat_worth::Heats::on(board, t);
     for w in 0..(a.num_weapons as usize) {
         if mask & (1u32 << w) == 0 {
             continue;
@@ -486,7 +509,8 @@ pub fn plan_aim(
         let spec = wt.spec();
         let double = is_rapid_fire(&spec) && single_mask & (1u32 << w) == 0 && a.ammo_for(wt) >= 2;
         any_double |= double;
-        let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, indirect));
+        let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, indirect))
+            + heats.add(wt, prob_2d6(tn)) / prob_2d6(tn).max(1e-6);
         let one = if is_rapid_fire(&spec) { wt.damage_at_range(dist) as f32 } else { full };
         shots[n] = Shot { w, tn, cover, indirect, one, full, double, heat: spec.heat };
         n += 1;
@@ -585,7 +609,7 @@ pub fn plan_aim(
         return None;
     }
     crate::los::count_rule(crate::los::RULE_AIMED_SHOT);
-    Some(AimPlan { aim: best.3, single_mask: best.4, edmg_delta: best.1 - base.1, kill_bonus: best.2, heat_saved: best.5, switched: 0 })
+    Some(AimPlan { aim: best.3, single_mask: best.4, edmg_delta: best.1 - base.1, kill_bonus: best.2, heat_saved: best.5, switched: Reload::NONE })
 }
 
 /// Best direct-fire salvo under a heat cap. Returns `(expected_damage, weapon_mask, weapon_heat, best_torso_twist)`.
@@ -717,7 +741,7 @@ pub fn choose_weapon_declaration(
             continue;
         }
         let focus_mult = 1.0 + (1.0 - target.health_frac()) * 0.5;
-        let loaded = crate::lbx::switched(mechs, mech_idx, salvo.other_load);
+        let loaded = crate::loads::switched(mechs, mech_idx, salvo.other_load);
         let plan = plan_aim(board, &loaded, mech_idx, t_idx, twist, false, mask, salvo.single_mask, focus_mult);
         if let Some(p) = &plan {
             edmg += crate::aiming::score_delta(attacker, p);
@@ -735,7 +759,7 @@ pub fn choose_weapon_declaration(
                 aim: plan.map_or(NO_AIM, |p| p.aim),
                 single_mask: plan.map_or(salvo.single_mask, |p| p.single_mask),
                 bin: crate::combat::NO_BIN,
-                other_load: salvo.other_load ^ plan.map_or(0, |p| p.switched),
+                other_load: plan.map_or(salvo.other_load, |p| salvo.other_load.then(p.switched, attacker)),
             };
         }
     }
@@ -760,6 +784,13 @@ pub fn best_physical(
     best_physical_prior(board,mechs,mech_idx,None)
 }
 
+/// The swings of built-in weapons, with each hit table (Core p.81), and of a club.
+const PHYSICAL_WEAPONS: [(PhysicalKind, PhysTable); 7] = [
+    (PhysicalKind::MeleeLeft, PhysTable::Full), (PhysicalKind::MeleeLeft, PhysTable::Punch), (PhysicalKind::MeleeLeft, PhysTable::Kick),
+    (PhysicalKind::MeleeRight, PhysTable::Full), (PhysicalKind::MeleeRight, PhysTable::Punch), (PhysicalKind::MeleeRight, PhysTable::Kick),
+    (PhysicalKind::Club, PhysTable::Full),
+];
+
 pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
                                  prefix:Option<&crate::phase_history::PhysicalPrefix>) -> (PhysicalDeclaration,f32) {
     let attacker = &mechs[mech_idx];
@@ -767,7 +798,7 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
         attacker_idx: mech_idx,
         target_idx: mech_idx,
         kind: PhysicalKind::None,
-        physical_twist: attacker.torso_twist,
+        physical_twist: attacker.torso_twist, table: crate::combat::PhysTable::Full,
     };
     if !attacker.alive || attacker.prone || attacker.shutdown || attacker.pilot_unconscious {
         return (best, 0.0);
@@ -804,7 +835,7 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
                     attacker_idx: mech_idx,
                     target_idx: t_idx,
                     kind: PhysicalKind::Kick,
-                    physical_twist: attacker.torso_twist,
+                    physical_twist: attacker.torso_twist, table: crate::combat::PhysTable::Full,
                 };
             }
         }
@@ -826,32 +857,38 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
                         attacker_idx: mech_idx,
                         target_idx: t_idx,
                         kind: PhysicalKind::Push,
-                        physical_twist: attacker.torso_twist,
+                        physical_twist: attacker.torso_twist, table: crate::combat::PhysTable::Full,
                     };
                 }
             }
         }
 
         for &tw in twists {
-            for arm in 0..2usize {
-                use crate::mech::MeleeWeapon::{Club, TreeClub};
-                let hit = if prefix.is_some() && matches!(attacker.melee_weapon[arm], Club | TreeClub) {
-                    // check_action accepts one found club, on the right arm's slot.
-                    if arm == 1 { crate::phase_history::found_club_tn(board, attacker, target, tw) } else { None }
+            for (kind, table) in PHYSICAL_WEAPONS {
+                let arm = kind.weapon().unwrap();
+                if attacker.melee_weapon[arm] == crate::mech::MeleeWeapon::None {
+                    continue;
+                }
+                let club = arm == crate::mech::HELD;
+                let hit = if prefix.is_some() && club {
+                    crate::phase_history::found_club_tn(board, attacker, target, tw)
                 } else {
-                    melee_to_hit(board, attacker, target, arm, tw)
+                    melee_to_hit_on(board, attacker, target, arm, tw, table)
                 };
                 if let Some(tn) = hit {
                     let p = prob_2d6(tn);
-                    let psr_bonus = if !target.prone { 2.5 } else { 0.0 };
-                    let val = p * ((attacker.melee_damage(arm) as f32) + psr_bonus);
+                    // Of these only a club forces a Piloting Skill Roll (Core p.79).
+                    let psr_bonus = if club && !target.prone { 2.5 } else { 0.0 };
+                    let damage = attacker.melee_damage(arm);
+                    let val = p * (damage as f32 + psr_bonus + crate::load_worth::called_table(board, attacker, target, table, damage));
                     if val > best_val {
                         best_val = val;
                         best = PhysicalDeclaration {
                             attacker_idx: mech_idx,
                             target_idx: t_idx,
-                            kind: if arm == 0 { PhysicalKind::MeleeLeft } else { PhysicalKind::MeleeRight },
+                            kind,
                             physical_twist: tw,
+                            table,
                         };
                     }
                 }
@@ -873,7 +910,7 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
                     attacker_idx: mech_idx,
                     target_idx: t_idx,
                     kind,
-                    physical_twist: tw,
+                    physical_twist: tw, table: crate::combat::PhysTable::Full,
                 };
             }
         }
@@ -881,57 +918,72 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
     (best, best_val)
 }
 
-/// Core pp.82-83: a fired arm weapon rules out a push, or a punch with that arm. If the best physical attack with
-/// free arms is worth more than the arm weapons' expected damage, take all arm weapons out of the declaration.
+/// Core pp.82-83: a fired arm weapon rules out a push, or a punch or swing with that arm. Takes the weapons of one arm or
+/// of both out of the declaration if the best physical attack gains more by it than they are expected to do.
 pub fn free_arms_for_physical(board: &Board, mechs: &[Mech], decl: &mut WeaponDeclaration) {
     if !crate::move_rules::on(crate::move_rules::PUSHES) || !crate::move_rules::on(crate::move_rules::FREE_ARMS) {
         return;
     }
     let i = decl.attacker_idx;
-    let loaded = crate::lbx::switched(mechs, i, decl.other_load);
+    let loaded = crate::loads::switched(mechs, i, decl.other_load);
     let mechs = &loaded[..];
     let a = &mechs[i];
     if !a.alive || a.prone || a.shutdown || a.pilot_unconscious {
         return;
     }
     let all = decl.weapon_mask | decl.secondary_weapon_mask;
-    let arm_mask = (0..a.num_weapons as usize)
-        .filter(|&w| all & (1 << w) != 0 && a.weapons[w].arm().is_some())
-        .fold(0u32, |m, w| m | (1 << w));
-    if arm_mask == 0 || !mechs.iter().any(|e| e.alive && e.team != a.team && e.pos.distance(a.pos) == 1) {
+    let arms = [LOC_LA, LOC_RA].map(|l| (0..a.num_weapons as usize)
+        .filter(|&w| all & (1 << w) != 0 && a.weapons[w].arm() == Some(l))
+        .fold(0u32, |m, w| m | (1 << w)));
+    if arms == [0; 2] || !mechs.iter().any(|e| e.alive && e.team != a.team && e.pos.distance(a.pos) == 1) {
         return;
     }
-    let free = best_physical(board, mechs, i).1;
-    let mut fired = mechs.to_vec();
-    for w in 0..a.num_weapons as usize {
-        if arm_mask & (1 << w) != 0 {
-            fired[i].arm_fired_this_turn[usize::from(a.weapons[w].limb() == LOC_RA)] = true;
+    // The best physical attack if the weapons of `mask` do not fire.
+    let physical = |mask: u32| {
+        let mut fired = mechs.to_vec();
+        for (k, arm) in arms.iter().enumerate() {
+            fired[i].arm_fired_this_turn[k] |= arm & !mask != 0;
         }
-    }
-    let gain = free - best_physical(board, &fired, i).1;
-    if gain <= 0.0 {
-        return;
-    }
-    let mut lost = 0.0f32;
-    for w in 0..a.num_weapons as usize {
-        if arm_mask & (1 << w) == 0 {
+        best_physical(board, &fired, i).1
+    };
+    let value = |fired: u32| {
+        let targets = [Some(decl.target_idx), decl.secondary_target_idx];
+        let mut heats = targets.map(|t| crate::heat_worth::Heats::on(board, &mechs[t.unwrap_or(decl.target_idx)]));
+        let mut sum = 0.0f32;
+        for w in (0..a.num_weapons as usize).filter(|w| fired >> w & 1 == 1) {
+            let primary = decl.weapon_mask & (1 << w) != 0;
+            let t = if primary { decl.target_idx } else { decl.secondary_target_idx.unwrap_or(decl.target_idx) };
+            if let Some((tn, _, indirect)) = weapon_to_hit_full(board, mechs, i, t, w, decl.torso_twist, !primary) {
+                let wt = a.weapons[w].wtype;
+                sum += prob_2d6(tn) * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect));
+                sum += heats[usize::from(!primary)].add(wt, prob_2d6(tn));
+            }
+        }
+        sum
+    };
+    let (now, whole) = (physical(0), value(arms[0] | arms[1]));
+    // Reversed arms bar every attack with an arm and turn back together (Core p.62).
+    let reversed = decl.torso_twist == crate::combat::ARMS_REVERSED;
+    let mut best = (0.0f32, 0u32);
+    for mask in [arms[0] | arms[1], arms[0], arms[1]] {
+        if mask == 0 || reversed && mask != arms[0] | arms[1] {
             continue;
         }
-        let primary = decl.weapon_mask & (1 << w) != 0;
-        let t = if primary { decl.target_idx } else { decl.secondary_target_idx.unwrap_or(decl.target_idx) };
-        if let Some((tn, _, indirect)) = weapon_to_hit_full(board, mechs, i, t, w, decl.torso_twist, !primary) {
-            let wt = a.weapons[w].wtype;
-            lost += prob_2d6(tn) * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect));
+        let gain = physical(mask) - now;
+        let net = gain - (whole - value((arms[0] | arms[1]) & !mask));
+        if gain > 0.0 && net > best.0 {
+            best = (net, mask);
         }
     }
-    if gain > lost {
-        if decl.torso_twist == crate::combat::ARMS_REVERSED {
+    let arm_mask = best.1;
+    if arm_mask != 0 {
+        if reversed {
             decl.torso_twist = 0; // arms kept free are not reversed either (Core p.62)
         }
         decl.weapon_mask &= !arm_mask;
         decl.secondary_weapon_mask &= !arm_mask;
         decl.single_mask &= !arm_mask;
-        decl.other_load &= !arm_mask;
+        decl.other_load = decl.other_load.only(!arm_mask);
         for w in 0..MAX_WEAPONS {
             if arm_mask & (1 << w) != 0 {
                 decl.aim[w] = crate::combat::AIM_NONE;
@@ -1151,15 +1203,19 @@ pub fn score_move_candidate_with_ctx(
     if cand.end_prone {
         score -= 4.0;
     }
-    if cand.mode == crate::mech::MoveMode::Run && cand.entered_water {
-        score -= 2.0; // Core pp.45, 51: running into water forces a roll
-    }
-    score -= 2.0 * f32::from(crate::ground::count(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand)); // Core p.122
-    if cand.mode == crate::mech::MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
-        score -= 3.0;
-    }
-    if cand.mode == crate::mech::MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
-        score -= 3.0;
+    if let Some(risk) = crate::fall_risk::charge(board, mechs, mech_idx, cand, 1.05, 2.0) {
+        score -= risk;
+    } else {
+        if cand.mode == crate::mech::MoveMode::Run && cand.entered_water {
+            score -= 2.0; // Core pp.45, 51: running into water forces a roll
+        }
+        score -= 2.0 * f32::from(crate::ground::count(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand)); // Core p.122
+        if cand.mode == crate::mech::MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
+            score -= 3.0;
+        }
+        if cand.mode == crate::mech::MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
+            score -= 3.0;
+        }
     }
     score -= (cand.heat as f32) * 0.15;
     // Core pp.83, 114: chance of being pushed off the map times the unit's worth.

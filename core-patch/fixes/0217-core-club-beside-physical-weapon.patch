@@ -21,7 +21,7 @@
      }
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -462,6 +462,11 @@
+@@ -517,6 +517,11 @@
          return false;
      }
  
@@ -35,7 +35,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -544,6 +544,12 @@
+@@ -592,6 +592,12 @@
          return true;
      }
  

@@ -5,7 +5,7 @@
 #   ./make-patched.sh MEGAMEK_DIR [--commit] [--build] [--test]
 #
 #   --clone DIR   clone MegaMek into DIR/megamek (DIR is created and must not exist yet)
-#   --ref REF     commit, tag or branch to check out after cloning (default: 0ac3c79, the commit the fixes are
+#   --ref REF     commit, tag or branch to check out after cloning (default: 32eca55, the commit the fixes are
 #                 cut against; "main" is MegaMek's current development line, which the nightly builds come from)
 #   MEGAMEK_DIR   use an existing MegaMek checkout instead (it must have no uncommitted changes)
 #   --commit      commit each fix on its own (message: the fix's title); with --clone, on a new branch core-rules
@@ -19,8 +19,8 @@
 # The same script for PowerShell: make-patched.ps1.
 
 set -u
-PIN=0ac3c79d3818d11e37341186fe885e2119ddd973
-PIN_SHORT=0ac3c79
+PIN=32eca550339e172153cac4db084e228dd80cc945
+PIN_SHORT=32eca55
 MEGAMEK_URL=https://github.com/MegaMek/megamek.git
 MMDATA_URL=https://github.com/MegaMek/mm-data.git
 HERE=$(cd "$(dirname "$0")" && pwd)

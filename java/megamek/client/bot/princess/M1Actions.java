@@ -90,7 +90,8 @@ final class M1Actions {
                 check(loc >= 0 && slot >= 0 && target != null, "XHEX mapping");
                 var mod = megamek.common.compute.Compute.getSecondaryTargetMod(g, a, target);
                 boolean secondary = mod != null && mod.getValue() > 0;
-                check(secondary == unitShots, "unsupported accepted hex order");
+                // Beside shots at a unit the hex is primary if only the hex is in the forward arc (Core p.64)
+                check(!secondary || unitShots, "unsupported accepted hex order");
                 rows.append("XHEX\t").append(a.getId()).append('\t').append(loc).append(':').append(slot)
                     .append('\t').append(target.getPosition().getX()).append('\t').append(target.getPosition().getY())
                     .append('\t').append(secondary ? 1 : 0).append('\t').append(twist).append('\n');

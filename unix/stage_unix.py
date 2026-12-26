@@ -31,7 +31,7 @@ SCRIPTS = ("install.sh", "play.sh", "common.sh")
 PACKAGE = "megamek/client/bot/princess/"
 CLASSES = ("LeagueSeat", "UnifiedNativeBot", "GameLogCapture")
 WINDOWS_LICENCES = {"gcc-runtime-exception.txt", "mingw-w64-runtime-12.txt", "winpthreads-12.txt"}
-DOWNLOAD_MB = {"8780a2d67bca66c4dde64255a7fc6b241eb67795": 541}  # measured, .tar.gz; GitHub does not announce the size
+DOWNLOAD_MB = {"8780a2d67bca66c4dde64255a7fc6b241eb67795": 541, "09e533ba8696a7ab031ae510250f4f455b52d620": 541}  # .tar.gz; the first measured, the second by the size of git archive; GitHub does not announce the size
 
 
 def sha256(data: bytes) -> str:
@@ -70,7 +70,6 @@ def unix_sources(src: Path, windows_pins: dict[str, str], pins: dict[str, list[s
     log = replace(log, "Windows local application data is redirected to a network path.", "The Game Log folder is on a network path.")
     log = replace(log, "Windows local Game log storage is unavailable.", "The Game Log folder is unavailable.")
     log = replace(log, f'Path kit = root.resolve("{product.NAME}");', "Path kit = root;")
-    log = replace(log, 'lower.contains("/users/")', 'lower.contains("/users/") || lower.contains("/home/")')
     path.write_text(log, encoding="utf-8", newline="\n")
 
 

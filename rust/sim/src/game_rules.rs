@@ -76,24 +76,33 @@ const ALL: u32 = 33554431 | NAMED_BIN | CHARGE_DFA_ORDER | RUN_FLOODS_LEG | ATTA
 const UNSET: u64 = u64::MAX;
 
 thread_local! {
-    static STAGES: Cell<u64> = const { Cell::new(UNSET) };
     static COUNTS: Cell<[u32; N_COUNTS]> = const { Cell::new([0; N_COUNTS]) };
     static OPTIONS: Cell<Option<RulesOptions>> = const { Cell::new(None) };
+}
+// Read in inner loops: see thread_number.rs.
+crate::thread_number! {
+    static STAGES: u64 = UNSET;
+    static PHYS_NO_CAP: bool = false;
 }
 
 #[inline]
 fn stages() -> u32 {
-    STAGES.with(|c| {
-        if c.get() == UNSET {
-            let v = if std::env::var("BOT_GAME_RULES_OFF").is_ok_and(|v| v == "1") {
-                0
-            } else {
-                std::env::var("BOT_GAME_RULES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(ALL) & ALL
-            };
-            c.set(u64::from(v));
-        }
-        c.get() as u32
-    })
+    let v = STAGES.get();
+    if v != UNSET {
+        return v as u32;
+    }
+    stages_from_environment()
+}
+
+#[cold]
+fn stages_from_environment() -> u32 {
+    let v = if std::env::var("BOT_GAME_RULES_OFF").is_ok_and(|v| v == "1") {
+        0
+    } else {
+        std::env::var("BOT_GAME_RULES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(ALL) & ALL
+    };
+    STAGES.set(u64::from(v));
+    v
 }
 
 /// True when stage `s` is on.
@@ -116,10 +125,6 @@ pub fn set_all_off(off: bool) {
 /// Set the stage mask on this thread.
 pub fn set_stages(mask: u32) {
     STAGES.with(|c| c.set(u64::from(mask & ALL)));
-}
-
-thread_local! {
-    static PHYS_NO_CAP: Cell<bool> = const { Cell::new(false) };
 }
 
 /// True while `alternating_turns::physical_turn_eligible` asks for target numbers above 12.

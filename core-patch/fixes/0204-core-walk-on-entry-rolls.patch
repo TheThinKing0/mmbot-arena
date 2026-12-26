@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4037,10 +4037,15 @@
+@@ -4075,10 +4075,15 @@
  
              // check if we've moved into rubble
              boolean isLastStep = step.equals(md.getLastStep());
@@ -17,7 +17,7 @@
                                                  curPos,
                                                  isLastStep,
                                                  isPavementStep);
-@@ -4378,7 +4383,7 @@
+@@ -4416,7 +4421,7 @@
              }
  
              // check if we've moved into water
@@ -26,7 +26,7 @@
              if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
                  // Swarmers need special handling.
                  final int swarmerId = entity.getSwarmAttackerId();
-@@ -4391,7 +4396,7 @@
+@@ -4429,7 +4434,7 @@
  
                  // Now do the skill check.
                  entity.setFacing(curFacing);

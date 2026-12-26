@@ -26,7 +26,7 @@ pub const NUM_TEMPLATES: usize = 12;
 pub const MAX_WEAPONS: usize = 20;
 pub const MAX_AMMO_BINS: usize = 12;
 /// The largest game the bots play, both sides together.
-pub const MOST_UNITS: usize = 16;
+pub const MOST_UNITS: usize = 48;
 
 /// Location that receives transferred damage; `None` for HD and CT.
 #[inline(always)]
@@ -95,11 +95,25 @@ pub enum MeleeWeapon {
     Hatchet = 1, // tons / 5 up, -1 to hit (Core p.79)
     Sword = 2,   // tons / 10 up + 1, -2 to hit (Core p.79)
     Mace = 3,    // tons / 4 up, +1 to hit, no roll on a miss (Core p.194)
-    /// A girder or limb used as a club (Core p.79), kept on the right arm's slot
+    /// A girder or limb used as a club (Core p.79)
     Club = 4,
     /// A tree used as a club, gone after one hit (Core p.79)
     TreeClub = 5,
+    RetractableBlade = 6, // tons / 10 up, -2 to hit, also without a working hand (Core pp.194-195)
 }
+
+/// An anti-missile system (Core p.206).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ams {
+    pub mounted: bool,
+    pub lost: bool,
+    pub loc: u8,
+    pub rear: bool,
+}
+pub const MAX_AMS: usize = 4;
+
+/// Place of a club found on the field in `Mech::melee_weapon`, after the built-in weapons of the two arms.
+pub const HELD: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -249,6 +263,52 @@ pub enum WeaponType {
     ClanLB5XSlug = 125,
     ClanLB10XSlug = 126,
     ClanLB20XSlug = 127,
+    ClanImprovedHeavySmallLaser = 128,
+    ClanImprovedHeavyMediumLaser = 129,
+    ClanImprovedHeavyLargeLaser = 130,
+    HAG20 = 131,
+    HAG30 = 132,
+    HAG40 = 133,
+    LightTAG = 134,
+    ImprovedHeavyGaussRifle = 135,
+    SmallVSPLaser = 136,
+    MediumVSPLaser = 137,
+    LargeVSPLaser = 138,
+    ATM3ER = 139,
+    ATM6ER = 140,
+    ATM9ER = 141,
+    ATM12ER = 142,
+    ATM3HE = 143,
+    ATM6HE = 144,
+    ATM9HE = 145,
+    ATM12HE = 146,
+    MML3SRM = 147,
+    MML5SRM = 148,
+    MML7SRM = 149,
+    MML9SRM = 150,
+    PlasmaRifle = 151,
+    ClanPlasmaCannon = 152,
+}
+
+/// What rain, snow, wind and extreme temperatures do to every unit alike. The numbers are MegaMek's own and come with the
+/// request: Core gives rain, snow and wind no attack modifier (p.121), MegaMek plays them by Tactical Operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Weather {
+    /// Modifier of a weapon attack, by `WeaponType::wind_class`.
+    pub shots: [i8; 4],
+    /// Modifier of every piloting roll.
+    pub balance: i8,
+    /// Heat that the cold takes off each turn; less than 0 is heat added.
+    pub cooling: i8,
+    /// Gravity in tenths of a G above Terran standard, less than 0 below it (Core p.121).
+    pub gravity: i8,
+}
+impl Weather {
+    /// Damage of a fall that would be `points` on Terra, rounded up (Core p.121).
+    #[inline]
+    pub const fn fall(&self, points: u32) -> u32 {
+        if self.gravity == 0 { points } else { (points * (10 + self.gravity as i32) as u32).div_ceil(10) }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +342,8 @@ pub struct WeaponSpec {
     pub is_mrm: bool,
     pub is_atm: bool,
     pub is_gauss: bool,
+    /// Explodes at its first critical hit, for 2 points per slot (Core p.96).
+    pub explosive: bool,
     pub is_flamer: bool,
     pub is_clan: bool,
 }
@@ -321,6 +383,7 @@ const fn base_spec(
         is_mrm: false,
         is_atm: false,
         is_gauss: false,
+        explosive: false,
         is_flamer: false,
         is_clan: false,
     }
@@ -352,11 +415,120 @@ const fn pulse(mut s: WeaponSpec, to_hit_mod: i8, is_clan: bool) -> WeaponSpec {
     s
 }
 
+/// Core p.184: the cluster modifier depends on the range (`range_cluster_mod`).
+const fn hag(name: &'static str, heat: u8, rack: u8, slots: u8, shots: u16) -> WeaponSpec {
+    let mut s = base_spec(name, WeaponClass::Ballistic, heat, 1, 2, 8, 16, 24, slots);
+    s.cluster_rack = rack;
+    s.cluster_group = 5;
+    s.uses_ammo = true;
+    s.ammo_per_ton = shots;
+    s.is_gauss = true;
+    s.explosive = true;
+    s.is_clan = true;
+    s
+}
+
+/// Core p.185: damage and modifier depend on the range bracket (`damage_at_range`, `range_to_hit`). The row has those of
+/// long range.
+const fn vsp(name: &'static str, heat: u8, damage: u8, short: i32, med: i32, long: i32, slots: u8) -> WeaponSpec {
+    let mut s = base_spec(name, WeaponClass::Energy, heat, damage, 0, short, med, long, slots);
+    s.to_hit_mod = -1;
+    s
+}
+
+/// Core p.186, E33: groups of 6, the effect of Artemis IV built in. The row has standard missiles.
+const fn atm(name: &'static str, heat: u8, rack: u8, slots: u8, shots: u16) -> WeaponSpec {
+    let mut s = base_spec(name, WeaponClass::Missile, heat, 2, 4, 5, 10, 15, slots);
+    s.uses_ammo = true;
+    s.ammo_per_ton = shots;
+    s.cluster_rack = rack;
+    s.cluster_group = 6;
+    s.cluster_mod = 2;
+    s.is_atm = true;
+    s.is_clan = true;
+    s
+}
+
+/// The launcher `s` with extended-range missiles.
+const fn atm_er(mut s: WeaponSpec, name: &'static str) -> WeaponSpec {
+    (s.name, s.damage) = (name, 1);
+    (s.short_range, s.med_range, s.long_range) = (9, 18, 27);
+    s
+}
+
+/// The launcher `s` with high-explosive missiles.
+const fn atm_he(mut s: WeaponSpec, name: &'static str) -> WeaponSpec {
+    (s.name, s.damage) = (name, 3);
+    (s.min_range, s.short_range, s.med_range, s.long_range) = (0, 3, 6, 9);
+    s
+}
+
+/// Core p.186: fires LRMs or SRMs. The row has LRMs.
+const fn mml(name: &'static str, heat: u8, rack: u8, slots: u8, shots: u16) -> WeaponSpec {
+    let mut s = base_spec(name, WeaponClass::Missile, heat, 1, 6, 7, 14, 21, slots);
+    s.uses_ammo = true;
+    s.ammo_per_ton = shots;
+    s.cluster_rack = rack;
+    s.cluster_group = if rack < 5 { rack } else { 5 }; // an MML 3 has no group of five
+    s.is_lrm = true;
+    s
+}
+
+/// The launcher `s` with SRMs.
+const fn mml_srm(mut s: WeaponSpec, name: &'static str, shots: u16) -> WeaponSpec {
+    (s.name, s.damage, s.ammo_per_ton) = (name, 2, shots);
+    (s.min_range, s.short_range, s.med_range, s.long_range) = (0, 3, 6, 9);
+    (s.cluster_group, s.is_lrm, s.is_srm) = (2, false, true);
+    s
+}
+
+const fn plasma(name: &'static str, heat: u8, damage: u8, range: [i32; 3], slots: u8, is_clan: bool) -> WeaponSpec {
+    let mut s = base_spec(name, WeaponClass::Energy, heat, damage, 0, range[0], range[1], range[2], slots);
+    s.uses_ammo = true;
+    s.ammo_per_ton = 10;
+    s.is_clan = is_clan;
+    s
+}
+
+const fn improved_heavy(mut s: WeaponSpec, name: &'static str) -> WeaponSpec {
+    s.name = name;
+    s.to_hit_mod = 0;
+    s.explosive = true;
+    s
+}
+
+/// The weapon types 0 to 152. A larger number here does not build: the table would name a type that does not exist.
+const WEAPON_TYPES: usize = 153;
+static SPECS: [WeaponSpec; WEAPON_TYPES] = {
+    let mut table = [WeaponType::SmallLaser.spec_made(); WEAPON_TYPES];
+    let mut i = 0;
+    while i < WEAPON_TYPES {
+        table[i] = unsafe { std::mem::transmute::<u8, WeaponType>(i as u8) }.spec_made();
+        i += 1;
+    }
+    table
+};
+pub(crate) static LOADS: [&[WeaponType]; WEAPON_TYPES] = {
+    let mut table: [&[WeaponType]; WEAPON_TYPES] = [&[]; WEAPON_TYPES];
+    let mut i = 0;
+    while i < WEAPON_TYPES {
+        table[i] = unsafe { std::mem::transmute::<u8, WeaponType>(i as u8) }.loads_made();
+        i += 1;
+    }
+    table
+};
+
 impl WeaponType {
     pub const fn is_ams_ammo(self) -> bool {
         matches!(self, Self::ISAMSAmmo | Self::ClanAMSAmmo)
     }
+    /// The weapon's row. Read for every weapon of every planned volley, so it comes from a table made when the program
+    /// is built; a type beyond the table is made on the spot.
+    #[inline(always)]
     pub const fn spec(self) -> WeaponSpec {
+        if (self as usize) < WEAPON_TYPES { SPECS[self as usize] } else { self.spec_made() }
+    }
+    const fn spec_made(self) -> WeaponSpec {
         use WeaponClass::*;
         use WeaponType::*;
         match self {
@@ -471,6 +643,19 @@ impl WeaponType {
                 s.is_clan = true;
                 s
             }
+            // Core p.185: no modifier, but explosive
+            ClanImprovedHeavySmallLaser => improved_heavy(ClanHeavySmallLaser.spec_made(), "Clan Improved Heavy Small Laser"),
+            ClanImprovedHeavyMediumLaser => improved_heavy(ClanHeavyMediumLaser.spec_made(), "Clan Improved Heavy Medium Laser"),
+            ClanImprovedHeavyLargeLaser => improved_heavy(ClanHeavyLargeLaser.spec_made(), "Clan Improved Heavy Large Laser"),
+            SmallVSPLaser => vsp("Small VSP Laser", 3, 3, 2, 4, 6, 1),
+            MediumVSPLaser => vsp("Medium VSP Laser", 7, 5, 2, 5, 9, 2),
+            LargeVSPLaser => vsp("Large VSP Laser", 10, 7, 4, 8, 15, 4),
+            // Core p.189: energy weapons with inert ammunition. `heat_worth` has the heat that they inflict.
+            PlasmaRifle => plasma("Plasma Rifle", 10, 10, [5, 10, 15], 2, false),
+            ClanPlasmaCannon => plasma("Clan Plasma Cannon", 7, 0, [6, 12, 18], 1, true),
+            HAG20 => hag("HAG/20", 4, 20, 6, 6),
+            HAG30 => hag("HAG/30", 6, 30, 8, 4),
+            HAG40 => hag("HAG/40", 8, 40, 10, 3),
             ClanERMicroLaser => {
                 let mut s = base_spec("Clan ER Micro Laser", Energy, 1, 2, 0, 1, 2, 4, 1);
                 s.is_clan = true;
@@ -623,6 +808,15 @@ impl WeaponType {
                 s.uses_ammo = true;
                 s.ammo_per_ton = 8;
                 s.is_gauss = true;
+                s.explosive = true;
+                s
+            }
+            ImprovedHeavyGaussRifle => {
+                let mut s = base_spec("Improved Heavy Gauss Rifle", Ballistic, 2, 22, 3, 6, 12, 19, 11);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 4;
+                s.is_gauss = true;
+                s.explosive = true;
                 s
             }
             LightGaussRifle => {
@@ -630,6 +824,7 @@ impl WeaponType {
                 s.uses_ammo = true;
                 s.ammo_per_ton = 16;
                 s.is_gauss = true;
+                s.explosive = true;
                 s
             }
             HeavyGaussRifle => {
@@ -638,6 +833,7 @@ impl WeaponType {
                 s.uses_ammo = true;
                 s.ammo_per_ton = 4;
                 s.is_gauss = true;
+                s.explosive = true;
                 s
             }
 
@@ -729,6 +925,7 @@ impl WeaponType {
                 s.uses_ammo = true;
                 s.ammo_per_ton = 8;
                 s.is_gauss = true;
+                s.explosive = true;
                 s.is_clan = true;
                 s
             }
@@ -737,6 +934,7 @@ impl WeaponType {
                 s.uses_ammo = true;
                 s.ammo_per_ton = 40;
                 s.is_gauss = true;
+                s.explosive = true;
                 s.is_clan = true;
                 s
             }
@@ -875,42 +1073,14 @@ impl WeaponType {
                 s.is_mrm = true;
                 s
             }
-            MML3 => {
-                let mut s = base_spec("MML 3", Missile, 2, 1, 6, 7, 14, 21, 2);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 40;
-                s.cluster_rack = 3;
-                s.cluster_group = 5;
-                s.is_lrm = true;
-                s
-            }
-            MML5 => {
-                let mut s = base_spec("MML 5", Missile, 3, 1, 6, 7, 14, 21, 3);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 24;
-                s.cluster_rack = 5;
-                s.cluster_group = 5;
-                s.is_lrm = true;
-                s
-            }
-            MML7 => {
-                let mut s = base_spec("MML 7", Missile, 4, 1, 6, 7, 14, 21, 4);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 17;
-                s.cluster_rack = 7;
-                s.cluster_group = 5;
-                s.is_lrm = true;
-                s
-            }
-            MML9 => {
-                let mut s = base_spec("MML 9", Missile, 5, 1, 6, 7, 14, 21, 5);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 13;
-                s.cluster_rack = 9;
-                s.cluster_group = 5;
-                s.is_lrm = true;
-                s
-            }
+            MML3 => mml("MML 3", 2, 3, 2, 40),
+            MML5 => mml("MML 5", 3, 5, 3, 24),
+            MML7 => mml("MML 7", 4, 7, 4, 17),
+            MML9 => mml("MML 9", 5, 9, 5, 13),
+            MML3SRM => mml_srm(MML3.spec_made(), "MML 3 SRM", 33),
+            MML5SRM => mml_srm(MML5.spec_made(), "MML 5 SRM", 20),
+            MML7SRM => mml_srm(MML7.spec_made(), "MML 7 SRM", 14),
+            MML9SRM => mml_srm(MML9.spec_made(), "MML 9 SRM", 11),
             NarcBeacon => {
                 let mut s = base_spec("Narc Missile Beacon", Special, 0, 0, 0, 3, 6, 9, 2);
                 s.uses_ammo = true;
@@ -918,15 +1088,20 @@ impl WeaponType {
                 s
             }
             TAG => base_spec("TAG", Special, 0, 0, 0, 5, 9, 15, 1), // Core p.200
+            LightTAG => {
+                let mut s = base_spec("Light TAG", Special, 0, 0, 0, 3, 6, 9, 1);
+                s.is_clan = true;
+                s
+            }
 
-            LB2XSlug => crate::lbx::slug(LB2X.spec()),
-            LB5XSlug => crate::lbx::slug(LB5X.spec()),
-            LB10XSlug => crate::lbx::slug(LB10X.spec()),
-            LB20XSlug => crate::lbx::slug(LB20X.spec()),
-            ClanLB2XSlug => crate::lbx::slug(ClanLB2X.spec()),
-            ClanLB5XSlug => crate::lbx::slug(ClanLB5X.spec()),
-            ClanLB10XSlug => crate::lbx::slug(ClanLB10X.spec()),
-            ClanLB20XSlug => crate::lbx::slug(ClanLB20X.spec()),
+            LB2XSlug => crate::loads::slug(LB2X.spec_made()),
+            LB5XSlug => crate::loads::slug(LB5X.spec_made()),
+            LB10XSlug => crate::loads::slug(LB10X.spec_made()),
+            LB20XSlug => crate::loads::slug(LB20X.spec_made()),
+            ClanLB2XSlug => crate::loads::slug(ClanLB2X.spec_made()),
+            ClanLB5XSlug => crate::loads::slug(ClanLB5X.spec_made()),
+            ClanLB10XSlug => crate::loads::slug(ClanLB10X.spec_made()),
+            ClanLB20XSlug => crate::loads::slug(ClanLB20X.spec_made()),
             // Core pp.186, 187, 249, 252.
             EnhancedLRM5 => lrm(base_spec("Enhanced LRM 5", Missile, 2, 1, 3, 7, 14, 21, 2), 5, 24),
             EnhancedLRM10 => lrm(base_spec("Enhanced LRM 10", Missile, 4, 1, 3, 7, 14, 21, 4), 10, 12),
@@ -1043,51 +1218,18 @@ impl WeaponType {
                 s.is_clan = true;
                 s
             }
-            ATM3 => {
-                // Core p.186: groups of 6, Artemis built in
-                let mut s = base_spec("ATM 3", Missile, 2, 2, 4, 5, 10, 15, 2);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 20;
-                s.cluster_rack = 3;
-                s.cluster_group = 6;
-                s.cluster_mod = 2;
-                s.is_atm = true;
-                s.is_clan = true;
-                s
-            }
-            ATM6 => {
-                let mut s = base_spec("ATM 6", Missile, 4, 2, 4, 5, 10, 15, 3);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 10;
-                s.cluster_rack = 6;
-                s.cluster_group = 6;
-                s.cluster_mod = 2;
-                s.is_atm = true;
-                s.is_clan = true;
-                s
-            }
-            ATM9 => {
-                let mut s = base_spec("ATM 9", Missile, 6, 2, 4, 5, 10, 15, 4);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 7;
-                s.cluster_rack = 9;
-                s.cluster_group = 6;
-                s.cluster_mod = 2;
-                s.is_atm = true;
-                s.is_clan = true;
-                s
-            }
-            ATM12 => {
-                let mut s = base_spec("ATM 12", Missile, 8, 2, 4, 5, 10, 15, 5);
-                s.uses_ammo = true;
-                s.ammo_per_ton = 5;
-                s.cluster_rack = 12;
-                s.cluster_group = 6;
-                s.cluster_mod = 2;
-                s.is_atm = true;
-                s.is_clan = true;
-                s
-            }
+            ATM3 => atm("ATM 3", 2, 3, 2, 20),
+            ATM6 => atm("ATM 6", 4, 6, 3, 10),
+            ATM9 => atm("ATM 9", 6, 9, 4, 7),
+            ATM12 => atm("ATM 12", 8, 12, 5, 5),
+            ATM3ER => atm_er(ATM3.spec_made(), "ATM 3 ER"),
+            ATM6ER => atm_er(ATM6.spec_made(), "ATM 6 ER"),
+            ATM9ER => atm_er(ATM9.spec_made(), "ATM 9 ER"),
+            ATM12ER => atm_er(ATM12.spec_made(), "ATM 12 ER"),
+            ATM3HE => atm_he(ATM3.spec_made(), "ATM 3 HE"),
+            ATM6HE => atm_he(ATM6.spec_made(), "ATM 6 HE"),
+            ATM9HE => atm_he(ATM9.spec_made(), "ATM 9 HE"),
+            ATM12HE => atm_he(ATM12.spec_made(), "ATM 12 HE"),
             ClanNarcBeacon => {
                 let mut s = base_spec("Clan Narc Beacon", Special, 0, 0, 0, 4, 8, 12, 1);
                 s.uses_ammo = true;
@@ -1114,6 +1256,17 @@ impl WeaponType {
         )
     }
 
+    /// Core p.200: any reference to TAG applies to light TAG.
+    #[inline]
+    pub const fn is_tag(self) -> bool {
+        matches!(self, WeaponType::TAG | WeaponType::LightTAG)
+    }
+
+    #[inline]
+    pub const fn is_plasma(self) -> bool {
+        matches!(self, WeaponType::PlasmaRifle | WeaponType::ClanPlasmaCannon)
+    }
+
     #[inline]
     pub const fn is_energy(self) -> bool {
         matches!(self.spec().class, WeaponClass::Energy)
@@ -1123,6 +1276,16 @@ impl WeaponType {
     #[inline]
     pub const fn is_pulse(self) -> bool {
         self.is_energy() && self.spec().to_hit_mod < 0
+    }
+
+    /// The entry of `Weather::shots`: energy, ballistic, missile, others. Wind spares machine guns, which are no direct-fire
+    /// weapons in MegaMek.
+    #[inline]
+    pub const fn wind_class(self) -> usize {
+        match self {
+            WeaponType::MachineGun | WeaponType::LightMG | WeaponType::HeavyMG | WeaponType::ClanMG => 3,
+            _ => self.spec().class as usize,
+        }
     }
 
     /// Whether a Targeting Computer helps this weapon.
@@ -1145,11 +1308,41 @@ impl WeaponType {
             WeaponType::HeavyGaussRifle => {
                 if dist <= 6 { 25 } else if dist <= 13 { 20 } else { 10 }
             }
-            WeaponType::ATM3 | WeaponType::ATM6 | WeaponType::ATM9 | WeaponType::ATM12 => {
-                // ATM ammunition by range: HE to 9 (3 damage), standard to 15 (2), ER to 27 (1)
-                if dist <= 9 { 3 } else if dist <= 15 { 2 } else { 1 }
+            WeaponType::SmallVSPLaser => {
+                if dist <= 2 { 5 } else if dist <= 4 { 4 } else { 3 }
+            }
+            WeaponType::MediumVSPLaser => {
+                if dist <= 2 { 9 } else if dist <= 5 { 7 } else { 5 }
+            }
+            WeaponType::LargeVSPLaser => {
+                if dist <= 4 { 11 } else if dist <= 8 { 9 } else { 7 }
             }
             _ => self.spec().damage,
+        }
+    }
+
+    #[inline]
+    pub const fn is_vsp(self) -> bool {
+        matches!(self, WeaponType::SmallVSPLaser | WeaponType::MediumVSPLaser | WeaponType::LargeVSPLaser)
+    }
+
+    /// Core p.185: what the range bracket (0 short, 1 medium, 2 long) adds to a VSP laser's modifier: -3, -2, -1 in all.
+    #[inline]
+    const fn range_to_hit(self, bracket: i32) -> i32 {
+        if self.is_vsp() { bracket - 2 } else { 0 }
+    }
+
+    /// Core p.184: a HAG adds 2 to its cluster roll at short range and takes 2 off at long range.
+    #[inline]
+    pub const fn range_cluster_mod(self, dist: i32) -> i32 {
+        if !matches!(self, WeaponType::HAG20 | WeaponType::HAG30 | WeaponType::HAG40) {
+            0
+        } else if dist <= 8 {
+            2
+        } else if dist <= 16 {
+            0
+        } else {
+            -2
         }
     }
 
@@ -1157,6 +1350,7 @@ impl WeaponType {
     pub const fn damage_from(self, dist: i32, underwater: bool) -> u8 {
         match self {
             WeaponType::SnubNosePPC if underwater => if dist <= 9 { 8 } else { 5 },
+            _ if underwater && self.is_vsp() => self.damage_at_range(self.damage_distance(dist, true)),
             _ => self.damage_at_range(dist),
         }
     }
@@ -1165,6 +1359,10 @@ impl WeaponType {
     pub const fn damage_distance(self, dist: i32, underwater: bool) -> i32 {
         match self {
             WeaponType::SnubNosePPC if underwater => if dist <= 9 { 10 } else { 14 },
+            _ if underwater && self.is_vsp() => {
+                let s = self.spec();
+                if dist <= s.short_range { s.med_range } else { s.long_range }
+            }
             _ => dist,
         }
     }
@@ -1183,20 +1381,23 @@ impl WeaponType {
         } else if s.is_streak {
             (s.cluster_rack as f32) * dmg
         } else {
-            expected_cluster_hits(s.cluster_rack, cluster_mod) * dmg
+            expected_cluster_hits(s.cluster_rack, cluster_mod + self.range_cluster_mod(dist)) * dmg
         }
     }
 
+    /// The damage at short range, with half a point for each point of heat of a plasma weapon: how much a gun is worth where
+    /// no target is known.
     pub fn expected_damage_on_hit(self) -> f32 {
         let s = self.spec();
-        self.expected_damage_on_hit_with_mod(s.short_range.max(1), s.cluster_mod as i32)
+        let heat = match self { WeaponType::PlasmaRifle => 1.75, WeaponType::ClanPlasmaCannon => 3.5, _ => 0.0 };
+        heat + self.expected_damage_on_hit_with_mod(s.short_range.max(1), s.cluster_mod as i32)
     }
 
     /// Damage per shot in an ammunition explosion: the full rack.
     pub const fn ammo_explosion_dmg_per_shot(self) -> u32 {
         let s = self.spec();
-        if s.is_gauss {
-            // Gauss ammunition is inert (Core p.96)
+        if s.is_gauss || self.is_plasma() {
+            // Gauss and plasma ammunition is inert (Core pp.96, 189)
             return 0;
         }
         if s.cluster_rack == 0 {
@@ -1217,7 +1418,7 @@ impl WeaponType {
             if dist > s.med_range {
                 return None;
             }
-            let base = if dist <= s.short_range { 2 } else { 4 };
+            let base = if dist <= s.short_range { 2 + self.range_to_hit(1) } else { 4 + self.range_to_hit(2) };
             let min_pen = if s.min_range > 0 && dist <= s.min_range {
                 s.min_range - dist + 1
             } else {
@@ -1226,32 +1427,15 @@ impl WeaponType {
             return Some(base + min_pen);
         }
 
-        // ATM: HE (0/3/6/9), standard (4/5/10/15), ER (4/9/18/27)
-        if s.is_atm {
-            let (min_r, sr, mr, lr) = if dist <= 9 {
-                (0, 3, 6, 9)
-            } else if dist <= 15 {
-                (4, 5, 10, 15)
-            } else {
-                (4, 9, 18, 27)
-            };
-            if dist > lr {
-                return None;
-            }
-            let base = if dist <= sr { 0 } else if dist <= mr { 2 } else { 4 };
-            let min_pen = if min_r > 0 && dist <= min_r { min_r - dist + 1 } else { 0 };
-            return Some(base + min_pen);
-        }
-
         if dist > s.long_range {
             return None;
         }
         let base = if dist <= s.short_range {
-            0
+            self.range_to_hit(0)
         } else if dist <= s.med_range {
-            2
+            2 + self.range_to_hit(1)
         } else {
-            4
+            4 + self.range_to_hit(2)
         };
         let min_pen = if s.min_range > 0 && dist <= s.min_range {
             s.min_range - dist + 1
@@ -1308,7 +1492,18 @@ pub const fn cluster_hits(rack_size: u8, roll_2d6: i32) -> u8 {
 }
 
 /// Expected cluster hits over 2d6 with `roll_mod`.
+#[inline]
 pub fn expected_cluster_hits(rack_size: u8, roll_mod: i32) -> f32 {
+    // Asked for every missile rack of every planned volley: the sums for modifiers -16 to 15 are made once.
+    static KEPT: std::sync::OnceLock<Vec<[f32; 32]>> = std::sync::OnceLock::new();
+    if !(-16..16).contains(&roll_mod) {
+        return expected_cluster_hits_made(rack_size, roll_mod);
+    }
+    KEPT.get_or_init(|| (0..=u8::MAX).map(|rack| std::array::from_fn(|k| expected_cluster_hits_made(rack, k as i32 - 16))).collect())
+        [rack_size as usize][(roll_mod + 16) as usize]
+}
+
+fn expected_cluster_hits_made(rack_size: u8, roll_mod: i32) -> f32 {
     const WEIGHTS: [f32; 11] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
     let mut sum = 0.0f32;
     for i in 0..11 {
@@ -1352,6 +1547,7 @@ pub enum CritSlot {
     JumpJet,
     Weapon(u8),
     ArtemisIV(u8),
+    ArtemisV(u8),
     C3Slave,
     /// An A-Pod or B-Pod, without effect among 'Mechs.
     AntiPersonnelPod,
@@ -1363,6 +1559,7 @@ pub enum CritSlot {
     Supercharger,
     TargetingComputer,
     Melee(u8), // 0=LA, 1=RA
+    Claw(u8),
     /// A C3 master, boosted C3 or C3i slot: can be hit, never networked.
     C3,
 }
@@ -1377,6 +1574,7 @@ pub struct MountedWeapon {
     pub ac_damaged: bool,
     /// Linked Artemis IV (+2 on the cluster roll).
     pub has_artemis_iv: bool,
+    pub artemis_v: bool,
     /// Linked Apollo (Core p.197).
     pub has_apollo: bool,
     /// The outer location of a weapon split between two.
@@ -1405,7 +1603,8 @@ impl std::fmt::Debug for AmmoBin {
     }
 }
 
-/// Munitions (Core pp.190-193). `Other` is any outside Core. Narc-capable bins are standard ammunition.
+/// Munitions (Core pp.190-193). `Other` is any outside Core. Narc-capable bins are standard ammunition. Recorded games hold the
+/// numbers: a new munition goes to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Munition {
@@ -1422,13 +1621,8 @@ pub enum Munition {
     Inferno,
     SemiGuided,
     Thunder,
-    /// MML bins hold LRM or SRM ammunition; ATM bins standard, extended-range or high-explosive.
-    MmlLrm,
-    MmlSrm,
-    AtmEr,
-    AtmHe,
     /// Arrow IV homing; Narc and iNarc pods.
-    Homing,
+    Homing = 14,
     NarcExplosive,
     NarcHaywire,
     NarcEcm,
@@ -1437,12 +1631,13 @@ pub enum Munition {
     ArtemisIv,
     /// A munition outside Core.
     Other,
+    ArtemisV,
 }
 
 impl Munition {
     /// True if the simulator models this munition.
     pub fn modelled(self) -> bool {
-        matches!(self, Munition::Standard | Munition::ArtemisIv)
+        matches!(self, Munition::Standard | Munition::ArtemisIv | Munition::ArtemisV)
     }
 }
 
@@ -1527,14 +1722,17 @@ pub struct Mech {
     pub has_tag: bool,
     /// The unit that this one hit with TAG this turn. It spots that unit and no other, without a penalty (Core pp.70, 200).
     pub tagged: Option<usize>,
-    pub has_ams: bool,
+    pub ams: [Ams; MAX_AMS],
     pub ams_ammo: u16,
     pub ams_shots_this_turn: u8,
     pub has_tsm: bool,
     pub has_stealth_armor: bool,
     pub stealth_active: bool,
     pub has_targeting_computer: bool,
-    pub melee_weapon: [MeleeWeapon; 2],
+    /// Built in: left arm, right arm. Then a club from the field.
+    pub melee_weapon: [MeleeWeapon; 3],
+    /// Working claws (Core pp.82, 194).
+    pub claw: [bool; 2],
     pub narc_attached: bool,
 
     pub engine_hits: u8,
@@ -1595,11 +1793,15 @@ pub struct Mech {
     pub magma_heat: u8,
     /// The last magma crust that broke under this unit; the board is told by the server.
     pub sunk: Option<Coord>,
+    /// The weather, the same for every unit.
+    pub weather: Weather,
     /// Low Visibility (Core p.121): 0 none, 1 its shots are at +1, 2 its sensor check of this turn ignores that.
     pub obscured: u8,
     /// Core p.37: 0 on the map; k > 0 waits to walk on from zone k - 1 of `map_entry::edge_hexes`. Its
     /// `pos` is then a parking hex that it does not occupy.
     pub walk_on: u8,
+    /// On the bot's side, but another player moves it. It cannot be named as the spotter of a bot's unit.
+    pub ally: bool,
     /// Core pp.79, 90, 97: the hex where each severed limb (left arm, right arm, left leg, right leg) lies until it
     /// is picked up.
     pub limbs_left: [Option<Coord>; 4],
@@ -1613,6 +1815,12 @@ pub struct Mech {
 impl Mech {
     pub fn hull_breached(&self, location: usize) -> bool {
         location < 8 && self.hull_breaches & (1 << location) != 0
+    }
+
+    /// The shoulder of arm `arm` (0 left, 1 right) works. In a breached arm nothing does (Core p.127).
+    pub fn shoulder_works(&self, arm: usize) -> bool {
+        let loc = [LOC_LA, LOC_RA][arm];
+        self.internal[loc] > 0 && !self.arm_shoulder_hit[arm] && !self.hull_breached(loc)
     }
 
     pub fn leg_flooded(&self, location: usize) -> bool {
@@ -1709,12 +1917,18 @@ impl Mech {
 
     /// Cooling per turn: 1 per single sink, 2 per double.
     #[inline]
-    pub const fn base_cooling(&self) -> u8 {
+    pub const fn sink_cooling(&self) -> u8 {
         if self.double_heat_sinks {
             self.active_heat_sinks.saturating_mul(2)
         } else {
             self.active_heat_sinks
         }
+    }
+
+    /// `sink_cooling` with what extreme cold adds or extreme heat takes away.
+    #[inline]
+    pub const fn base_cooling(&self) -> u8 {
+        self.sink_cooling().saturating_add_signed(self.weather.cooling)
     }
 
     /// Hip damage or a destroyed leg (Core pp.47, 90).
@@ -1939,6 +2153,31 @@ impl Mech {
         false
     }
 
+    pub fn add_ams(&mut self, loc: usize, rear: bool) -> bool {
+        let Some(free) = self.ams.iter_mut().find(|x| !x.mounted) else { return false };
+        *free = Ams { mounted: true, lost: false, loc: loc as u8, rear };
+        true
+    }
+
+    /// A critical hit takes one system of its location.
+    pub(crate) fn lose_ams(&mut self, loc: usize) {
+        if let Some(x) = self.ams.iter_mut().find(|x| x.mounted && !x.lost && usize::from(x.loc) == loc) {
+            x.lost = true;
+        }
+    }
+
+    pub fn ams_works(&self, x: &Ams) -> bool {
+        x.mounted && !x.lost && self.internal[usize::from(x.loc)] > 0 && !self.bins_flooded(usize::from(x.loc))
+    }
+
+    pub fn num_ams(&self) -> u8 {
+        self.ams.iter().filter(|x| self.ams_works(x)).count() as u8
+    }
+
+    pub fn has_ams(&self) -> bool {
+        self.num_ams() > 0
+    }
+
     pub fn consume_ams_round(&mut self) {
         if self.ams_ammo == 0 { return; }
         for i in 0..self.num_ammo as usize {
@@ -1983,7 +2222,7 @@ impl Mech {
 
     /// Every piloting modifier the unit itself carries: damage and cockpit.
     pub fn psr_forecast_mod(&self) -> i32 {
-        self.psr_damage_mod() + if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) { self.cockpit_psr_mod() } else { 0 }
+        self.psr_damage_mod() + self.weather.balance as i32 + if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) { self.cockpit_psr_mod() } else { 0 }
     }
 
     /// Core p.62: neither arm was built with a lower arm or hand actuator, no weapon is split between a torso and an
@@ -2093,7 +2332,8 @@ impl Mech {
         if self.arm_shoulder_hit[arm] {
             return 0;
         }
-        let mut base = (self.tonnage + 9) / 10;
+        // A claw deals 1 per 7 tons (p.194).
+        let mut base = if self.claw[arm] { (self.tonnage + 6) / 7 } else { (self.tonnage + 9) / 10 };
         if self.tsm_active() {
             base = base.saturating_mul(2);
         }
@@ -2112,15 +2352,22 @@ impl Mech {
             MeleeWeapon::Hatchet => (self.tonnage + 4) / 5,
             MeleeWeapon::Sword => ((self.tonnage + 9) / 10) + 1,
             MeleeWeapon::Mace => (self.tonnage + 3) / 4,
+            MeleeWeapon::RetractableBlade => (self.tonnage + 9) / 10,
             MeleeWeapon::Club | MeleeWeapon::TreeClub => self.tonnage / 5, // Core p.79: tons / 5, rounded down
         };
         // Core p.82: actuator damage changes the target number, never the damage.
         if self.tsm_active() { base.saturating_mul(2) } else { base }
     }
 
+    /// Damage of a fall by one level or less, before the world's gravity.
+    #[inline]
+    pub const fn fall_damage_on_terra(&self) -> u8 {
+        (self.tonnage + 9) / 10
+    }
+    /// What such a fall does here (Core pp.115, 121).
     #[inline]
     pub const fn fall_damage(&self) -> u8 {
-        (self.tonnage + 9) / 10
+        self.weather.fall(self.fall_damage_on_terra() as u32) as u8
     }
 
     pub fn push_crit(&mut self, loc: usize, slot: CritSlot) {
@@ -2143,7 +2390,7 @@ impl Mech {
             rear_mounted,
             destroyed: false,
             ac_damaged: false,
-            has_artemis_iv: false,
+            has_artemis_iv: false, artemis_v: false,
             has_apollo: false,
             loc2: None,
         };
@@ -2311,14 +2558,15 @@ impl Mech {
             probe_jammed: false,
             has_tag: false,
             tagged: None,
-            has_ams: false,
+            ams: [Ams::default(); MAX_AMS],
             ams_ammo: 0,
             ams_shots_this_turn: 0,
             has_tsm: false,
             has_stealth_armor: false,
             stealth_active: false,
             has_targeting_computer: false,
-            melee_weapon: [MeleeWeapon::None; 2],
+            melee_weapon: [MeleeWeapon::None; 3],
+            claw: [false; 2],
             narc_attached: false,
             engine_hits: 0,
             side_engine_hits: [0; 2],
@@ -2347,7 +2595,7 @@ impl Mech {
                 rear_mounted: false,
                 destroyed: true,
                 ac_damaged: false,
-                has_artemis_iv: false,
+                has_artemis_iv: false, artemis_v: false,
                 has_apollo: false,
                 loc2: None,
             }; MAX_WEAPONS],
@@ -2373,8 +2621,10 @@ impl Mech {
             held_prone: false,
             magma_heat: 0,
             sunk: None,
+            weather: Weather::default(),
             obscured: 0,
             walk_on: 0,
+            ally: false,
             limbs_left: [None; 4],
             spotting: false,
             leg_fired_this_turn: [false; 2],
@@ -2671,6 +2921,25 @@ impl Mech {
                 m.add_heat_sinks(LOC_RL, 2);
                 m
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod table_checks {
+    use super::*;
+
+    #[test]
+    fn kept_cluster_sums_and_weapon_rows_are_the_made_ones() {
+        for rack in 0..=u8::MAX {
+            for roll_mod in -20..20 {
+                assert_eq!(expected_cluster_hits(rack, roll_mod).to_bits(), expected_cluster_hits_made(rack, roll_mod).to_bits(), "{rack} {roll_mod}");
+            }
+        }
+        for i in 0..WEAPON_TYPES {
+            let t = unsafe { std::mem::transmute::<u8, WeaponType>(i as u8) };
+            assert_eq!(format!("{:?}", t.spec()), format!("{:?}", t.spec_made()));
+            assert_eq!(t.loads(), t.loads_made());
         }
     }
 }

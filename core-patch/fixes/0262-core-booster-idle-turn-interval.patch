@@ -25,7 +25,7 @@
  }
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -16636,11 +16636,9 @@ public abstract class Entity extends TurnOrdered
+@@ -16653,11 +16653,9 @@ public abstract class Entity extends TurnOrdered
              nMASCLevel++;
              bMASCWentUp = true;
          } else {
@@ -40,7 +40,7 @@
          }
          usedMASC = false;
  
-@@ -16649,11 +16647,9 @@ public abstract class Entity extends TurnOrdered
+@@ -16666,11 +16664,9 @@ public abstract class Entity extends TurnOrdered
              nSuperchargerLevel++;
              bSuperchargerWentUp = true;
          } else {

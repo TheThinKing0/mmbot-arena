@@ -55,7 +55,7 @@
       * @param game the game object
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -1073,6 +1073,9 @@
+@@ -1074,6 +1074,9 @@
      protected int nSuperchargerLevel = 0;
      protected boolean bSuperchargerWentUp = false;
      protected boolean usedSupercharger = false; // Has Supercharger been used?
@@ -65,7 +65,7 @@
  
      /**
       * Nova CEWS can adjust the network on the fly. This keeps track of the C3 net ID to be switched to on the next
-@@ -14092,6 +14095,8 @@
+@@ -14109,6 +14112,8 @@
          nSuperchargerLevel = 0;
          bSuperchargerWentUp = false;
          usedSupercharger = false;
@@ -74,7 +74,7 @@
          consecutiveRHSUses = 0;
          usedRHSLastTurn = false;
          rhsWentUp = false;
-@@ -16562,6 +16567,8 @@
+@@ -16579,6 +16584,8 @@
              }
          }
          usedSupercharger = false;
@@ -83,7 +83,7 @@
      }
  
      /**
-@@ -16589,6 +16596,24 @@
+@@ -16606,6 +16613,24 @@
       */
      public void setSuperchargerUsed(boolean used) {
          usedSupercharger = used;
@@ -108,7 +108,7 @@
      }
  
      public int getSuperchargerTarget() {
-@@ -16783,6 +16808,11 @@
+@@ -16800,6 +16825,11 @@
              } else {
                  r.choose(true);
                  vDesc.addElement(r);
@@ -122,7 +122,7 @@
          }
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -2111,6 +2111,8 @@
+@@ -2116,6 +2116,8 @@
                  }
              }
  
@@ -131,7 +131,7 @@
              entity.setDone(true);
          }
  
-@@ -2602,9 +2604,22 @@
+@@ -2607,9 +2609,22 @@
                      // Not necessarily a fall, but we need to give them a new turn to plot movement
                      // with
                      // likely reduced MP.
@@ -159,7 +159,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -6721,7 +6721,9 @@
+@@ -6748,7 +6748,9 @@
              // Check for failure and process it
              if (mascFailure) {
                  addReport(vReport);
@@ -170,7 +170,7 @@
                  return true;
              }
          } else {
-@@ -6793,13 +6795,71 @@
+@@ -6820,13 +6822,71 @@
                      }
                      supercharger.setMode("Off");
                  }
@@ -245,7 +245,7 @@
      private void ApplyMASCOrSuperchargerCriticalSlots(Entity entity, MovePath md,
 --- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
-@@ -143,6 +143,8 @@
+@@ -144,6 +144,8 @@
                  gameManager.changePhase(GamePhase.MOVEMENT);
                  break;
              case MOVEMENT:

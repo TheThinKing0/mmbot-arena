@@ -55,16 +55,16 @@ public enum AIType {
 
     QUEEN(
           "Queen " + AIType.BOT_VERSION,
-          "Queen " + AIType.BOT_VERSION + " (Fast)",
-          "Decides quickly. Princess Fixed plays the turns it cannot.",
+          "Queen " + AIType.BOT_VERSION,
+          "Decides faster than Council. Princess Fixed plays the turns it cannot.",
           "queen",
           "Queen " + AIType.BOT_VERSION
     ),
 
     COUNCIL(
           "Council " + AIType.BOT_VERSION,
-          "Council " + AIType.BOT_VERSION + " (Stronger, slower)",
-          "Stronger than Queen, and takes longer to decide. Princess Fixed plays the turns it cannot.",
+          "Council " + AIType.BOT_VERSION,
+          "Searches more and takes longer to decide. Princess Fixed plays the turns it cannot.",
           "council",
           "Council " + AIType.BOT_VERSION
     ),
@@ -81,7 +81,7 @@ public enum AIType {
     public static final java.util.List<AIType> OFFERED = java.util.List.of(QUEEN, COUNCIL);
 
     /** Shown after the names Queen and Council. */
-    public static final String BOT_VERSION = "v0.1.2";
+    public static final String BOT_VERSION = "v0.1.3";
 
     private final String displayName;
     private final String radioLabel;

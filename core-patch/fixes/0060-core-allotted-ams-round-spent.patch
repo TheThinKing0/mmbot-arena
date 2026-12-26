@@ -76,7 +76,7 @@
  import megamek.common.weapons.infantry.InfantryWeapon;
  import megamek.logging.MMLogger;
  import megamek.server.*;
-@@ -11154,6 +11156,20 @@
+@@ -11181,6 +11183,20 @@
              }
          }
  

@@ -154,7 +154,7 @@
      public boolean isPunchBladeUsedByLocation() {
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -3349,6 +3349,7 @@
+@@ -3372,6 +3372,7 @@
                                                                          target.getTargetType(),
                                                                          target.getId(),
                                                                          target.getPosition());
@@ -175,7 +175,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -319,6 +319,9 @@
+@@ -320,6 +320,9 @@
       * </p>
       */
      final ConcurrentLinkedQueue<Server.ReceivedPacket> cfrPacketQueue = new ConcurrentLinkedQueue<>();
@@ -185,7 +185,7 @@
  
      public TWGameManager() {
          EquipmentType.initializeTypes();
-@@ -13451,7 +13454,7 @@
+@@ -13488,7 +13491,7 @@
                        hit.getLocation(),
                        damage,
                        ae,
@@ -194,7 +194,7 @@
                  DamageType damageType = DamageType.NONE;
  
                  addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
-@@ -16502,7 +16505,7 @@
+@@ -16539,7 +16542,7 @@
              // TODO : What if the building collapses?
          } else {
              // Resolve the damage.
@@ -203,7 +203,7 @@
          }
          // entity isn't charging anymore
          ae.setDisplacementAttack(null);
-@@ -16674,7 +16677,7 @@
+@@ -16711,7 +16714,7 @@
              // TODO : What if the building collapses?
          } else {
              // Resolve the damage.
@@ -212,7 +212,7 @@
          }
      }
  
-@@ -17015,11 +17018,20 @@
+@@ -17052,11 +17055,20 @@
       * Handle a charge's damage
       */
      void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction) {
@@ -235,7 +235,7 @@
          // we hit...
  
          PilotingRollData chargePSR = null;
-@@ -17130,7 +17142,8 @@
+@@ -17167,7 +17179,8 @@
              }
              damageTaken -= cluster;
              hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
@@ -245,7 +245,7 @@
  
              if (ae.hasShield()) {
                  HitData hitShield = Game.rulesManager.getRulesPhysical().shieldChargeDamage(ae);
-@@ -17142,11 +17155,16 @@
+@@ -17179,11 +17192,16 @@
                      hit = hitShield;
                  }
              }
@@ -263,7 +263,7 @@
              int spikeDamage = 0;
              for (int loc = 0; loc < ae.locations(); loc++) {
                  if (((Mek) ae).locationIsTorso(loc) && ae.hasWorkingMisc(MiscType.F_SPIKES, null, loc)) {
-@@ -17237,7 +17255,8 @@
+@@ -17274,7 +17292,8 @@
  
                  final boolean shielded = isBehindShield(te, hit);
                  addReport(damageEntity(te, hit, cluster, false, DamageType.NONE, false, false, throughFront));
@@ -273,7 +273,7 @@
                      checkChargingLances(ae, te, hit, throughFront);
                  }
                  firstCluster = false;
-@@ -17368,6 +17387,12 @@
+@@ -17405,6 +17424,12 @@
                && (mek.getGuardingShieldArm(hit.getLocation(), hit.isRear()) != Entity.LOC_NONE);
      }
  
@@ -286,7 +286,7 @@
      /** Core p.194: each lance of a charge makes its check where the first group struck, if armor is left there. */
      private void checkChargingLances(Entity attacker, Entity target, HitData hit, boolean throughFront) {
          if ((target.getArmor(hit) <= 0)
-@@ -17445,7 +17470,8 @@
+@@ -17482,7 +17507,8 @@
              // a push
              if (attackerLocation != Entity.LOC_NONE) {
                  // Spikes also protect from retaliatory spike damage
@@ -296,7 +296,7 @@
                      r = new Report(4332);
                      r.indent(2);
                      r.subject = attacker.getId();
-@@ -34074,6 +34100,12 @@
+@@ -34109,6 +34135,12 @@
       *
       * @return A report showing the results of the roll
       */

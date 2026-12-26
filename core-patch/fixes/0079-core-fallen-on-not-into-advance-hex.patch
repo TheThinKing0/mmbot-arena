@@ -67,7 +67,7 @@
       * @param fallElevation height of the fall
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9696,6 +9696,9 @@
+@@ -9723,6 +9723,9 @@
          return true;
      }
  
@@ -77,7 +77,7 @@
      /**
       * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
       * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
-@@ -9716,7 +9719,7 @@
+@@ -9743,7 +9746,7 @@
                  displacementRoll = null;
              }
              Coords displacedTo = Compute.getAccidentalFallDisplacement(game, violation.getId(), fallPosition,
@@ -86,7 +86,7 @@
              if (displacedTo != null) {
                  reports.addAll(doEntityDisplacement(violation, fallPosition, displacedTo, displacementRoll));
                  // Update the violating entity's position on the
-@@ -15559,7 +15562,13 @@
+@@ -15586,7 +15589,13 @@
              }
              addReport(r);
  
@@ -101,7 +101,7 @@
  
              // if push actually moved the target, attacker follows through
              if (!te.getPosition().equals(src) && isMovedSincePhysicalAttacksBegan(ae)) {
-@@ -17040,7 +17049,13 @@
+@@ -17067,7 +17076,13 @@
              } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
                    || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
                  addNewLines();

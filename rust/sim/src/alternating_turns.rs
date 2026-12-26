@@ -79,10 +79,8 @@ pub fn physical_turn_eligible(board: &Board, mechs: &[Mech], i: usize) -> bool {
         }
         [0, -1, 1].iter().copied().any(|twist| {
             (!a.twisted_in_weapon_phase || twist == a.torso_twist)
-                && (0..2).any(|arm| {
-                    crate::combat::punch_to_hit_with_twist(board, a, b, arm, twist).is_some()
-                        || crate::combat::melee_to_hit(board, a, b, arm, twist).is_some()
-                })
+                && ((0..2).any(|arm| crate::combat::punch_to_hit_with_twist(board, a, b, arm, twist).is_some())
+                    || (0..3).any(|k| crate::combat::melee_to_hit(board, a, b, k, twist).is_some()))
         })
     })
 }
@@ -94,6 +92,54 @@ pub fn physical_turns(board: &Board, mechs: &[Mech], loser: u8, winner: u8) -> V
         .into_iter()
         .map(|i| mechs[i].team)
         .collect()
+}
+
+/// The sides of all turns of a phase in order, as the host dealt them: with more than two sides or players, two sides do
+/// not alternate as in `team_order`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dealt {
+    turns: u8,
+    /// Bit k: turn k belongs to side 1.
+    ones: u64,
+}
+
+impl Dealt {
+    pub fn new(sides: &[u8]) -> Option<Self> {
+        (sides.len() <= 64 && sides.iter().all(|&s| s < 2)).then(|| Self {
+            turns: sides.len() as u8,
+            ones: sides.iter().enumerate().fold(0, |b, (k, &s)| b | u64::from(s) << k),
+        })
+    }
+    pub fn sides(self) -> Vec<u8> {
+        (0..self.turns).map(|k| (self.ones >> k & 1) as u8).collect()
+    }
+}
+
+/// `fire_turns` of a phase whose turns the host may have dealt.
+pub fn fire_turns_as(dealt: Option<Dealt>, mechs: &[Mech], loser: u8) -> Vec<u8> {
+    dealt.map_or_else(|| fire_turns(mechs, loser, 1 - loser), Dealt::sides)
+}
+
+thread_local! {
+    static SEAT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The units the bot itself may choose in this decision, one bit each; None: every unit of its side. Read only where a
+/// decision begins, never in a playout.
+pub fn set_seat(units: Option<u64>) {
+    SEAT.with(|s| s.set(units));
+}
+
+/// More than two sides or players in this game, or turns that name their unit.
+pub fn seat_given() -> bool {
+    SEAT.with(|s| s.get()).is_some()
+}
+
+pub fn in_seat(pool: Vec<usize>) -> Vec<usize> {
+    match SEAT.with(|s| s.get()) {
+        Some(units) => pool.into_iter().filter(|&i| units >> i & 1 == 1).collect(),
+        None => pool,
+    }
 }
 
 /// Units of `team` that may still take this Weapon Attack Phase turn.
@@ -123,7 +169,7 @@ pub struct Incoming {
     pub shots: u32,
     /// Expected damage.
     pub damage: f32,
-    /// Expected heat from declared flamers (2 per hit, Core p.183).
+    /// Expected heat from declared flamers and plasma weapons (Core pp.183, 189).
     pub heat: f32,
     /// Chance the unit is destroyed, attack directions combined as independent.
     pub p_destroyed: f32,
@@ -137,8 +183,9 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
         return out;
     }
     let mut by_arc: Vec<(crate::los::Arc, f32)> = vec![];
+    let mut heats = crate::heat_worth::Heats::on(board, t);
     for d in declared {
-        let loaded = crate::lbx::switched(mechs, d.attacker_idx, d.other_load);
+        let loaded = crate::loads::switched(mechs, d.attacker_idx, d.other_load);
         let mechs = &loaded[..];
         let a = &mechs[d.attacker_idx];
         for (target, mask, sec) in [(Some(d.target_idx), d.weapon_mask, false), (d.secondary_target_idx, d.secondary_weapon_mask, true)] {
@@ -154,10 +201,9 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
                 let Some((tn, _)) = weapon_to_hit(board, a, t, w, d.torso_twist, sec) else { continue };
                 let p = p2d6(tn);
                 let wt = a.weapons[w].wtype;
-                dmg += p * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, false));
-                if wt.spec().is_flamer {
-                    out.heat += p * 2.0;
-                }
+                dmg += p * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, false))
+                    + heats.add(wt, p);
+                out.heat += p * wt.mean_heat();
             }
             out.damage += dmg;
             let arc = crate::los::combat_arc(board, a, t);
@@ -191,6 +237,8 @@ pub fn view(board: &Board, mechs: &[Mech], declared: &[WeaponDeclaration], team:
     if declared.is_empty() {
         return (v, sig);
     }
+    let plasma_waits = mechs.iter().enumerate().any(|(i, m)| m.alive && m.team == team && !declared.iter().any(|d| d.attacker_idx == i)
+        && (0..m.num_weapons as usize).any(|w| m.weapons[w].wtype.is_plasma() && m.weapon_ready(w)));
     for (i, m) in mechs.iter().enumerate() {
         if !m.alive {
             continue;
@@ -210,9 +258,19 @@ pub fn view(board: &Board, mechs: &[Mech], declared: &[WeaponDeclaration], team:
             if heat > 0 || last {
                 sig.push((i, heat, last));
             }
-        } else if incoming_declared(board, mechs, declared, i).p_destroyed >= LIKELY {
-            v[i].alive = false;
-            sig.push((i, 0, true));
+        } else {
+            let inc = incoming_declared(board, mechs, declared, i);
+            if inc.p_destroyed >= LIKELY {
+                v[i].alive = false;
+                sig.push((i, 0, true));
+                continue;
+            }
+            // What friends have declared makes more heat worth less, which counts for a plasma weapon still to fire.
+            let heat = inc.heat.round().clamp(0.0, 15.0) as u8;
+            if heat > 0 && plasma_waits {
+                v[i].outside_heat = v[i].outside_heat.saturating_add(heat);
+                sig.push((i, heat, false));
+            }
         }
     }
     (v, sig)
@@ -269,15 +327,19 @@ pub fn key(d: &WeaponDeclaration) -> String {
         k.push_str(" b");
         k.push_str(&bins.join(","));
     }
-    if d.other_load != 0 {
-        k.push_str(&format!(" l{}", d.other_load));
+    if !d.other_load.is_none() {
+        k.push_str(&format!(" l{}", d.other_load.one));
+        if d.other_load.two != 0 {
+            k.push_str(&format!("+{}", d.other_load.two));
+        }
     }
     k
 }
 
 /// A physical declaration in the trace.
 pub fn physical_key(d: &PhysicalDeclaration) -> String {
-    format!("{:?} t{} w{}", d.kind, d.target_idx, d.physical_twist)
+    let table = if d.table == crate::combat::PhysTable::Full { String::new() } else { format!(" {:?}", d.table) };
+    format!("{:?} t{} w{}{table}", d.kind, d.target_idx, d.physical_twist)
 }
 
 thread_local! {
@@ -369,6 +431,14 @@ impl Drop for ScopeGuard {
         SPOTS.with(|v| v.replace(std::mem::take(&mut self.spots)));
     }
 }
+/// The Fire Phase's public record, to resolve the same orders more than once.
+pub struct Orders(Vec<WeaponDeclaration>, Vec<crate::fire_smoke::HexAttack>, Vec<usize>, Vec<(usize, usize)>);
+impl Orders {
+    pub fn now() -> Self { Self(declared(), hex_attacks(), club_finders(), spot_orders()) }
+    pub fn shots(&self) -> &[WeaponDeclaration] { &self.0 }
+    /// In force until the guard is dropped.
+    pub fn again(&self) -> impl Sized + 'static { scoped(&self.0, &self.1, &self.2, &self.3) }
+}
 pub(crate) fn scoped(shots:&[WeaponDeclaration], hex:&[crate::fire_smoke::HexAttack], clubs:&[usize],
                      spots:&[(usize, usize)]) -> ScopeGuard {
     ScopeGuard {
@@ -377,5 +447,27 @@ pub(crate) fn scoped(shots:&[WeaponDeclaration], hex:&[crate::fire_smoke::HexAtt
         hex: HEX.with(|v| v.replace(hex.to_vec())),
         clubs: CLUBS.with(|v| v.replace(clubs.to_vec())),
         spots: SPOTS.with(|v| v.replace(spots.to_vec())),
+    }
+}
+
+#[cfg(test)]
+mod dealt_checks {
+    use super::*;
+
+    #[test]
+    fn dealt_turns_are_kept_in_order() {
+        let sides = [1, 0, 1, 1, 0, 1];
+        assert_eq!(Dealt::new(&sides).unwrap().sides(), sides);
+        assert_eq!(Dealt::new(&[1; 64]).unwrap().sides(), [1; 64]);
+        assert!(Dealt::new(&[0; 65]).is_none() && Dealt::new(&[2]).is_none());
+    }
+
+    #[test]
+    fn the_seat_holds_back_other_players_units() {
+        assert_eq!(in_seat(vec![0, 2, 5]), [0, 2, 5]);
+        set_seat(Some(1 << 5 | 1));
+        assert_eq!(in_seat(vec![0, 2, 5]), [0, 5]);
+        set_seat(None);
+        assert!(!seat_given());
     }
 }

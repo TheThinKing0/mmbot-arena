@@ -23,7 +23,7 @@
              case GLARE -> isLightSpecialist ? 0 : 1;
 --- a/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
 +++ b/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
-@@ -790,14 +790,15 @@
+@@ -847,14 +847,15 @@
  
          // anything else is infantry
  
@@ -41,7 +41,7 @@
              // Using a searchlight?  Flat 30 hex range
              if (isMekOrVee || isAero || isLargeCraft) {
                  lightRange = 30;
-@@ -805,7 +806,7 @@
+@@ -862,7 +863,7 @@
                  // Except infantry/handheld, 10 hexes
                  lightRange = 10;
              }
@@ -50,7 +50,7 @@
              if (isMekOrVee || isLowAltitudeAero) {
                  lightRange = 3;
              } else if (isAero) {
-@@ -815,7 +816,7 @@
+@@ -872,7 +873,7 @@
              } else {
                  lightRange = 1;
              }
@@ -59,7 +59,7 @@
              if (isMekOrVee || isLowAltitudeAero) {
                  lightRange = 5;
              } else if (isAero) {
-@@ -825,7 +826,7 @@
+@@ -882,7 +883,7 @@
              } else {
                  lightRange = 2;
              }
@@ -68,7 +68,7 @@
              if (isMekOrVee || isLowAltitudeAero) {
                  lightRange = 10;
              } else if (isAero) {
-@@ -835,7 +836,7 @@
+@@ -892,7 +893,7 @@
              } else {
                  lightRange = 5;
              }
@@ -77,7 +77,7 @@
              if (isMekOrVee || isLowAltitudeAero) {
                  lightRange = 15;
              } else if (isAero) {
-@@ -987,7 +988,8 @@
+@@ -1044,7 +1045,8 @@
      }
  
      public boolean isRecklessConditions() {
@@ -114,7 +114,7 @@
  }
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -11973,8 +11973,8 @@
+@@ -11990,8 +11990,8 @@
          if (!isActive()) {
              return false;
          }

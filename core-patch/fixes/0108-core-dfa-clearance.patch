@@ -29,7 +29,7 @@
      @Override
 --- a/megamek/src/megamek/common/moves/MoveStep.java
 +++ b/megamek/src/megamek/common/moves/MoveStep.java
-@@ -4371,6 +4371,16 @@
+@@ -4430,6 +4430,16 @@
              }
          }
  

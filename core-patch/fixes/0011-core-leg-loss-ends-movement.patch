@@ -61,13 +61,13 @@
      private MoveStep prevStep = null;
      private boolean wasProne;
      private boolean fellDuringMovement;
-@@ -1147,4 +1150,5 @@
+@@ -1152,4 +1155,5 @@
          fellDuringMovement = false;
 +        legsLostAtStart = lostLegs();
          crashedDuringMovement = false;
          dropshipStillUnloading = false;
          detectedHiddenHazard = false;
-@@ -1964,5 +1968,8 @@
+@@ -1969,5 +1973,8 @@
                                         && (overallMoveType != EntityMovementType.MOVE_JUMP);
 -        if ((continueTurnFromFall
 +        // Core p.90
@@ -77,7 +77,7 @@
               || continueTurnFromPBS
               || continueTurnFromFishtail
               || continueTurnFromLevelDrop
-@@ -5440,6 +5447,18 @@
+@@ -5445,6 +5452,18 @@
          return newPosition;
      }
  

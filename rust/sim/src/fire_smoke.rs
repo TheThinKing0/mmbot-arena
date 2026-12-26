@@ -46,13 +46,13 @@ pub fn set_haze(h: &mut Hex) {
 /// p.123: woods or jungle without a building, ice or water.
 #[inline]
 pub fn flammable(h: Hex) -> bool {
-    h.woods > 0 && h.building_class == 0 && h.ice.is_none() && h.water == 0 && !h.swamp && !h.mud
+    h.woods > 0 && h.building_class == 0 && h.ice.is_none() && h.water == 0 && !h.swamp && !h.mud && !h.snow
 }
 
 /// Flammable, not burning, not under Rain.
 #[inline]
 pub fn ignitable(h: Hex) -> bool {
-    flammable(h) && h.fire == 0 && !crate::game_rules::options().rain
+    flammable(h) && h.fire == 0 && !h.rain && !crate::game_rules::options().rain
 }
 
 /// True when some hex burns.
@@ -182,14 +182,10 @@ pub fn hex_to_hit(board: &Board, att: &Mech, w_idx: usize, hex: Coord, twist: i8
     if !los.has_los {
         return None;
     }
-    let mut t = *att;
+    // The hex stands in as a unit of its own, so that nothing of the shooter counts for the target (pp.63-65).
+    let mut t = Mech::new_empty(0, 1 - att.team.min(1), 0, "hex", 20, 0, false, crate::mech::EngineType::Standard, false, 0, 0, 0, [0; 11], [true; 2], [true; 2]);
     t.pos = hex;
-    t.prone = false;
     t.shutdown = true; // immobile: -4
-    t.hexes_moved = 0;
-    t.stealth_active = false;
-    t.narc_attached = false;
-    t.charge = None;
     let flat = crate::los::LosResult {
         modifier: los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover),
         target_woods: 0,
@@ -491,7 +487,7 @@ pub fn begin_phase() {
     LAST.with(|p| p.borrow_mut().clear());
 }
 
-/// Resolve the hex attacks against `snapshot`: each weapon spends its heat, marks its arm as fired and rolls once.
+/// Resolve the hex attacks against `snapshot`: each weapon spends its heat, marks its arm or leg as fired and rolls once.
 pub fn resolve(board: &Board, snapshot: &[Mech], mechs: &mut [Mech], attacks: &[HexAttack], rng: &mut Rng) {
     resolve_with_spots(board,snapshot,mechs,attacks,rng,None)
 }
@@ -528,6 +524,8 @@ pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
             m.arm_fired_this_turn[0] = true;
         } else if w.limb() == crate::mech::LOC_RA {
             m.arm_fired_this_turn[1] = true;
+        } else if let crate::mech::LOC_LL | crate::mech::LOC_RL = w.loc as usize {
+            m.leg_fired_this_turn[usize::from(w.loc as usize == crate::mech::LOC_RL)] = true; // Core p.81: that leg may not kick
         }
         crate::game_rules::count(crate::game_rules::C_HEX_ATTACK);
         LAST.with(|p| p.borrow_mut().push(*a));

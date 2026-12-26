@@ -9,12 +9,12 @@ use super::*;
 
 pub const FACINGS: [&str; 6] = ["N", "NE", "SE", "S", "SW", "NW"];
 
-pub struct Start { pub name: String, pub state: PublicState }
+pub struct Start { pub name: String, pub state: PublicState, pub designs: std::sync::Arc<Vec<Option<bot_sim::battle_value::Design>>> }
 
 pub fn load(path: &Path, data: &Path) -> R<Start> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let name = path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-    let (mut board, mut mechs) = (None, vec![]);
+    let (mut board, mut mechs, mut designs) = (None, vec![], vec![]);
     for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
         let at = |e: String| format!("{} line {}: {e}", path.display(), n + 1);
@@ -26,7 +26,10 @@ pub fn load(path: &Path, data: &Path) -> R<Start> {
                 let file = data.join(rest.trim());
                 board = Some(read_board(if file.is_file() { &file } else { &beside }).map_err(at)?);
             }
-            "unit" => mechs.push(read_unit(rest, data, &mechs).map_err(at)?),
+            "unit" => {
+                mechs.push(read_unit(rest, data, &mechs).map_err(at)?);
+                designs.push(value_of(rest, data));
+            }
             _ => return Err(at(format!("expected one `board` line and `unit` lines, found `{word}`"))),
         }
     }
@@ -40,7 +43,14 @@ pub fn load(path: &Path, data: &Path) -> R<Start> {
     }
     if overlap(&state) { return Err(whole("two units in one hex")); }
     state.validate().map_err(|e| whole(&e))?;
-    Ok(Start { name, state })
+    Ok(Start { name, state, designs: std::sync::Arc::new(designs) })
+}
+
+/// What the Battle Value of the unit is worked out from during the game.
+fn value_of(text: &str, data: &Path) -> Option<bot_sim::battle_value::Design> {
+    let (_, file) = text.split_once(" file ")?;
+    let bytes = fs::read(data.join(file.trim())).ok()?;
+    bot_sim::battle_value::Design::parse(&bytes.iter().map(|&b| b as char).collect::<String>()).ok()
 }
 
 fn read_board(path: &Path) -> R<Board> {
@@ -98,4 +108,21 @@ pub fn design(path: &Path, id: u8, side: u8) -> R<Mech> {
     let m = mtf::parse_mtf_file(path, id, side).map_err(|e| e.to_string())?;
     let missing = unmodelled(path, &m);
     if missing.is_empty() { Ok(m) } else { Err(format!("not supported: {}", missing.join(", "))) }
+}
+
+#[test]
+fn the_value_of_a_whole_unit_is_the_one_megamek_shows() {
+    let meks = PathBuf::from(env::var("BOT_TEST_MEKS").expect("BOT_TEST_MEKS"));
+    let data = meks.parent().and_then(Path::parent).unwrap();
+    let mut units = 0;
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let starts = [package.join("starts"), package.join("play/starts")].into_iter().find(|p| p.is_dir()).unwrap();
+    for file in fs::read_dir(starts).unwrap() {
+        let start = load(&file.unwrap().path(), data).unwrap();
+        for (m, design) in start.state.mechs.iter().zip(start.designs.iter()) {
+            assert_eq!(design.as_ref().unwrap().live_value(m), u32::from(m.bv), "{} in {}", m.name(), start.name);
+            units += 1;
+        }
+    }
+    assert!(units >= 20);
 }

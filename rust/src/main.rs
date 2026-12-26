@@ -139,17 +139,23 @@ fn tmm(hexes:u8,jump:bool)->f32{
 }
 /// Expected damage, best hit chance and usable weapon count from mechs[a] to mechs[t].
 fn volley(board:&Board,mechs:&[Mech],a:usize,t:usize)->(f32,f32,f32){
+    let dist=mechs[a].pos.distance(mechs[t].pos);
+    let mut now=std::borrow::Cow::Borrowed(mechs);
+    if let std::borrow::Cow::Owned(m)=bot_sim::loads::at_distance(&mechs[a],dist){now.to_mut()[a]=m}
+    let mechs=&now[..];
     let m=&mechs[a];
-    let dist=m.pos.distance(mechs[t].pos);
     let mut best=(0f32,0f32,0f32);
+    let mut pair=bot_sim::combat::PairSight::default();
     for tw in -1i8..=1{
         let (mut ed,mut hp,mut n)=(0f32,0f32,0f32);
+        let mut heats=bot_sim::heat_worth::Heats::on(board,&mechs[t]);
         for w in 0..m.num_weapons as usize{
-            if let Some((tn,_,_))=weapon_to_hit_full(board,mechs,a,t,w,tw,false){
+            if let Some((tn,_,_))=bot_sim::combat::weapon_to_hit_full_of(board,mechs,a,t,w,tw,false,&mut pair){
                 let p=p2d6(tn);
                 if p>0.0{
                     let wt=m.weapons[w].wtype;
-                    ed+=p*wt.expected_damage_on_hit_with_mod(dist,wt.spec().cluster_mod as i32);
+                    let cmod=if wt.spec().is_atm{bot_sim::guidance::cluster_mod(board,mechs,m,w,&mechs[t],false)}else{wt.spec().cluster_mod as i32};
+                    ed+=p*wt.expected_damage_on_hit_with_mod(dist,cmod)+heats.add(wt,p);
                     hp=hp.max(p);n+=1.0;
                 }
             }
@@ -385,7 +391,7 @@ fn base_cap(a:&Mech,t:&Mech)->i32{if t.health_frac()<0.35&&!a.has_live_ammo(){17
 fn salvo(s:&PublicState,i:usize,t:usize,cap:i32,focus:Option<usize>)->(f32,WeaponDeclaration){
     bot_sim::queen_bot::salvo_declaration(&s.board,&s.mechs,i,t,cap,focus).unwrap_or((0.0,hold(i)))
 }
-fn volley_key(v:&[WeaponDeclaration])->Vec<(usize,usize,i8,u32,Option<usize>,u32,u32,[u8;bot_sim::mech::MAX_WEAPONS],u32)>{
+fn volley_key(v:&[WeaponDeclaration])->Vec<(usize,usize,i8,u32,Option<usize>,u32,u32,[u8;bot_sim::mech::MAX_WEAPONS],bot_sim::loads::Reload)>{
     v.iter().map(|d|(d.attacker_idx,d.target_idx,d.torso_twist,d.weapon_mask,d.secondary_target_idx,d.secondary_weapon_mask,d.single_mask,d.aim,d.other_load)).collect()
 }
 /// Candidate team volleys; [0] is Queen's own. Then Queen's targets under end-of-turn heat caps (effects start at 5,
@@ -464,13 +470,13 @@ fn parallel_map<T:Send,F:Fn(usize)->T+Sync>(n:usize,board:&bot_sim::hex::Board,f
     }
     let worker_number=std::sync::atomic::AtomicUsize::new(0);
     let next=std::sync::atomic::AtomicUsize::new(0);
-    let cache=vote_weighted::fast_cache_handle();let council_before=council_on();
+    let cache=vote_weighted::fast_cache_handle();let council_before=council_on();let score=position_score::kind();let falls=bot_sim::fall_risk::on();
     let mut out:Vec<Option<T>>=(0..n).map(|_|None).collect();
     let memos=std::sync::Mutex::new(vote_weighted::worker_memos(None));let used=std::sync::Mutex::new(vec![]);
     std::thread::scope(|sc|{
         let hs:Vec<_>=(0..k).map(|_|sc.spawn(||{
             let slot=worker_number.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-            bot_sim::los::set_model_board(Some(board));vote_weighted::fast_cache_adopt(cache.clone());set_council(council_before);
+            bot_sim::los::set_model_board(Some(board));vote_weighted::fast_cache_adopt(cache.clone());set_council(council_before);position_score::set(score);bot_sim::fall_risk::swap(falls);
             let memo=memos.lock().unwrap().pop();vote_weighted::swap_memo(memo.unwrap_or_default());
             let mut got=vec![];
             loop{let i=next.fetch_add(1,std::sync::atomic::Ordering::Relaxed);if i>=n{break} got.push((i,f(i)));SAMPLE_COUNTS[slot].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
@@ -528,6 +534,14 @@ fn council_cfg()->&'static CouncilConfig{
         CouncilConfig{fd:env_u32("BOT_COUNCIL_FIRE_ROUNDS",fc.mc.d),fire_leaf:env_u32("BOT_COUNCIL_FIRE_LEAF",0)==1,fr:env_u32("BOT_COUNCIL_FIRE_SEEDS",fc.mc.r),fq:env_u32("BOT_COUNCIL_MODEL",0) as u8,cheap_others:env_u32("BOT_COUNCIL_CHEAP_OTHERS",0)==1,stage:env_u32("BOT_COUNCIL_LAST_DEEP",0)==1,
             w:SearchConfig{k:w.k,extra:w.extra,fresh:w.fresh,budget:env_u32("BOT_COUNCIL_BUDGET",w.budget),leaf:w.leaf,margin:w.margin,w_dmg:w.w_dmg,w_heat:w.w_heat,
                  mc:PlayoutConfig{r:0,d:env_u32("BOT_COUNCIL_ROUNDS",w.mc.d),policy:w.mc.policy,extra:0,margin:0.0,fire:w.mc.fire},pol:w.pol}}})
+}
+/// Queen's search defaults to `BUNDLE` unless BOT_QUEEN_PLAN overrides it.
+mod queen_plan{
+    include!("queen_plan.rs");
+}
+/// Council's search defaults to `OWN` unless BOT_COUNCIL_PLAN or `search_plan::set` overrides it.
+mod search_plan{
+    include!("search_plan.rs");
 }
 thread_local!{static COUNCIL_ON:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 fn council_on()->bool{COUNCIL_ON.with(|x|x.get())}
@@ -666,6 +680,15 @@ mod vote_weighted{
         fast::RECORDED_TERMS.with(|v|v.borrow_mut().drain(..).collect())
     }
 }
+mod contact{
+    include!("contact.rs");
+}
+mod position_score{
+    include!("position_score.rs");
+}
+mod deploy{
+    include!("deploy.rs");
+}
 mod spatial_proposer{
     include!("spatial_proposer.rs");
 }
@@ -679,7 +702,17 @@ mod vote_spatial{
 /// Value of an unresolved leaf for `team`, in [-0.95, 0.95]: material M + BOT_SEARCH_DAMAGE * T. M weighs each unit by
 /// BV, armour, structure, mobility, posture and carried heat; T is the difference in next-turn expected damage over
 /// remaining points.
+/// BOT_POSITION_SCORE puts a score of `position_score` in its place.
 fn wide_leaf(s:&PublicState,team:u8,w:&SearchConfig)->f64{
+    match position_score::kind(){
+        1=>position_score::score(s,team),
+        2=>(position_score::LEAF_SCALE*shipped_leaf(s,team,w)).tanh(),
+        3=>{let z=position_score::log_odds(s)/2.0;let z=if team==0{z}else{-z};(0.5*(z+position_score::LEAF_SCALE*shipped_leaf(s,team,w))).tanh()}
+        4=>{let z=position_score::log_odds(s)/6.0;(if team==0{z}else{-z}).clamp(-1.0,1.0)}
+        _=>shipped_leaf(s,team,w),
+    }
+}
+fn shipped_leaf(s:&PublicState,team:u8,w:&SearchConfig)->f64{
     let mut v=[0f64;2];let mut hp=[0f64;2];let mut ed=[0f64;2];
     for (i,m) in s.mechs.iter().enumerate().filter(|(_,m)|m.alive){
         let fr=|a:&[u8],b:&[u8]|{let x:u32=a.iter().map(|&x|u32::from(x)).sum();let y:u32=b.iter().map(|&x|u32::from(x)).sum();f64::from(x)/f64::from(y.max(1))};
@@ -860,7 +893,7 @@ fn move_features(s:&PublicState,c:&MoveCandidate)->Vec<f32>{
      h.movement_heat=c.heat;h.prone=if c.attempt_stand{false}else if c.end_prone{true}else{me.prone};h.torso_twist=0;}
     let hm=mechs[a];let focus=s.target(team);
     let mut f=[0f32;36];let (mut mine,mut dfoc,mut el,mut ne)=(99f32,-1f32,0f32,0f32);
-    let maxr=(0..me.num_weapons as usize).filter(|&w|me.weapon_ready(w)).map(|w|me.weapons[w].wtype.spec().long_range).max().unwrap_or(1).max(1) as f32;
+    let maxr=(0..me.num_weapons as usize).filter(|&w|me.weapon_ready(w)).map(|w|me.reach(w)).max().unwrap_or(1).max(1) as f32;
     for j in 0..mechs.len(){
         let e=mechs[j];if j==a||!e.alive||e.team==team{continue}
         ne+=1.0;let d=c.dest.distance(e.pos) as f32;mine=mine.min(d);if focus==Some(j){dfoc=d}
@@ -1137,7 +1170,7 @@ pub mod council_fire {
                 weapon_mask: bit,
                 torso_twist: d.torso_twist,
                 single_mask: d.single_mask & bit,
-                other_load: d.other_load & bit,
+                other_load: d.other_load.only(bit),
                 ..hold(i)
             };
             x.aim[w] = d.aim[w];
@@ -1245,33 +1278,23 @@ pub mod council_fire {
         phase_history::physical_continuation(&s.board, &mut s.mechs, loser, rng)
     }
 
-    fn value(s0: &PublicState, prefix: &phase_history::Prefix, pending: &[Shot], seed: u64) -> Result<f64, &'static str> {
+    fn value(s0: &PublicState, prefix: &phase_history::Prefix, pending: &[Shot], (seed, mode): (u64, Option<bot_sim::keyed_dice::Mode>)) -> Result<f64, &'static str> {
+        let _dice = bot_sim::keyed_dice::Keyed::enter(mode);
         let team = prefix.observer();
         assert!(council_on() && council_model() == 1);
         phase_history::with_prefix(&s0.board, prefix, || {
             let mut s = s0.clone();
             let mut rng = Rng::new(seed);
             through_physical(&mut s, prefix, pending, &mut rng)?;
+            let heads = bot_sim::keyed_dice::take_fatal_heads();
             bot_sim::combat::resolve_end_phase(&s.board, &mut s.mechs, &mut rng);
             s.mechs = phase_history::attack_view(&s.mechs)?;
-            Ok(match result(&s) {
-                "north" => {
-                    if team == 0 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                }
-                "south" => {
-                    if team == 1 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                }
+            super::council_move::through_heads(s, &heads, |s| Ok(match result(&s) {
+                "north" => if team == 0 { 1.0 } else { -1.0 },
+                "south" => if team == 1 { 1.0 } else { -1.0 },
                 "draw" => 0.0,
                 _ => wide_leaf(&s, team, wide_cfg()),
-            })
+            }))
         })
     }
 
@@ -1304,7 +1327,7 @@ pub mod council_fire {
         vote_weighted::fast_cache_clear();
         let fc = fire_cfg();
         let fm = fire_playout_cfg(&fc.mc);
-        let margin = fc.margin;
+        let margin = search_plan::plan().margin.unwrap_or(fc.margin);
         assert!(council_model() == 1 && council_cfg().fire_leaf && fm.d == 1 && fm.r > 0 && margin.is_finite());
         if candidates.is_empty() {
             return Err("no representable firing proposal");
@@ -1324,7 +1347,9 @@ pub mod council_fire {
             ));
         }
         let mut base = Rng::new(seed ^ 0x6157_5F1E ^ u64::from(team));
-        let seeds: Vec<_> = (0..fm.r).map(|_| base.next_u64()).collect();
+        let plan = search_plan::plan();
+        let count = if plan.deep > 0 { plan.deep } else { fm.r };
+        let seeds: Vec<_> = (0..count).map(|_| base.next_u64()).collect();
         let r = seeds.len();
         if wide_cfg().pol != 11 || seeds.iter().any(|&q| opp_model(q) != 11) {
             return Err("Council needs its own opponent model");
@@ -1358,8 +1383,39 @@ pub mod council_fire {
             }
             pending.push(branch);
         }
+        if let (Some(shape), 0) = (plan.shots, plan.deep) {
+            let n = candidates.len();
+            let sizes = shape.sizes(n);
+            let total = shape.budget as usize * n;
+            let (mut seeds, mut flat, mut used) = (seeds[..0].to_vec(), vec![], 0);
+            let (mut sum, mut count) = (vec![0.; n], vec![0usize; n]);
+            let mut base = Rng::new(seed ^ 0x6157_5F1E ^ u64::from(team));
+            let mut alive: Vec<usize> = (0..n).collect();
+            for round in 0..sizes.len() {
+                let batch = shape.batch(&sizes, round, total, used);
+                let from = seeds.len();
+                seeds.extend((0..batch).map(|_| base.next_u64()));
+                let played = parallel_map(alive.len() * batch, &s.board, |x| {
+                    value(authenticated, prefix, &pending[alive[x / batch]], plan.dice(&seeds, from + x % batch))
+                });
+                let played = without_failures(played, batch)?;
+                for (k, &i) in alive.iter().enumerate() {
+                    sum[i] += played[k * batch..(k + 1) * batch].iter().sum::<f64>();
+                    count[i] += batch;
+                }
+                used += played.len();
+                flat.extend(played);
+                if let Some(&keep) = sizes.get(round + 1) { search_plan::drop_worst(&mut alive, &sum, keep); }
+            }
+            assert!(flat.iter().all(|v| v.is_finite()));
+            let means: Vec<_> = sum.iter().zip(&count).map(|(v, &c)| v / c as f64).collect();
+            alive.sort_unstable();
+            let best = alive.iter().copied().fold(0, |b, i| if means[i] > means[b] { i } else { b });
+            let pick = if means[best] > means[0] + margin { best } else { 0 };
+            return Ok((Scores { candidates, seeds, flat, means, pick, margin }, invalid, invalid_model));
+        }
         let flat = parallel_map(candidates.len() * r, &s.board, |x| {
-            value(authenticated, prefix, &pending[x / r], seeds[x % r])
+            value(authenticated, prefix, &pending[x / r], plan.dice(&seeds, x % r))
         });
         let flat = without_failures(flat, r)?;
         assert!(flat.iter().all(|v| v.is_finite()));
@@ -1425,7 +1481,7 @@ pub mod council_fire {
                 if !phase_history::active(false) {
                     return Err("declarations do not alternate");
                 }
-                let schedule = alternating_turns::fire_turns(&s.mechs, loser, 1 - loser);
+                let schedule = alternating_turns::fire_turns_as(prefix.dealt(), &s.mechs, loser);
                 if schedule.get(ordinal) != Some(&team)
                     || schedule[..ordinal].iter().filter(|&&t| t == 0).count() != used[0]
                 {
@@ -1434,7 +1490,10 @@ pub mod council_fire {
 
                 phase_history::check_planning(&s.board, &s.mechs, &prefix)?;
                 let turns = &schedule[ordinal..];
-                let pool = alternating_turns::fire_pool(&s.mechs, team, prefix.declared());
+                let pool = alternating_turns::in_seat(alternating_turns::fire_pool(&s.mechs, team, prefix.declared()));
+                if pool.is_empty() {
+                    return Err("empty firing pool");
+                }
                 let (scores, invalid, invalid_model) = search(s, authenticated, &prefix, turns, seed)?;
                 let plan = scores.candidates[scores.pick].clone();
                 let actor = alternating_turns::pick_next(&s.board, &s.mechs, &plan, &pool);
@@ -1555,7 +1614,7 @@ pub mod council_host {
         let mut view = s.clone();
         let p = phase_history::import_public(&s.board, &mut view.mechs, binding, frame)?;
         let prefix = phase_history::restore_own_bins(&p, &view.mechs, own)?;
-        let turns = alternating_turns::fire_turns(&view.mechs, frame.phase.loser, 1 - frame.phase.loser);
+        let turns = alternating_turns::fire_turns_as(frame.phase.dealt, &view.mechs, frame.phase.loser);
         let ordinal = prefix.turns_used().iter().sum::<usize>();
         if turns.get(ordinal) != Some(&prefix.observer()) {
             return Err("not observer's turn");
@@ -1621,7 +1680,7 @@ pub mod private_action {
             || d.secondary_target_idx.is_some()!=(d.secondary_weapon_mask!=0) {
             return Err("invalid declaration fields");
         }
-        if d.other_load!=0 {return Err("a proposal, not a declaration");}
+        if !d.other_load.is_none() {return Err("a proposal, not a declaration");}
         if m==0 && (d.target_idx!=d.attacker_idx || d.single_mask!=0) {return Err("empty attack with payload");}
         for w in 0..MAX_WEAPONS {
             if (d.aim[w]!=AIM_NONE && d.aim[w]>=8) ||
@@ -1686,7 +1745,7 @@ pub mod private_action {
             secondary_target_idx:(t2!=255).then_some(t2 as usize),
             weapon_mask:u32::from_le_bytes(take(&mut b)?),
             secondary_weapon_mask:u32::from_le_bytes(take(&mut b)?),
-            single_mask:u32::from_le_bytes(take(&mut b)?),aim:take(&mut b)?,bin:take(&mut b)?,other_load:0};
+            single_mask:u32::from_le_bytes(take(&mut b)?),aim:take(&mut b)?,bin:take(&mut b)?,other_load:bot_sim::loads::Reload::NONE};
         let [tree,standalone,n]=take(&mut b)?;
         if n as usize>MAX_WEAPONS || b.len()!=n as usize*8 {return Err("invalid payload length");}
         let mut e=Extras{hex:vec![],tree:flag(tree)?,standalone:flag(standalone)?};
@@ -1744,7 +1803,7 @@ mod recorded_move_tests {
 
 pub mod council_move {
     use super::*;
-    use bot_sim::{alternating_turns, combat, fire_smoke, equipment_rules::BinPolicy, los, phase_history, move_rules, attack_rules, game_rules};
+    use bot_sim::{alternating_turns, combat, fire_smoke, equipment_rules::BinPolicy, los, phase_history, move_rules, attack_rules, game_rules, keyed_dice::{mix, split, For, Keyed, Mode}};
     type Checked<T> = std::result::Result<T, &'static str>;
 
     pub struct Choice {
@@ -1783,7 +1842,7 @@ pub mod council_move {
             let mut policy=auth.clone();
             policy.mechs=phase_history::movement_view(&auth.mechs)?;
             if !policy.mechs[policy.actor()].mid_move() {
-                policy.activate(move_planner::activation_rule(10));
+                policy.activate_own(move_planner::activation_rule(10));
                 auth.set_actor(policy.actor());
             }
             let actor=policy.actor();
@@ -1824,7 +1883,7 @@ pub mod council_move {
                 return Err("missing movement actor");
             }
         }
-        if s.mechs
+        if !alternating_turns::seat_given() && s.mechs
             .iter()
             .all(|m| m.alive && !m.moved_this_turn && !m.mid_move())
         {
@@ -1912,6 +1971,21 @@ pub mod council_move {
         v
     }
 
+    /// The most units, and moves of each, that a movement decision looks at in a large game, and by what its simulations are divided. Aimed at
+    /// 30 of the 60 seconds a request may take, measured on a core of its own with one thread, 25 December 2026, provisional. Council, every
+    /// unit and move: up to 28 s with 32 units on the field, 152 s with 48; six units with every simulation still 33 s with 48. Queen's
+    /// search (`quick`), every unit: 13 s with 32, 50 s with 48; six units 14 s with 48.
+    struct Breadth { units: usize, moves: usize, share: u32 }
+    fn breadth(s: &PublicState, quick: bool) -> Option<Breadth> {
+        match s.mechs.iter().filter(|m| m.alive).count() {
+            0..=24 => None,
+            25..=32 if quick => None,
+            25..=32 => Some(Breadth { units: 8, moves: 3, share: 1 }),
+            _ if quick => Some(Breadth { units: 6, moves: 3, share: 1 }),
+            _ => Some(Breadth { units: 4, moves: 3, share: 2 }),
+        }
+    }
+
     fn menu(
         s: &PublicState,
         seed: u64,
@@ -1919,11 +1993,39 @@ pub mod council_move {
         joint: bool,
     ) -> Checked<Vec<(usize, MoveCandidate)>> {
         let mut out = vec![];
-        if joint {
-            let first = s.pick(move_planner::activation_rule(10));
+        let plan = search_plan::plan();
+        if plan.quick > 0 {
+            let own = s.own();
+            let first = if joint { s.pick_from(&own, move_planner::activation_rule(10)) } else { s.actor() };
             let mut units = vec![first];
-            units.extend(s.eligible().into_iter().filter(|&i| i != first));
-            let per = w.k.div_ceil(units.len()).max(3);
+            if joint { units.extend(own.into_iter().filter(|&i| i != first)); }
+            if let Some(b) = breadth(s, true) {
+                units.truncate(b.units);
+            }
+            let per = (plan.quick as usize).div_ceil(units.len()).max(2);
+            for i in units {
+                let mut v = s.clone();
+                if joint { v.set_actor(i); }
+                let legal = v.legal();
+                if legal.is_empty() { return Err("empty movement menu"); }
+                let mut choices = cheap_candidates(&v, seed, &legal, per);
+                if plan.extra {
+                    for (k, _) in wide_extras(&v, &legal) {
+                        if !choices.iter().any(|m| m.same_end(&legal[k])) { choices.push(legal[k]); }
+                    }
+                }
+                out.extend(choices.into_iter().map(|m| (i, m)));
+            }
+        } else if joint {
+            let own = s.own();
+            let first = s.pick_from(&own, move_planner::activation_rule(10));
+            let mut units = vec![first];
+            units.extend(own.into_iter().filter(|&i| i != first));
+            let mut per = w.k.div_ceil(units.len()).max(3);
+            if let Some(b) = breadth(s, false) {
+                units.truncate(b.units);
+                per = b.moves;
+            }
             for (index, i) in units.into_iter().enumerate() {
                 let mut v = s.clone();
                 v.set_actor(i);
@@ -1972,6 +2074,9 @@ pub mod council_move {
                         add(&mut ids, i);
                     }
                 }
+                if let Some(b) = breadth(s, false) {
+                    ids.truncate(b.units * b.moves);
+                }
                 out.extend(ids.into_iter().map(|i| (s.actor(), legal[i])));
             } else {
                 if !legal.contains(&base.path.0) {
@@ -2009,6 +2114,7 @@ pub mod council_move {
             f()
         }
         pub(crate) fn evaluate(s:&PublicState,team:u8,seed:u64,n:usize)->f64 {
+            let _dice=bot_sim::keyed_dice::Vote::enter(search_plan::plan().vote.then_some(seed));
             if !s.mechs.iter().any(|m|m.charge.is_some_and(|o|o.mp_spent==0)) {
                 return position_eval::evaluate_after_moves(s,team,seed,n);
             }
@@ -2041,22 +2147,65 @@ pub mod council_move {
     }
     pub(super) use forecast::evaluate as forecast_score;
 
-    pub(super) fn cache_key(s:&PublicState)->Checked<String> {
+    /// What tells two positions of the playouts apart: the units as the mover sees them, and the rest in print.
+    /// The key of the cache is `format!("{units:?}{rest}")`, which `vote_weighted::FastStore` never writes out.
+    pub(super) fn cache_key(s:&PublicState)->Checked<(Vec<Mech>,String)> {
         let mut rows=phase_history::movement_view(&s.mechs)?;
         let mut focus=[None,None];
         focus[s.team() as usize]=s.focus[s.team() as usize];
         let visible=phase_history::public_cd(&s.board,&s.mechs)?;
         for m in &mut rows {m.charge=None;}
-        let mut key=format!("{:?}|{:?}|{:?}",rows,s.order,focus);
+        let mut rest=format!("|{:?}|{:?}",s.order,focus);
         if !visible.is_empty(){
             let list:Vec<_>=visible.iter().map(|d|(d.actor,d.target,d.dfa)).collect();
-            key.push_str(&format!("|CD{:?}",list));
+            rest.push_str(&format!("|CD{:?}",list));
         }
-        Ok(key)
+        Ok((rows,rest))
     }
 
     pub(super) fn check_path(s:&PublicState,i:usize,m:MoveCandidate)->Checked<()> {
-        if s.order.first()!=Some(&i) || !s.legal().contains(&m) {
+        if s.order.first()!=Some(&i) {
+            return Err("unavailable movement");
+        }
+        check_path_in(s,i,m,&s.legal())
+    }
+
+    /// The legal moves of positions that the playouts of one decision have met. A playout checks every simulated move
+    /// against the mover's menu, and most playouts of a candidate pass through the same positions. A menu depends on
+    /// the units, the mover, the board and the rules in force; within a decision the playouts' board does not change
+    /// while units move, and the rules are those of its `with_prefix`. Built with `check_hits`, every menu found here
+    /// is listed again and compared.
+    #[derive(Default)]
+    pub(super) struct Menus {
+        kept: std::collections::HashMap<u64, Vec<(Vec<Mech>, usize, std::sync::Arc<Vec<MoveCandidate>>)>>,
+        bytes: usize,
+    }
+    impl Menus {
+        /// Units and menus kept for one decision, at most.
+        const ROOM: usize = 32 << 20;
+        fn of(this: &std::sync::Mutex<Self>, s: &PublicState) -> std::sync::Arc<Vec<MoveCandidate>> {
+            let Some(&actor) = s.order.first() else { return Default::default() };
+            let glance = s.mechs.iter().fold(actor as u64, |h, m| (h ^ (u64::from(m.id) | (m.pos.x as u16 as u64) << 8 | (m.pos.y as u16 as u64) << 24
+                | u64::from(m.facing) << 40 | u64::from(m.prone) << 43 | u64::from(m.alive) << 44 | u64::from(m.hexes_moved) << 45
+                | (m.heat as u16 as u64) << 53)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
+            if let Some(found) = this.lock().unwrap().kept.get(&glance).and_then(|row| row.iter().find(|x| x.1 == actor && x.0 == s.mechs)) {
+                #[cfg(feature = "check_hits")]
+                assert_eq!(*found.2, s.legal());
+                return found.2.clone();
+            }
+            let made = std::sync::Arc::new(s.legal());
+            let size = std::mem::size_of_val(&s.mechs[..]) + std::mem::size_of_val(&made[..]);
+            let mut this = this.lock().unwrap();
+            if this.bytes + size <= Self::ROOM {
+                this.bytes += size;
+                this.kept.entry(glance).or_default().push((s.mechs.clone(), actor, made.clone()));
+            }
+            made
+        }
+    }
+
+    fn check_path_in(s:&PublicState,i:usize,m:MoveCandidate,legal:&[MoveCandidate])->Checked<()> {
+        if s.order.first()!=Some(&i) || !legal.contains(&m) {
             return Err("unavailable movement");
         }
         if let Some((kind,target))=m.run_path.attack() {
@@ -2070,8 +2219,14 @@ pub mod council_move {
     }
 
     fn step(s:&mut PublicState,i:usize,m:MoveCandidate,dice:&mut Rng)->Checked<()> {
+        step_known(s,i,m,dice,None)
+    }
+    fn step_known(s:&mut PublicState,i:usize,m:MoveCandidate,dice:&mut Rng,menus:Option<&std::sync::Mutex<Menus>>)->Checked<()> {
         phase_history::check_cd_state(&s.board,&s.mechs)?;
-        check_path(s,i,m)?;
+        match menus {
+            Some(kept) => check_path_in(s,i,m,&Menus::of(kept,s))?,
+            None => check_path(s,i,m)?,
+        }
         if m.run_path.attack().is_some() {
             // A failed approach may consume dice and leave the actor in an open move window.
             phase_history::apply_cd_move(&s.board,&mut s.mechs,&mut s.order,i,m,dice)?;
@@ -2087,6 +2242,15 @@ pub mod council_move {
 
     // Pending actors never see the other side's hidden passes or bins. Resolve only after the schedule ends.
     fn simulated_fire(s: &mut PublicState, observer: u8, loser: u8, dice: &mut Rng) -> Checked<()> {
+        simulated_orders(s, observer, loser)?;
+        phase_history::resolve(&s.board, &mut s.mechs, &alternating_turns::declared(), dice);
+        if !fire_smoke::end_ranged_phase(&mut s.board).is_empty() {
+            los::set_model_board(Some(&s.board));
+        }
+        Ok(())
+    }
+
+    fn simulated_orders(s: &mut PublicState, observer: u8, loser: u8) -> Checked<()> {
         if !s.order.is_empty()
             || s.mechs
                 .iter()
@@ -2129,10 +2293,6 @@ pub mod council_move {
             })?;
             phase_history::publish(&s.board, &mut s.mechs, proposal, &plan, BinPolicy::Drain);
         }
-        phase_history::resolve(&s.board, &mut s.mechs, &alternating_turns::declared(), dice);
-        if !fire_smoke::end_ranged_phase(&mut s.board).is_empty() {
-            los::set_model_board(Some(&s.board));
-        }
         Ok(())
     }
 
@@ -2142,9 +2302,12 @@ pub mod council_move {
         actor: usize,
         first: MoveCandidate,
         failing: Option<u8>,
-        seed: u64,
+        (seed, mode): (u64, Option<Mode>),
         w: &SearchConfig,
+        (ends, rolls): (u32, u32),
+        menus: &std::sync::Mutex<Menus>,
     ) -> Checked<f64> {
+        let _dice = Keyed::enter(mode);
         let loser = ctx.initiative_loser().ok_or("missing public initiative")?;
         let team = ctx.observer();
         phase_history::with_prefix(&s0.board, ctx, || {
@@ -2161,11 +2324,13 @@ pub mod council_move {
             }
             let mut dice = Rng::new(seed);
             let mut policy = Rng::new(seed ^ 0x6158_8C0C_A11C_E5ED);
+            split(&mut dice, For::Move, actor, 0);
             bot_sim::boosters::decide_next(failing);
-            let done = step(&mut s, actor, first, &mut dice);
+            let done = step_known(&mut s, actor, first, &mut dice, Some(menus));
             bot_sim::boosters::decide_next(None);
             done?;
             let mut count = 1;
+            let mut turns = [0usize; bot_sim::mech::MOST_UNITS];
             while !s.order.is_empty() && result(&s) == "truncated" {
                 if count >= 4 * bot_sim::mech::MOST_UNITS {
                     return Err("movement window limit");
@@ -2178,9 +2343,16 @@ pub mod council_move {
                     playout_activate(&mut v, team, 11, 11, &w.mc);
                     s.set_actor(v.actor());
                 }
+                // A unit's later decisions of the round, after a fall for example, get streams of their own.
+                turns[v.actor()] += 1;
+                split(&mut policy, For::Policy, v.actor(), turns[v.actor()]);
+                split(&mut dice, For::Move, v.actor(), turns[v.actor()]);
                 let m = playout_move(&v, &mut policy, team, 11, 11, &w.mc);
-                step(&mut s, v.actor(), m, &mut dice)?;
+                step_known(&mut s, v.actor(), m, &mut dice, Some(menus))?;
                 count += 1;
+            }
+            if result(&s) == "truncated" && (ends > 1 || rolls > 0 || mode.is_some_and(|m| m.heads)) {
+                return several_ends(s, team, loser, w, mode.ok_or("ends need dice by purpose")?, ends, rolls, &mut dice);
             }
             if result(&s) == "truncated" {
                 simulated_fire(&mut s, team, loser, &mut dice)?;
@@ -2188,32 +2360,89 @@ pub mod council_move {
                 phase_history::physical_continuation(&s.board, &mut s.mechs, loser, &mut dice)?;
                 combat::resolve_end_phase(&s.board, &mut s.mechs, &mut dice);
             }
-            Ok(match result(&s) {
-                "north" => {
-                    if team == 0 {
-                        1.
-                    } else {
-                        -1.
-                    }
-                }
-                "south" => {
-                    if team == 1 {
-                        1.
-                    } else {
-                        -1.
-                    }
-                }
-                "draw" => 0.,
-                _ => {
-                    s.mechs = phase_history::attack_view(&s.mechs)?;
-                    wide_leaf(&s, team, w)
-                }
-            })
+            worth(s, team, w)
         })
     }
 
+    /// The value of a position after a volley that could have killed `heads` through the head (`keyed_dice::Mode::heads`): each such
+    /// kill by its chance.
+    pub(super) fn through_heads(s: PublicState, heads: &[(usize, f64)], value: impl Fn(PublicState) -> Checked<f64>) -> Checked<f64> {
+        let lost: Vec<_> = heads.iter().filter(|h| s.mechs[h.0].alive).map(|&(i, chance)| {
+            let mut t = s.clone();
+            t.mechs[i].alive = false;
+            (chance, t)
+        }).collect();
+        let v = value(s)?;
+        let mut sum = v;
+        for (chance, t) in lost { sum += chance * (value(t)? - v); }
+        Ok(sum)
+    }
+
+    /// The end of a simulated round for `team`.
+    fn worth(mut s: PublicState, team: u8, w: &SearchConfig) -> Checked<f64> {
+        Ok(match result(&s) {
+            "north" => if team == 0 { 1. } else { -1. },
+            "south" => if team == 1 { 1. } else { -1. },
+            "draw" => 0.,
+            _ => {
+                s.mechs = phase_history::attack_view(&s.mechs)?;
+                wide_leaf(&s, team, w)
+            }
+        })
+    }
+
+    /// The round from the first shot on, `ends` times with other dice from the same moves and orders. With `rolls` the volley is thrown
+    /// so many times more, and what the played one was worth above their mean is taken off: luck, zero on average.
+    fn several_ends(s0: PublicState, team: u8, loser: u8, w: &SearchConfig, mode: Mode, ends: u32, rolls: u32, dice: &mut Rng) -> Checked<f64> {
+        let mut s0 = s0;
+        simulated_orders(&mut s0, team, loser)?;
+        let orders = alternating_turns::Orders::now();
+        let volley = |k: u32, dice: &mut Rng| {
+            let mut s = s0.clone();
+            let _orders = orders.again();
+            let mode = Mode { key: if k == 0 { mode.key } else { mix(mode.key, u64::from(k)) }, sample: mode.sample * (ends + rolls) + k, ..mode };
+            let guard = Keyed::enter(Some(mode));
+            split(dice, For::Move, usize::from(u16::MAX), 0);
+            phase_history::resolve(&s.board, &mut s.mechs, orders.shots(), dice);
+            let lit = !fire_smoke::end_ranged_phase(&mut s.board).is_empty();
+            combat::end_attack_phase(&mut s.mechs);
+            (s, lit, guard)
+        };
+        let mut sum = 0.;
+        for k in 0..ends {
+            let (mut s, lit, _dice) = volley(k, dice);
+            let heads = bot_sim::keyed_dice::take_fatal_heads();
+            if lit { los::set_model_board(Some(&s.board)); }
+            let after = if rolls > 0 { Some(worth(s.clone(), team, w)) } else { None };
+            let done = phase_history::physical_continuation(&s.board, &mut s.mechs, loser, dice);
+            combat::resolve_end_phase(&s.board, &mut s.mechs, dice);
+            let v = done.and_then(|_| through_heads(s, &heads, |s| worth(s, team, w)));
+            if lit { los::set_model_board(Some(&s0.board)); }
+            sum += v?;
+            if let Some(Ok(after)) = after {
+                let mut mean = 0.;
+                for r in 0..rolls {
+                    let (s, lit, _dice) = volley(ends + r, dice);
+                    if lit { los::set_model_board(Some(&s.board)); }
+                    let v = worth(s, team, w);
+                    if lit { los::set_model_board(Some(&s0.board)); }
+                    mean += v? / f64::from(rolls);
+                }
+                sum -= after - mean;
+            }
+        }
+        Ok(sum / f64::from(ends))
+    }
+
     pub fn try_decide(s: &PublicState, loser: u8, seed: u64) -> Checked<Choice> {
-        let public = input(s, loser)?;
+        let mut public = input(s, loser)?;
+        if !public.mechs[public.actor()].mid_move() {
+            // The first unit of the side may be another player's.
+            let own = public.own();
+            if !own.contains(&public.actor()) {
+                public.set_actor(*own.first().ok_or("no unit of its own may move")?);
+            }
+        }
         let s = &public;
         if !phase_history::active(phase_history::history_off()?)
             || attack_rules::no_cap()
@@ -2225,6 +2454,13 @@ pub mod council_move {
         {
             return Err("unsupported movement rules");
         }
+        // Queen's search plays on other dice than those that will judge her pick. Without an answer of hers the menu stays as it is.
+        let voice = if search_plan::plan().voice {
+            let mut hers = queen_plan::parse(queen_plan::BUNDLE);
+            hers.search.falls = bot_sim::fall_risk::on();
+            let _on = hers.enter();
+            try_decide(s, loser, seed ^ 0x0ee7_0ee7).ok().map(|c| (c.actor, c.movement))
+        } else { None };
         let _guard = Local::enter();
         let w = cur_wide();
         if w.pol != 11
@@ -2245,23 +2481,49 @@ pub mod council_move {
             let mut projected = s.clone();
             projected.mechs = phase_history::movement_view(&s.mechs)?;
             let v = view(&projected, team, team);
-            let joint = !v.mechs[v.actor()].mid_move() && v.eligible().len() > 1;
-            let candidates = forecast::with_orders(s, || menu(&v, seed, w, joint))?;
+            let joint = !v.mechs[v.actor()].mid_move() && v.own().len() > 1;
+            let less = breadth(s, search_plan::plan().quick > 0);
+            let mut candidates = forecast::with_orders(s, || menu(&v, seed, w, joint))?;
+            if let Some((i, m)) = voice {
+                if !candidates.iter().any(|c| c.0 == i && c.1.same_end(&m)) { candidates.push((i, m)); }
+            }
+            let mut ways = vec![];
+            if contact::wanted(&v, team) {
+                let sights = contact::Sights::new(&v, team);
+                // In a large game only the units that the menu looks at.
+                let seekers = v.own().into_iter().filter(|&i| less.is_none() || candidates.iter().any(|c| c.0 == i)).collect();
+                for i in if joint { seekers } else { vec![v.actor()] } {
+                    let mut u = v.clone();
+                    if joint { u.set_actor(i); }
+                    let way = contact::Way::new(&sights, &v, i);
+                    if let Some(m) = way.best(&u.legal()) {
+                        if !candidates.iter().any(|c| c.0 == i && c.1.same_end(m)) { candidates.push((i, *m)); }
+                    }
+                    ways.push((i, way));
+                }
+            }
             let n = candidates.len();
             let mut trace = vec![];
             let mut pick = 0;
+            let menus = std::sync::Mutex::new(Menus::default());
             if n > 1 {
                 let mut rng = Rng::new(seed ^ 0x6157_5900);
-                let rounds = (usize::BITS - (n - 1).leading_zeros()).max(1);
-                let budget = (w.budget / rounds).max(1);
+                let plan = search_plan::plan();
+                let sizes = plan.moves.map_or(vec![], |x| x.sizes(n));
+                let rounds = if plan.deep > 0 { 1 } else if !sizes.is_empty() { sizes.len() as u32 } else { (usize::BITS - (n - 1).leading_zeros()).max(1) };
+                let budget = (w.budget / less.map_or(1, |b| b.share) / rounds).max(1);
                 let mut sum = vec![0.; n];
                 let mut last = vec![0.; n];
                 let mut alive: Vec<_> = (0..n).collect();
                 let mut total = 0;
                 let mut batch = 0;
-                for _ in 0..rounds {
-                    batch = (budget as usize / alive.len()).max(1);
-                    let seeds: Vec<_> = (0..batch).map(|_| rng.next_u64()).collect();
+                let mut used = 0;
+                let mut seeds = vec![];
+                for round in 0..rounds as usize {
+                    batch = if plan.deep > 0 { plan.deep as usize } else if let Some(x) = plan.moves {
+                        x.batch(&sizes, round, x.budget as usize, used)
+                    } else { (budget as usize / alive.len()).max(1) };
+                    seeds.extend((0..batch).map(|_| rng.next_u64()));
                     // Core p.204: a boosted move is played with every device working. Each way of failing is played too,
                     // once for all moves that it leaves in the same state, and weighed by its chance.
                     let mut jobs: Vec<_> = alive.iter().map(|&i| (i, (candidates[i].1.boost != 0).then_some(0u8))).collect();
@@ -2279,7 +2541,7 @@ pub mod council_move {
                     let played = parallel_map(jobs.len() * batch, &s.board, |x| {
                         let (i, failing) = jobs[x / batch];
                         let (actor, m) = candidates[i];
-                        leaf(s, &ctx, actor, m, failing, seeds[x % batch], w)
+                        leaf(s, &ctx, actor, m, failing, plan.dice(&seeds, total + x % batch), w, (plan.ends, plan.luck), &menus)
                     });
                     let played = without_failures(played, batch)?;
                     let mut flat = vec![0.; alive.len() * batch];
@@ -2293,12 +2555,17 @@ pub mod council_move {
                             if !score.is_finite() {
                                 return Err("invalid score");
                             }
-                            trace.push((i, seeds[j], score.to_bits()));
+                            trace.push((i, seeds[total + j], score.to_bits()));
                             sum[i] += score;
                             last[i] += score;
                         }
                     }
                     total += batch;
+                    used += batch * alive.len();
+                    if plan.moves.is_some() && plan.deep == 0 {
+                        if let Some(&keep) = sizes.get(round + 1) { search_plan::drop_worst(&mut alive, &sum, keep); }
+                        continue;
+                    }
                     if alive.len() <= 2 {
                         break;
                     }
@@ -2313,13 +2580,17 @@ pub mod council_move {
                     .iter()
                     .copied()
                     .fold(0, |b, i| if sum[i] > sum[b] { i } else { b });
-                let (scores, k) = if w.fresh {
+                let (scores, k) = if w.fresh && plan.moves.is_none() {
                     (&last, batch)
                 } else {
                     (&sum, total)
                 };
                 if scores[best] / k as f64 > scores[0] / k as f64 + w.margin {
                     pick = best;
+                }
+                if !ways.is_empty() {
+                    let gains: Vec<_> = candidates.iter().map(|c| ways.iter().find(|w| w.0 == c.0).and_then(|w| w.1.gain(&c.1))).collect();
+                    pick = contact::settle(pick, &trace, &gains);
                 }
             }
             let (actor, movement) = candidates[pick];
@@ -2360,7 +2631,7 @@ pub mod pretender_turn {
         projected.mechs = phase_history::movement_view(&auth.mechs)?;
         phase_history::with_prefix(&raw.board, &prefix, || {
             if !projected.mechs[projected.actor()].mid_move() {
-                projected.activate(Activation::Princess);
+                projected.activate_own(Activation::Princess);
                 auth.set_actor(projected.actor());
             }
             if projected.team() != team || projected.actor() != auth.actor() {
@@ -2405,7 +2676,7 @@ pub mod pretender_turn {
         phase_history::check_cd_state(&s.board, &s.mechs)?;
         s.mechs = phase_history::fire_view(&s.mechs)?;
         phase_history::with_prefix(&s.board, p, || {
-            let turns = alternating_turns::fire_turns(&s.mechs, loser, 1 - loser);
+            let turns = alternating_turns::fire_turns_as(p.dealt(), &s.mechs, loser);
             let used = p.turns_used();
             let count: usize = used.iter().sum();
             let prior = turns.get(..count).ok_or("stale firing count")?;
@@ -2414,7 +2685,7 @@ pub mod pretender_turn {
             {
                 return Err("wrong Pretender firing slot");
             }
-            let pool = alternating_turns::fire_pool(&s.mechs, side, p.declared());
+            let pool = alternating_turns::in_seat(alternating_turns::fire_pool(&s.mechs, side, p.declared()));
             if pool.is_empty() {
                 return Err("empty Pretender firing pool");
             }
@@ -2462,26 +2733,35 @@ mod queen_turn {
     use bot_sim::{alternating_turns, phase_history, combat::WeaponDeclaration as Shot};
     type Checked<T> = std::result::Result<T, &'static str>;
 
+    pub fn searches(role:u8)->bool{role==12 && queen_plan::plan().moves}
+
     fn activated(raw:&PublicState,loser:u8,role:u8)->Checked<(PublicState,PublicState)> {
         if !matches!(role,10|12){return Err("unknown bot");}
+        if role==12 {queen::set_test_bundle();let first=queen_plan::plan().first;if first!=queen::FirstMover::LeastMobile {queen::set_first_mover(first);}}
         let mut auth=council_move::input(raw,loser)?;
         let mut view=auth.clone();
         view.mechs=phase_history::movement_view(&auth.mechs)?;
         let ctx=council_move::context(&auth,loser)?;
         if !auth.mechs[auth.actor()].mid_move(){
-            phase_history::with_prefix(&auth.board,&ctx,||view.activate(move_planner::activation_rule(role)));
+            phase_history::with_prefix(&auth.board,&ctx,||match if role==12 {queen::first_mover(&view)} else {None} {
+                Some(i)=>view.set_actor(i),
+                None=>view.activate_own(move_planner::activation_rule(role)),
+            });
             auth.set_actor(view.actor());
         }
         if auth.actor()!=view.actor() || auth.team()!=view.team(){return Err("the chosen unit does not match the turn");}
         Ok((auth,view))
     }
 
-    pub fn try_activate(raw:&PublicState,loser:u8,role:u8)->Checked<usize>{
+    pub fn try_activate(raw:&PublicState,loser:u8,role:u8,seed:u64)->Checked<usize>{
+        if searches(role) {return Ok(try_move(raw,loser,seed,role)?.0);}
         let (auth,_)=activated(raw,loser,role)?;
         Ok(auth.actor())
     }
 
+    /// Queen's search is Council's with the plan of `queen_plan`.
     pub fn try_move(s:&PublicState,loser:u8,seed:u64,role:u8)->Checked<(usize,MoveCandidate)>{
+        if searches(role) {let _on=queen_plan::plan().enter();return council_turn::try_move(s,loser,seed);}
         let (auth,policy)=activated(s,loser,role)?;
         let actor=auth.actor();
         let mv=if role==10 {
@@ -2511,10 +2791,13 @@ mod queen_turn {
 
     // p is the owning side's projection with its own orders restored. Use once per activation; the caller commits the
     // result.
-    pub fn proposal(authenticated:&PublicState,p:&phase_history::Prefix,side:u8)->Checked<(Vec<Shot>,Shot)>{
+    pub fn proposal(authenticated:&PublicState,p:&phase_history::Prefix,side:u8,role:u8,seed:u64)->Checked<(Vec<Shot>,Shot)>{
         if side>1 || side!=p.observer() || !authenticated.order.is_empty(){
             return Err("wrong firing observer or phase")
         }
+        let q=if role==12 {queen_plan::plan()} else {queen_plan::OFF};
+        let _on=(q!=queen_plan::OFF).then(||q.enter());
+        if q.shots {return council_turn::proposal(authenticated,p,side,seed);}
         let loser=p.initiative_loser().filter(|&l|l<2).ok_or("missing firing initiative")?;
         let mut s=authenticated.clone();
         s.focus[(1-side) as usize]=None;
@@ -2523,10 +2806,10 @@ mod queen_turn {
         phase_history::check_cd_state(&s.board,&s.mechs)?;
         s.mechs=phase_history::fire_view(&s.mechs)?;
         phase_history::with_prefix(&s.board,p,|| {
-            let turns=alternating_turns::fire_turns(&s.mechs,loser,1-loser);
+            let turns=alternating_turns::fire_turns_as(p.dealt(),&s.mechs,loser);
             let count:usize=p.turns_used().iter().sum();
             if turns.get(count)!=Some(&side){return Err("wrong firing slot");}
-            let pool=alternating_turns::fire_pool(&s.mechs,side,p.declared());
+            let pool=alternating_turns::in_seat(alternating_turns::fire_pool(&s.mechs,side,p.declared()));
             if pool.is_empty(){return Err("empty firing pool");}
             phase_history::check_planning(&s.board,&s.mechs,p)?;
             let (view,_)=alternating_turns::view(&s.board,&s.mechs,p.declared(),side);
@@ -2553,6 +2836,7 @@ pub mod council_turn {
     type Checked<T> = std::result::Result<T, &'static str>;
 
     pub fn try_move(raw: &PublicState, loser: u8, seed: u64) -> Checked<(usize, MoveCandidate)> {
+        let _plan = search_plan::hold();
         let choice = council_move::try_decide(raw, loser, seed)?;
         let n = choice.candidates.len();
         if choice.candidates.get(choice.pick) != Some(&(choice.actor, choice.movement))
@@ -2580,6 +2864,7 @@ pub mod council_turn {
             return Err("stale own focus");
         }
         phase_history::check_cd_state(&state.board, &state.mechs)?;
+        let _plan = search_plan::hold();
         let decision = council_fire::try_decide(&state, loser, p.clone(), seed, true)?;
         let scores = decision.scores.as_ref().ok_or("Council gave no firing scores")?;
         let n = scores.candidates.len();
@@ -2588,7 +2873,7 @@ pub mod council_turn {
             || !decision.pool.contains(&decision.actor)
             || scores.candidates.get(scores.pick) != Some(&decision.plan)
             || (n == 1 && !(scores.seeds.is_empty() && scores.flat.is_empty() && scores.means.is_empty()))
-            || (n > 1 && (scores.seeds.len() != 8 || scores.flat.len() != 8 * n
+            || (n > 1 && ((search_plan::plan().shots.is_none() && (scores.seeds.len() != 8 || scores.flat.len() != 8 * n))
                 || scores.means.len() != n
                 || scores.flat.iter().chain(&scores.means).any(|v| !v.is_finite())))
         {
@@ -2621,7 +2906,7 @@ pub mod bot_turn {
     pub fn try_activate(raw:&PublicState,loser:u8,role:u8,seed:u64)->Checked<usize> {
         match role {
             1 => pretender_turn::try_activate(raw,loser),
-            10 | 12 => queen_turn::try_activate(raw,loser,role),
+            10 | 12 => queen_turn::try_activate(raw,loser,role,seed),
             17 => Ok(council_turn::try_move(raw,loser,seed)?.0),
             _ => Err("unknown bot"),
         }
@@ -2637,6 +2922,9 @@ pub mod bot_turn {
         }
     }
 
+    /// The bot chooses unit and move together by search.
+    pub fn searches(role:u8)->bool {role==17 || queen_turn::searches(role)}
+
     pub fn pending_rows(s:&PublicState,plan:Vec<Shot>,role:u8)->Checked<Vec<Shot>> {
         bin_policy(role)?;
         queen_turn::pending_rows(s,plan)
@@ -2646,7 +2934,7 @@ pub mod bot_turn {
         ->Checked<(Vec<Shot>,Shot)> {
         let (plan,shot)=match role {
             1 => pretender_turn::proposal(s,p,side)?,
-            10 | 12 => queen_turn::proposal(s,p,side)?,
+            10 | 12 => queen_turn::proposal(s,p,side,role,seed)?,
             17 => council_turn::proposal(s,p,side,seed)?,
             _ => return Err("unknown bot"),
         };
@@ -2665,7 +2953,7 @@ pub mod bot_turn {
         phase_history::with_physical_prefix(p,|| {
             phase_history::check_cd_state(&s.board,&s.mechs)?;
             let view=phase_history::attack_view(&s.mechs)?;
-            let pool=p.pool(&s.board,&view);
+            let pool=alternating_turns::in_seat(p.pool(&s.board,&view));
             if pool.is_empty(){return Err("empty physical pool");}
             let choices=pool.into_iter().map(|i|
                 phase_history::choose_physical_after(&s.board,&view,p,i)
@@ -2696,6 +2984,10 @@ mod bridge {
 // RUNONLY id: a booster of the unit failed as it declared a run; it has not moved and must run
 // PHYSICAL id twist spent larm rarm [spotting [flipped]]
 // WINDOW id mode hexes paid backward entered: the actor continues its move after a fall
+// Games with more than two sides or players. Every enemy is of side 1, and orders of one enemy against another are left out:
+// SEAT id...: the units the bot may choose in this decision
+// ALLY id...: units of its side that another player moves
+// TURNS side...: all turns of this firing or physical phase in order, 0 = the bot's side
 // CHARGE id target dfa mp: a charge (0) or DFA (1) declared this turn
 // ACHIT id loc slot: a one-slot autocannon after its first critical hit
 // PENDING id doomed hit(8): damage MegaMek applies at the end of the phase
@@ -2873,7 +3165,7 @@ fn spent_slot(b: &Board, m: &mut Mech, loc: usize, slot: usize) {
             m.ammo[i as usize].shots = 0;
             m.ammo[i as usize].destroyed = true;
         }
-        CritSlot::Weapon(i) if m.weapons[i as usize].wtype.spec().is_gauss => {
+        CritSlot::Weapon(i) if m.weapons[i as usize].wtype.spec().explosive => {
             m.crit_hit[loc][slot] = true;
             m.weapons[i as usize].destroyed = true;
         }
@@ -3164,7 +3456,9 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
                     woods: number::<u8>(t[4])?.min(2),
                     water: if ice { 0 } else { water },
                     ice: ice.then_some(water),
-                    rough: flag(t[6])?,
+                    // 2: rough terrain beside the rubble of the RUBBLE row
+                    rough: t[6] == "2" || flag(t[6])?,
+                    rough_too: t[6] == "2",
                     road: flag(t[7])?,
                     // Optional building class and height; absent = no building.
                     building_class: if t.len() >= 11 { number(t[9])? } else { 0 },
@@ -3182,7 +3476,7 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
                 }
             }
             "UNIT" | "GONE" if rows.len() < bot_sim::mech::MOST_UNITS => rows.push(line),
-            "MOVECTX" | "SLOTS" | "POOL" | "WEAPON" | "PHYSICAL" | "EXCLUDE" | "FOCUS" | "SEED" | "CHECK" | "WINDOW" | "SHOULDER" | "PENDING" | "CHARGE" | "DECL" | "PHASE" | "USED" | "PDECL" | "CDORDER" | "XHEX" | "XFIND" | "XSPOT" | "OWNBIN" | "HELD" | "RUBBLE" | "LIMBS" | "ROUNDS" | "LOAD" | "RUNONLY" | "BOOST" | "TAGGED" | "WAIT" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS" => meta.push(t.iter().map(|s| s.to_string()).collect()),
+            "MOVECTX" | "SLOTS" | "POOL" | "WEAPON" | "PHYSICAL" | "EXCLUDE" | "FOCUS" | "SEED" | "CHECK" | "WINDOW" | "SHOULDER" | "PENDING" | "CHARGE" | "DECL" | "PHASE" | "USED" | "PDECL" | "CDORDER" | "XHEX" | "XFIND" | "XSPOT" | "OWNBIN" | "HELD" | "RUBBLE" | "LIMBS" | "ROUNDS" | "LOAD" | "RUNONLY" | "BOOST" | "TAGGED" | "WAIT" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS" | "WEATHER" | "GRAVITY" | "RAPIDS" | "SNOW" | "PLACE" | "SIDE" | "SEAT" | "ALLY" | "TURNS" => meta.push(t.iter().map(|s| s.to_string()).collect()),
             "END" if t.len() == 1 => {
                 ended = true;
                 break;
@@ -3213,9 +3507,15 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
         let [_, id, zone, offset] = r.as_slice() else { return Err("WAIT fields".into()) };
         let (zone, offset): (usize, u8) = (number(zone)?, number(offset)?);
         let zone = *[4u8, 0, 5, 1, 6, 2, 7, 3, 8].get(zone.wrapping_sub(1)).ok_or("WAIT zone")?;
-        if !matches!(kind.as_str(), "FOCUS" | "ACT" | "MOVE") || offset > 24 || i32::from(offset) * 2 >= i32::from(b.width.min(b.height))
+        if !matches!(kind.as_str(), "FOCUS" | "ACT" | "MOVE" | "DEPLOY") || offset > 24 || i32::from(offset) * 2 >= i32::from(b.width.min(b.height))
             || waits.insert(number(id)?, zone + 10 * offset).is_some() {
             return Err("WAIT row".into());
+        }
+    }
+    let mut to_place: HashSet<i32> = HashSet::new();
+    for r in meta.iter().filter(|r| r[0] == "PLACE") {
+        if kind != "DEPLOY" || r.len() != 4 || waits.contains_key(&number(&r[1])?) || !to_place.insert(number(&r[1])?) {
+            return Err("PLACE row".into());
         }
     }
     let mut boosts: HashMap<i32, [bot_sim::boosters::Booster; 2]> = HashMap::new();
@@ -3245,8 +3545,9 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
         // The actor may lie in another unit's hex while it continues its move after a fall; no other overlap is
         // allowed.
         let fallen = |k: usize| window == Some(ids[k]) || window == Some(r.id);
-        if ids.contains(&r.id) || (r.m.alive && !waits.contains_key(&r.id)
-            && (0..units.len()).any(|k| units[k].alive && units[k].pos == r.m.pos && !fallen(k) && !waits.contains_key(&ids[k]))) {
+        let off = |id: &i32| waits.contains_key(id) || to_place.contains(id);
+        if ids.contains(&r.id) || (r.m.alive && !off(&r.id)
+            && (0..units.len()).any(|k| units[k].alive && units[k].pos == r.m.pos && !fallen(k) && !off(&ids[k]))) {
             return Err("ambiguous roster or overlap".into());
         }
         ids.push(r.id);
@@ -3262,13 +3563,16 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
             if k.iter().any(|&k| !units[k].alive || units[k].moved_this_turn) {
                 return Err("WAIT of a unit that is gone or moved".into());
             }
-            bot_sim::map_entry::park(&b, &mut units, &k, zone);
+            if !bot_sim::map_entry::park(&b, &mut units, &k, zone) {
+                return Err("WAIT zone has no entry hex".into());
+            }
         }
     }
     if waits.keys().any(|id| !ids.contains(id)) {
         return Err("WAIT of no unit".into());
     }
     import_check(&ids, &units, &views, &meta, round);
+    read_seat(&ids, &meta, &mut units)?;
     read_charge_orders(&b, &ids, &meta, &mut units, kind == "PHYS")?;
     // SHOULDER id left right: 1 = the shoulder actuator works (Core pp.77, 83).
     for r in meta.iter().filter(|r| r[0] == "SHOULDER" && r.len() == 4) {
@@ -3283,7 +3587,7 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
     // MegaMek fires TAG in a phase of its own, before this one. It does no damage, so no plan here needs it.
     if kind == "FIRE" {
         for m in &mut units {
-            m.weapons.iter_mut().filter(|w| w.wtype == bot_sim::mech::WeaponType::TAG).for_each(|w| w.destroyed = true);
+            m.weapons.iter_mut().filter(|w| w.wtype.is_tag()).for_each(|w| w.destroyed = true);
         }
     }
     let actor = ids.iter().position(|&v| v == id).ok_or("unknown actor")?;
@@ -3322,6 +3626,45 @@ fn parse(rd: &mut dyn io::BufRead) -> R<Snap> {
         }
     }
     Ok(s)
+}
+/// SEAT and ALLY rows. Every request sets the seat anew.
+fn read_seat(ids: &[i32], meta: &[Vec<String>], units: &mut [Mech]) -> R<()> {
+    let mut rows = meta.iter().filter(|r| r[0] == "SEAT");
+    let seat = rows.next();
+    if rows.next().is_some() || seat.is_none() && meta.iter().any(|r| matches!(r[0].as_str(), "ALLY" | "TURNS")) {
+        return Err("SEAT rows".into());
+    }
+    for id in meta.iter().filter(|r| r[0] == "ALLY").flat_map(|r| &r[1..]) {
+        let i = actor_index(ids, id)?;
+        if units[i].team != 0 {
+            return Err("ALLY of an enemy".into());
+        }
+        units[i].ally = true;
+    }
+    let mut chosen = None;
+    if let Some(row) = seat {
+        let mut mask = 0u64;
+        for id in &row[1..] {
+            let i = actor_index(ids, id)?;
+            if units[i].team != 0 || units[i].ally {
+                return Err("SEAT of another player".into());
+            }
+            mask |= 1 << i;
+        }
+        chosen = Some(mask);
+    }
+    bot_sim::alternating_turns::set_seat(chosen);
+    Ok(())
+}
+/// The TURNS row, or None.
+fn dealt(s: &Snap) -> R<Option<bot_sim::alternating_turns::Dealt>> {
+    let mut rows = s.meta.iter().filter(|r| r[0] == "TURNS");
+    let Some(row) = rows.next() else { return Ok(None) };
+    let sides = row[1..].iter().map(|t| number(t)).collect::<R<Vec<u8>>>()?;
+    match bot_sim::alternating_turns::Dealt::new(&sides) {
+        Some(d) if rows.next().is_none() => Ok(Some(d)),
+        _ => Err("TURNS row".into()),
+    }
 }
 /// The planning seed: a SEED row, or a fixed hash of round and actor.
 fn test_seed(s: &Snap) -> R<Option<u64>> {
@@ -3523,7 +3866,8 @@ fn declared_attack(mv: &MoveCandidate) -> Option<(u8, usize)> {
 fn routes(b: &Board, units: &[Mech], i: usize, mv: &MoveCandidate) -> Vec<String> {
     let m = &units[i];
     if m.walk_on != 0 {
-        // Core p.37: "E<x>.<y>.<facing>:" names the entry hex; the steps from there follow.
+        // Core p.37: "E<x>.<y>.<facing>:" names the entry hex; the steps from there follow. H: the unit cannot enter and stays off.
+        if mv.mode == MoveMode::Stationary { return vec!["H".into()]; }
         let Some((u, e)) = bot_sim::map_entry::at_origin_beside(b, m, mv, units) else { return vec![] };
         let mut on = units.to_vec();
         on[i] = u;
@@ -3647,18 +3991,19 @@ fn movement_state(s: &Snap) -> R<(PublicState, u8)> {
     }
     if s.meta.iter().any(|r| !matches!(
         r[0].as_str(), "MOVECTX" | "SLOTS" | "POOL" | "FOCUS" | "WINDOW" |
-        "SEED" | "CHECK" | "SHOULDER" | "PENDING" | "HELD" | "CDORDER" | "LIMBS" | "ROUNDS" | "RUBBLE" | "RUNONLY" | "BOOST" | "WAIT" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS"
+        "SEED" | "CHECK" | "SHOULDER" | "PENDING" | "HELD" | "CDORDER" | "LIMBS" | "ROUNDS" | "RUBBLE" | "RUNONLY" | "BOOST" | "WAIT" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS" | "WEATHER" | "GRAVITY" | "RAPIDS" | "SNOW" | "SEAT" | "ALLY"
     )) {
         return Err("unexpected movement metadata".into());
     }
 
     let eligible = |m: &Mech| m.alive && !m.moved_this_turn && !m.is_immobile();
+    let own = bot_sim::alternating_turns::in_seat((0..s.units.len()).filter(|&i| s.units[i].team == 0 && eligible(&s.units[i])).collect());
     let actor = &s.units[s.actor];
     if !eligible(actor) && !(actor.alive && !actor.is_immobile() && window.is_some()) {
         return Err("ineligible movement actor".into());
     }
-    let anchor = if role(&s.policy)? == 17 && !actor.mid_move() {
-        s.units.iter().position(|m| m.team == 0 && eligible(m)).ok_or("no unit may move")?
+    let anchor = if super::bot_turn::searches(role(&s.policy)?) && !actor.mid_move() {
+        *own.first().ok_or("no unit may move")?
     } else {
         s.actor
     };
@@ -3678,10 +4023,7 @@ fn movement_state(s: &Snap) -> R<(PublicState, u8)> {
         let mut pool = unique_meta(s, "POOL")?[1..].iter()
             .map(|id| actor_index(&s.ids, id)).collect::<R<Vec<_>>>()?;
         pool.sort_unstable();
-        let expected = (0..s.units.len())
-            .filter(|&i| s.units[i].team == 0 && eligible(&s.units[i]))
-            .collect::<Vec<_>>();
-        if pool != expected {
+        if pool != own {
             return Err("ACT pool differs from eligible actors".into());
         }
     } else if s.kind != "MOVE" || s.meta.iter().any(|r| r[0] == "POOL") {
@@ -3735,8 +4077,20 @@ fn same_turn(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Counts the quiet rounds of `contact` from one request to the next, for each game and side this program plays. A program
+/// started for one request only counts none.
+fn count_quiet(s: &Snap, team: u8) {
+    static SEEN: std::sync::Mutex<Vec<((u8, Vec<i32>), super::contact::Counter)>> = std::sync::Mutex::new(Vec::new());
+    if !super::contact::on() && !super::queen_plan::plan().contact { return; }
+    let key = (team, s.ids.clone());
+    let mut seen = SEEN.lock().unwrap();
+    let k = seen.iter().position(|x| x.0 == key).unwrap_or_else(|| { seen.push((key, Default::default())); seen.len() - 1 });
+    super::contact::set_quiet(seen[k].1.note(s.round, &s.units, team));
+}
+
 fn movement(s: &Snap, chosen: Option<Chosen>) -> R<String> {
     let (state, loser) = movement_state(s)?;
+    count_quiet(s, state.mechs[s.actor].team);
     let (role, seed) = (role(&s.policy)?, required_seed(s)?);
     let (i, mv) = match chosen {
         Some(c) if c.turn == (state.order.clone(), state.focus, loser, seed) => (c.unit, c.movement),
@@ -3776,8 +4130,9 @@ fn movement(s: &Snap, chosen: Option<Chosen>) -> R<String> {
 
 fn activation(s: &Snap, asked: Option<Vec<u8>>) -> R<String> {
     let (state, loser) = movement_state(s)?;
+    count_quiet(s, state.mechs[s.actor].team);
     let (role, seed) = (role(&s.policy)?, required_seed(s)?);
-    let i = if let (17, Some(asked)) = (role, asked) {
+    let i = if let (true, Some(asked)) = (super::bot_turn::searches(role), asked) {
         let (unit, movement) = super::bot_turn::try_move(&state, loser, seed, role)?;
         *CHOSEN.lock().unwrap() = Some(Chosen { asked, turn: (state.order.clone(), state.focus, loser, seed), unit, movement });
         unit
@@ -3788,6 +4143,44 @@ fn activation(s: &Snap, asked: Option<Vec<u8>>) -> R<String> {
         return Err("ACT choice outside the eligible pool".into());
     }
     Ok(format!("ACT\t{}", s.ids[i]))
+}
+
+/// Where a unit is placed on the map. PLACE id kind hexes: a unit still to be placed, its kind of zone and one bit for each hex,
+/// row by row, four to a digit. POOL: the units that may take this turn. SIDE: 1 if the bot's team has the higher number.
+fn deployment(s: &Snap) -> R<String> {
+    use super::deploy::{choose, Table, Zone};
+    if s.meta.iter().any(|r| matches!(r[0].as_str(), "MOVECTX" | "WINDOW" | "CHARGE" | "DECL" | "PDECL" | "PHASE" | "PENDING")) {
+        return Err("unexpected deployment metadata".into());
+    }
+    let [_, side] = unique_meta(s, "SIDE")? else { return Err("SIDE fields".into()) };
+    let side = u8::from(flag(side)?);
+    let (n, w) = (s.units.len(), s.b.width as usize);
+    let mut t = Table { board: s.b.clone(), mechs: s.units.clone(), placed: s.units.iter().map(|m| m.alive && m.walk_on == 0).collect(),
+        zones: vec![vec![]; n], kinds: vec![Zone::Other; n], turns: vec![0], may: None };
+    for r in s.meta.iter().filter(|r| r[0] == "PLACE") {
+        let i = actor_index(&s.ids, &r[1])?;
+        t.placed[i] = false;
+        t.kinds[i] = match r[2].as_str() { "0" => Zone::Any, "1" => Zone::Frame, "2" => Zone::Other, _ => return Err("PLACE kind".into()) };
+        if r[3].len() != s.b.hexes.len().div_ceil(4) { return Err("PLACE hexes".into()); }
+        for (k, c) in r[3].chars().enumerate() {
+            let bits = c.to_digit(16).ok_or("PLACE hexes")?;
+            for j in (0..4).filter(|j| bits >> (3 - j) & 1 != 0) {
+                let at = k * 4 + j;
+                if at >= s.b.hexes.len() { return Err("PLACE hexes".into()); }
+                t.zones[i].push(Coord::new((at % w) as i16, (at / w) as i16));
+            }
+        }
+    }
+    let pool = unique_meta(s, "POOL")?[1..].iter().map(|id| actor_index(&s.ids, id)).collect::<R<Vec<_>>>()?;
+    if pool.is_empty() || pool.iter().any(|&i| t.placed[i] || s.units[i].team != 0) { return Err("POOL of a deployment".into()); }
+    for r in s.meta.iter().filter(|r| r[0] == "SLOTS") {
+        for x in &r[1..] { t.turns.push(u8::from(flag(x)?)); }
+    }
+    t.may = Some(pool);
+    for m in &mut t.mechs { m.team ^= side; }
+    for x in &mut t.turns { *x ^= side; }
+    let place = choose(&t, required_seed(s)? ^ (s.round as u64) << 32 ^ (t.turns.len() as u64) << 40)?.place;
+    Ok(format!("DEPLOY\t{}\t{}\t{}\t{}", s.ids[place.unit], place.hex.x, place.hex.y, place.facing))
 }
 
 /// MegaMek's equipment number of each weapon of unit `k`.
@@ -3848,9 +4241,9 @@ fn read_items(s: &mut Snap) -> R<()> {
         let [_, id, bins] = row.as_slice() else { return Err("ROUNDS fields".into()) };
         let m = &mut s.units[actor_index(&s.ids, id)?];
         for bin in bins.split(',') {
-            let (key, cluster) = bin.rsplit_once(':').ok_or("ROUNDS bin")?;
+            let (key, load) = bin.rsplit_once(':').ok_or("ROUNDS bin")?;
             let CritSlot::Ammo(b) = crit_at(m, key)? else { return Err("ROUNDS of no bin".into()) };
-            if !m.set_rounds(b as usize, flag(cluster)?) {
+            if !m.set_rounds(b as usize, number(load)?) {
                 return Err("ROUNDS of another weapon".into());
             }
         }
@@ -3861,10 +4254,10 @@ fn read_items(s: &mut Snap) -> R<()> {
             "HELD" => {
                 let [_, id, kind] = row.as_slice() else { return Err("HELD fields".into()) };
                 let i = actor_index(&s.ids, id)?;
-                if !seen.insert(i) || s.units[i].melee_weapon[1] != MeleeWeapon::None {
+                if !seen.insert(i) || s.units[i].melee_weapon[bot_sim::mech::HELD] != MeleeWeapon::None {
                     return Err("duplicate or occupied HELD".into());
                 }
-                s.units[i].melee_weapon[1] = match kind.as_str() {
+                s.units[i].melee_weapon[bot_sim::mech::HELD] = match kind.as_str() {
                     "TREE" => MeleeWeapon::TreeClub,
                     "CLUB" => MeleeWeapon::Club,
                     _ => return Err("HELD kind".into()),
@@ -3882,14 +4275,14 @@ fn read_items(s: &mut Snap) -> R<()> {
                 let [_, id, guns] = row.as_slice() else { return Err("LOAD fields".into()) };
                 let i = actor_index(&s.ids, id)?;
                 for gun in guns.split(',') {
-                    let (key, cluster) = gun.rsplit_once(':').ok_or("LOAD gun")?;
+                    let (key, load) = gun.rsplit_once(':').ok_or("LOAD gun")?;
                     let w = weapon_at(&s.units[i], key)?;
-                    if !s.units[i].load_cluster(w, flag(cluster)?) {
+                    if !s.units[i].set_load(w, number(load)?) {
                         return Err("LOAD of another weapon".into());
                     }
                 }
             }
-            "RUBBLE" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" => {
+            "RUBBLE" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "SNOW" => {
                 let [kind, x, y] = row.as_slice() else { return Err("ground fields".into()) };
                 let hex = Coord::new(number(x)?, number(y)?);
                 if !s.b.in_bounds(hex) { return Err("ground bounds".into()); }
@@ -3901,6 +4294,7 @@ fn read_items(s: &mut Snap) -> R<()> {
                     "MUD" => &mut h.mud,
                     "LOW" => &mut h.low,
                     "ACID" => &mut h.acid,
+                    "SNOW" => &mut h.snow,
                     _ => &mut h.pit,
                 } = true;
             }
@@ -3909,6 +4303,32 @@ fn read_items(s: &mut Snap) -> R<()> {
                 let (hex, level) = (Coord::new(number(x)?, number(y)?), number::<u8>(level)?);
                 if !s.b.in_bounds(hex) || !(1..=2).contains(&level) { return Err("MAGMA bounds".into()); }
                 s.b.get_mut(hex).magma = level;
+            }
+            "RAPIDS" => {
+                let [_, x, y, level] = row.as_slice() else { return Err("RAPIDS fields".into()) };
+                let (hex, level) = (Coord::new(number(x)?, number(y)?), number::<u8>(level)?);
+                if !s.b.in_bounds(hex) || !(1..=2).contains(&level) { return Err("RAPIDS bounds".into()); }
+                s.b.get_mut(hex).rapids = level;
+            }
+            "WEATHER" => {
+                // Attack modifiers of energy, ballistic, missile and other weapons, piloting modifier, heat taken off, 1 for rain.
+                let [_, energy, ballistic, missile, other, balance, cooling, rain] = row.as_slice() else { return Err("WEATHER fields".into()) };
+                let weather = bot_sim::mech::Weather {
+                    shots: [number(energy)?, number(ballistic)?, number(missile)?, number(other)?],
+                    balance: number(balance)?,
+                    cooling: number(cooling)?,
+                    ..s.units.first().map_or(Default::default(), |m| m.weather)
+                };
+                if weather.shots.iter().chain([&weather.balance]).any(|n| !(0..=20).contains(n)) { return Err("WEATHER bounds".into()); }
+                s.units.iter_mut().for_each(|m| m.weather = weather);
+                if flag(rain)? { s.b.hexes.iter_mut().for_each(|h| h.rain = true); }
+            }
+            "GRAVITY" => {
+                // Tenths of a G above Terran standard (Core p.121).
+                let [_, tenths] = row.as_slice() else { return Err("GRAVITY fields".into()) };
+                let tenths: i8 = number(tenths)?;
+                if tenths < -9 || tenths == 0 { return Err("GRAVITY bounds".into()); }
+                s.units.iter_mut().for_each(|m| m.weather.gravity = tenths);
             }
             "LOWVIS" => {
                 let [_, id, seen] = row.as_slice() else { return Err("LOWVIS fields".into()) };
@@ -4041,7 +4461,7 @@ fn capture(s: &Snap) -> R<Captured> {
     let [_, session, round, observer, loser] = unique_meta(s, "PHASE")? else { return Err("PHASE fields".into()) };
     let [_, used0, used1] = unique_meta(s, "USED")? else { return Err("USED fields".into()) };
     let phase = PublicPhase {session: number(session)?, round: number(round)?, observer: number(observer)?,
-                             loser: number(loser)?, used: [number(used0)?, number(used1)?]};
+                             loser: number(loser)?, used: [number(used0)?, number(used1)?], dealt: dealt(s)?};
     if s.kind != "FIRE" || phase.session == 0 || phase.observer > 1 || phase.loser > 1
         || s.round < 1 || phase.round != s.round as u32 || s.units.len() > bot_sim::mech::MOST_UNITS || s.ids.iter().any(|&id| id < 0)
         || s.meta.iter().any(|r| matches!(r[0].as_str(), "WINDOW" | "SLOTS" | "PHYSICAL")) {
@@ -4191,7 +4611,7 @@ fn fire_alt(s: &Snap, pool: Vec<usize>, rd: &mut dyn io::BufRead, phase: Option<
     if supplied.own != current.own {return Err("changed own records".into());}
     let prefix = phase_history::restore_own_bins(&prefix, &mechs, &current.own)?;
     let team = prefix.observer();
-    let turns = bot_sim::alternating_turns::fire_turns(&mechs,p.loser,1-p.loser);
+    let turns = bot_sim::alternating_turns::fire_turns_as(p.dealt,&mechs,p.loser);
     if turns.get(prefix.turns_used().iter().sum::<usize>()) != Some(&team) {
         return Err("not observer's turn".into());
     }
@@ -4199,7 +4619,7 @@ fn fire_alt(s: &Snap, pool: Vec<usize>, rd: &mut dyn io::BufRead, phase: Option<
     if s.meta.iter().any(|r| matches!(r[0].as_str(), "MOVECTX" | "EXCLUDE")) {
         return Err("unsupported context or retry".into());
     }
-    let current_pool = bot_sim::alternating_turns::fire_pool(&mechs,team,prefix.declared());
+    let current_pool = bot_sim::alternating_turns::in_seat(bot_sim::alternating_turns::fire_pool(&mechs,team,prefix.declared()));
     if pool != current_pool {
         let ids = |p: &[usize]| p.iter().map(|&i| s.ids[i].to_string()).collect::<Vec<_>>().join(",");
         return Err(format!("inconsistent shooting pool: sent {}, expected {}", ids(&pool), ids(&current_pool)).into());
@@ -4246,8 +4666,8 @@ fn fire_line(s: &Snap, a: &Mech, i: usize, d: &WeaponDeclaration, map: &[Option<
         if (d.weapon_mask | d.secondary_weapon_mask) & (1 << w) == 0 {
             continue;
         }
-        // The gun may hold its other load: an LB-X autocannon always names its bin.
-        let only = || a.weapons[w].wtype.other_load().and_then(|_| bot_sim::equipment_rules::bin_options(a, w).first().copied());
+        // The gun may hold another load: one with a choice always names its bin.
+        let only = || bot_sim::equipment_rules::bin_options(a, w).first().copied().filter(|_| !a.weapons[w].wtype.loads().is_empty());
         if let Some(bin) = named_bin(d, w).or_else(only) {
             let eq = eq.ok_or("unmapped weapon with named bin")?;
             let loc = a.ammo[bin as usize].loc as usize;
@@ -4416,7 +4836,7 @@ fn physical(s: &Snap) -> R<String> {
         PhysicalKind::PunchBoth => "PunchBoth",
         PhysicalKind::Push => "Push",
         PhysicalKind::MeleeLeft => "ClubLeft",
-        PhysicalKind::MeleeRight => "ClubRight",
+        PhysicalKind::MeleeRight | PhysicalKind::Club => "ClubRight",
         k => return Err(format!("unsupported physical {k:?}")),
     };
     Ok(format!("PHYS\t{}\t{}\t{kind}\t{}{note}", s.ids[i], s.ids[d.target_idx], d.physical_twist))
@@ -4498,6 +4918,7 @@ fn answer(rd: &mut dyn io::BufRead, phase: Option<&str>, asked: Option<Vec<u8>>,
         "ACT" => activation(&s, asked),
         "PHYS" => physical_request(&s, rd, phase),
         "MOVE" => movement(&s, chosen),
+        "DEPLOY" => deployment(&s),
 
         "FIRE" => fire_alt(&s, turn_pool(&s)?.ok_or("missing FIRE pool")?, rd, phase),
 
@@ -4601,6 +5022,8 @@ pub fn run() {
 fn import_check(ids: &[i32], units: &[Mech], views: &[Option<Mech>], meta: &[Vec<String>], round: i32) {
     let Some(path) = env::var_os("BOT_IMPORT_LOG") else { return };
     let mut out = String::new();
+    // The WEATHER row reaches the units later.
+    let weather: i32 = meta.iter().find(|r| r[0] == "WEATHER").and_then(|r| r.get(5)?.parse().ok()).unwrap_or(0);
     for r in meta.iter().filter(|r| r[0] == "CHECK" && r.len() == 7) {
         let java: Vec<i32> = r[2..].iter().map(|s| s.parse().unwrap_or(i32::MIN)).collect();
         let Ok(id) = r[1].parse::<i32>() else { continue };
@@ -4614,13 +5037,13 @@ fn import_check(ids: &[i32], units: &[Mech], views: &[Option<Mech>], meta: &[Vec
         // simulator defines differently.
         let java_or = |k: usize| java.get(k).copied().unwrap_or(i32::MIN);
         let immobile = m.is_immobile();
-        let psr = if immobile { java_or(3) } else { i32::from(m.piloting) + m.psr_damage_mod() };
+        let psr = if immobile { java_or(3) } else { i32::from(m.piloting) + m.psr_damage_mod() + weather };
         let native = [
             if immobile { java_or(0) } else { i32::from(m.effective_walk_mp()) },
             if immobile { java_or(1) } else { i32::from(m.effective_run_mp()) },
             if immobile || m.prone { java_or(2) } else { i32::from(m.effective_jump_mp()) },
             psr,
-            i32::from(m.base_cooling()),
+            i32::from(m.sink_cooling()),
         ];
         if native[..] != java[..] {
             out.push_str(&format!("{round}\t{id}\tnative={native:?}\tjava={java:?}\n"));
@@ -4643,7 +5066,7 @@ fn import_check(ids: &[i32], units: &[Mech], views: &[Option<Mech>], meta: &[Vec
         }
         // A destroyed arm is not compared: MegaMek marks its slots missing.
         let gone = |a: usize| m.internal[[LOC_LA, LOC_RA][a]] == 0;
-        let native: Vec<u8> = (0..2).map(|a| if gone(a) { 9 } else { u8::from(!m.arm_shoulder_hit[a]) }).collect();
+        let native: Vec<u8> = (0..2).map(|a| if gone(a) { 9 } else { u8::from(m.shoulder_works(a)) }).collect();
         let java: Vec<u8> = (0..2).map(|a| if gone(a) { 9 } else { r[2 + a].parse().unwrap_or(8) }).collect();
         if native != java {
             out.push_str(&format!("{round}\t{id}\tshoulder native={native:?}\tjava={java:?}\n"));
@@ -4747,6 +5170,13 @@ struct PhysicalFrame {
     postures: Vec<usize>,
 }
 
+/// "WeaponLeft", or "WeaponLeftPunch" and "WeaponLeftKick" with a called table; the same on the right.
+fn weapon_table(kind: &str) -> (&str, bot_sim::combat::PhysTable) {
+    use bot_sim::combat::PhysTable::{Full, Kick, Punch};
+    let called = [("Punch", Punch), ("Kick", Kick)].into_iter().find_map(|(n, t)| Some((kind.strip_suffix(n)?, t)));
+    called.filter(|c| matches!(c.0, "WeaponLeft" | "WeaponRight")).unwrap_or((kind, Full))
+}
+
 fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
     let [_, session, round, observer, loser] = unique_meta(s, "PHASE")? else {
         return Err("PHASE fields".into());
@@ -4760,6 +5190,7 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
         observer: number(observer)?,
         loser: number(loser)?,
         used: [number(used0)?, number(used1)?],
+        dealt: dealt(s)?,
     };
     if s.kind != "PHYS" || phase.session == 0 || phase.round != s.round as u32
         || phase.observer > 1 || phase.loser > 1 {
@@ -4807,7 +5238,7 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
                     "CLUB" => bot_sim::mech::MeleeWeapon::Club,
                     _ => return Err("unsupported held physical item".into()),
                 };
-                if !held.insert(i) || !roster[i].alive || roster[i].melee_weapon != [bot_sim::mech::MeleeWeapon::None, club] {
+                if !held.insert(i) || !roster[i].alive || roster[i].melee_weapon[bot_sim::mech::HELD] != club {
                     return Err("invalid club provenance".into());
                 }
             }
@@ -4817,24 +5248,27 @@ fn read_physical_frame(s: &Snap) -> R<PhysicalFrame> {
                 };
                 let i = actor(id)?;
                 let t = actor(target)?;
-                let kind = match kind.as_str() {
+                let (kind, table) = weapon_table(kind);
+                let kind = match kind {
                     "None" => PhysicalKind::None,
                     "Push" => PhysicalKind::Push,
                     "KickLeft" | "KickRight" => PhysicalKind::Kick,
                     "PunchLeft" => PhysicalKind::PunchLeft,
                     "PunchRight" => PhysicalKind::PunchRight,
                     "PunchBoth" => PhysicalKind::PunchBoth,
-                    "FoundClub" if held.contains(&i) => PhysicalKind::MeleeRight,
+                    "FoundClub" if held.contains(&i) => PhysicalKind::Club,
+                    "WeaponLeft" => PhysicalKind::MeleeLeft,
+                    "WeaponRight" => PhysicalKind::MeleeRight,
                     _ => return Err("unsupported accepted physical kind".into()),
                 };
                 if flag(marked)? {
                     postures.push(i);
                 }
                 actions.push(PhysicalDeclaration {
-                    attacker_idx: i, target_idx: t, kind, physical_twist: number(twist)?,
+                    attacker_idx: i, target_idx: t, kind, physical_twist: number(twist)?, table,
                 });
             }
-            Some("PHASE" | "USED" | "POOL" | "CHECK" | "SHOULDER" | "RUBBLE" | "PENDING" | "CDORDER" | "LIMBS" | "ROUNDS" | "BOOST" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS") => {}
+            Some("PHASE" | "USED" | "POOL" | "CHECK" | "SHOULDER" | "RUBBLE" | "PENDING" | "CDORDER" | "LIMBS" | "ROUNDS" | "BOOST" | "ACHIT" | "SWAMP" | "SAND" | "MUD" | "LOW" | "PIT" | "ACID" | "MAGMA" | "STUCK" | "WARM" | "LOWVIS" | "WEATHER" | "GRAVITY" | "RAPIDS" | "SNOW" | "SEAT" | "ALLY" | "TURNS") => {}
             _ => return Err("unexpected physical metadata".into()),
         }
     }
@@ -4870,7 +5304,7 @@ fn physical_answer(s: &Snap, now: &Snap, header: &str) -> R<String> {
                                      &trusted.actions, &trusted.postures)?;
     let prefix = phase_history::import_physical_bound(&s.b, &frame.roster, &binding, frame.phase, &frame.ids,
                                            &frame.actions, &frame.postures)?;
-    if frame.pool != prefix.pool(&s.b, &frame.roster)
+    if frame.pool != bot_sim::alternating_turns::in_seat(prefix.pool(&s.b, &frame.roster))
         || frame.pool.iter().any(|&i| !prefix.is_up(&s.b, &frame.roster, i)) {
         return Err("changed or inactive physical pool".into());
     }
@@ -4881,13 +5315,13 @@ fn physical_answer(s: &Snap, now: &Snap, header: &str) -> R<String> {
     if !frame.pool.contains(&choice.attacker_idx) {
         return Err("selected actor outside physical pool".into());
     }
-    if choice.kind == PhysicalKind::MeleeRight {
+    if choice.kind == PhysicalKind::Club {
         let a=&frame.roster[choice.attacker_idx];
         let b=&frame.roster[choice.target_idx];
         let tn=phase_history::with_physical_prefix(&prefix,||phase_history::found_club_tn(&s.b,a,b,choice.physical_twist))
             .ok_or("unsupported selected club")?;
         return Ok(format!("PHYS\t{}\t{}\tFoundClub\t{}\t{}\t{}\t{}",s.ids[choice.attacker_idx],
-                          s.ids[choice.target_idx],choice.physical_twist,u8::from(marked),tn,a.melee_damage(1)));
+                          s.ids[choice.target_idx],choice.physical_twist,u8::from(marked),tn,a.melee_damage(bot_sim::mech::HELD)));
     }
     let kick = if choice.kind == PhysicalKind::Kick {
         Some(phase_history::with_physical_prefix(&prefix, || kick_leg(&s.b, &frame.roster, choice))?)
@@ -4918,7 +5352,7 @@ fn a_kick_that_needs_more_than_12_has_no_leg() {
     let mut roster = vec![mtf::parse_mtf_file(&file, 0, 0).unwrap(), mtf::parse_mtf_file(&file, 1, 1).unwrap()];
     (roster[0].pos, roster[1].pos, roster[0].facing) = (Coord::new(5, 5), Coord::new(5, 4), 0);
     let board = Board::new_flat(16, 17);
-    let kick = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::Kick, physical_twist: 0 };
+    let kick = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::Kick, physical_twist: 0, table: bot_sim::combat::PhysTable::Full };
     let leg = |roster: &[Mech]| kick_leg(&board, roster, kick);
     // Piloting less 1, plus 2 for each damaged actuator of either leg (Core p.81).
     (roster[0].piloting, roster[0].leg_upper_lower_hits) = (7, [1, 2]);
@@ -4945,6 +5379,11 @@ fn physical_line(
         PhysicalKind::PunchLeft => "PunchLeft",
         PhysicalKind::PunchRight => "PunchRight",
         PhysicalKind::PunchBoth => "PunchBoth",
+        PhysicalKind::MeleeLeft | PhysicalKind::MeleeRight => {
+            let arm = if choice.kind == PhysicalKind::MeleeLeft { "WeaponLeft" } else { "WeaponRight" };
+            let table = if choice.table == bot_sim::combat::PhysTable::Full { String::new() } else { format!("{:?}", choice.table) };
+            return Ok(format!("PHYS\t{actor}\t{target}\t{arm}{table}\t{}\t{}", choice.physical_twist, u8::from(marked)));
+        }
         PhysicalKind::Kick => {
             let (leg, proof) = kick.ok_or("no kick is possible")?;
             if marked {return Err("a kick cannot change the torso twist".into());}
@@ -4974,6 +5413,9 @@ fn read_charge_orders(board: &Board, ids: &[i32], meta: &[Vec<String>], units: &
             || units[i].charge.is_some() || units[t].pos != target_pos {
             return Err("invalid accepted displacement".into());
         }
+        if units[i].team == units[t].team && (units[i].team == 0 || !meta.iter().any(|r| r[0] == "SEAT")) {
+            return Err("a charge at its own side".into());
+        }
         let dfa = flag(dfa)?;
         let down = units[i].prone || units[i].shutdown || units[i].pilot_unconscious;
         if down && !physical {
@@ -5001,7 +5443,7 @@ pub mod play {
 }
 fn main() {
     if std::env::args().len() == 2 && std::env::args().nth(1).as_deref() == Some("--identity") {
-        println!("Queen v0.1.2");
+        println!("Queen v0.1.3");
         return;
     }
     if std::env::var_os("BOT_THREADS").is_some_and(|v| !(1..=MAX_THREADS).any(|n| v == *n.to_string())) {
@@ -5009,6 +5451,11 @@ fn main() {
         return;
     }
     if std::env::var_os("BOT_THREADS").is_none() { std::env::set_var("BOT_THREADS", "1"); }
+    // A test build carries its switches: their values when it was built count unless they are set when it runs. A release has none.
+    for (name, built) in [("BOT_COUNCIL_PLAN", option_env!("BOT_COUNCIL_PLAN")), ("BOT_POSITION_SCORE", option_env!("BOT_POSITION_SCORE")),
+        ("BOT_CONTACT", option_env!("BOT_CONTACT")), ("BOT_QUEEN_PLAN", option_env!("BOT_QUEEN_PLAN"))] {
+        if let (None, Some(v)) = (std::env::var_os(name), built) { std::env::set_var(name, v); }
+    }
     std::env::set_var("BOT_COUNCIL_FIRE_ROUNDS", "1");
     std::env::set_var("BOT_COUNCIL_FIRE_LEAF", "1");
     std::env::set_var("BOT_COUNCIL_MODEL", "1");

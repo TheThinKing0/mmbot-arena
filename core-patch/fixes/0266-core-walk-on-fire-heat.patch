@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4270,7 +4270,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
+@@ -4309,7 +4309,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
              boolean landsInPlace = (stepMoveType == EntityMovementType.MOVE_JUMP) && (step == md.getLastStep())
                    && (md.getHexesMoved() == 0);
              if (fireHeatOnEntry && entity.tracksHeat() && !entity.isAirborne()

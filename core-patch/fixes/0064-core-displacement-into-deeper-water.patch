@@ -81,7 +81,7 @@
       */
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9950,6 +9950,11 @@
+@@ -9977,6 +9977,11 @@
          final Hex srcHex = game.getBoard(entity).getHex(src);
          final Hex destHex = game.getBoard(entity).getHex(dest);
          final int direction = src.direction(dest);

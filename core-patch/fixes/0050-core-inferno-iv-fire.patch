@@ -89,7 +89,7 @@
          int burnDamage = 5;
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -7333,7 +7333,9 @@
+@@ -7380,7 +7380,9 @@
          Hex h = game.getBoard().getHex(coords);
          Report r;
          Vector<Integer> alreadyHit = new Vector<>();
@@ -100,7 +100,7 @@
              // Unless there is a fire in the hex already, start one.
              if (h.terrainLevel(Terrains.FIRE) < Terrains.FIRE_LVL_INFERNO_IV) {
                  ignite(coords, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport);
-@@ -7368,7 +7370,9 @@
+@@ -7415,7 +7417,9 @@
                  continue;
              }
              h = game.getBoard().getHex(tempcoords);
@@ -111,7 +111,7 @@
                  // Unless there is a fire in the hex already, start one.
                  if (h.terrainLevel(Terrains.FIRE) < Terrains.FIRE_LVL_INFERNO_IV) {
                      ignite(tempcoords, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport);
-@@ -7395,6 +7399,30 @@
+@@ -7442,6 +7446,30 @@
              }
          }
          return alreadyHit;

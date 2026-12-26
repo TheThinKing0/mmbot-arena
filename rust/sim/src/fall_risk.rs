@@ -1,0 +1,126 @@
+//! What the piloting rolls of a move cost on average (Core pp.45-51, 113-117), for the planners' ranking of moves. Switched on by the
+//! bots' own search plans; without it they charge the same for every roll, whatever its odds.
+//!
+//! The move is carried out on a copy of the unit by the code of the game itself, with every roll noted instead of thrown: once with
+//! all rolls passed, then once for each roll with that one failed. So the rolls, their target numbers, their order and the fall
+//! that each failure brings are those of the game, and nothing here lists them again. A failed roll ends the move, so later rolls
+//! count by the chance of getting that far.
+use crate::combat::prob_2d6;
+use crate::hex::Board;
+use crate::mech::{Mech, MoveMode};
+use crate::movement::MoveCandidate;
+use crate::rng::Rng;
+use std::cell::RefCell;
+
+crate::thread_number! {
+    static ON: u8 = 0;
+    /// The rolls of this thread are noted, not thrown.
+    static WATCHING: bool = false;
+}
+
+/// Sets this thread's price: 0 off, 1 the rolls of a move, 2 also the roll for standing up next turn of a unit that ends its move prone.
+/// Returns the one it had. The search plan sets it (`search_plan::swap`).
+pub fn swap(v: u8) -> u8 { ON.replace(v) }
+/// The price in force. BOT_FALLS=0 keeps it off whatever the plans say: the same charge for every roll, as before 0.1.3.
+pub fn on() -> u8 {
+    static KEPT_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match ON.get() { 0 => 0, v => if *KEPT_OFF.get_or_init(|| std::env::var("BOT_FALLS").as_deref() == Ok("0")) { 0 } else { v } }
+}
+
+/// A roll of a move: its chance to fail, and the damage and the levels of the fall if it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Roll { pub fails: f32, pub damage: f32, pub levels: u8 }
+
+#[derive(Default)]
+struct Watch { seen: usize, failing: usize, chances: Vec<f32>, fall: Option<(u32, u8)> }
+thread_local! { static WATCH: RefCell<Watch> = RefCell::default(); }
+
+#[inline]
+pub(crate) fn watching() -> bool { WATCHING.get() }
+
+/// A roll with this target number (`None`: it fails for sure) while the thread is watched: the answer it gets.
+pub(crate) fn note_roll(tn: Option<i32>) -> bool {
+    WATCH.with(|w| {
+        let w = &mut *w.borrow_mut();
+        let k = w.seen;
+        w.seen += 1;
+        if k == w.chances.len() { w.chances.push(tn.map_or(1.0, |n| 1.0 - prob_2d6(n))); }
+        k != w.failing
+    })
+}
+/// The first fall while the thread is watched.
+pub(crate) fn note_fall(damage: u32, levels: u8) {
+    WATCH.with(|w| { w.borrow_mut().fall.get_or_insert((damage, levels)); });
+}
+
+fn play(board: &Board, mechs: &[Mech], idx: usize, mv: MoveCandidate, failing: usize) {
+    WATCH.with(|w| { let w = &mut *w.borrow_mut(); (w.seen, w.failing, w.fall) = (0, failing, None); });
+    // The others matter for a hex to walk on from, a target, a pod's line of sight and the hex where a move ends.
+    let mut all = mechs.to_vec();
+    let mut paid = 0;
+    crate::combat::apply_move_recorded(board, &mut all, idx, mv, &mut Rng::new(0), &mut paid);
+}
+
+/// The rolls of `mv` in order. Those that MASC and the supercharger make are not among them (`boosters::weigh`).
+pub fn rolls(board: &Board, mechs: &[Mech], idx: usize, mv: &MoveCandidate, out: &mut Vec<Roll>) {
+    out.clear();
+    let m = &mechs[idx];
+    let mv = MoveCandidate { boost: 0, ..*mv };
+    let damaged = m.gyro_hits > 0 || m.legs_forcing_running_psr() > 0 || m.legs_forcing_landing_psr() > 0;
+    // Most moves have none.
+    if !m.alive || mv.mode == MoveMode::Stationary
+        || !mv.attempt_stand && !(damaged && mv.mode != MoveMode::Walk) && !mv.entered_water && crate::move_paths::path_psrs(board, m, &mv) == 0 {
+        return;
+    }
+    struct Off(bool);
+    impl Drop for Off { fn drop(&mut self) { WATCHING.set(self.0); } }
+    let _off = Off(WATCHING.replace(true));
+    WATCH.with(|w| w.borrow_mut().chances.clear());
+    play(board, mechs, idx, mv, usize::MAX);
+    let chances = WATCH.with(|w| std::mem::take(&mut w.borrow_mut().chances));
+    for (k, &fails) in chances.iter().enumerate() {
+        play(board, mechs, idx, mv, k);
+        let (damage, levels) = WATCH.with(|w| w.borrow().fall).unwrap_or_default();
+        out.push(Roll { fails, damage: damage as f32, levels });
+    }
+}
+
+/// Expected loss from the rolls of `mv`, in points of damage.
+pub fn price(board: &Board, mechs: &[Mech], idx: usize, mv: &MoveCandidate) -> f32 {
+    thread_local! { static ROLLS: RefCell<Vec<Roll>> = const { RefCell::new(Vec::new()) }; }
+    ROLLS.with(|r| {
+        let r = &mut *r.borrow_mut();
+        rolls(board, mechs, idx, mv, r);
+        if r.is_empty() { return 0.0; }
+        let m = &mechs[idx];
+        let worth = crate::displace::remaining_points(m);
+        let mut there = 1.0;
+        r.iter().map(|x| { let p = there * x.fails; there *= 1.0 - x.fails; p * (x.damage + crate::boosters::fall_loss_from(m, worth, x.levels)) }).sum()
+    })
+}
+
+/// What a planner takes off the score of `mv` for its rolls and for the ground on its way, or `None` if the price is off. `point`:
+/// the planner's price of a point of damage; `flat`: what it charges for one roll with the price off. That charge stays for the
+/// harm of magma and hazardous liquid, and for a fall without a roll, in which a leg floods as well.
+pub fn charge(board: &Board, mechs: &[Mech], idx: usize, mv: &MoveCandidate, point: f32, flat: f32) -> Option<f32> {
+    if on() == 0 { return None; }
+    let m = &mechs[idx];
+    let certain = crate::move_paths::path_psrs(board, m, mv);
+    let rolls = if certain >= crate::move_paths::CERTAIN_FALL { flat * f32::from(certain) } else { point * price(board, mechs, idx, mv) };
+    let later = if on() > 1 && mv.end_prone { point * standing_up(board, m, mv) } else { 0.0 };
+    Some(rolls + later + flat * f32::from(crate::ground::price(board, m, mv)))
+}
+
+/// Expected loss from the roll for standing up next turn, where `mv` leaves the unit prone: the roll of `attempt_stand` in that hex.
+/// Lying there meanwhile has its own price. The 2 MP of standing up, and that a failed attempt can be repeated, are not counted.
+fn standing_up(board: &Board, m: &Mech, mv: &MoveCandidate) -> f32 {
+    let mut down = *m;
+    (down.pos, down.facing, down.prone, down.mwin, down.walk_on) = (mv.dest, mv.facing, true, None, 0);
+    let stand = MoveCandidate { mode: MoveMode::Walk, hexes_moved: 0, mp_spent: 2, attempt_stand: true, end_prone: false, entered_water: false,
+        run_path: Default::default(), boost: 0, heat: 1, ..*mv };
+    price(board, std::slice::from_ref(&down), 0, &stand)
+}
+
+#[cfg(test)]
+#[path = "fall_risk_checks.rs"]
+mod fall_risk_checks;

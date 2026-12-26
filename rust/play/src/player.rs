@@ -90,7 +90,7 @@ pub struct PhysicalTurn<'a> {
 impl PhysicalTurn<'_> {
     pub fn hold(&self, unit: usize) -> PhysicalDeclaration {
         let physical_twist = self.units[unit].torso_twist;
-        PhysicalDeclaration { attacker_idx: unit, target_idx: unit, kind: PhysicalKind::None, physical_twist }
+        PhysicalDeclaration { attacker_idx: unit, target_idx: unit, kind: PhysicalKind::None, physical_twist, table: bot_sim::combat::PhysTable::Full }
     }
     /// Every legal attack of a unit and the number to roll with two dice; for two punches, the higher of the two.
     pub fn attacks(&self, unit: usize) -> Vec<(PhysicalDeclaration, i32)> {
@@ -99,16 +99,20 @@ impl PhysicalTurn<'_> {
             for physical_twist in [-1i8, 0, 1] {
                 let punch = |arm| combat::punch_to_hit_with_twist(self.board, a, t, arm, physical_twist);
                 let facing = physical_twist == a.torso_twist;
-                for (kind, number) in [
+                use bot_sim::combat::PhysTable::{Full, Kick, Punch};
+                let built_in = [PhysicalKind::MeleeLeft, PhysicalKind::MeleeRight].into_iter().flat_map(|kind| [Full, Punch, Kick].map(|table|
+                    (kind, table, combat::melee_to_hit_on(self.board, a, t, kind.weapon().unwrap(), physical_twist, table))));
+                let others = [
                     (PhysicalKind::Kick, if facing { combat::kick_to_hit(self.board, a, t) } else { None }),
                     (PhysicalKind::PunchLeft, punch(0)),
                     (PhysicalKind::PunchRight, punch(1)),
                     (PhysicalKind::PunchBoth, punch(0).zip(punch(1)).map(|(l, r)| l.max(r))),
                     (PhysicalKind::Push, if facing { phase_history::push_to_hit_after(self.board, self.units, self.before, unit, target_idx) } else { None }),
                     // A tree or a torn-off limb picked up in an earlier firing turn.
-                    (PhysicalKind::MeleeRight, phase_history::found_club_tn(self.board, a, t, physical_twist)),
-                ] {
-                    let attack = PhysicalDeclaration { attacker_idx: unit, target_idx, kind, physical_twist };
+                    (PhysicalKind::Club, phase_history::found_club_tn(self.board, a, t, physical_twist)),
+                ].map(|(kind, number)| (kind, Full, number));
+                for (kind, table, number) in others.into_iter().chain(built_in) {
+                    let attack = PhysicalDeclaration { attacker_idx: unit, target_idx, kind, physical_twist, table };
                     if let Some(number) = number.filter(|&n| n <= 12) {
                         if self.check(&attack).is_ok() {
                             out.push((attack, number));

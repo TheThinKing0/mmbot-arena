@@ -42,7 +42,7 @@
                          }
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -23654,6 +23654,15 @@
+@@ -23758,6 +23758,15 @@
                      r = new Report(6325);
                      r.subject = en.getId();
                      vDesc.addElement(r);

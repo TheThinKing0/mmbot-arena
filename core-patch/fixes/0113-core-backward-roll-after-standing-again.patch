@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4898,7 +4898,7 @@
+@@ -4916,7 +4916,7 @@
                  boolean intoLowerHex = byStandingHeight
                        ? ((curHex.getLevel() + step.getElevation()) < (backedFromHex.getLevel() + lastElevation))
                        : (curHex.getLevel() < backedFromHex.getLevel());
@@ -9,7 +9,7 @@
                      rollTarget = entity.getBasePilotingRoll(overallMoveType);
                      rollTarget.addModifier(0, "moving backwards over an elevation change");
                      gameManager.doSkillCheckWhileMoving(entity,
-@@ -4907,11 +4907,11 @@
+@@ -4925,11 +4925,11 @@
                                                          curPos,
                                                          rollTarget,
                                                          true);

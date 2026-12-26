@@ -215,7 +215,7 @@ impl MoveCandidate {
 }
 
 /// MP to step from `from` to the adjacent hex `to` (Core pp.46-48, 51). `max_elev`: 2, or 1 with a damaged hip or
-/// destroyed leg (pp.47, 90). Road to road: 1 level more, 1 MP less (p.53).
+/// destroyed leg (pp.47, 90). Road to road: 1 MP less for a level change (p.53), but no level more: Core patch 0014.
 #[inline]
 pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
     let f_floor = from.floor_elevation();
@@ -223,13 +223,13 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
     let floor_diff = t_floor.abs_diff(f_floor);
 
     let road_to_road = from.road && to.road;
-    let allowed_elev = if road_to_road { max_elev + 1 } else { max_elev };
-    if floor_diff > allowed_elev as u8 || to.pit {
+    if floor_diff > max_elev as u8 || to.pit {
         return None;
     }
 
     let cost: i32 = if to.water > 0 {
         1 + i32::from(to.water.min(2)) + i32::from(floor_diff) + crate::ground::swamp_mp(from, to)
+            + crate::ground::bottom_mp(from, to)
     } else {
         let mut elev_cost = floor_diff as i32;
         if road_to_road && elev_cost > 0 {
@@ -241,10 +241,7 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
         } else if to.woods >= 2 {
             c += 2;
         }
-        if to.rough && !(to.rubble && road_to_road) {
-            c += 1;
-        }
-        c + crate::ground::swamp_mp(from, to)
+        c + to.rough_mp(road_to_road) + crate::ground::swamp_mp(from, to)
     };
 
     // Core pp.48, 132. Ground steps only.

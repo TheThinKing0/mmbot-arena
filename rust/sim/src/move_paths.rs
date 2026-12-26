@@ -36,11 +36,14 @@ pub fn path_psrs(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
     if let Some((u, e)) = crate::map_entry::at_origin(board, mech, mv) {
         let h = board.get(e);
         let entry = match mv.mode {
-            MoveMode::Run => h.water > 0 || h.rubble,
-            MoveMode::Walk => h.rubble && h.water == 0,
-            _ => false,
+            MoveMode::Run => u8::from(h.water > 0) + u8::from(h.rubble),
+            MoveMode::Walk => u8::from(h.rubble),
+            _ => 0,
         };
-        return path_psrs(board, &u, mv).saturating_add(u8::from(entry)).min(HAZ_CAP);
+        if mv.mode != MoveMode::Jump && floods_standing(&u, h.water) {
+            return entry.saturating_add(CERTAIN_FALL).min(HAZ_CAP);
+        }
+        return path_psrs(board, &u, mv).saturating_add(entry).min(HAZ_CAP);
     }
     let deep = crate::game_rules::on(crate::game_rules::ENTRY_FLOODS);
     if deep && mv.mode == MoveMode::Jump && !mech.prone && floods_standing(mech, board.get(mv.dest).water) {
@@ -157,6 +160,10 @@ struct Scratch {
     fresh: Vec<(usize, Key, MoveCandidate, bool, Option<DropKey>)>,
     order: Vec<usize>,
     keep: Vec<bool>,
+    /// The states of `labels` that hold a label: every other list is empty. A search empties these and notes its own,
+    /// and `append` reads only these, so neither goes over the whole board.
+    reached: Vec<u32>,
+    ends: Vec<u32>,
 }
 
 thread_local! {
@@ -171,9 +178,10 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
     if s.labels.len() < n_states {
         s.labels.resize(n_states, Vec::new());
     }
-    for l in s.labels.iter_mut().take(n_states) {
-        l.clear();
+    for &k in &s.reached {
+        s.labels[k as usize].clear();
     }
+    s.reached.clear();
     if s.buckets.len() < budget as usize + 1 {
         s.buckets.resize(budget as usize + 1, Vec::new());
     }
@@ -193,6 +201,9 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
             return;
         }
         v.retain(|e| !(e.mp >= l.mp && e.hexes <= l.hexes && e.haz >= l.haz && e.fire >= l.fire && e.turned <= l.turned));
+        if v.is_empty() {
+            s.reached.push(k as u32);
+        }
         v.push(l);
         s.buckets[l.mp as usize].push((k as u32, l));
     }
@@ -329,13 +340,20 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
         s.fresh.clear();
         for &(mode, seed, base, heat, boost) in seeds {
             search(board, mech, occupied_enemy, &seed, mode == MoveMode::Walk, s);
-            for h in 0..n_hexes {
+            // The end states (hex and facing) that the search reached, in the order of the board. No other has a label.
+            s.ends.clear();
+            s.ends.extend(s.reached.iter().map(|&k| k / 2));
+            s.ends.sort_unstable();
+            s.ends.dedup();
+            for at in 0..s.ends.len() {
+                let st = s.ends[at] as usize;
+                let h = st / 6;
                 if occupied_any[h] && !(h == seed.start_idx && seed.standing_up && mech.mwin.is_some()) {
                     continue;
                 }
                 let dest = Coord::new((h % board.width as usize) as i16, (h / board.width as usize) as i16);
-                for facing in 0..6u8 {
-                    let st = h * 6 + facing as usize;
+                {
+                    let facing = (st % 6) as u8;
                     // best label per key (least MP, then most hexes)
                     s.best.clear();
                     for k in [st * 2, st * 2 + 1] {

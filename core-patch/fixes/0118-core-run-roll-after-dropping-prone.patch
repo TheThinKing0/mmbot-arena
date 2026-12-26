@@ -36,7 +36,7 @@
      private boolean crashedDuringMovement;
      private boolean dropshipStillUnloading;
      private boolean detectedHiddenHazard;
-@@ -1364,6 +1365,14 @@
+@@ -1369,6 +1370,14 @@
              entity.setPassedThroughBoardId(location.boardId());
          }
  
@@ -51,7 +51,7 @@
          // if we ran with destroyed hip or gyro, we need a psr; with several, a failed one ends the sequence
          if (entity.canFall() && !((entity instanceof Mek) && entity.isCharging()
                && Game.rulesManager.getRulesPhysical().chargeCompletesMovement())) {
-@@ -1372,6 +1381,9 @@
+@@ -1377,6 +1386,9 @@
                      break;
                  }
              }
@@ -61,7 +61,7 @@
          }
  
          // if we sprinted with MASC or a supercharger, then we need a PSR
-@@ -3226,6 +3238,7 @@
+@@ -3231,6 +3243,7 @@
                  entity.setProne(false);
                  // entity.setHullDown(false);
                  wasProne = false;
@@ -69,7 +69,7 @@
                  getGame().resetPSRs(entity);
                  entityFellWhileAttemptingToStand = !gameManager.doSkillCheckInPlace(entity, rollTarget);
              }
-@@ -5348,6 +5361,7 @@
+@@ -5353,6 +5366,7 @@
                  if (rollTarget.getValue() == TargetRoll.CHECK_FALSE) {
                      // Not being swarmed
                      entity.setProne(true);
@@ -77,7 +77,7 @@
                      // check to see if we washed off infernos
                      gameManager.checkForWashedInfernos(entity, curPos, step.getBoardId());
                  } else {
-@@ -5362,6 +5376,7 @@
+@@ -5367,6 +5381,7 @@
                      }
                      // roll failed, go prone but don't dislodge swarmers
                      entity.setProne(true);

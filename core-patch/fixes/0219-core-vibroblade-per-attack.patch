@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
 +++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
-@@ -1417,6 +1417,11 @@
+@@ -1420,6 +1420,11 @@
              return;
          }
  
@@ -12,7 +12,7 @@
          final ToHitData toHit = ClubAttackAction.toHit(clientgui.getClient().getGame(),
                currentEntity,
                target,
-@@ -1424,7 +1429,8 @@
+@@ -1427,7 +1432,8 @@
                calledBlowTable,
                false);
          final double clubOdds = Compute.oddsAbove(toHit.getValue(), isAptPiloting);
@@ -22,7 +22,7 @@
          // Need to do this outside getDamageFor, as it only returns int
          String damageString = String.valueOf(clubDamage);
          if ((club.getType().hasAnyFlag(MiscTypeFlag.S_COMBINE, MiscTypeFlag.S_CHAINSAW, MiscTypeFlag.S_DUAL_SAW))
-@@ -1454,7 +1460,8 @@
+@@ -1457,7 +1463,8 @@
                              toHitZwei.getValueAsString(),
                              Compute.oddsAbove(toHit.getValue(), isAptPiloting),
                              toHitZwei.getDesc(),
@@ -32,7 +32,7 @@
                              toHitZwei.getTableDesc()));
              }
  
-@@ -1464,20 +1471,24 @@
+@@ -1467,20 +1474,24 @@
                  doSearchlight();
              }
  
@@ -134,7 +134,7 @@
                || mType.hasFlag(MiscTypeFlag.S_ROCK_CUTTER)
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -472,6 +472,11 @@
+@@ -527,6 +527,11 @@
          return false;
      }
  
@@ -148,7 +148,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -556,6 +556,12 @@
+@@ -604,6 +604,12 @@
          return true;
      }
  
@@ -163,7 +163,7 @@
       * otherwise remains in effect for the entire battle. Core p.188, p.193
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -30948,7 +30948,8 @@
+@@ -31471,7 +31471,8 @@
                  damage = ClubAttackAction.getDamageFor(attackingEntity,
                        caa.getClub(),
                        caa.getTarget(game).isConventionalInfantry(),

@@ -17,8 +17,8 @@ final class LeagueSeat {
 
     /** SHA-256 of each bot program this build accepts. */
     static final Map<String, String> VERIFIED_EXE_SHA256 = Map.of(
-          "queen", "019477d47527a733d45834a39ab41ce45418b6bf5e5b12e66277cab6c0ddf390",
-          "council", "5d3aa2636e0a057ff729673063f4739000a20b97de74e992ce36d495c12fa240"
+          "queen", "8acd4c684c8f943be5a0455de761148694558028ca0f1f779e6f2ba1de59fe09",
+          "council", "d7391c82498f288d509b20599ea6a40b1e716986ab57426fab4436c49ff74708"
     );
 
     private static final ThreadLocal<UnifiedNativeBot> CURRENT = new ThreadLocal<>();
@@ -87,7 +87,7 @@ final class LeagueSeat {
         }
     }
 
-    static void verifyExecutable(String role, Path nativeExe) {
+    static String verifyExecutable(String role, Path nativeExe) {
         String expected = VERIFIED_EXE_SHA256.get(role);
         if (expected == null || !BotWire.handles(role) || nativeExe == null || !nativeExe.isAbsolute()) {
             throw new Refusal("Unreviewed native bot role or path: " + role);
@@ -97,6 +97,7 @@ final class LeagueSeat {
             throw new Refusal("SHA-256 mismatch for native role '" + role + "': expected " + expected
                   + ", got " + actual + " (" + nativeExe + ")");
         }
+        return actual;
     }
 
     static String policy(Princess bot) {

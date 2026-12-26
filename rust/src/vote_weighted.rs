@@ -117,21 +117,68 @@ fn fast_pre(s:&PublicState,seed:u64)->FastPre{
     FastPre::Judge{share:plan.share(),cands:ids.iter().map(|&i|plan.legal[i]).collect(),ids,p,q,units}
 }
 /// The deciding thread's playout cache, shared with its workers.
-pub type FastCache=std::sync::Arc<std::sync::Mutex<(std::collections::HashMap<String,std::sync::Arc<FastPre>>,usize)>>;
+pub type FastCache=std::sync::Arc<std::sync::Mutex<FastStore>>;
+/// The cache's key is the print of a position's units and the rest of `council_move::cache_key`. Printing eight units for
+/// every simulated move took a twelfth of a decision, so each state of a unit is printed once and numbered: two states
+/// get the same number exactly when they print alike, and a position's key is its units' numbers and the rest.
+#[derive(Default)]
+pub struct FastStore{
+    kept:std::collections::HashMap<(Vec<u32>,String),std::sync::Arc<FastPre>>,
+    /// Length of the printed keys of `kept`, as if they had been written out.
+    bytes:usize,
+    numbers:std::collections::HashMap<String,u32>,
+    lengths:Vec<usize>,
+    /// States already numbered, found without printing them.
+    seen:std::collections::HashMap<u64,Vec<(Mech,u32)>>,
+}
+impl FastStore{
+    fn clear(&mut self){self.kept.clear();self.bytes=0;self.numbers.clear();self.lengths.clear();self.seen.clear();}
+    /// The units' numbers and the length of their print as a list.
+    fn number(&mut self,units:&[Mech])->(Vec<u32>,usize){
+        let mut ids=Vec::with_capacity(units.len());
+        let mut length=2+2*units.len().saturating_sub(1);
+        for m in units{
+            let glance=u64::from(m.id)|(m.pos.x as u16 as u64)<<8|(m.pos.y as u16 as u64)<<24|u64::from(m.facing)<<40|u64::from(m.prone)<<43
+                |u64::from(m.alive)<<44|u64::from(m.moved_this_turn)<<45|(m.heat as u16 as u64)<<46
+                ^(u64::from(m.hexes_moved)|u64::from(m.total_armor() as u32)<<8|u64::from(m.pilot_hits)<<24).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let row=self.seen.entry(glance).or_default();
+            let id=match row.iter().find(|x|x.0==*m){
+                Some(x)=>x.1,
+                None=>{
+                    let text=format!("{m:?}");
+                    let id=match self.numbers.get(&text){
+                        Some(&id)=>id,
+                        None=>{let id=self.lengths.len() as u32;self.lengths.push(text.len());self.numbers.insert(text,id);id}
+                    };
+                    row.push((*m,id));id
+                }
+            };
+            ids.push(id);length+=self.lengths[id as usize];
+        }
+        (ids,length)
+    }
+}
 thread_local!{static FAST_CACHE:std::cell::RefCell<FastCache>=std::cell::RefCell::new(Default::default());}
 pub fn fast_cache_handle()->FastCache{FAST_CACHE.with(|c|c.borrow().clone())}
 pub fn fast_cache_adopt(h:FastCache){FAST_CACHE.with(|c|*c.borrow_mut()=h)}
 /// Key bytes kept per search decision; beyond this, new states are computed but not stored.
 const FAST_CACHE_BYTES:usize=48<<20;
-pub fn fast_cache_clear(){FAST_CACHE.with(|c|{let c=c.borrow();let mut c=c.lock().unwrap();c.0.clear();c.1=0;})}
+pub fn fast_cache_clear(){FAST_CACHE.with(|c|{let c=c.borrow();c.lock().unwrap().clear();})}
 /// Same move as `fast_choose(s,seed)` for every state and seed.
 pub fn fast_choose_cached(s:&PublicState,seed:u64)->MoveCandidate{
-    let key=super::council_move::cache_key(s).expect("invalid projected movement state");
+    let (units,rest)=super::council_move::cache_key(s).expect("invalid projected movement state");
     let cache=fast_cache_handle();
-    let hit=cache.lock().unwrap().0.get(&key).cloned();
+    let (key,length,hit)={
+        let mut c=cache.lock().unwrap();
+        let (ids,length)=c.number(&units);
+        let (key,length)=((ids,rest),length);
+        let length=length+key.1.len();
+        let hit=c.kept.get(&key).cloned();
+        (key,length,hit)
+    };
     let pre=match hit{Some(x)=>x,None=>{
         let x=std::sync::Arc::new(fast_pre(s,seed));
-        {let mut c=cache.lock().unwrap();if !c.0.contains_key(&key)&&c.1+key.len()<=FAST_CACHE_BYTES{c.1+=key.len();c.0.insert(key,x.clone());}}
+        {let mut c=cache.lock().unwrap();if !c.kept.contains_key(&key)&&c.bytes+length<=FAST_CACHE_BYTES{c.bytes+=length;c.kept.insert(key,x.clone());}}
         x}};
     match &*pre{
         FastPre::Move(m)=>*m,

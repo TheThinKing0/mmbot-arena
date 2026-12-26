@@ -37,13 +37,13 @@ This goes through every start file in the folder. The bots change sides after ea
 same dice. The table shows wins, draws and unresolved games; `results.tsv` has one line a game, with the seed to play it
 again with `game`.
 
-Each thread plays one game at a time. On a desktop PC that was busy with other work, half of the games took less than:
+Each thread plays one game at a time. In MegaMek, where the bots use up to eight threads for a decision, half of their moves
+took less than this on an AMD Ryzen 7 9800X3D:
 
-| | 1v1 | 2v2 | 4v4 |
-|---|---:|---:|---:|
-| starter against Queen | 2 s | 5 s | 30 s |
-| starter against Council | 2 s | 6 s | 80 s |
-| Queen against Council | 7 s | 14 s | 150 s |
+| | 2v2 | 4v4 | 6v6 | 8v8 |
+|---|---:|---:|---:|---:|
+| Queen | 17 ms | 24 ms | 56 ms | 62 ms |
+| Council | 37 ms | 67 ms | 163 ms | 156 ms |
 
 ## Start files
 
@@ -95,8 +95,8 @@ on fire, or let a unit pick up a tree or a torn-off limb instead of firing.
 A new bot cannot play in MegaMek yet. MMBot Arena starts only the programs it was built with, Queen and Council, and checks
 each file. To add one, you would have to:
 
-- give it a number in `bot_turn` in [../src/main.rs](../src/main.rs) and answer the four kinds of request there with it: which
-  unit moves, its move, its shots and its physical attack;
+- give it a number in `bot_turn` in [../src/main.rs](../src/main.rs) and answer the five kinds of request there with it: where a
+  unit is placed, which unit moves, its move, its shots and its physical attack;
 - add it to the bot list and the program list in `java/megamek/client/bot/princess` (`AIType.java`, `LeagueSeat.java`,
   `UnifiedNativeBot.java`);
 - build the package again as `SOURCE.md` describes.

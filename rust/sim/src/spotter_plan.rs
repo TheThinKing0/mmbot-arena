@@ -32,7 +32,7 @@ pub fn weapon_bits(mask: u32) -> u32 {
 /// making a charge or DFA.
 pub fn eligible(board: &Board, mechs: &[Mech], attacker: usize, s: usize, target: usize) -> bool {
     let (a, m) = (&mechs[attacker], &mechs[s]);
-    s != attacker && m.alive && m.team == a.team && !m.shutdown && !m.pilot_unconscious && m.charge.is_none()
+    s != attacker && m.alive && m.team == a.team && (!m.ally || a.ally) && !m.shutdown && !m.pilot_unconscious && m.charge.is_none()
         && crate::los::combat_los(board, m, &mechs[target]).has_los
 }
 
@@ -112,8 +112,31 @@ pub fn value_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
                       hex:&[crate::fire_smoke::HexAttack], orders:&[(usize,usize)]) -> f32 {
     let p = plan_with_hex(board, mechs, decls, hex, orders);
     let mut v = 0.0;
+    let mut heats: Vec<_> = mechs.iter().map(|t| crate::heat_worth::Heats::on(board, t)).collect();
     for d in decls {
-        let loaded = crate::lbx::switched(mechs, d.attacker_idx, d.other_load);
+        for x in volley_values(board, mechs, d, &p) {
+            v += x.points(&mut heats);
+        }
+    }
+    v
+}
+
+/// A weapon that can hit: its expected damage and, for plasma, its target, weapon and chance. What the heat of a plasma hit is
+/// worth depends on the plasma shots before it, so it is added when a volley is counted.
+#[derive(Clone, Copy)]
+struct Shot(f32, usize, crate::mech::WeaponType, f32);
+impl Shot {
+    fn points(self, heats: &mut [crate::heat_worth::Heats]) -> f32 {
+        let Shot(damage, t, w, hit) = self;
+        damage + heats[t].add(w, hit)
+    }
+}
+
+/// Each weapon of `d` that can hit, in order.
+fn volley_values(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, p: &SpotPlan) -> Vec<Shot> {
+    let mut out = Vec::new();
+    {
+        let loaded = crate::loads::switched(mechs, d.attacker_idx, d.other_load);
         let mechs = &loaded[..];
         let a = &mechs[d.attacker_idx];
         let sec = d.secondary_target_idx.filter(|&s| s != d.target_idx);
@@ -129,11 +152,114 @@ pub fn value_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
                 continue;
             }
             let sec_non_front = is_sec && crate::los::firing_arc(a.pos, a.facing, if d.torso_twist == crate::combat::ARMS_REVERSED { 0 } else { d.torso_twist }, mechs[t].pos) != crate::los::Arc::Front;
-            let Some((tn, _, indirect)) = weapon_to_hit_planned(board, mechs, d.attacker_idx, t, w, d.torso_twist, sec_non_front, &p) else { continue };
-            v += prob_2d6(tn) * a.weapons[w].wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect));
+            let Some((tn, _, indirect)) = weapon_to_hit_planned(board, mechs, d.attacker_idx, t, w, d.torso_twist, sec_non_front, p) else { continue };
+            out.push(Shot(prob_2d6(tn) * a.weapons[w].wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect)),
+                t, a.weapons[w].wtype, prob_2d6(tn)));
         }
     }
-    v
+    out
+}
+
+/// What one declaration holds while the spotters are chosen: its two weapon masks and its named spotter.
+#[derive(Clone, Copy, PartialEq)]
+struct Choice {
+    first: u32,
+    second: u32,
+    named: Option<usize>,
+}
+
+/// `value` of one side's declarations under many choices of spotters. What a volley is worth depends on its masks, the
+/// spotter modifiers of its targets and whether the unit spots itself; sight lines do not change. Both are worked out once.
+struct Values<'a> {
+    board: &'a Board,
+    mechs: &'a [Mech],
+    base: &'a [WeaponDeclaration],
+    /// Per declaration: its indirect volleys as (target, LRM mask, of the second target).
+    volleys: Vec<Vec<(usize, u32, bool)>>,
+    /// Per declaration and volley, by spotter: its modifier without its own attacks; None: it may not spot.
+    costs: Vec<Vec<Vec<Option<Option<i32>>>>>,
+    worth: Vec<Vec<(WorthKey, Vec<Shot>)>>,
+    /// Each target before the first plasma shot, worked out when one comes.
+    fresh: Vec<Option<crate::heat_worth::Heats<'a>>>,
+    spots: Vec<Option<usize>>,
+}
+/// Masks, the modifiers of the first and the second target, and whether the unit spots.
+type WorthKey = (u32, u32, [Option<i32>; 2], bool);
+
+impl<'a> Values<'a> {
+    fn new(board: &'a Board, mechs: &'a [Mech], base: &'a [WeaponDeclaration]) -> Self {
+        let volleys: Vec<Vec<_>> = base.iter().map(|d| indirect_volleys(board, mechs, d).into_iter()
+            .map(|(t, lrm)| (t, lrm, t != d.target_idx)).collect()).collect();
+        let costs = volleys.iter().map(|v| v.iter().map(|_| vec![None; mechs.len()]).collect()).collect();
+        Values { board, mechs, base, volleys, costs, worth: vec![Vec::new(); base.len()], fresh: vec![None; mechs.len()], spots: Vec::new() }
+    }
+
+    /// The same sum as `value`, added in the same order.
+    fn of(&mut self, now: &[Choice]) -> f32 {
+        let (board, mechs) = (self.board, self.mechs);
+        self.spots.clear();
+        self.spots.extend(mechs.iter().map(|m| m.tagged));
+        let mut mods = [[None; 2]; crate::mech::MOST_UNITS];
+        for (k, d) in self.base.iter().enumerate() {
+            let a = &mechs[d.attacker_idx];
+            if !a.alive || a.shutdown || a.pilot_unconscious || a.charge.is_some() {
+                continue;
+            }
+            let Some(s) = now[k].named else { continue };
+            for (n, &(t, lrm, second)) in self.volleys[k].iter().enumerate() {
+                let mask = if second { now[k].second & !now[k].first } else { now[k].first };
+                if mask & lrm == 0 || s >= mechs.len() {
+                    continue;
+                }
+                let m = &mechs[s];
+                let cost = *self.costs[k][n][s].get_or_insert_with(|| eligible(board, mechs, d.attacker_idx, s, t).then(|| {
+                    let los = crate::los::combat_los(board, m, &mechs[t]);
+                    m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
+                        - crate::probe::spotter_relief(board, a, m, &mechs[t])
+                }));
+                let Some(cost) = cost else { continue };
+                if self.spots[s].is_some_and(|x| x != t) {
+                    continue;
+                }
+                let attacks = self.base.iter().zip(now).any(|(x, c)| x.attacker_idx == s && weapon_bits(c.first | c.second) != 0);
+                self.spots[s] = Some(t);
+                mods[k][usize::from(second)] = Some(cost
+                    + i32::from(attacks && m.tagged.is_none() && !crate::equipment_rules::console_active(m))); // Core p.203
+            }
+        }
+        let mut v = 0.0;
+        let mut heats: Vec<Option<crate::heat_worth::Heats>> = Vec::new();
+        for (k, d) in self.base.iter().enumerate() {
+            let key: WorthKey = (now[k].first, now[k].second, mods[k], self.spots[d.attacker_idx].is_some());
+            let known = self.worth[k].iter().position(|w| w.0 == key).unwrap_or_else(|| {
+                let mut plan = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new() };
+                plan.spots[d.attacker_idx] = self.spots[d.attacker_idx];
+                for (t, m) in [Some(d.target_idx), d.secondary_target_idx].into_iter().zip(mods[k]) {
+                    if let (Some(t), Some(m)) = (t, m) {
+                        plan.pairs.push((d.attacker_idx, t, m));
+                    }
+                }
+                let volley = WeaponDeclaration { weapon_mask: now[k].first, secondary_weapon_mask: now[k].second, ..*d };
+                self.worth[k].push((key, volley_values(board, mechs, &volley, &plan)));
+                self.worth[k].len() - 1
+            });
+            for &Shot(damage, t, w, hit) in &self.worth[k][known].1 {
+                if !w.is_plasma() {
+                    v += damage;
+                    continue;
+                }
+                heats.resize_with(mechs.len(), || None);
+                let fresh = self.fresh[t].get_or_insert_with(|| crate::heat_worth::Heats::ready(board, &mechs[t]));
+                v += damage + heats[t].get_or_insert_with(|| fresh.clone()).add(w, hit);
+            }
+        }
+        v
+    }
+}
+
+// Each radix includes holding fire, so later factors can never reduce the count.
+fn combinations(radix: &[usize]) -> usize {
+    radix.iter().fold(1usize, |n, &r| n.saturating_mul(r).min(4096))
 }
 
 /// One side's choice of spotters (Core p.62): for every unnamed indirect volley a spotter or a hold, and for every
@@ -155,65 +281,68 @@ pub fn assign(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaration]) {
     }
     // Two indirect volleys of one declaration share a spotter. The option at index candidates.len() is to hold.
     let radix: Vec<usize> = open.iter().map(|o| o.3.len() + 1).collect();
-    let combos: usize = radix.iter().product::<usize>().min(4096);
+    let combos = combinations(&radix);
     let base: Vec<WeaponDeclaration> = decls.to_vec();
-    let mut best: Option<(f32, usize, Vec<WeaponDeclaration>)> = None;
-    for code in 0..combos {
+    let start: Vec<Choice> = base.iter().map(|d| Choice { first: d.weapon_mask, second: d.secondary_weapon_mask, named: named(d) }).collect();
+    let mut values = Values::new(board, mechs, &base);
+    let mut best: Option<(f32, usize, Vec<Choice>)> = None;
+    let (mut ds, mut dh) = (start.clone(), start.clone());
+    let (mut spotters, mut holders): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    'codes: for code in 0..combos {
         let mut c = code;
-        let mut ds = base.clone();
+        ds.copy_from_slice(&start);
         let mut changes = 0usize;
-        let mut spotters: Vec<usize> = Vec::new();
-        let mut ok = true;
+        spotters.clear();
         for (o, r) in open.iter().zip(&radix) {
             let pick = c % r;
             c /= r;
             let d = &mut ds[o.0];
             if pick == o.3.len() {
-                d.weapon_mask &= !o.2;
-                d.secondary_weapon_mask &= !o.2;
+                d.first &= !o.2;
+                d.second &= !o.2;
                 changes += 1;
             } else {
                 let s = o.3[pick];
-                if named(d).is_some_and(|x| x != s) {
-                    ok = false;
-                    break;
+                if d.named.is_some_and(|x| x != s) {
+                    continue 'codes;
                 }
-                set_named(d, Some(s));
+                d.named = Some(s);
                 spotters.push(s);
             }
-        }
-        if !ok {
-            continue;
         }
         spotters.sort_unstable();
         spotters.dedup();
         // Core p.70: the attack takes +1 if the spotter attacks
-        let holders: Vec<usize> = spotters.iter().copied().filter(|&s| ds.iter().any(|d| d.attacker_idx == s
-            && weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0)).collect();
+        holders.clear();
+        holders.extend(spotters.iter().copied().filter(|&s| base.iter().zip(&ds).any(|(d, c)| d.attacker_idx == s
+            && weapon_bits(c.first | c.second) != 0)));
         for hold in 0..(1usize << holders.len().min(4)) {
-            let mut dh = ds.clone();
+            dh.copy_from_slice(&ds);
             let mut ch = changes;
             for (b, &s) in holders.iter().enumerate().take(4) {
                 if hold & (1 << b) != 0 {
-                    for d in dh.iter_mut().filter(|d| d.attacker_idx == s) {
-                        d.weapon_mask = 0;
-                        d.secondary_weapon_mask = 0;
+                    for (_, c) in base.iter().zip(dh.iter_mut()).filter(|(d, _)| d.attacker_idx == s) {
+                        (c.first, c.second) = (0, 0);
                     }
                     ch += 1;
                 }
             }
-            let v = value(board, mechs, &dh);
+            let v = values.of(&dh);
             let better = match &best {
                 None => true,
                 Some((bv, bc, _)) => v > *bv + 1e-6 || ((v - *bv).abs() <= 1e-6 && ch < *bc),
             };
             if better {
-                best = Some((v, ch, dh));
+                best = Some((v, ch, dh.clone()));
             }
         }
     }
-    if let Some((_, _, ds)) = best {
-        decls.copy_from_slice(&ds);
+    if let Some((_, _, chosen)) = best {
+        for (d, c) in decls.iter_mut().zip(chosen) {
+            d.weapon_mask = c.first;
+            d.secondary_weapon_mask = c.second;
+            set_named(d, c.named);
+        }
     }
 }
 
@@ -307,7 +436,7 @@ pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponD
     }
     set_named(&mut d, None);
     d.single_mask &= !remove;
-    d.other_load &= !remove;
+    d.other_load = d.other_load.only(!remove);
     for w in 0..MAX_WEAPONS {
         if remove & (1 << w) != 0 {
             d.aim[w] = crate::combat::AIM_NONE;
@@ -323,6 +452,168 @@ mod spotter_tests {
     use crate::combat::{NO_AIM, NO_BIN};
     use crate::hex::Coord;
     use crate::mech::{CritSlot, EngineType, WeaponType, LOC_LT, LOC_RT};
+
+    /// `assign` as it was, every choice valued anew: for every unnamed indirect volley a spotter or a hold, and for every
+    /// spotter whether it fires itself, for the most expected damage. Ties keep fewer changes and the lowest unit index.
+    fn assign_plain(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaration]) {
+        // the open choices: (declaration, indirect volley target, its LRM mask, candidate spotters)
+        let mut open: Vec<(usize, usize, u32, Vec<usize>)> = Vec::new();
+        for (k, d) in decls.iter().enumerate() {
+            if named(d).is_some() {
+                continue;
+            }
+            for (t, lrm) in indirect_volleys(board, mechs, d) {
+                let c: Vec<usize> = (0..mechs.len()).filter(|&s| eligible(board, mechs, d.attacker_idx, s, t)).collect();
+                open.push((k, t, lrm, c));
+            }
+        }
+        if open.is_empty() {
+            return;
+        }
+        // Two indirect volleys of one declaration share a spotter. The option at index candidates.len() is to hold.
+        let radix: Vec<usize> = open.iter().map(|o| o.3.len() + 1).collect();
+        let combos = combinations(&radix);
+        let base: Vec<WeaponDeclaration> = decls.to_vec();
+        let mut best: Option<(f32, usize, Vec<WeaponDeclaration>)> = None;
+        for code in 0..combos {
+            let mut c = code;
+            let mut ds = base.clone();
+            let mut changes = 0usize;
+            let mut spotters: Vec<usize> = Vec::new();
+            let mut ok = true;
+            for (o, r) in open.iter().zip(&radix) {
+                let pick = c % r;
+                c /= r;
+                let d = &mut ds[o.0];
+                if pick == o.3.len() {
+                    d.weapon_mask &= !o.2;
+                    d.secondary_weapon_mask &= !o.2;
+                    changes += 1;
+                } else {
+                    let s = o.3[pick];
+                    if named(d).is_some_and(|x| x != s) {
+                        ok = false;
+                        break;
+                    }
+                    set_named(d, Some(s));
+                    spotters.push(s);
+                }
+            }
+            if !ok {
+                continue;
+            }
+            spotters.sort_unstable();
+            spotters.dedup();
+            // Core p.70: the attack takes +1 if the spotter attacks
+            let holders: Vec<usize> = spotters.iter().copied().filter(|&s| ds.iter().any(|d| d.attacker_idx == s
+                && weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0)).collect();
+            for hold in 0..(1usize << holders.len().min(4)) {
+                let mut dh = ds.clone();
+                let mut ch = changes;
+                for (b, &s) in holders.iter().enumerate().take(4) {
+                    if hold & (1 << b) != 0 {
+                        for d in dh.iter_mut().filter(|d| d.attacker_idx == s) {
+                            d.weapon_mask = 0;
+                            d.secondary_weapon_mask = 0;
+                        }
+                        ch += 1;
+                    }
+                }
+                let v = value(board, mechs, &dh);
+                let better = match &best {
+                    None => true,
+                    Some((bv, bc, _)) => v > *bv + 1e-6 || ((v - *bv).abs() <= 1e-6 && ch < *bc),
+                };
+                if better {
+                    best = Some((v, ch, dh));
+                }
+            }
+        }
+        if let Some((_, _, ds)) = best {
+            decls.copy_from_slice(&ds);
+        }
+    }
+
+    #[test]
+    fn sixteen_indirect_shooters_with_fifteen_spotters() {
+        let (board, proto) = setup();
+        let mut ms = Vec::new();
+        for i in 0..31 {
+            let mut m = proto[usize::from(i >= 16)];
+            m.id = i;
+            m.pos = Coord::new(i16::from(i % 16), if i < 16 { 12 } else { 4 });
+            ms.push(m);
+        }
+        let mut target = proto[4];
+        target.id = 31;
+        ms.push(target);
+        let mut ds: Vec<_> = (0..16).map(|i| WeaponDeclaration {
+            target_idx: 31, weapon_mask: 1, ..WeaponDeclaration::hold(i)
+        }).collect();
+        for d in &ds {
+            assert_eq!(indirect_volleys(&board, &ms, d), [(31, 1)]);
+            assert_eq!((0..32).filter(|&s| eligible(&board, &ms, d.attacker_idx, s, 31)).count(), 15);
+        }
+        // Including the hold, the uncapped product is 16^16 = 2^64.
+        assert_eq!(combinations(&[16; 16]), 4096);
+        assign(&board, &ms, &mut ds);
+        assert!(ds.iter().all(|d| named(d) == Some(16) && d.weapon_mask == 1));
+    }
+
+    /// Many launchers behind a ridge, some with two targets, and several units that see over it.
+    #[test]
+    fn values_kept_choose_as_values_worked_out_anew() {
+        let (board, proto) = setup();
+        let mut rng = crate::rng::Rng::new(20261225);
+        let mut below = |n: u64| (rng.next_u64() % n) as usize;
+        let (mut many, mut changed, mut plasma) = (0, 0, 0);
+        for round in 0..300 {
+            let n = 4 + below(5);
+            let mut ms: Vec<Mech> = Vec::new();
+            for i in 0..n + 4 {
+                let team = u8::from(i >= n);
+                let mut m = proto[if team == 0 && below(4) != 0 { 0 } else { below(proto.len() as u64) }].clone();
+                (m.id, m.team, m.alive) = (i as u8, team, below(12) != 0);
+                // a few of the side stand beside or beyond the ridge
+                let far = team == 1 || below(3) == 0;
+                m.pos = Coord::new(below(16) as i16, if far { below(6) } else { 9 + below(6) } as i16);
+                m.facing = if team == 0 { 0 } else { 3 };
+                m.gunnery = 2 + below(4) as u8;
+                m.tagged = (below(15) == 0).then(|| n + below(4));
+                if team == 0 && below(3) == 0 {   // the heat of several plasma hits on one target is worth less each time
+                    m.add_weapon(WeaponType::PlasmaRifle, LOC_RT, false).unwrap();
+                    m.add_ammo(WeaponType::PlasmaRifle, LOC_RT, 1);
+                }
+                if team == 1 { m.heat = below(14) as i16; }
+                ms.push(m);
+            }
+            let mut decls: Vec<WeaponDeclaration> = (0..n).map(|i| {
+                let all = (1u32 << ms[i].num_weapons) - 1;
+                let mut d = WeaponDeclaration { target_idx: n + below(4), weapon_mask: all, ..WeaponDeclaration::hold(i) };
+                if below(3) == 0 && all & (all - 1) != 0 {
+                    let other = n + below(4);
+                    if other != d.target_idx {
+                        (d.weapon_mask, d.secondary_weapon_mask, d.secondary_target_idx) = (1, all & !1, Some(other));
+                    }
+                }
+                if below(6) == 0 { set_named(&mut d, Some(below(n as u64))); }
+                d
+            }).collect();
+            let before = decls.clone();
+            let mut plain = decls.clone();
+            assign(&board, &ms, &mut decls);
+            assign_plain(&board, &ms, &mut plain);
+            assert_eq!(decls, plain, "round {round}");
+            let spots = decls.iter().map(|d| Choice { first: d.weapon_mask, second: d.secondary_weapon_mask, named: named(d) }).collect::<Vec<_>>();
+            let kept = Values::new(&board, &ms, &decls).of(&spots);
+            assert_eq!(kept.to_bits(), value(&board, &ms, &decls).to_bits(), "round {round}: worth");
+            plasma += u32::from((n..n + 4).any(|t| decls.iter().filter(|d| d.target_idx == t && d.weapon_mask != 0
+                && (0..ms[d.attacker_idx].num_weapons as usize).any(|w| ms[d.attacker_idx].weapons[w].wtype.is_plasma())).count() > 1));
+            changed += u32::from(decls != before);
+            many += u32::from(before.iter().map(|d| indirect_volleys(&board, &ms, d).len()).sum::<usize>() > 2);
+        }
+        assert!(many > 50 && changed > 100 && plasma > 50, "{many} {changed} {plasma}");
+    }
 
     // Two launchers behind a ridge. Only unit 1 can see enemy units 3 and 4. Actor 0 has two LRMs on one bin.
     fn setup() -> (Board, Vec<Mech>) {

@@ -150,7 +150,7 @@ pub(crate) fn activate(m: &mut Mech, boost: u8, rng: &mut Rng) -> bool {
 /// The critical hit checks of failed devices, at the end of the unit's movement: MASC on one leg, the supercharger on the
 /// topmost engine slots of the center torso.
 pub(crate) fn settle(board: &Board, m: &mut Mech, rng: &mut Rng) {
-    if !m.boosters.iter().any(|b| b.owed) {
+    if !m.boosters.iter().any(|b| b.owed) || crate::fall_risk::watching() {
         return;
     }
     let before = *m;
@@ -167,7 +167,8 @@ pub(crate) fn settle(board: &Board, m: &mut Mech, rng: &mut Rng) {
         if hits == 0 {
             continue;
         }
-        let leg = if rng.d6() <= 3 { LOC_LL } else { LOC_RL };
+        // Core pp.81, 204: the leg by the front column of the Kick Location Table, 1-3 right, 4-6 left (Core patch 0263)
+        let leg = if 1 << k == MASC { crate::combat::roll_kick_location(crate::los::Arc::Front, rng) } else { LOC_CT };
         for _ in 0..hits {
             if 1 << k == MASC {
                 crate::combat::apply_random_crit_in_loc(board, m, leg, true, rng);
@@ -191,9 +192,22 @@ const PRONE: f32 = 4.5;
 /// Expected loss from one fall at the end of the move: its damage, lying prone, and a knocked-out MechWarrior (Core pp.115-117),
 /// whose 'Mech is worth half, as the bots value an immobile one.
 fn fall_loss(m: &Mech, worth: f32) -> f32 {
-    let hurt = 1.0 - prob_2d6(i32::from(m.piloting));
-    let out = 1.0 - prob_2d6(i32::from(escalating_failure_tn(m.pilot_hits.saturating_add(1))));
-    f32::from(m.fall_damage() as u8) + PRONE + hurt * out * 0.5 * worth
+    f32::from(m.fall_damage() as u8) + fall_loss_beside_damage(m, worth)
+}
+
+/// The same without the damage of the fall.
+pub(crate) fn fall_loss_beside_damage(m: &Mech, worth: f32) -> f32 {
+    fall_loss_from(m, worth, 0)
+}
+
+/// The same for a fall from `levels` above: each makes the roll against a MechWarrior hit harder by 1 (Core p.117). The sixth hit
+/// kills, and the unit is lost. Not counted: the second MechWarrior of a command console, and a head hit by the fall's own damage groups,
+/// 1 in 36 each.
+pub(crate) fn fall_loss_from(m: &Mech, worth: f32, levels: u8) -> f32 {
+    let hurt = 1.0 - prob_2d6(i32::from(m.piloting) + i32::from(levels));
+    let hits = m.pilot_hits.saturating_add(1);
+    let lost = if hits >= 6 { 1.0 } else { 0.5 * (1.0 - prob_2d6(i32::from(escalating_failure_tn(hits)))) };
+    PRONE + hurt * lost * worth
 }
 
 /// What `m` loses if these slots of a leg are hit (Core pp.90, 110-113, 204).

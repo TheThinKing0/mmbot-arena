@@ -17,10 +17,10 @@
       * <p>
 --- a/megamek/src/megamek/common/rules/RulesWeapons.java
 +++ b/megamek/src/megamek/common/rules/RulesWeapons.java
-@@ -179,4 +179,9 @@ public abstract class RulesWeapons {
-     public boolean isAcidMissileTonFull() {
-         return false;
-     }
+@@ -174,4 +174,9 @@ public abstract class RulesWeapons {
+                                               final int nRange,
+                                               final int minRange,
+                                               final boolean hotLoaded);
 +
 +    /** Is the munition an attack fires fixed when the attack is declared, even if its last round is spent before? */
 +    public boolean isMunitionFixedAtDeclaration() {
@@ -29,9 +29,9 @@
  }
 --- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
-@@ -226,4 +226,13 @@ public class CoreRulesWeapons extends RulesWeapons {
-     public boolean isAcidMissileTonFull() {
-         return true;
+@@ -220,4 +220,13 @@ public class CoreRulesWeapons extends RulesWeapons {
+                                      final boolean hotLoaded) {
+         return toReturn;
      }
 +
 +    /**

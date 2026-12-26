@@ -45,7 +45,7 @@
      public int coolFromExternal = 0;
      /**
       * Itemized record of this turn's heat buildup and dissipation, used to give the Heat Phase report a breakdown
-@@ -14113,6 +14115,7 @@
+@@ -14130,6 +14132,7 @@
          setHullDown(false);
          setStuck(false);
          setIgnoringLowVisibility(false);
@@ -53,7 +53,7 @@
          setConversionMode(0);
          setHidden(false);
          // Without this a unit that fled the last battle still reports the edge it left by
-@@ -17922,6 +17925,22 @@
+@@ -17939,6 +17942,22 @@
          return addOutsideHeat(heat, LOC_NONE, false);
      }
  
@@ -128,7 +128,7 @@
      private Coords curPos;
      private int curBoardId;
      private int curFacing;
-@@ -1196,6 +1198,8 @@
+@@ -1205,6 +1207,8 @@
              return;
          }
  
@@ -137,7 +137,7 @@
          // check for starting in liquid magma
          if ((startingHex.terrainLevel(Terrains.MAGMA) == 2) && (entity.getElevation() == 0)) {
              gameManager.doMagmaDamage(entity, false);
-@@ -4224,16 +4228,17 @@
+@@ -4262,16 +4266,17 @@
                                                                                  // the difference will always be 0 on the "first step" of a jump,
                                                                                  // and >0 on a step in the midst of a jump
                                                                                  || (0 == (step.getMpUsed() - step.getMp())))) {
@@ -167,7 +167,7 @@
                      report.addDesc(entity);
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -33394,6 +33394,10 @@
+@@ -33919,6 +33919,10 @@
                  if (eruption || en.locationIsLeg(i) || en.isProne()) {
                      h = new HitData(i);
                      addReport(damageEntity(en, h, Compute.d6(2)));

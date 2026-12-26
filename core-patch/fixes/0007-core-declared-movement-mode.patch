@@ -83,7 +83,7 @@
      private EntityMovementType lastStepMoveType;
      private boolean firstStep;
      private MoveStep prevStep = null;
-@@ -1177,6 +1179,9 @@
+@@ -1182,6 +1184,9 @@
          entity.setVectors(md.getFinalVectors());
  
          overallMoveType = md.getLastStepMovementType();
@@ -93,7 +93,7 @@
  
          Hex startingHex = getGame().getHex(entity.getBoardLocation());
          if (startingHex == null) {
-@@ -1303,6 +1308,11 @@
+@@ -1308,6 +1313,11 @@
          entity.setFacing(curFacing);
          entity.setSecondaryFacing(curFacing);
          entity.delta_distance = distance;
@@ -105,7 +105,7 @@
          entity.moved = moveType;
          entity.mpUsed = mpUsed;
          if (md.isAllUnderwater(getGame())) {
-@@ -1950,7 +1960,7 @@
+@@ -1955,7 +1965,7 @@
                                         && (fellDuringMovement && !entity.isCarefulStand())
                                         // Careful standing takes up the whole turn
                                         && !turnOver
@@ -114,7 +114,7 @@
                                         && (overallMoveType != EntityMovementType.MOVE_JUMP);
          if ((continueTurnFromFall
               || continueTurnFromPBS
-@@ -5688,4 +5698,13 @@
+@@ -5693,4 +5703,13 @@
                      position,
                      requiredTurns);
      }

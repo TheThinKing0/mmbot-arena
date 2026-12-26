@@ -61,7 +61,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -5835,6 +5835,15 @@
+@@ -5840,6 +5840,15 @@
                && (entity.moved == EntityMovementType.MOVE_WALK)) {
              return entity.getWalkMP();
          }

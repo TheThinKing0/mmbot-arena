@@ -121,7 +121,8 @@ fn print_units() {
 }
 
 /// Target numbers of every weapon in the cases of TN_CASES (attacker|target|distance|flags), for a comparison with MegaMek:
-/// location:slot = ordinary, aimed at the left torso, aimed at the head; x if there is no such shot.
+/// location:slot = ordinary, aimed at the left torso, aimed at the head; x if there is no such shot. Flag k0, k1 or k2: the
+/// load in the guns, by its place in `WeaponType::loads`.
 #[test]
 #[ignore]
 fn print_target_numbers() {
@@ -165,9 +166,15 @@ fn print_target_numbers() {
             h.smoke = at(2);
             crate::fire_smoke::set_haze(h);
         }
+        // The sixth field: the first four numbers of a WEATHER row.
+        if let Some(sky) = f.get(5) {
+            let n: Vec<i8> = sky.split(',').map(|x| x.parse().unwrap()).collect();
+            ms[0].weather.shots = n.try_into().unwrap();
+        }
         refresh_pods(&b, &mut ms);
         for w in 0..ms[0].num_weapons as usize {
-            ms[0].load_cluster(w, f[3].contains('k'));
+            let loads = ms[0].weapons[w].wtype.loads().len();
+            ms[0].set_load(w, digit('k', 1).unwrap_or(0) as usize % loads.max(1));
         }
         if ms.len() > 2 {
             let jam = |k: usize| u8::from(is_under_enemy_ecm(&b, &ms, 0, ms[k].pos));
@@ -373,7 +380,7 @@ pub(crate) fn plain() -> Mech {
 }
 
 /// What the cluster roll of weapon `w` of unit 0 is modified by, read from the damage of many volleys at unit 1.
-fn cluster_mod_of(board: &Board, ms: &[Mech], w: usize) -> i32 {
+pub(crate) fn cluster_mod_of(board: &Board, ms: &[Mech], w: usize) -> i32 {
     let mut fits: Vec<i32> = (-3..=4).collect();
     let mut hits = 0;
     let mut d = WeaponDeclaration::hold(0);
@@ -478,7 +485,6 @@ mod artemis {
             vec![(LOC_RT, "LRM 10", 2), (LOC_RT, "ISArtemisIV", 1), (LOC_LT, CAPABLE, 1), (LOC_LT, "IS Ammo LRM-10", 1)],
             vec![(LOC_RT, "ISArtemisIV", 1)],
             vec![(LOC_RT, "ISStreakSRM6", 2), (LOC_RT, "ISArtemisIV", 1), (LOC_LT, "IS Ammo Streak SRM-6", 1)],
-            vec![(LOC_RT, "CLLRM10", 1), (LOC_RT, "CLArtemisV", 2), (LOC_LT, "Clan Ammo LRM-10 (Clan) Artemis V-capable", 1)],
         ] {
             assert!(read(&[], &put).is_err(), "{put:?}");
         }
@@ -629,6 +635,10 @@ mod table {
         };
         // Other spellings than the row's own name.
         let same: &[(&str, &str)] = &[
+            ("improvedsmallheavylaser", "improvedheavysmalllaser"), ("improvedmediumheavylaser", "improvedheavymediumlaser"),
+            ("hyperassaultgauss20", "hag20"), ("hyperassaultgauss30", "hag30"), ("hyperassaultgauss40", "hag40"),
+            ("mml3lrm", "mml3"), ("mml5lrm", "mml5"), ("mml7lrm", "mml7"), ("mml9lrm", "mml9"),
+            ("improvedlargeheavylaser", "improvedheavylargelaser"),
             ("autocannon", "ac"), ("lightautocannon", "lightac"), ("lac", "lightac"), ("snppc", "snubnoseppc"),
             ("erpulselaser", "erpulselaser"), ("mg", "machinegun"), ("lightmg", "lightmachinegun"), ("heavymg", "heavymachinegun"),
         ];
@@ -666,14 +676,14 @@ mod table {
         let mut wrong = vec![];
         for ((line, clan), (w, ammo)) in &seen {
             let mut name = line.to_lowercase();
-            for word in ["(omnipod)", "(r)", "(split)", "(t)", "(clan)", "artemis-capable", "narc-capable", " - full", " - half", "ammo", "rifle"] {
+            for word in ["(omnipod)", "(r)", "(split)", "(t)", "(clan)", "artemis v-capable", "artemis-capable", "narc-capable", " - full", " - half", "ammo", "rifle"] {
                 name = name.replace(word, "");
             }
             let mut name = bare(&name);
             // "ISLBXAC10", and the two loads, which have rows of their own.
             if let Some(size) = name.strip_prefix("lbxac") {
                 name = format!("lb{size}xac");
-            } else if name.starts_with("lb") && w.other_load().is_some() {
+            } else if name.starts_with("lb") && w.loads().len() > 1 {
                 assert_eq!(name.ends_with("cluster"), w.spec().is_lbx, "{line}");
                 name = name.replace("cluster", "ac");
             }
@@ -697,9 +707,9 @@ mod table {
 
     #[test]
     fn names_of_other_weapons_are_refused() {
-        for line in ["ISLightBlazer", "Light Blazer", "CLStreakLRM11", "ISHVAC10", "CLImprovedHeavyLargeLaser", "ISMediumVSPLaser",
-            "ISRotaryAC5", "ISLBXAC10Prototype", "IS LB 10-X AC Ammo (THB)", "IS LB 10-X Cluster Ammo (THB)", "CLStreakLRM10OS", "Enhanced LRM 10 (OS)", "Clan Heavy Machine Gun Array", "ISMML7", "CLATM9",
-            "ISERFlamer", "ISHeavyFlamer", "CLLightTAG", "ISMagshotGR", "ISImprovedHeavyGaussRifle", "ISNarcBeacon", "ISMPod",
+        for line in ["ISLightBlazer", "Light Blazer", "CLStreakLRM11", "ISHVAC10",
+            "ISRotaryAC5", "ISLBXAC10Prototype", "IS LB 10-X AC Ammo (THB)", "IS LB 10-X Cluster Ammo (THB)", "CLStreakLRM10OS", "Enhanced LRM 10 (OS)", "Clan Heavy Machine Gun Array", "CLiATM9", "Clan Ammo iATM-12 HE", "IS Ammo MML-7 SRM Inferno", "ISMML7 (OS)",
+            "ISERFlamer", "ISHeavyFlamer", "ISMagshotGR", "ISNarcBeacon", "ISMPod",
             "IS Ammo LRTorpedo-15", "Clan Streak LRM 1 Ammo", "ISEnhancedLRM10 Ammo Thunder", "ISEnhancedLRM10 Ammo Artemis-capable w/ Incendiary", "SRM 6 (OS)", "ISSRM6OS", "ISMediumXPulseLaser (ARMORED)", "Light Auto Cannon/10",
             "Light Auto Cannon/20", "IS Ammo LAC/10", "IS Ammo LAC/20", "ISLAC10", "IS Precision Ammo LAC/5",
             "Autocannon/15", "IS Ammo AC/15", "Ammo Medium N-Gauss", "CLAdvancedSRM4", "Clan Machine Gun Ammo - Proto",
@@ -954,12 +964,14 @@ mod computer {
             assert_eq!(weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false), Some((5, false, false)));
             assert!(aim_legal(&b, &ms[0], &ms[1], 0, LOC_LL, 1, false, false));
             assert!(!aim_legal(&b, &ms[0], &ms[1], 0, LOC_CT, 1, false, false));
+            // Core patch 0273: nobody may name another location.
             for aim in 0..8 {
-                assert_eq!(declared_aim(&b, &ms[0], &ms[1], 0, aim, 1, 5, false, false), AimedShot::At(aim as usize, 9));
+                let leg = matches!(aim as usize, LOC_LL | LOC_RL);
+                assert_eq!(declared_aim(&b, &ms[0], &ms[1], 0, aim, 1, 5, false, false), if leg { AimedShot::At(aim as usize, 9) } else { AimedShot::None });
             }
             let mut d = WeaponDeclaration::hold(0);
             (d.target_idx, d.weapon_mask) = (1, 1);
-            for aim in [AIM_NONE, LOC_LL as u8, LOC_CT as u8] {
+            for aim in [AIM_NONE, LOC_LL as u8] {
                 d.aim[0] = aim;
                 for seed in 0..150 {
                     let mut after = ms.clone();
@@ -979,6 +991,56 @@ mod computer {
                 assert!(!aim_legal(&b, &ms[0], &ms[1], 1, LOC_LL, 1, true, false));
             }
         }
+    }
+
+    // Core pp.62, 67, 127; Core patch 0274, the cases of LegWeaponInShallowWaterTest: "Underwater attacks cannot be made through Depth 0
+    // hexes". Both stand in Depth 1.
+    #[test]
+    fn a_leg_weapon_in_shallow_water_does_not_fire_across_dry_ground() {
+        for (between, fires) in [(&[][..], true), (&[1], true), (&[1, 1], true), (&[2], true), (&[2, 1], true),
+                (&[0], false), (&[1, 0], false), (&[0, 1], false)] {
+            let mut a = read(&[], &[(LOC_LA, "ISTargetingComputer", 2)]).unwrap();
+            a.gunnery = 6;
+            a.add_weapon(ERMediumLaser, LOC_RL, false).unwrap();
+            a.add_weapon(ERMediumLaser, LOC_RT, false).unwrap();
+            let (mut b, ms) = duel(a, plain(), between.len() as i16 + 1);
+            b.hexes.iter_mut().for_each(|h| h.water = 1);
+            for (i, &depth) in between.iter().enumerate() {
+                b.get_mut(Coord::new(ms[1].pos.x, ms[1].pos.y + 1 + i as i16)).water = depth;
+            }
+            let shot = |w| weapon_to_hit_full(&b, &ms, 0, 1, w, 0, false);
+            assert_eq!(shot(0), fires.then_some((7, false, false)), "{between:?}");
+            // The torso weapon is above the water: +1 for the target's cover, no change of range.
+            assert_eq!(shot(1), Some((6, true, false)), "{between:?}");
+        }
+    }
+
+    // Core pp.70, 200; Core patch 0273, the cases of SubmergedAimTest: under water the same rules hold for the head, a pulse laser and
+    // cover, here from a bed that rises in front of the target.
+    #[test]
+    fn aimed_shots_follow_the_same_rules_under_water() {
+        let setup = |w: WeaponType, still: bool, before: u8| {
+            let mut a = read(&[], &[(LOC_LA, "ISTargetingComputer", 2)]).unwrap();
+            a.gunnery = 6;
+            a.add_weapon(w, LOC_RT, false).unwrap();
+            let (mut b, mut ms) = duel(a, plain(), 3);
+            b.hexes.iter_mut().for_each(|h| h.water = 2);
+            let near = ms[1].pos.neighbor(ms[1].pos.direction_to(ms[0].pos));
+            b.get_mut(near).water = before;
+            ms[1].shutdown = still;
+            (b, ms)
+        };
+        let aim = |(b, ms): &(Board, Vec<Mech>), loc: usize| {
+            let (tn, cover, indirect) = weapon_to_hit_full(b, ms, 0, 1, 0, 0, false).unwrap();
+            declared_aim(b, &ms[0], &ms[1], 0, loc as u8, 1, tn, cover, indirect)
+        };
+        let still = setup(ERMediumLaser, true, 2);
+        assert_eq!((aim(&still, LOC_LT), aim(&still, LOC_HD)), (AimedShot::At(LOC_LT, 3), AimedShot::At(LOC_HD, 11)));
+        let moving = setup(ERMediumLaser, false, 2);
+        assert_eq!((aim(&moving, LOC_LT), aim(&moving, LOC_HD)), (AimedShot::At(LOC_LT, 11), AimedShot::None));
+        assert_eq!(aim(&setup(MediumPulseLaser, false, 2), LOC_LT), AimedShot::None);
+        let covered = setup(ERMediumLaser, true, 1);
+        assert_eq!((aim(&covered, LOC_LT), aim(&covered, LOC_LL)), (AimedShot::At(LOC_LT, 3), AimedShot::None));
     }
 
     #[test]
@@ -1120,7 +1182,8 @@ mod long_range_missiles {
     #[test]
     fn a_streak_volley_met_by_an_ams() {
         let (b, mut ms) = duel(streak(LOC_RT), plain(), 7);
-        (ms[1].has_ams, ms[1].ams_ammo) = (true, 12);
+        assert!(ms[1].add_ams(LOC_CT, false));
+        ms[1].ams_ammo = 12;
         let mut d = WeaponDeclaration::hold(0);
         (d.target_idx, d.weapon_mask) = (1, 1);
         for seed in 0..60 {
@@ -1537,7 +1600,7 @@ mod lbx {
     /// The gun of unit 0 with the declared load.
     fn loaded(ms: &[Mech], cluster: bool) -> Vec<Mech> {
         let mut ms = ms.to_vec();
-        assert!(ms[0].load_cluster(0, cluster));
+        assert!(ms[0].set_load(0, usize::from(cluster)));
         ms
     }
 
@@ -1553,8 +1616,8 @@ mod lbx {
             (LB20X, 20, 6, [0, 4, 8, 12], 11, 5), (ClanLB2X, 2, 1, [4, 10, 20, 30], 3, 45), (ClanLB5X, 5, 1, [3, 8, 15, 24], 4, 20),
             (ClanLB10X, 10, 2, [0, 6, 12, 18], 5, 10), (ClanLB20X, 20, 6, [0, 4, 8, 12], 9, 5),
         ] {
-            let slug = w.other_load().unwrap();
-            assert_eq!(slug.other_load(), Some(w));
+            let &[slug, cluster] = w.loads() else { panic!() };
+            assert_eq!((cluster, slug.loads()), (w, w.loads()));
             for (t, damage, rack, group, to_hit) in [(w, 1, size, 1, -1), (slug, size, 0, 0, 0)] {
                 let s = t.spec();
                 assert_eq!((s.heat, [s.min_range, s.short_range, s.med_range, s.long_range]), (heat, range), "{t:?}");
@@ -1656,11 +1719,11 @@ mod lbx {
     fn clusters(b: &Board, ms: &[Mech]) -> [u32; 2] {
         [crate::bot::choose_weapon_declaration(b, ms, 0), crate::queen_bot::choose_queen_weapon_declaration_with_focus(b, ms, 0, Some(1))]
             .map(|d| {
-                assert_eq!(d.other_load & !d.weapon_mask, 0);
+                assert!(d.other_load.only(!d.weapon_mask).is_none());
                 assert_eq!(crate::phase_history::check_volley(&ms[0], &d, &[]), Ok(()));
                 let mut after = ms.to_vec();
-                let kept = crate::lbx::commit(&mut after, d);
-                assert_eq!(kept.other_load, 0);
+                let kept = crate::loads::commit(&mut after, d);
+                assert!(kept.other_load.is_none());
                 (0..2).filter(|&w| kept.weapon_mask >> w & 1 == 1 && after[0].weapons[w].wtype == LB10X).fold(0, |m, w| m | 1 << w)
             })
     }
@@ -1720,17 +1783,17 @@ mod lbx {
     #[test]
     #[ignore]
     fn print_volleys_to_a_kill() {
-        use crate::lbx::{Choice, FLAT};
+        use crate::loads::{Choice, FLAT};
         let set: usize = std::env::var("DUEL_SET").map_or(0, |v| v.parse().unwrap());
         let targets: Vec<Mech> = played().into_iter().map(|x| x.1).filter(|m| m.tonnage >= 40).skip(set).step_by(29).collect();
         println!("{} targets, set {set}", targets.len());
         let always = Choice::Flat(1e6); // stands for cluster rounds always
-        let rules = [("slugs", Choice::Slugs), ("cluster", always), ("flat", FLAT), ("counted", crate::lbx::COUNTED)];
+        let rules = [("slugs", Choice::Slugs), ("cluster", always), ("flat", FLAT), ("counted", crate::loads::COUNTED)];
         for computer in [false, true] { for (size, slots) in [(5, 5), (10, 6), (20, 11)] { for need in if computer { 6..=8 } else { 4..=10 } {
             let names = [format!("ISLBXAC{size}"), format!("IS LB {size}-X AC Ammo"), format!("IS LB {size}-X Cluster Ammo")];
             let mut rows: Vec<Vec<f64>> = vec![vec![]; rules.len()];
             for (rule, row) in rules.iter().zip(rows.iter_mut()) {
-                crate::lbx::set_choice(rule.1);
+                crate::loads::set_choice(rule.1);
                 for (k, t) in targets.iter().enumerate() { for seed in 0..60u64 {
                     let mut a = read(&[], &[(LOC_RT, &names[0], slots), (LOC_LT, &names[1], 1), (LOC_LT, &names[2], 1), (LOC_RA, "Medium Laser", 1), (LOC_LA, "Medium Laser", 1)]).unwrap();
                     a.gunnery = need + u8::from(computer);
@@ -1738,16 +1801,16 @@ mod lbx {
                     let (b, mut ms) = duel(a, *t, 3);
                     ms[1].facing = [3, 3, 2, 4][seed as usize % 4];
                     let arc = crate::los::combat_arc(&b, &ms[0], &ms[1]);
-                    let w = (0..3).find(|&w| ms[0].weapons[w].wtype.other_load().is_some()).unwrap();
+                    let w = (0..3).find(|&w| ms[0].weapons[w].wtype.loads().len() > 1).unwrap();
                     let mut dice = Rng::new(seed * 1000 + k as u64);
                     let mut n = 0;
                     while ms[1].alive && n < 200 {
                         for bin in ms[0].ammo.iter_mut() { bin.shots = 9; }
                         let mut d = WeaponDeclaration::hold(0);
                         (d.target_idx, d.weapon_mask) = (1, 7);
-                        d.other_load = if rule.0 == "cluster" { 1 << w } else {
-                            let o = crate::lbx::other_loads(&ms[0], &ms[1], arc);
-                            crate::lbx::better_load(&ms[0], &o, w, |a| weapon_to_hit(&b, a, &ms[1], w, 0, false).map(|(tn, c)| (tn, c, false))).2
+                        d.other_load = if rule.0 == "cluster" { crate::loads::Reload { one: 1 << w, two: 0 } } else {
+                            let o = crate::loads::other_loads(&ms[0], &ms[1], arc);
+                            crate::loads::better_load(&ms[0], &o, w, |a| weapon_to_hit(&b, a, &ms[1], w, 0, false).map(|(tn, c)| (tn, c, false))).2
                         };
                         resolve_weapon_phase(&b, &mut ms, &[d], &mut dice);
                         end_attack_phase(&mut ms);
@@ -1829,7 +1892,7 @@ mod lbx {
         let mut m = armed(1, &[SLUGS, CLUSTER]);
         live_spent_crit(&b, &mut m, LOC_RT, 0);
         assert!(m.weapon_ready(0));
-        assert!(m.load_cluster(0, true));
+        assert!(m.set_load(0, 1));
         live_spent_crit(&b, &mut m, LOC_RT, 1);
         assert!(!m.weapon_ready(0));
     }
@@ -1839,10 +1902,10 @@ mod lbx {
         let m = armed(1, &[SLUGS, CLUSTER, CLUSTER]);
         let got: Vec<_> = m.ammo[..3].iter().map(|b| (b.wtype, b.munition, b.shots)).collect();
         assert_eq!(got, [(LB10XSlug, Munition::Standard, 10), (LB10X, Munition::Cluster, 10), (LB10X, Munition::Cluster, 10)]);
-        assert!(!plain().load_cluster(0, true));
+        assert!(!plain().set_load(0, 1));
         // The player loaded the only bin with cluster rounds.
         let mut m = armed(1, &[SLUGS]);
-        assert!(m.set_rounds(0, true));
+        assert!(m.set_rounds(0, 1));
         m.settle_loads();
         assert_eq!((m.weapons[0].wtype, m.ammo[0].wtype, m.ammo[0].munition), (LB10X, LB10X, Munition::Cluster));
         assert!(m.weapon_ready(0));
@@ -2223,4 +2286,101 @@ fn walk_on_zones_and_entry_cost() {
         let (u, e) = at_origin_beside(&b, &m, c, &ms).unwrap();
         u.walk_on == 0 && e.y == 0 && e != friend.pos && c.dest != friend.pos
     }));
+}
+
+// Core pp.49, 224; Core patch 0264: a 'Mech with too few MP for a hex of its edge may still enter it, as a run, and does no more.
+#[test]
+fn minimum_movement_onto_the_map() {
+    use crate::map_entry::{at_origin_beside, entry_cost, menu};
+    let mut b = Board::new_flat(16, 17);
+    for x in 0..16 { b.get_mut(Coord::new(x, 0)).woods = 2; }
+    b.get_mut(Coord::new(3, 0)).pit = true;
+    b.get_mut(Coord::new(4, 0)).woods = 0;
+    (b.get_mut(Coord::new(5, 0)).woods, b.get_mut(Coord::new(5, 0)).water) = (0, 2);
+    let mut m = plain();
+    (m.walk_on, m.pos) = (1, Coord::new(8, 0));
+    m.internal[LOC_LL] = 0; // Walking 1, Running 2
+    m.armor[LOC_LL] = 0;
+    let mut friend = plain();
+    (friend.id, friend.pos) = (11, Coord::new(7, 0));
+    let list = |m: Mech| {
+        let mut out = vec![];
+        crate::movement::with_scratch(|sc| menu(&b, &[m, friend], 0, sc, &mut out));
+        out
+    };
+    assert_eq!((m.effective_walk_mp(), m.effective_run_mp(), entry_cost(&b, &m, Coord::new(8, 0))), (1, 2, Some(3)));
+    let out = list(m);
+    let at = |x: i16| out.iter().filter(|c| c.dest == Coord::new(x, 0)).collect::<Vec<_>>();
+    for x in [0, 5, 8, 15] {
+        let all = at(x);
+        assert_eq!(all.len(), 6, "one for each facing, {x}");
+        for c in all {
+            assert_eq!((c.mode, c.hexes_moved, c.mp_spent, c.heat), (MoveMode::Run, 1, 3, 2));
+            assert_eq!(at_origin_beside(&b, &m, c, &[friend]).map(|(u, e)| (u.facing, e)), Some((c.facing, c.dest)));
+        }
+    }
+    assert!(at(3).is_empty() && at(7).is_empty(), "an ultra sublevel; the friend's hex");
+    assert!(at(4).iter().all(|c| c.mp_spent <= 2), "within the MP: an ordinary move");
+    // It is played as a run that ends in the entry hex: the lost leg asks for its roll (p.90), and the unit may not charge.
+    let mv = *at(8).into_iter().find(|c| c.facing == 2).unwrap();
+    let mut fell = 0;
+    for seed in 0..200 {
+        let mut ms = [m, friend];
+        crate::combat::apply_move(&b, &mut ms, 0, mv, &mut Rng::new(seed));
+        let u = &ms[0];
+        assert_eq!((u.pos, u.walk_on, u.move_mode, u.movement_heat, u.hexes_moved, u.mid_move()), (Coord::new(8, 0), 0, MoveMode::Run, 2, 1, false));
+        assert!(u.used_minimum_movement);
+        fell += i32::from(u.prone);
+    }
+    assert!((60..200).contains(&fell), "{fell}");
+    // Without MP there is no such move: the unit cannot walk on and is destroyed (p.224).
+    m.heat = 5;
+    assert_eq!(m.effective_walk_mp(), 0);
+    let out = list(m);
+    assert!(out.len() == 1 && out[0].mode == MoveMode::Stationary);
+}
+
+// Core pp.98, 224; ruling of 23 Dec 2026: a 'Mech whose gyro was destroyed before the game cannot walk on. Its turn to enter ends it.
+#[test]
+fn a_mek_without_a_gyro_does_not_walk_on() {
+    let b = Board::new_flat(16, 17);
+    let mut m = read(&[("jump mp", "3")], &[(LOC_LT, "Jump Jet", 3)]).unwrap();
+    (m.walk_on, m.pos) = (1, Coord::new(8, 0));
+    let mut foe = plain();
+    (foe.id, foe.team, foe.pos) = (11, 1, Coord::new(8, 16));
+    let list = |m: Mech| {
+        let mut out = vec![];
+        crate::movement::with_scratch(|sc| crate::map_entry::menu(&b, &[m, foe], 0, sc, &mut out));
+        out
+    };
+    assert!([MoveMode::Walk, MoveMode::Run, MoveMode::Jump].iter().all(|&mode| list(m).iter().any(|c| c.mode == mode)));
+    m.gyro_hits = 2;
+    assert!(m.has_destroyed_gyro());
+    let out = list(m);
+    assert!(out.len() == 1 && out[0].mode == MoveMode::Stationary, "{} moves", out.len());
+    let mut ms = [m, foe];
+    crate::combat::apply_move(&b, &mut ms, 0, out[0], &mut Rng::new(1));
+    assert!(!ms[0].alive && ms[1].alive);
+}
+
+// Core pp.63-65, 69, 123: a hex is an immobile target, -4. What the shooter did counts once, as its own movement: a jump is +3, not
+// +3 and +1 for a target that jumped, and one that is stuck gets no -2 of a stuck target. MegaMek gives the same numbers.
+#[test]
+fn a_shot_at_a_hex_takes_nothing_of_the_shooter_for_the_target() {
+    let b = Board::new_flat(16, 17);
+    let mut m = read(&[], &[(LOC_LT, "Flamer", 1)]).unwrap();
+    (m.pos, m.facing, m.gunnery) = (Coord::new(8, 8), 0, 4);
+    let w = (0..m.num_weapons as usize).find(|&w| m.weapons[w].wtype == WeaponType::Flamer).unwrap();
+    let tn = |change: fn(&mut Mech)| {
+        let mut m = m;
+        change(&mut m);
+        crate::fire_smoke::hex_to_hit(&b, &m, w, Coord::new(8, 7), 0, false)
+    };
+    assert_eq!(tn(|_| {}), Some(0));
+    assert_eq!(tn(|m| (m.move_mode, m.hexes_moved) = (MoveMode::Walk, 6)), Some(1));
+    assert_eq!(tn(|m| (m.move_mode, m.hexes_moved) = (MoveMode::Run, 6)), Some(2));
+    assert_eq!(tn(|m| (m.move_mode, m.hexes_moved) = (MoveMode::Jump, 0)), Some(3));
+    assert_eq!(tn(|m| (m.move_mode, m.hexes_moved) = (MoveMode::Jump, 6)), Some(3));
+    assert_eq!(tn(|m| m.stuck = true), Some(0), "stuck");
+    assert_eq!(tn(|m| (m.stealth_active, m.narc_attached) = (true, true)), Some(0));
 }

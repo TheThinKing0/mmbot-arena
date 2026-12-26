@@ -50,7 +50,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -1184,7 +1184,7 @@
+@@ -1189,7 +1189,7 @@
          entity.setVectors(md.getFinalVectors());
  
          overallMoveType = md.getLastStepMovementType();
@@ -59,7 +59,7 @@
                && ((entity.moved == EntityMovementType.MOVE_WALK) || (entity.moved == EntityMovementType.MOVE_RUN));
          declaredMoveType = continuedMove ? entity.moved : overallMoveType;
  
-@@ -1315,7 +1315,9 @@
+@@ -1320,7 +1320,9 @@
          entity.delta_distance = distance;
          // a move cut short or continued after a fall keeps the declared run
          if ((entity instanceof Mek) && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()

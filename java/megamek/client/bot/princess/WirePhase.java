@@ -22,7 +22,8 @@ final class WirePhase {
         return g.getPlayersList().stream().filter(p -> !p.isObserver()
               && (!p.isGameMaster() || g.getEntitiesOwnedBy(p) > 0)).toList();
     }
-    private static int team(Game g, int player) {
+    private static int team(Game g, int player, Entity actor) {
+        if (!Sides.two(g)) return Sides.of(g, player, actor);
         var sides = seats(g).stream()
               .map(p -> p.getTeam()).distinct().sorted().toList();
         require(sides.size() == 2 && g.getPlayer(player) != null, "two public teams required");
@@ -36,13 +37,13 @@ final class WirePhase {
         require(g.getPhase().isFiring() && !g.getPhase().isSimultaneous(g)
               && !g.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)
               && idx >= 0 && idx < turns.size(), "inactive public firing turn");
-        int observer = team(g, actor.getOwnerId());
+        int observer = team(g, actor.getOwnerId(), actor);
         require(turns.get(idx).playerId() == actor.getOwnerId(), "wrong actor seat");
         int[] used = {0, 0};
-        for (int j = 0; j < idx; j++) used[team(g, turns.get(j).playerId())]++;
-        for (var crew : BotWire.crews(g)) if (crew.isDone()) used[team(g, crew.getOwnerId())]--;
+        for (int j = 0; j < idx; j++) used[team(g, turns.get(j).playerId(), actor)]++;
+        for (var crew : BotWire.crews(g)) if (crew.isDone()) used[team(g, crew.getOwnerId(), actor)]--;
         return session(g) + "," + g.getCurrentRound() + "," + observer + ","
-              + team(g, turns.getFirst().playerId()) + "," + used[0] + "," + used[1];
+              + team(g, turns.getFirst().playerId(), actor) + "," + used[0] + "," + used[1];
     }
     static void append(StringBuilder b, Game g, Entity actor) {
         String[] phase = current(g, actor).split(",");
@@ -50,7 +51,8 @@ final class WirePhase {
               .append(phase[2]).append('\t').append(phase[3]).append('\n');
         b.append("USED\t").append(phase[4]).append('\t').append(phase[5]).append('\n');
         for (var tag : g.getTagInfo()) {
-            if (!tag.missed && tag.target instanceof megamek.common.units.Mek && g.getEntity(tag.attackerId) instanceof megamek.common.units.Mek) {
+            if (!tag.missed && tag.target instanceof megamek.common.units.Mek && g.getEntity(tag.attackerId) instanceof megamek.common.units.Mek by
+                  && !Sides.among(actor, by, (Entity) tag.target)) {
                 b.append("TAGGED\t").append(tag.attackerId).append('\t').append(tag.target.getId()).append('\n');
             }
         }
@@ -60,12 +62,12 @@ final class WirePhase {
             if (ea instanceof SpotAction spot && spotters.add(spot.getEntityId())) {
                 // Target -1 is not a 'Mek, such as a hex.
                 b.append("XSPOT\t").append(spot.getEntityId()).append('\t')
-                      .append(spot.getTarget(g) instanceof megamek.common.units.Mek ? spot.getTargetId() : -1).append('\n');
+                      .append(spot.getTarget(g) instanceof megamek.common.units.Mek seen && !Sides.among(actor, g.getEntity(spot.getEntityId()), seen) ? spot.getTargetId() : -1).append('\n');
             }
             if (!(ea instanceof WeaponAttackAction shot)) continue;
             Entity a = g.getEntity(shot.getEntityId());
-            if (a == null || a.getOwnerId() != actor.getOwnerId()) continue;
-            // Own shots only, by weapon and bin slot.
+            if (a == null || a.isEnemyOf(actor)) continue;
+            // Shots of the own side only, by weapon and bin slot.
             if (shot.getAmmoId() < 0) continue;
             require(shot.getAmmoCarrier() == a.getId(), "external ammo carrier");
             var w = a.getEquipment(shot.getWeaponId());

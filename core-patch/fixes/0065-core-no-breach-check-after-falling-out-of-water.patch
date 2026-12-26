@@ -28,7 +28,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -25629,6 +25629,12 @@
+@@ -25624,6 +25624,12 @@
          if (entity instanceof Mek) {
              Game.rulesManager.getRulesPSR().facingChangeAfterFall(entity, facing);
          }

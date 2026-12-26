@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
 +++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
-@@ -408,6 +408,11 @@
+@@ -441,6 +441,11 @@
              toHit.addModifier(1, "front-mounted saw charge");
          }
  
@@ -14,7 +14,7 @@
              toHit.addModifier(te.getEvasionBonus(), "target is evading");
 --- a/megamek/src/megamek/common/actions/PushAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PushAttackAction.java
-@@ -330,6 +330,11 @@
+@@ -336,6 +336,11 @@
              toHit.addModifier(2, "Left Shoulder destroyed");
          }
  
@@ -28,7 +28,7 @@
                && Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks()) {
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -502,6 +502,11 @@
+@@ -577,6 +577,11 @@
          return false;
      }
  
@@ -42,7 +42,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -592,6 +592,12 @@
+@@ -664,6 +664,12 @@
          return true;
      }
  

@@ -32,7 +32,7 @@
       * @param toHit    the to-hit data to modify
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9700,6 +9700,45 @@
+@@ -9727,6 +9727,45 @@
      private Coords attackerAdvanceHex;
  
      /**
@@ -78,7 +78,7 @@
       * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
       * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
       *
-@@ -10169,10 +10208,16 @@
+@@ -10196,10 +10235,16 @@
                (entity.getMovementMode() != EntityMovementMode.INF_UMU)) {
              displacementReport.addAll(destroyEntity(entity, "a watery grave", false));
          } else if ((waterDepth > 0) && !(entity.getMovementMode() == EntityMovementMode.HOVER)
@@ -97,7 +97,7 @@
              }
          }
  
-@@ -16145,7 +16190,7 @@
+@@ -16172,7 +16217,7 @@
              r = new Report(4215);
              r.subject = ae.getId();
              addReport(r);
@@ -106,7 +106,7 @@
              // entity isn't charging anymore
              ae.setDisplacementAttack(null);
              return;
-@@ -16195,8 +16240,9 @@
+@@ -16222,8 +16267,9 @@
              r = new Report(4035);
              r.subject = ae.getId();
              addReport(r);
@@ -118,7 +118,7 @@
          } else if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
                (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) { // Targeting
              // a building.
-@@ -17044,7 +17090,7 @@
+@@ -17071,7 +17117,7 @@
              if ((te instanceof Mek) && (te.isDoomed() || te.isDestroyed()) && coreLeftInPlace) {
                  addNewLines();
                  if (attackerAdvances) {
@@ -127,7 +127,7 @@
                  }
              } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
                    || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
-@@ -17057,7 +17103,7 @@
+@@ -17084,7 +17130,7 @@
                      attackerAdvanceHex = null;
                  }
                  if (attackerAdvances) {
@@ -136,7 +136,7 @@
                  }
              } else {
                  PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", false);
-@@ -17621,7 +17667,7 @@
+@@ -17648,7 +17694,7 @@
      private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest) {
          ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
          // HACK: to avoid automatic falls, displace from dest to dest
@@ -145,7 +145,7 @@
                dest,
                dest,
                new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
-@@ -17992,7 +18038,7 @@
+@@ -18019,7 +18065,7 @@
          if (!landsBeforeItsDamage) {
              ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
              // HACK: to avoid automatic falls, displace from dest to dest
@@ -154,7 +154,7 @@
                    dest,
                    dest,
                    new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
-@@ -18034,7 +18080,7 @@
+@@ -18061,7 +18107,7 @@
          } else {
              // same effect as successful DFA
              attacker.setElevation(attacker.calcElevation(attackerHex, targetHex, 0, false));

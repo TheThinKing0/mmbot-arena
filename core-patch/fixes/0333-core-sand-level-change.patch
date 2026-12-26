@@ -38,7 +38,7 @@
  }
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -9607,6 +9607,23 @@
+@@ -9608,6 +9608,23 @@
          return roll;
      }
  
@@ -77,7 +77,7 @@
              case SNOW:
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4053,6 +4053,13 @@
+@@ -4091,6 +4091,13 @@
                  gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
              }
  

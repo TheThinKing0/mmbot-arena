@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/actions/ClubAttackAction.java
 +++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
-@@ -434,6 +434,11 @@
+@@ -436,6 +436,11 @@
              }
          }
  
@@ -14,7 +14,7 @@
              return new ToHitData(TargetRoll.IMPOSSIBLE, "No/minimal arms");
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -442,6 +442,11 @@
+@@ -492,6 +492,11 @@
          return false;
      }
  
@@ -28,7 +28,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -520,6 +520,12 @@
+@@ -562,6 +562,12 @@
          return true;
      }
  

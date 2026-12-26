@@ -32,7 +32,7 @@
      public boolean isSpottingModifierOnPhysicalAttacks() {
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -1365,7 +1365,8 @@
+@@ -1370,7 +1370,8 @@
          }
  
          // if we ran with destroyed hip or gyro, we need a psr; with several, a failed one ends the sequence
@@ -44,7 +44,7 @@
                      break;
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -16200,6 +16200,16 @@
+@@ -16227,6 +16227,16 @@
          addNewLines();
      }
  
@@ -61,7 +61,7 @@
      /**
       * Handle a charge attack
       */
-@@ -17285,7 +17295,8 @@
+@@ -17312,7 +17322,8 @@
                  addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
              }
          } else {
@@ -71,7 +71,7 @@
              game.addPSR(psr);
              game.addPSR(chargePSR);
          }
-@@ -31047,7 +31058,16 @@
+@@ -31061,7 +31072,16 @@
                  cen = aaa.getEntityId();
              }
              case ChargeAttackAction ignored -> {

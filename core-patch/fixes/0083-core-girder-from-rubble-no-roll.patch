@@ -32,7 +32,7 @@
       * @return true if it must check both legs, false if only the kicking leg must not have fired weapons
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -12512,6 +12512,16 @@
+@@ -12539,6 +12539,16 @@
              addReport(r);
          }
  

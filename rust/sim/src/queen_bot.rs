@@ -12,6 +12,7 @@ use crate::combat::{
     weapon_to_hit_precomputed, GameState, PhysicalDeclaration, WeaponDeclaration,
 };
 use crate::hex::{Board, Coord};
+use crate::loads::{at_distance, Reload};
 use crate::los::{compute_los, hit_arc, Arc};
 use crate::mech::{
     EngineType, Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LT, LOC_RA,
@@ -204,9 +205,10 @@ pub fn select_lance_focus_target_los(board: &Board, mechs: &[Mech], team: u8) ->
 
         let eval_dist = min_ally_dist.clamp(1, 24);
         let mut alpha = 0.0f32;
+        let loaded = at_distance(e, eval_dist);
         for w in 0..(e.num_weapons as usize) {
             if e.weapon_ready(w) {
-                let wt = e.weapons[w].wtype;
+                let wt = loaded.weapons[w].wtype;
                 if wt.range_modifier(eval_dist).is_some() {
                     alpha += wt.expected_damage_on_hit_with_mod(eval_dist, e.weapons[w].clear_cluster_mod());
                 } else {
@@ -454,9 +456,10 @@ pub fn eval_board_state_for_mech(
                     best_out_phys = kv;
                 }
             }
-            for arm in 0..2 {
+            for arm in 0..3 {
                 if let Some(mtn) = melee_to_hit(board, hyp, enemy, arm, 0) {
-                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if !enemy.prone { 3.0 } else { 0.0 });
+                    let falls = arm == crate::mech::HELD && !enemy.prone;
+                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if falls { 3.0 } else { 0.0 });
                     if mv > best_out_phys {
                         best_out_phys = mv;
                     }
@@ -561,15 +564,19 @@ pub fn eval_board_state_for_mech(
     if cand.end_prone {
         score -= 4.5;
     }
-    if cand.mode == MoveMode::Run && cand.entered_water {
-        score -= 2.5;
-    }
-    score -= 2.5 * f32::from(crate::ground::count(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand)); // Core p.122
-    if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
-        score -= 3.5;
-    }
-    if cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
-        score -= 3.5;
+    if let Some(risk) = crate::fall_risk::charge(board, mechs, mech_idx, cand, 1.05, 2.5) {
+        score -= risk;
+    } else {
+        if cand.mode == MoveMode::Run && cand.entered_water {
+            score -= 2.5;
+        }
+        score -= 2.5 * f32::from(crate::ground::count(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand)); // Core p.122
+        if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
+            score -= 3.5;
+        }
+        if cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
+            score -= 3.5;
+        }
     }
     score -= (cand.heat as f32) * 0.14;
 
@@ -970,10 +977,10 @@ pub fn select_secondary_split_fire_ex(
     primary_heat: u8,
     heat_cap: i32,
     focus: Option<usize>,
-) -> (Option<usize>, u32, u32, u32) {
+) -> (Option<usize>, u32, u32, Reload) {
     let attacker = &mechs[mech_idx];
     if !attacker.alive || attacker.shutdown || attacker.pilot_unconscious || attacker.sensors_blind() {
-        return (None, 0, 0, 0);
+        return (None, 0, 0, Reload::NONE);
     }
 
     let hex = board.get(attacker.pos);
@@ -982,7 +989,7 @@ pub fn select_secondary_split_fire_ex(
     } else if hex.water == 1 {
         attacker.leg_heat_sinks.min(6)
     } else {
-        0
+        crate::ground::snow_cooling(hex, attacker)
     };
     let cooling = (attacker.base_cooling() as i32) + (water_bonus as i32);
     let stealth_heat = if attacker.stealth_active { 10 } else { 0 };
@@ -1008,7 +1015,7 @@ pub fn select_secondary_split_fire_ex(
     let mut best_sec: Option<usize> = None;
     let mut best_sec_mask = 0u32;
     let mut best_sec_single = 0u32;
-    let mut best_sec_other = 0u32;
+    let mut best_sec_other = Reload::NONE;
     let mut best_sec_score = 0.0f32;
     // Item ids: weapon index, or weapon index + MAX_WEAPONS for the second shot.
     let mut items = [(0usize, 0.0f32, 0u8, 0.0f32); 2 * MAX_WEAPONS];
@@ -1036,14 +1043,16 @@ pub fn select_secondary_split_fire_ex(
             1.0
         };
 
-        let other_loads = crate::lbx::other_loads(attacker, sec, tgt_arc);
+        let other_loads = crate::loads::other_loads(attacker, sec, tgt_arc);
         let mut n = 0usize;
-        let mut other = 0u32;
+        let mut plasma = [None; MAX_WEAPONS];
+        let mut heats = crate::heat_worth::Heats::on(board, sec);
+        let mut other = Reload::NONE;
         for w_idx in 0..(attacker.num_weapons as usize) {
             if (primary_mask & (1u32 << w_idx)) != 0 {
                 continue;
             }
-            let (attacker, shot, switched) = crate::lbx::better_load(attacker, &other_loads, w_idx, |a| {
+            let (attacker, shot, switched) = crate::loads::better_load(attacker, &other_loads, w_idx, |a| {
                 weapon_to_hit_precomputed(board, a, sec, w_idx, twist, true, los, spot_mod, ecm)
             });
             other |= switched;
@@ -1060,8 +1069,8 @@ pub fn select_secondary_split_fire_ex(
                     spec.cluster_mod as i32
                 };
                 if !ecm {
-                    if !is_indirect && w.has_artemis_iv && (spec.is_lrm || spec.is_srm) {
-                        cmod += 2;
+                    if !is_indirect && w.guided() {
+                        cmod += w.guidance_bonus();
                     } else if sec.narc_attached && (spec.is_lrm || spec.is_srm) {
                         cmod += 2;
                     }
@@ -1069,7 +1078,9 @@ pub fn select_secondary_split_fire_ex(
                     cmod = 0;
                 }
                 let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, sec), cmod) * hit_scale;
+                let points = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, sec), cmod) * hit_scale;
+                let edmg = points + p * hit_scale * crate::heat_worth::of(board, w.wtype, sec);
+                plasma[w_idx] = w.wtype.is_plasma().then_some((p * hit_scale, points));
                 if is_rapid_fire(&spec) {
                     // First and second shot are separate items, each worth a round at an expected damage of 0.45 or
                     // more.
@@ -1117,6 +1128,7 @@ pub fn select_secondary_split_fire_ex(
         let mut second = 0u32;
 
         for i in 0..n {
+            crate::heat_worth::reprice(&mut items[..n], i, &plasma, &mut heats, |w| attacker.weapons[w].wtype);
             let (id, edmg, wh, _) = items[i];
             let w_idx = id % MAX_WEAPONS;
             if id >= MAX_WEAPONS {
@@ -1137,6 +1149,9 @@ pub fn select_secondary_split_fire_ex(
             }
             if wh == 0 || heat_sum + (wh as i32) <= rem_weapon_heat {
                 sec_mask |= 1u32 << w_idx;
+                if let Some((hit, _)) = plasma[w_idx] {
+                    heats.add(attacker.weapons[w_idx].wtype, hit);
+                }
                 dmg_sum += edmg;
                 heat_sum += wh as i32;
                 if is_rapid_fire(&attacker.weapons[w_idx].wtype.spec()) {
@@ -1157,7 +1172,7 @@ pub fn select_secondary_split_fire_ex(
             best_sec = Some(sec_idx);
             best_sec_mask = sec_mask;
             best_sec_single = rapid & !second;
-            best_sec_other = other & sec_mask;
+            best_sec_other = other.only(sec_mask);
         }
     }
 
@@ -1217,14 +1232,16 @@ pub fn primary_declaration(
         },
     };
     let k = queen_fire_weight(target, tgt_arc, is_focus);
-    let loaded = crate::lbx::switched(mechs, i, s.other_load);
+    let loaded = crate::loads::switched(mechs, i, s.other_load);
     if let Some(p) = plan_aim(board, &loaded, i, t, s.twist, false, s.mask, s.single_mask, k) {
         out.decl.aim = p.aim;
-        out.decl.other_load ^= p.switched;
+        out.decl.other_load = out.decl.other_load.then(p.switched, attacker);
         out.decl.single_mask = p.single_mask;
         out.edmg += p.edmg_delta;
         out.kill_bonus = p.kill_bonus;
         out.heat -= p.heat_saved;
+    } else if crate::aim_plan::kills_weighed() {
+        out.kill_bonus = crate::aim_plan::KILL * crate::aim_plan::kill_chance(board, &loaded, i, t, s.twist, s.mask, s.single_mask);
     }
     Some(out)
 }
@@ -1250,7 +1267,7 @@ pub fn add_split_fire(
     let target = &mechs[s];
     let arc = hit_arc(target.pos, target.facing, mechs[i].pos);
     let k = queen_fire_weight(target, arc, focus == Some(s));
-    let loaded = crate::lbx::switched(mechs, i, other);
+    let loaded = crate::loads::switched(mechs, i, other);
     if let Some(p) = plan_aim(board, &loaded, i, s, d.torso_twist, true, mask, single, k) {
         for w in 0..MAX_WEAPONS {
             if p.aim[w] != AIM_NONE {
@@ -1258,7 +1275,7 @@ pub fn add_split_fire(
             }
         }
         d.single_mask |= p.single_mask;
-        d.other_load ^= p.switched;
+        d.other_load = d.other_load.then(p.switched, &mechs[i]);
     }
 }
 
@@ -1301,6 +1318,28 @@ pub fn finish_declaration(board: &Board, mechs: &[Mech], d: &mut WeaponDeclarati
     }
 }
 
+/// What a Mek's heat at the end of the round costs, in points of expected damage; a test setting. Without it heat is
+/// free up to a cap of 13 (15 or 17 for a likely kill).
+#[derive(Clone, Copy, Debug)]
+pub struct HeatPrice {
+    /// Each +1 to hit next round, each MP lost, the chance of a shutdown and of an ammunition explosion.
+    pub to_hit: f32,
+    pub mp: f32,
+    pub shutdown: f32,
+    pub explosion: f32,
+    /// Each point of heat carried into the next round.
+    pub carried: f32,
+}
+impl HeatPrice {
+    fn of(&self, heat: i32, m: &Mech) -> f32 {
+        crate::queen_planner::heat_price(heat, m, [self.to_hit, self.mp, self.shutdown, self.explosion]) + self.carried * heat.max(0) as f32
+    }
+}
+thread_local! { static HEAT_PRICE: std::cell::Cell<Option<HeatPrice>> = const { std::cell::Cell::new(None) }; }
+pub fn set_heat_price(p: Option<HeatPrice>) {
+    HEAT_PRICE.with(|c| c.set(p));
+}
+
 /// Queen's weapon declaration: focus fire on `focus_target`, more heat for likely kills, secondary fire with unused
 /// weapons.
 pub fn choose_queen_weapon_declaration(
@@ -1327,6 +1366,7 @@ pub fn choose_queen_weapon_declaration_with_focus(
     let mut best_score = 0.0f32;
     let mut best_heat = 0u8;
     let mut best_cap = 13i32;
+    let price = HEAT_PRICE.with(|c| c.get());
 
     for (t_idx, target) in mechs.iter().enumerate() {
         if !target.alive || target.team == attacker.team {
@@ -1340,14 +1380,26 @@ pub fn choose_queen_weapon_declaration_with_focus(
         } else {
             13
         };
-        let Some(p) = primary_declaration(board, mechs, mech_idx, t_idx, cap, is_focus) else {
-            continue;
-        };
-        let (edmg, kill_bonus) = (p.edmg, p.kill_bonus);
         let tgt_arc = hit_arc(target.pos, target.facing, attacker.pos);
         let focus_mult = (if is_focus { 1.55 } else { 1.0 }) + (1.0 - target.health_frac()) * 0.65;
         let arc_mult = arc_vulnerability_mult(target, tgt_arc);
-        let score = edmg * focus_mult * (0.75 + 0.25 * arc_mult) + kill_bonus;
+        let worth = |p: &Primary| p.edmg * focus_mult * (0.75 + 0.25 * arc_mult) + p.kill_bonus;
+        if let Some(price) = price {
+            let (base, cooling) = crate::queen_planner::heat_base_and_cooling(board, attacker);
+            let free = price.of(base - cooling, attacker);
+            for limit in [0, 2, 4, 5, 7, 9, 11, 12, 13, 15, 17].into_iter().filter(|&l| l <= cap) {
+                let Some(p) = primary_declaration(board, mechs, mech_idx, t_idx, limit, is_focus) else { continue };
+                let score = worth(&p) - (price.of(base + i32::from(p.heat) - cooling, attacker) - free);
+                if score > best_score {
+                    (best_score, best_heat, best_cap, best) = (score, p.heat, limit, p.decl);
+                }
+            }
+            continue;
+        }
+        let Some(p) = primary_declaration(board, mechs, mech_idx, t_idx, cap, is_focus) else {
+            continue;
+        };
+        let score = worth(&p);
         if score > best_score {
             best_score = score;
             best_heat = p.heat;

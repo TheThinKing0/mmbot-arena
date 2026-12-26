@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4175,9 +4175,12 @@
+@@ -4190,9 +4190,12 @@
                  }
              }
  

@@ -12,7 +12,7 @@
          if (targetInfantry) {
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -457,6 +457,11 @@
+@@ -512,6 +512,11 @@
          return false;
      }
  
@@ -26,7 +26,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -538,6 +538,12 @@
+@@ -586,6 +586,12 @@
          return true;
      }
  

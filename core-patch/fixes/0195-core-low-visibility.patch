@@ -44,7 +44,7 @@
  import megamek.common.planetaryConditions.Light;
  import megamek.common.planetaryConditions.PlanetaryConditions;
  import megamek.common.units.*;
-@@ -3640,8 +3641,8 @@
+@@ -3768,8 +3769,8 @@
  
          // Apply careful movement MP penalties for fog and light (TO pg 63)
          if (paysCarefulMovementPenalties(game)) {
@@ -57,7 +57,7 @@
                          mp += 1;
 --- a/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
 +++ b/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
-@@ -775,6 +775,11 @@
+@@ -832,6 +832,11 @@
          return hazards;
      }
  
@@ -69,7 +69,7 @@
      public boolean isBlowingSandActive() {
          return getBlowingSand().isBlowingSand() && getWind().isStrongerThan(Wind.LIGHT_GALE);
      }
-@@ -859,8 +864,10 @@
+@@ -916,8 +921,10 @@
          }
  
          int otherRange;
@@ -81,7 +81,7 @@
              if (isMekOrVee || isLowAltitudeAero) {
                  otherRange = 5;
              } else if (isAero) {
-@@ -870,7 +877,7 @@
+@@ -927,7 +934,7 @@
              } else {
                  otherRange = 2;
              }
@@ -90,7 +90,7 @@
                getWeather().isGustingRainOrDownpourOrHeavySnowOrIceStormOrSleetOrHeavyHail()) {
              if (isMekOrVee || isLowAltitudeAero) {
                  otherRange = 10;
-@@ -901,7 +908,7 @@
+@@ -958,7 +965,7 @@
              } else {
                  otherRange = 10;
              }
@@ -99,7 +99,7 @@
              if (isMekOrVee || isLowAltitudeAero) {
                  otherRange = 30;
              } else if (isAero) {
-@@ -988,7 +995,9 @@
+@@ -1045,7 +1052,9 @@
      }
  
      public boolean isRecklessConditions() {
@@ -147,7 +147,7 @@
      protected int taggedBy = -1;
      protected boolean layingMines = false;
      protected boolean _isEMId = false;
-@@ -8124,6 +8126,7 @@
+@@ -8125,6 +8127,7 @@
       */
      @Override
      public void newRound(int roundNumber) {
@@ -155,7 +155,7 @@
          fell = false;
          struck = false;
          unloadedThisTurn = false;
-@@ -12729,6 +12732,14 @@
+@@ -12746,6 +12749,14 @@
      /**
       * Is the Entity stuck in a swamp?
       */
@@ -170,7 +170,7 @@
      public boolean canUnstickByJumping() {
          return canUnstickByJumping;
      }
-@@ -14101,6 +14112,7 @@
+@@ -14118,6 +14129,7 @@
          setProne(false);
          setHullDown(false);
          setStuck(false);
@@ -180,7 +180,7 @@
          // Without this a unit that fled the last battle still reports the edge it left by
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -32712,6 +32712,38 @@
+@@ -33237,6 +33237,38 @@
          }
      }
  
@@ -221,7 +221,7 @@
       */
 --- a/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
-@@ -245,6 +245,9 @@
+@@ -248,6 +248,9 @@
                  gameManager.entityAllUpdate();
                  gameManager.clearReports();
                  gameManager.doTryUnstuck();

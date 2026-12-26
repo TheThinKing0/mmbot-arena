@@ -66,7 +66,7 @@
          int entityId = mek.getId();
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -15362,6 +15362,7 @@
+@@ -15399,6 +15399,7 @@
          }
  
          if (te != null) {
@@ -74,7 +74,7 @@
              HitData hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
              // Core p.77
              if (ae instanceof Mek && te instanceof Mek && toHit.getCover() == LosEffects.COVER_HORIZONTAL
-@@ -15432,7 +15433,10 @@
+@@ -15469,7 +15470,10 @@
                  damage = checkForSpikes(te, hit.getLocation(), damage, ae, Entity.LOC_NONE);
  
                  DamageType damageType = DamageType.NONE;
@@ -85,7 +85,7 @@
                  if (target instanceof VTOL) {
                      // destroy rotor
                      addReport(applyCriticalHit(te,
-@@ -15446,8 +15450,9 @@
+@@ -15483,8 +15487,9 @@
  
              // A lance hitting a mek/Vehicle may cause 1 point of
              // internal damage
@@ -96,7 +96,7 @@
                    .checkLancePenetration(te.getArmorType(hit.getLocation()))) {
                  Roll diceRoll2 = Compute.rollD6(2);
                  // Pierce checking report
-@@ -15459,7 +15464,13 @@
+@@ -15496,7 +15501,13 @@
                  addReport(r);
  
                  if (diceRoll2.getIntValue() >= Game.rulesManager.getRulesPhysical().getLanceTarget()) {
@@ -111,7 +111,7 @@
                      addReport(damageEntity(te, hit, 1, false, DamageType.NONE, true, false, throughFront));
                  }
              }
-@@ -17222,45 +17233,11 @@
+@@ -17259,45 +17270,11 @@
                  }
                  cluster = checkForSpikes(te, hit.getLocation(), cluster, ae, Mek.LOC_CENTER_TORSO);
  
@@ -161,7 +161,7 @@
              }
          }
  
-@@ -17381,6 +17358,31 @@
+@@ -17418,6 +17395,31 @@
          }
  
          addNewLines();

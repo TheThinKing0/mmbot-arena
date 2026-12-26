@@ -32,7 +32,7 @@
       * @param toHit    the to-hit data to modify
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -17795,6 +17795,16 @@
+@@ -17942,6 +17942,16 @@
              damageTaken = (int) Math.floor(damageTaken / 2.0);
          }
  

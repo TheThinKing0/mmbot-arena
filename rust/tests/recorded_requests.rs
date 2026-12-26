@@ -9,6 +9,11 @@ fn answer(request: &str) -> String {
 
 /// The answer, and the units as the program read them.
 fn answer_and_units(request: &str) -> (String, String) {
+    ask(request, None)
+}
+
+/// `log`: where the program writes what it reads differently from MegaMek.
+fn ask(request: &str, log: Option<&std::path::Path>) -> (String, String) {
     let (phase, body) = request.split_once('\n').unwrap();
     let mut call = Command::new(env!("CARGO_BIN_EXE_bot-turn"));
     call.arg(std::env::var("BOT_TEST_MEKS").expect("BOT_TEST_MEKS"));
@@ -16,6 +21,9 @@ fn answer_and_units(request: &str) -> (String, String) {
         call.args(["--phase", phase]);
     }
     call.env("BOT_DUMP_UNITS", "1");
+    if let Some(log) = log {
+        call.env("BOT_IMPORT_LOG", log);
+    }
     let mut child = call.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
@@ -279,6 +287,13 @@ fn a_unit_walks_on_from_its_edge() {
     assert!(f[0] == "MOVE" && f[1] == "1" && f[7].starts_with('E') && entry == row, "{reply}");
     // Each waiting unit has its row; an unknown zone is refused.
     assert!(answer(&request.replacen("WAIT\t1\t", "WAIT\t1\t1", 1)).starts_with("UNSUPPORTED"));
+    // Core pp.98, 224: with a destroyed gyro it cannot enter. It stays off, and the server destroys it (Core patch 0276).
+    // Both Meks of the side, so that no other goes first.
+    let lame = request.replacen("0,0,0,0,0,0,0,0\t2:8:6,3:8:6", "0,24,0,0,0,0,0,0\t2:8:6,3:8:6", 1)
+        .replacen("0,0,0,0,0,0,0,0\t5:5:25", "0,24,0,0,0,0,0,0\t5:5:25", 1);
+    let reply = answer(&lame);
+    let f: Vec<&str> = reply.trim_end().split('\t').collect();
+    assert!(f[..2] == ["MOVE", "1"] && f[5..] == ["0", "0", "H"], "{reply}");
 }
 
 /// A request on a flat, dry board. In `rows`, | stands for a tab.
@@ -349,4 +364,87 @@ fn the_first_hit_on_a_one_slot_autocannon_counts() {
         let reply = answer(&flat(phase, kind, 7, 101, &format!("{rows}ACHIT|101|2|2")));
         assert!(reply.starts_with("UNSUPPORTED\tACHIT weapon"), "{reply}");
     }
+}
+
+// Four players, each a side of its own. Every enemy is of side 1, and MegaMek deals the turns.
+#[test]
+fn a_volley_among_four_sides() {
+    let request = include_str!("four_sides_fire.txt");
+    let reply = answer(request);
+    assert!(reply.starts_with("FIRE\t103\t"), "{reply}");
+    // The dealt turns decide whose turn it is.
+    let later = request.replace("TURNS\t0\t1\t1\t1\t0\t1", "TURNS\t0\t1\t1\t1\t1\t0");
+    assert!(answer(&later).starts_with("UNSUPPORTED\tnot observer's turn"));
+}
+
+// Units 102 and 104 are an ally's.
+#[test]
+fn a_bot_moves_only_its_own_units() {
+    let request = include_str!("ally_move.txt");
+    // Asked for each unit of the side in turn: the one it moves is one of its own two.
+    let moved: Vec<&str> = ["101", "102", "103", "104"].into_iter()
+        .filter(|id| answer(&request.replacen("queen\t1\t101\t", &format!("queen\t1\t{id}\t"), 1)).starts_with(&format!("MOVE\t{id}\t"))).collect();
+    assert!(moved == ["101"] || moved == ["103"], "{moved:?}");
+    let other = request.replace("SEAT\t101\t103", "SEAT\t101\t102");
+    assert!(answer(&other).starts_with("UNSUPPORTED\tSEAT"));
+}
+
+// A storm, snow and rapids come as rows of their own after the first line of the state.
+fn under(request: &str, rows: &str) -> String {
+    let mut out = String::new();
+    for line in request.lines() {
+        out += &format!("{line}\n");
+        if line.starts_with("BOT2\t") {
+            out += rows;
+        }
+    }
+    out
+}
+
+#[test]
+fn weather_is_read_in_every_phase() {
+    let rows = "WEATHER\t1\t3\t4\t1\t4\t2\t1\nSNOW\t1\t1\nRAPIDS\t2\t2\t1\n";
+    for (request, kinds) in [(include_str!("dead_focus_move.txt"), ["MOVE\t104\t"; 2]), (include_str!("dead_focus_fire.txt"), ["FIRE\t104\t", "PASS\t104"])] {
+        let (reply, units) = answer_and_units(&under(request, rows));
+        assert!(kinds.iter().any(|k| reply.starts_with(k)), "{reply}");
+        assert_eq!(units.lines().filter(|l| l.starts_with("MEK\t")).count(), units.matches("weather: Weather { shots: [1, 3, 4, 1], balance: 4, cooling: 2, gravity: 0 }").count());
+        assert!(units.contains("weather: Weather"));
+        assert!(answer(&under(request, "WEATHER\t1\t3\t4\t1\t4\t2\n")).starts_with("UNSUPPORTED"));
+        assert!(!answer(&under(request, "GRAVITY\t3\n")).starts_with("UNSUPPORTED"));
+        assert!(answer(&under(request, "GRAVITY\t0\n")).starts_with("UNSUPPORTED"));
+    }
+}
+
+// Core p.127: the shoulder in a breached arm does not work, and MegaMek says so.
+#[test]
+fn a_breached_arm_is_read_as_megamek_reads_it() {
+    let whole = include_str!("dead_focus_move.txt");
+    let log = std::env::temp_dir().join(format!("bot-import-{}.txt", std::process::id()));
+    let shoulders = |request: &str| {
+        let _ = std::fs::remove_file(&log);
+        assert!(ask(request, Some(&log)).0.starts_with("MOVE\t"));
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        said.lines().filter(|l| l.contains("\t203\tshoulder")).count()
+    };
+    let unit = whole.lines().find(|l| l.starts_with("UNIT\t203\t")).unwrap();
+    let mut fields: Vec<&str> = unit.split('\t').collect();
+    fields[26] = "16"; // the left arm
+    let breached = whole.replace(unit, &fields.join("\t"));
+    assert_eq!(shoulders(whole), 0);
+    assert_eq!(shoulders(&breached.replace("SHOULDER\t203\t1\t1", "SHOULDER\t203\t0\t1")), 0);
+    assert_eq!(shoulders(&breached), 1, "a real difference is still reported");
+}
+
+// HEX, field rough: 0, 1 rough terrain or rubble, 2 both (Core p.47: +1 MP for each).
+#[test]
+fn rough_terrain_and_rubble_in_one_hex_are_read() {
+    let request = include_str!("walk_on_move.txt");
+    let hex = request.lines().find(|l| l.starts_with("HEX\t8\t8\t")).unwrap();
+    let with = |v: &str| {
+        let mut f: Vec<&str> = hex.split('\t').collect();
+        f[6] = v;
+        answer(&request.replacen(hex, &f.join("\t"), 1).replacen("WAIT\t1", "RUBBLE\t8\t8\nWAIT\t1", 1))
+    };
+    assert!(with("1").starts_with("MOVE\t") && with("2").starts_with("MOVE\t") && with("3").starts_with("UNSUPPORTED"));
 }

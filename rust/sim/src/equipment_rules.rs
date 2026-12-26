@@ -3,21 +3,54 @@
 use crate::mech::{CritSlot, Mech};
 use crate::game_rules;
 
+/// The anti-missile systems of `m` whose arc covers an attack from `from`, as a mask over `Mech::ams` (Core p.206).
+pub fn ams_covering(m: &Mech, from: crate::hex::Coord) -> u8 {
+    m.ams.iter().enumerate().filter(|(_, x)| m.ams_works(x)
+        && crate::los::weapon_in_arc(m.pos, m.facing, m.torso_twist, usize::from(x.loc), x.rear, from)).fold(0, |s, (k, _)| s | 1 << k)
+}
+
+/// Core p.206: each system engages up to two attacks that it covers, and one attack meets one system. Of the attacks (index,
+/// expected damage, systems that cover it) the worst go first; a system gives an attack up if another one can take it.
+pub fn engaged(mut attacks: Vec<(usize, f32, u8)>) -> Vec<usize> {
+    fn place(k: usize, attacks: &[(usize, f32, u8)], held: &mut [Vec<usize>; crate::mech::MAX_AMS], seen: &mut u8) -> bool {
+        for s in 0..held.len() {
+            if attacks[k].2 >> s & 1 == 0 || *seen >> s & 1 == 1 {
+                continue;
+            }
+            *seen |= 1 << s;
+            if held[s].len() < 2 {
+                held[s].push(k);
+                return true;
+            }
+            for n in 0..2 {
+                if place(held[s][n], attacks, held, seen) {
+                    held[s][n] = k;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    attacks.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut held: [Vec<usize>; crate::mech::MAX_AMS] = Default::default();
+    (0..attacks.len()).filter(|&k| place(k, &attacks, &mut held, &mut 0)).map(|k| attacks[k].0).collect()
+}
+
 /// Core pp.95, 206: every AMS use spends its round and heat at once, in attack order, before any attack resolves.
 /// Returns per pending attack whether it is intercepted.
 pub fn allot_ams<T>(mechs: &mut [Mech], pending: &[T], target: impl Fn(&T) -> usize,
-                    threats: &[[(usize, f32); 2]]) -> Option<Vec<bool>> {
+                    threats: &[Vec<usize>]) -> Option<Vec<bool>> {
     if !game_rules::on(game_rules::AMS_ROUND_FIRED) {
         return None;
     }
     let mut out = vec![false; pending.len()];
     for (index, hit) in pending.iter().enumerate() {
         let t = target(hit);
-        if !threats[t].iter().any(|v| v.0 == index) {
+        if !threats[t].contains(&index) {
             continue;
         }
         let d = &mut mechs[t];
-        if !d.has_ams || d.ams_ammo == 0 || d.ams_shots_this_turn >= 2 || d.shutdown || d.pilot_unconscious {
+        if !d.has_ams() || d.ams_ammo == 0 || d.ams_shots_this_turn >= 2 * d.num_ams() || d.shutdown || d.pilot_unconscious {
             continue;
         }
         d.consume_ams_round();
@@ -30,7 +63,7 @@ pub fn allot_ams<T>(mechs: &mut [Mech], pending: &[T], target: impl Fn(&T) -> us
 
 /// Sensor hits of a torso-mounted cockpit (Core p.203): `(head, total)`.
 fn torso_sensor_hits(m: &Mech) -> Option<(u8, u8)> {
-    if !game_rules::on(game_rules::TORSO_COCKPIT) || !m.torso_cockpit() || m.cockpit != crate::mech::COCKPIT_TORSO {
+    if m.cockpit != crate::mech::COCKPIT_TORSO || !game_rules::on(game_rules::TORSO_COCKPIT) || !m.torso_cockpit() {
         return None;
     }
     let bad = |loc: usize| (0..m.crit_counts[loc] as usize)
@@ -298,7 +331,7 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
     }
     for (k, loc) in [(0usize, LOC_LA), (1, LOC_RA)] {
         if a.internal[loc] == 0 || a.hull_breached(loc) || a.arm_fired_this_turn[k] || a.arm_shoulder_hit[k]
-            || !a.arm_has_hand[k] {
+            || !(a.arm_has_hand[k] || a.claw[k]) {
             return None;
         }
     }
@@ -316,6 +349,7 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
     }
     let actuators: i32 = (0..2).map(|k| 2 * i32::from(a.arm_upper_hit[k]) + 2 * i32::from(!a.arm_has_lower[k])).sum();
     let tn = i32::from(a.piloting) + a.sensor_physical_mod() - 1 + a.attacker_move_mod()
+        + if a.claw.contains(&true) { 2 } else { 0 }
         + i32::from(a.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + t.tmm() - if t.prone { 2 } else { 0 }
         + crate::combat::contact_modifier(board, a, t, crate::combat::Contact::Weapon)?
@@ -326,7 +360,7 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
 }
 
 /// The club a unit can find in its hex (Core p.79): a girder in rubble, else a tree in woods or jungle. Needs working
-/// shoulders and hands, power, a conscious crew and no other physical weapon.
+/// shoulders and hands or claws, power and a conscious crew. A built-in physical weapon is no bar.
 pub fn findable_club(board: &crate::hex::Board, m: &Mech) -> Option<crate::mech::MeleeWeapon> {
     can_take_club(m).then(|| terrain_club(board, m.pos)).flatten()
 }
@@ -346,9 +380,8 @@ pub(crate) fn terrain_club(board: &crate::hex::Board, hex: crate::hex::Coord) ->
 
 fn can_take_club(m: &Mech) -> bool {
     use crate::mech::MeleeWeapon;
-    game_rules::on(game_rules::CLUB_ATTACKS) && m.alive && !m.shutdown && !m.pilot_unconscious && m.melee_weapon == [MeleeWeapon::None; 2]
-        && (0..2).all(|k| !m.arm_shoulder_hit[k] && m.arm_has_hand[k])
-        && [crate::mech::LOC_LA, crate::mech::LOC_RA].iter().all(|&l| m.internal[l] > 0)
+    game_rules::on(game_rules::CLUB_ATTACKS) && m.alive && !m.shutdown && !m.pilot_unconscious && m.melee_weapon[crate::mech::HELD] == MeleeWeapon::None
+        && (0..2).all(|k| m.shoulder_works(k) && (m.arm_has_hand[k] || m.claw[k]))
 }
 
 /// Core pp.79, 90, 97, 99: a limb blown off, or an arm that falls off with its side torso, can be picked up as a
@@ -372,7 +405,7 @@ fn best_physical(board: &crate::hex::Board, mechs: &[Mech], m: &Mech) -> f32 {
         let kick = kick_to_hit(board, m, e).map_or(0.0, |tn| prob_2d6(tn) * f32::from(m.kick_damage()));
         let punch: f32 = (0..2).map(|k| punch_to_hit(board, m, e, k)
             .map_or(0.0, |tn| prob_2d6(tn) * f32::from(m.punch_damage(k)))).sum();
-        let melee = (0..2).map(|k| melee_to_hit(board, m, e, k, 0)
+        let melee = (0..3).map(|k| melee_to_hit(board, m, e, k, 0)
             .map_or(0.0, |tn| prob_2d6(tn) * f32::from(m.melee_damage(k)))).fold(0.0f32, f32::max);
         kick.max(punch).max(melee)
     }).fold(0.0, f32::max)
@@ -408,7 +441,7 @@ pub(crate) fn find_clubs_for(board: &crate::hex::Board, mechs: &mut [Mech],
         let ranged = if mine.is_empty() { 0.0 } else { crate::spotter_plan::value(board, mechs, &mine) };
         let without = best_physical(board, mechs, &mechs[i]);
         let mut with = mechs[i];
-        with.melee_weapon[1] = club;
+        with.melee_weapon[crate::mech::HELD] = club;
         with.arm_fired_this_turn = [false; 2];
         let gain = best_physical(board, mechs, &with) - without;
         if gain > ranged + 1e-6 {
@@ -420,13 +453,13 @@ pub(crate) fn find_clubs_for(board: &crate::hex::Board, mechs: &mut [Mech],
     }
     for &(i, club) in &finders {
         let terrain = findable_club(board, &mechs[i]);
-        mechs[i].melee_weapon[1] = club;
+        mechs[i].melee_weapon[crate::mech::HELD] = club;
         game_rules::count(game_rules::C_CLUB);
         if terrain != Some(club) {
             // a limb picked up leaves the hex
             match limb_in_hex(mechs, mechs[i].pos) {
                 Some((j, k)) => mechs[j].limbs_left[k] = None,
-                None => mechs[i].melee_weapon[1] = terrain.unwrap_or(crate::mech::MeleeWeapon::None),
+                None => mechs[i].melee_weapon[crate::mech::HELD] = terrain.unwrap_or(crate::mech::MeleeWeapon::None),
             }
         }
     }

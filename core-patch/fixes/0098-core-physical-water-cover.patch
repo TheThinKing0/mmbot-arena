@@ -99,9 +99,9 @@
              }
 --- a/megamek/src/megamek/common/actions/PunchAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
-@@ -291,7 +291,8 @@
- 
-         toHit.addModifier(Game.rulesManager.getRulesPhysical().getPunchModifier(), "Punch");
+@@ -300,7 +300,8 @@
+             toHit.addModifier(Game.rulesManager.getRulesPhysical().getPunchModifier(), "Punch");
+         }
  
 -        PhysicalAttackAction.setCommonModifiers(toHit, game, ae, target);
 +        boolean deferCover = deferWaterCover(game, ae, target);
@@ -109,7 +109,7 @@
  
          // Prone Meks can only punch vehicles in the same hex.
          if (ae.isProne()) {
-@@ -416,7 +417,7 @@
+@@ -414,7 +415,7 @@
          toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
  
          // done!
@@ -162,7 +162,7 @@
      public MiscMounted getClub() {
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -15237,6 +15237,19 @@
+@@ -15264,6 +15264,19 @@
  
          if (te != null) {
              HitData hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());

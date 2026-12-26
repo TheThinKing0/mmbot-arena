@@ -32,7 +32,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4111,8 +4111,10 @@
+@@ -4126,8 +4126,10 @@
  
              // check to see if we are a mek and we've moved OUT of fire
              Hex lastHex = getGame().getBoard(curBoardId).getHex(lastPos);
@@ -44,7 +44,7 @@
                          prevStep.getElevation()
                          <= 1)) || (lastHex.containsTerrain(
                          Terrains.MAGMA) && (prevStep.getElevation() == 0))) && ((stepMoveType
-@@ -4124,7 +4126,7 @@
+@@ -4139,7 +4141,7 @@
                                                                                  // and >0 on a step in the midst of a jump
                                                                                  || (0 == (step.getMpUsed() - step.getMp())))) {
                      int heat = 0;
@@ -53,7 +53,7 @@
                          heat += 2;
                      }
                      if (lastHex.terrainLevel(Terrains.MAGMA) == 1) {
-@@ -4141,6 +4143,22 @@
+@@ -4156,6 +4158,22 @@
                      if (addedHeat < heat) {
                          addReport(new Report(5550));
                      }

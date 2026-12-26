@@ -127,19 +127,20 @@ public final class UnifiedLobbyFixture {
         var threads = UnifiedNativeBot.class.getDeclaredMethod("programThreads", AIType.class, String.class, int.class);
         threads.setAccessible(true);
         Object[][] threadCases = { { AIType.COUNCIL, null, 1, 1 }, { AIType.COUNCIL, null, 6, 4 }, { AIType.COUNCIL, null, 16, 8 },
-              { AIType.COUNCIL, "1", 16, 1 }, { AIType.COUNCIL, "99", 4, 8 }, { AIType.COUNCIL, "all", 6, 4 }, { AIType.QUEEN, "4", 16, 1 } };
+              { AIType.COUNCIL, "1", 16, 1 }, { AIType.COUNCIL, "99", 4, 8 }, { AIType.COUNCIL, "all", 6, 4 }, { AIType.QUEEN, "4", 16, 4 },
+              { AIType.QUEEN, null, 16, 8 }, { AIType.PRINCESS_FIXED, "4", 16, 1 } };
         for (Object[] row : threadCases) {
             require(row[3].equals(threads.invoke(null, row[0], row[1], row[2])), "bot threads for " + java.util.Arrays.toString(row));
         }
         require(AIType.OFFERED.equals(List.of(AIType.QUEEN, AIType.COUNCIL)), "Expected Queen and Council in the Add Bot window");
-        require("Queen v0.1.2".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
-        require("Queen v0.1.2 (Fast)".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
-        require("Queen v0.1.2".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
+        require("Queen v0.1.3".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
+        require("Queen v0.1.3".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
+        require("Queen v0.1.3".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
         require(AIType.QUEEN.isNativeBot(), "QUEEN must be native");
 
-        require("Council v0.1.2".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
-        require("Council v0.1.2 (Stronger, slower)".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
-        require("Council v0.1.2".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
+        require("Council v0.1.3".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
+        require("Council v0.1.3".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
+        require("Council v0.1.3".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
         require(AIType.COUNCIL.isNativeBot(), "COUNCIL must be native");
 
         require("Caspar".equals(AIType.CASPAR.displayName()), "CASPAR displayName mismatch");
@@ -443,7 +444,7 @@ public final class UnifiedLobbyFixture {
         var captured = GameLogCapture.captureWithDecisions(game, side, 0L);
         var frameNode = captured.frame();
 
-        require("gamelog-v3".equals(sessionNode.path("format").asText()), "Expected format=gamelog-v3");
+        require("gamelog-v4".equals(sessionNode.path("format").asText()), "Expected format=gamelog-v4");
         require(sessionNode.path("anonPlayerId").asText().matches(uuidRegex),
               "Expected UUID anonPlayerId in session.json");
         require(anonId.equals(sessionNode.path("anonPlayerId").asText()),
@@ -465,7 +466,7 @@ public final class UnifiedLobbyFixture {
         require(frameNode.path("decisions").isArray() && frameNode.path("decisions").size() == 2,
               "Expected 2 decisions in captured frame, got " + frameNode.path("decisions").size());
 
-        Path tempRoot = Files.createTempDirectory("gamelog-v3-check-");
+        Path tempRoot = Files.createTempDirectory("gamelog-v4-check-");
         try {
             Path sessionDir = tempRoot.resolve("session");
             Path exportDir = tempRoot.resolve("exports");
@@ -508,7 +509,7 @@ public final class UnifiedLobbyFixture {
                         case "session.json" -> {
                             sawSession = true;
                             JsonNode n = mapper.readTree(text);
-                            require("gamelog-v3".equals(n.path("format").asText()), "ZIP session format mismatch");
+                            require("gamelog-v4".equals(n.path("format").asText()), "ZIP session format mismatch");
                             require(anonId.equals(n.path("anonPlayerId").asText()),
                                   "ZIP session missing/mismatched anonPlayerId");
                             require(n.path("board").path("hexes").isArray(), "ZIP session missing board.hexes");
@@ -542,7 +543,7 @@ public final class UnifiedLobbyFixture {
                         + " flags=" + sawFlags + " review=" + sawReview);
             double ratio = (rawBytes > 0) ? ((double) zipBytes / (double) rawBytes) : 1.0;
             System.out.println(String.format(java.util.Locale.US,
-                  "CHECK-2E-OK format=gamelog-v3 units=10 rawBytes=%d zipBytes=%d ratio=%.3f uploaderDefault=https://logs.nubattlevalue.com/api/gamelog settingsRoundTrip=ok anonUuid=ok piiLeak=0",
+                  "CHECK-2E-OK format=gamelog-v4 units=10 rawBytes=%d zipBytes=%d ratio=%.3f uploaderDefault=https://logs.nubattlevalue.com/api/gamelog settingsRoundTrip=ok anonUuid=ok piiLeak=0",
                   rawBytes, zipBytes, ratio));
         } finally {
             try (var walk = Files.walk(tempRoot)) {
@@ -652,13 +653,11 @@ public final class UnifiedLobbyFixture {
               "Hidden unit warning must not leak unit identity: " + hiddenIssues);
         assertSoftWording(hiddenIssues);
 
-        // No Team
+        // No Team: nothing to say
         p1.setTeam(Player.TEAM_NONE);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
-              "A player has \"No Team\": Princess Fixed plays the movement and physical turns for the new bots.");
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
         p2.setTeam(Player.TEAM_NONE);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
-              "Both players have \"No Team\": Princess Fixed plays the turns for the new bots.");
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
         p1.setTeam(1);
         p2.setTeam(2);
 

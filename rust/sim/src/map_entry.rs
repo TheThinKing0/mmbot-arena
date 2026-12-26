@@ -47,11 +47,14 @@ pub fn entry_cost(board: &Board, m: &Mech, c: Coord) -> Option<u8> {
 /// Every walking or running move through a hex of the unit's home edge, any facing in the entry hex. A unit with no
 /// entry gets one stationary move, which destroys it (p.37). MegaMek places the unit in the entry hex before it moves on,
 /// so that hex must be free, of friends too. Core pp.48-50 lets it pass there; Core patch 0206 does the same and is held.
+/// A 'Mech whose gyro was destroyed before the game has no entry: it "cannot stand up or leave its hex" (p.98), and a unit that
+/// cannot move onto the battlefield "is destroyed" (p.224; ruling of 23 Dec 2026).
 pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
     out.clear();
     let m = &mechs[idx];
     let walk = m.effective_walk_mp();
-    if !m.is_immobile() && walk > 0 {
+    let enters = !m.has_destroyed_gyro();
+    if enters && !m.is_immobile() && walk > 0 {
         prepare_occupancy(board, mechs, idx, scratch);
         let restricted = m.has_hip_or_leg_level_restriction();
         let edge = edge_hexes(board, m.walk_on - 1);
@@ -90,12 +93,35 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
             }
         }
     }
-    jump_entries(board, mechs, idx, scratch, out);
+    if enters {
+        minimum_entries(board, mechs, idx, scratch, out);
+        jump_entries(board, mechs, idx, scratch, out);
+    }
     if out.is_empty() {
         out.push(MoveCandidate {
             dest: m.pos, facing: m.facing, mode: MoveMode::Stationary, hexes_moved: 0, mp_spent: 0, heat: 0,
             attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath::default(), boost: 0,
         });
+    }
+}
+
+/// Minimum Movement onto the map (Core pp.49, 224; Core patch 0264): with 1 MP a unit may enter a hex of its edge "even if it does
+/// not have the MP normally required". It is a run, and the only thing the unit does; it stands there with any facing.
+fn minimum_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
+    let m = &mechs[idx];
+    let run = m.effective_run_mp().min(RunPath::MAX_MP);
+    if m.is_immobile() || run == 0 || m.prone {
+        return;
+    }
+    prepare_occupancy(board, mechs, idx, scratch);
+    for e in edge_hexes(board, m.walk_on - 1) {
+        let Some(cost) = entry_cost(board, m, e).filter(|&c| c > run && !scratch.occupied_any[board.index(e)]) else { continue };
+        for facing in 0..6u8 {
+            out.push(MoveCandidate {
+                dest: e, facing, mode: MoveMode::Run, hexes_moved: 1, mp_spent: cost, heat: 2, attempt_stand: false,
+                end_prone: false, entered_water: board.get(e).water > 0, run_path: RunPath::default(), boost: 0,
+            });
+        }
     }
 }
 
@@ -188,8 +214,12 @@ fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScr
 }
 
 /// Stand the units in `waiting`, one side's that share a zone, in separate hexes along it: where they are until they move.
-pub fn park(board: &Board, mechs: &mut [Mech], waiting: &[usize], zone: u8) {
+/// Returns false before moving anyone if the offset leaves no entry hex.
+pub fn park(board: &Board, mechs: &mut [Mech], waiting: &[usize], zone: u8) -> bool {
     let hexes = edge_hexes(board, zone);
+    if hexes.is_empty() && !waiting.is_empty() {
+        return false;
+    }
     for (k, &i) in waiting.iter().enumerate() {
         let m = &mut mechs[i];
         m.walk_on = zone + 1;
@@ -197,6 +227,17 @@ pub fn park(board: &Board, mechs: &mut [Mech], waiting: &[usize], zone: u8) {
         let far = [(m.pos.y, 3), (board.width as i16 - 1 - m.pos.x, 4), (board.height as i16 - 1 - m.pos.y, 0), (m.pos.x, 2)];
         m.facing = far.into_iter().min().unwrap().1;
     }
+    true
+}
+
+#[test]
+fn empty_walk_on_corner() {
+    let board = Board::new_flat(5, 5);
+    let mut units = [crate::new_design_checks::plain()];
+    let before = units;
+    assert!(!park(&board, &mut units, &[0], 24)); // northwest, offset 2
+    assert_eq!(units, before);
+    assert!(park(&board, &mut units, &[0], 14));
 }
 
 /// The entry hex and facing of a walk-on move, or None. The path's turns fix the start facing and its steps the start
@@ -275,13 +316,18 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
         m.moved_this_turn = true;
     }
     let h = board.get(e);
-    if (mv.mode == MoveMode::Run && h.water > 0 || h.rubble && h.water == 0)
-        && !crate::combat::roll_psr_at(board, &mechs[idx], e, 0, rng)
+    let legs = |m: &Mech| [crate::mech::LOC_LL, crate::mech::LOC_RL].map(|l| m.leg_unusable(l));
+    let before = legs(&mechs[idx]);
+    if h.rubble && !crate::combat::roll_psr_at(board, &mechs[idx], e, 0, rng)
+        || mv.mode == MoveMode::Run && h.water > 0 && !crate::ground::roll_into_water(board, &mechs[idx], e, rng)
+        || crate::combat::walk_on_floods(board, &mut mechs[idx])
     {
         *paid = cost;
+        if !mechs[idx].alive { return; }
         crate::combat::apply_fall(board, &mut mechs[idx], 0, true, rng);
         let m = &mechs[idx];
-        if m.alive && !m.is_immobile() && cost < crate::move_window::mode_limit(m) {
+        // As in `move_window::apply`: a leg lost on the way ends the move
+        if m.alive && legs(m) == before && !m.is_immobile() && cost < crate::move_window::mode_limit(m) {
             mechs[idx].mwin = Some(MoveWindow { paid: cost, backward: false, entered: NO_DIR });
             crate::move_rules::count(crate::move_rules::C_WINDOW);
         } else {

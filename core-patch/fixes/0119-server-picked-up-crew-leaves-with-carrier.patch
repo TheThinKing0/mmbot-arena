@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -4942,6 +4942,8 @@
+@@ -4998,6 +4998,8 @@
                      r = new Report(2030, Report.PUBLIC);
                      r.addDesc(entity);
                      addReport(r);
@@ -9,7 +9,7 @@
                      addReport(new ObjectiveCarryHandler(this).resolveCarrierForcedOffBoard(entity, curPos));
  
                      for (Entity e : entity.getLoadedUnits()) {
-@@ -6574,28 +6576,7 @@
+@@ -6630,28 +6632,7 @@
          }
  
          // Handle any picked up MekWarriors
@@ -39,7 +39,7 @@
          // Is the unit being swarmed?
          final int swarmerId = entity.getSwarmAttackerId();
          if (Entity.NONE != swarmerId) {
-@@ -6632,6 +6613,40 @@
+@@ -6688,6 +6669,40 @@
          game.removeEntity(entity.getId(), IEntityRemovalConditions.REMOVE_IN_RETREAT);
          send(createRemoveEntityPacket(entity.getId(), IEntityRemovalConditions.REMOVE_IN_RETREAT));
          return vReport;
@@ -80,7 +80,7 @@
      }
  
      public Vector<Report> handleFlyOffs() {
-@@ -10098,6 +10113,8 @@
+@@ -10262,6 +10277,8 @@
                  r.addDesc(entity);
                  r.add(retreatEdge);
                  displacementReport.add(r);

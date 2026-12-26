@@ -1,0 +1,267 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -43,6 +43,7 @@ import static megamek.common.ToHitData.SIDE_REAR;
+ import static megamek.common.ToHitData.SIDE_RIGHT;
+ 
+ import java.util.List;
++import java.util.regex.Pattern;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+@@ -276,6 +277,9 @@ public class ComputeTerrainMods {
+                       && Game.rulesManager.getRulesUnderwater().isUnderwaterFireAtWadingMekLegOnly()) {
+                     toHit.setHitTable(ToHitData.HIT_KICK);
+                     toHit.setCover(LosEffects.COVER_NONE);
++                    // no partial cover from the ground beside the target either
++                    toHit.removeModifier("^" + Pattern.quote(
++                          Messages.getString("WeaponAttackAction.AeTargetHasPartialCover")) + "$");
+                 } else {
+                     toHit.setHitTable(HIT_PARTIAL_COVER);
+                     toHit.setCover(LosEffects.COVER_UPPER);
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -526,6 +526,13 @@ public class ComputeToHit {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, reasonImpossible);
+         }
+ 
++        // Core pp.62, 127
++        if (underWater && !isIndirect && (ae instanceof Mek) && (target instanceof Mek)
++              && (los.getMinimumWaterDepth() < 1)
++              && Game.rulesManager.getRulesUnderwater().isUnderwaterFireStoppedByShallowWater()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Underwater attack through a hex without Depth 1");
++        }
++
+         // Check to see if this attack is automatically successful and return the reason code
+         String reasonAutoHit = toHitIsAutomatic(game,
+               weaponEntity,
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -76,6 +76,11 @@ public abstract class RulesUnderwater {
+         return false;
+     }
+ 
++    /** Whether an underwater attack between Meks is refused if its line crosses a hex without Depth 1. */
++    public boolean isUnderwaterFireStoppedByShallowWater() {
++        return false;
++    }
++
+     /**
+      * Get the short range of the weapon in water
+      * @param weaponType
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -78,6 +78,12 @@ public class CoreRulesUnderwater extends RulesUnderwater {
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.62, 127 */
++    @Override
++    public boolean isUnderwaterFireStoppedByShallowWater() {
++        return true;
++    }
++
+     /**
+      * Get the short range of the weapon in water
+      * @param weaponType
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/LegWeaponInShallowWaterTest.java
+@@ -0,0 +1,199 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Hex;
++import megamek.common.HitData;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.AimingMode;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.62, 67, 70, 127: leg weapons of a Mek standing in Depth 1 */
++class LegWeaponInShallowWaterTest {
++    private static final String CORE = OptionsConstants.RULES_CORE;
++    private static final String TOTAL_WARFARE = OptionsConstants.RULES_TW;
++    private static final String WADE = "water:1";
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private Game game;
++    private Entity attacker;
++    private Entity target;
++    private WeaponMounted laser;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id, Coords position) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(position);
++        unit.setElevation(-1);
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        unit.setGameOptions();
++        unit.loadAllWeapons();
++        for (int location = 0; location < unit.locations(); location++) {
++            unit.setLocationStatus(location, unit.locationIsLeg(location)
++                  ? ILocationExposureStatus.WET : ILocationExposureStatus.NORMAL);
++        }
++        return unit;
++    }
++
++    /** Two Meks standing in Depth 1 in one column, with these hexes between them; Gunnery 6 */
++    private void setup(String rules, int location, boolean immobile, String... between) throws Exception {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(12, 12));
++        for (int row = 0; row < 12; row++) {
++            Coords coords = new Coords(4, row);
++            String terrain = ((row > 2) && (row <= 2 + between.length)) ? between[row - 3] : WADE;
++            game.getBoard().setHex(coords, new Hex(0, terrain, null, coords));
++        }
++        game.setCurrentRound(2);
++        attacker = place("Sun Cobra", 1, new Coords(4, 3 + between.length));
++        target = place("Atlas AS7-D", 2, new Coords(4, 2));
++        laser = (WeaponMounted) attacker.addEquipment(EquipmentType.get("ISERMediumLaser"), location);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        attacker.getCrew().setGunnery(6, 0);
++        target.setShutDown(immobile);
++        target.setShutDownThisPhase(false);
++        attacker.getMisc().stream().filter(m -> m.getType().hasFlag(MiscType.F_TARGETING_COMPUTER))
++              .findFirst().orElseThrow().setModeImmediately("Aimed shot");
++    }
++
++    private ToHitData shot(AimingMode mode, int location) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(laser));
++        attack.setAimingMode(mode);
++        attack.setAimedLocation(location);
++        return attack.toHit(game);
++    }
++
++    private ToHitData shot() {
++        return shot(AimingMode.NONE, Entity.LOC_NONE);
++    }
++
++    private static final String[][] LINES = { {}, { WADE }, { WADE, WADE }, { "water:2" }, { "water:2", WADE } };
++
++    /** Gunnery 6, -1 for the computer, and +2 for the medium bracket that short range becomes under water */
++    @Test
++    void coreNoCoverModifierAtAnyRange() throws Exception {
++        for (String[] line : LINES) {
++            setup(CORE, Mek.LOC_RIGHT_LEG, false, line);
++            ToHitData toHit = shot();
++            assertEquals(7, toHit.getValue(), toHit.getDesc());
++            assertEquals(ToHitData.HIT_KICK, toHit.getHitTable());
++            for (int i = 0; i < 20; i++) {
++                HitData hit = target.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
++                assertEquals(true, target.locationIsLeg(hit.getLocation()));
++            }
++        }
++    }
++
++    @Test
++    void coreAnAimedShotNamesALegOnly() throws Exception {
++        for (String[] line : LINES) {
++            setup(CORE, Mek.LOC_RIGHT_LEG, true, line);
++            int plain = shot().getValue();
++            for (AimingMode mode : new AimingMode[] { AimingMode.IMMOBILE, AimingMode.TARGETING_COMPUTER }) {
++                for (int location = 0; location < target.locations(); location++) {
++                    ToHitData toHit = shot(mode, location);
++                    assertEquals(target.locationIsLeg(location) ? plain : TargetRoll.IMPOSSIBLE, toHit.getValue(),
++                          toHit.getDesc());
++                }
++            }
++        }
++    }
++
++    @Test
++    void coreNoShotOverAHexWithoutDepthOne() throws Exception {
++        for (String[] line : new String[][] { { "water:0" }, { "" }, { WADE, "water:0" }, { "water:0", WADE } }) {
++            setup(CORE, Mek.LOC_RIGHT_LEG, false, line);
++            ToHitData toHit = shot();
++            assertEquals(TargetRoll.IMPOSSIBLE, toHit.getValue(), toHit.getDesc());
++        }
++    }
++
++    /** Above the water: Gunnery 6, -1 for the computer, and +1 for the water that covers the legs of the target */
++    @Test
++    void coreATorsoWeaponIsNotUnderWater() throws Exception {
++        for (String[] line : new String[][] { {}, { WADE }, { "water:0" }, { "" } }) {
++            setup(CORE, Mek.LOC_RIGHT_TORSO, false, line);
++            ToHitData toHit = shot();
++            assertEquals(6, toHit.getValue(), toHit.getDesc());
++            assertEquals(ToHitData.HIT_PARTIAL_COVER, toHit.getHitTable());
++        }
++    }
++
++    @Test
++    void totalWarfareKeepsItsBehaviour() throws Exception {
++        setup(TOTAL_WARFARE, Mek.LOC_RIGHT_LEG, false);
++        int adjacent = shot().getValue();
++        setup(TOTAL_WARFARE, Mek.LOC_RIGHT_LEG, false, WADE);
++        assertEquals(adjacent + 1, shot().getValue());
++        assertEquals(ToHitData.HIT_PARTIAL_COVER, shot().getHitTable());
++        setup(TOTAL_WARFARE, Mek.LOC_RIGHT_LEG, false, "water:0");
++        assertNotEquals(TargetRoll.IMPOSSIBLE, shot().getValue());
++    }
++}

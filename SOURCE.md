@@ -1,4 +1,4 @@
-# Source code of MMBot Arena 0.1.2
+# Source code of MMBot Arena 0.1.3
 
 This archive and MegaMek's public repository hold everything needed to build the packages for Windows,
 macOS and Linux.
@@ -16,7 +16,7 @@ here.
 
 | Path | What |
 |---|---|
-| `core-patch/` | The 168 changes to MegaMek and the scripts that apply them. `core-patch/README.md` lists the changes |
+| `core-patch/` | The 176 changes to MegaMek and the scripts that apply them. `core-patch/README.md` lists the changes |
 | `princess-fixes/` | The changes that make Princess Fixed, one patch each. The files in `java/` already contain them |
 | `java/` | The JAR's own files: bots, lobby and Game Log. A file here replaces MegaMek's of the same name |
 | `rust/` | The bot programs. `rust/README.md` says how they differ. It also names Pretender, a third one from the same code that is not in this release |
@@ -46,13 +46,13 @@ LLVM version: 23.1.5
 
 Move the contents of this folder to a short path without spaces, here `C:\src`, and use PowerShell.
 
-1. Get MegaMek at commit `0ac3c79d3818d11e37341186fe885e2119ddd973`, apply the changes, put mm-data beside it, and build:
+1. Get MegaMek at commit `32eca550339e172153cac4db084e228dd80cc945`, apply the changes, put mm-data beside it, and build:
 
    ```powershell
    cd C:\src
    powershell -ExecutionPolicy Bypass -File .\core-patch\make-patched.ps1 -Clone C:\src\core
    git clone https://github.com/MegaMek/mm-data.git C:\src\core\mm-data
-   git -C C:\src\core\mm-data checkout 8780a2d67bca66c4dde64255a7fc6b241eb67795
+   git -C C:\src\core\mm-data checkout 09e533ba8696a7ab031ae510250f4f455b52d620
    cd C:\src\core\megamek
    .\gradlew.bat -I C:\src\runtime-libraries.gradle :megamek:jar :megamek:copyRuntimeLibraries
    ```

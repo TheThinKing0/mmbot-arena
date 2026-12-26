@@ -2,13 +2,17 @@ package megamek.client.bot.princess;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Vector;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
+import megamek.client.Client;
 import megamek.common.Player;
+import megamek.common.Report;
 import megamek.common.Team;
 import megamek.common.ToHitData;
 import megamek.common.actions.AbstractAttackAction;
@@ -23,12 +27,16 @@ import megamek.common.actions.TorsoTwistAction;
 import megamek.common.actions.WeaponAttackAction;
 import megamek.common.board.Coords;
 import megamek.common.enums.AimingMode;
+import megamek.common.enums.GamePhase;
 import megamek.common.equipment.AmmoMounted;
 import megamek.common.equipment.Mounted;
+import megamek.common.event.GameEndEvent;
 import megamek.common.event.GameListenerAdapter;
 import megamek.common.event.GameNewActionEvent;
 import megamek.common.event.GamePhaseChangeEvent;
+import megamek.common.event.GameSettingsChangeEvent;
 import megamek.common.event.GameTurnChangeEvent;
+import megamek.common.event.board.GameBoardChangeEvent;
 import megamek.common.event.entity.GameEntityChangeEvent;
 import megamek.common.event.entity.GameEntityRemoveEvent;
 import megamek.common.game.Game;
@@ -38,10 +46,10 @@ import megamek.common.units.Entity;
 import megamek.common.units.UnitLocation;
 
 /**
- * Writes events.jsonl of the Game Log: what this client is told about every unit, from the network thread. No player or
- * pilot names, chat or report text is read.
+ * Writes events.jsonl of the Game Log: what this client is told about every unit, as the client handles its messages (on the window thread). No player or
+ * pilot names or chat go in; of MegaMek's report only the lines on mines are read, for the hex and the unit.
  *
- * <p>Format "gamelog-v3". A ZIP holds session.json (map, options that differ from the kit's defaults, roster; "slot", "player" and "id" name a unit),
+ * <p>Format "gamelog-v4". A ZIP holds session.json (map, options that differ from the kit's defaults, roster; "slot", "player" and "id" name a unit),
  * frames.jsonl (every unit's full state whenever it changes in a movement or report phase, and the bots' reasons),
  * events.jsonl, flags.jsonl and review.txt. The kit turns "ejected_pilots_flee" on; "pilotFlee" in each frame says how it was
  * set. Rows of events.jsonl are in the order they happened, and all have type,
@@ -52,15 +60,32 @@ import megamek.common.units.UnitLocation;
  * <li>move: id, path (start, then one [x, y, facing, elevation] per step), x, y, facing, elevation, proneBefore, prone,
  *     hullDown, mp, hexes, moveType, masc, supercharger, done. For units played on this computer also "sent": the steps
  *     as chosen (MegaMek's MoveStepType, such as GET_UP or FLEE), and their planned end. A row whose path has only the
- *     start is a unit that stayed where it was.</li>
+ *     start is a unit that stayed where it was. The path ends where the unit is, x, y and facing, also after a fall.</li>
  * <li>action: kind (weapon, punch, kick, club, push, charge, dfa, spot, torsoTwist, flipArms, searchlight, findClub,
  *     unjam, repairWeaponMalfunction and so on), id. Attacks add targetType, target, the target's x and y, and tn, the
  *     target number this client works out ("impossible" and "automatic" are possible). Weapons add weapon (equipment
  *     number), name, mode, ammo, ammoName, and for aimed shots aim (location) and aimMode.</li>
  * <li>state: id, and those of prone, hullDown, shutdown, shutdownChosen, searchlight, destroyed, unconscious that
  *     changed outside a move</li>
+ * <li>terrain: hexes that changed, as in session.json: [x, y, level, terrain], at the start of the phase after the change</li>
+ * <li>end: finished, winningTeam, winningPlayer (neither in a draw). finished false: the recording
+ *     ended first, because the player had no Mek left. noMeksLeft: the teams without a Mek. No such row: the recording stopped otherwise</li>
  * <li>removed: id, condition (MegaMek's IEntityRemovalConditions)</li>
+ * <li>conditions: weather and the other planetary conditions, at the start and whenever one changes (names as in MegaMek's code)</li>
+ * <li>minefields: fields, every minefield this player knows of as [x, y, kind, density, setting, player number], at
+ *     the start if there are any and whenever that changes</li>
+ * <li>mine: what MegaMek's report says of one: what (hit, found, swept, reduced, cleared, laid, evaded, damaged, accident), kind if the
+ *     report names it, hex as printed there, id of the unit unless two have the same name. Its phase is the one in which this client was told</li>
  * </ul>
+ * <p>New in v4. session.json: "conditions" when play began, "build" (tag: the release, or branch and commit of a candidate kit; core: the Core build) and
+ * "bots", for each bot on this computer its player number, build, and for Queen and Council the SHA-256 of the program and the
+ * settings that differ from the released ones (null: not known). Each unit of a frame: "crew" ([hits, unconscious] of each
+ * member), "inCommand" (index of the one who pilots), that one's "gunnery" and "piloting", "elevation", "done" (has had its turn,
+ * also if it stood still) and "breached" (locations). In a ZIP
+ * a unit in a frame has only the fields that are not as in its view before. An End Phase row keeps its own round. turns.jsonl: {@link GameLogTurns}; left out of a
+ * ZIP that would be too large to send with it. "players": player number and team. Roster: a design with a name that no Mek of
+ * MegaMek's has is "Custom Mek 1" and so on ({@link GameLogDesigns}); "design": the technical lines of its unit file. "designArmor" and "designInternal", as designed, in the order of
+ * "armorLocs"; the ammunition at the start is in the first row of turns.jsonl.</p>
  * <p>Not in it: dice, hits and damage per attack (frames.jsonl shows the damage), the steps of a unit played on another
  * computer (its path is there), and mode changes of equipment other than a firing weapon's,
  * dodging.</p>
@@ -71,6 +96,37 @@ public final class GameLogEvents extends GameListenerAdapter {
 
     private final Consumer<ObjectNode> out;
     private String ordered = "";
+    private final GameLogTurns turns = new GameLogTurns();
+    private String[] terrain = new String[0];
+    /** Called at the start of a report phase, with the game. */
+    Consumer<Game> reportPhase = game -> {};
+    Runnable failed = () -> {};
+    private record Begun(GamePhase phase, int round) {}
+    private volatile Begun begun;
+    private Game told;
+    private int toldRound;
+    private int toldLines;
+    private ObjectNode conditions;
+    private ArrayNode minefields = GameLogCapture.JSON.createArrayNode();
+    /** Lines of MegaMek's report on mines, by message number. */
+    private static final Map<Integer, String[]> MINE_LINES = Map.ofEntries(
+        Map.entry(2120, new String[] {"found", ""}), Map.entry(2163, new String[] {"found", ""}),
+        Map.entry(2150, new String[] {"hit", ""}), Map.entry(2155, new String[] {"hit", "inferno"}),
+        Map.entry(2156, new String[] {"hit", "vibrabomb"}), Map.entry(2560, new String[] {"hit", "emp"}),
+        Map.entry(2580, new String[] {"hit", "tripwire"}), Map.entry(2581, new String[] {"hit", "pitfall"}),
+        Map.entry(2157, new String[] {"evaded", "vibrabomb"}), Map.entry(2160, new String[] {"damaged", "vibrabomb"}),
+        Map.entry(2158, new String[] {"swept", ""}), Map.entry(2251, new String[] {"reduced", ""}),
+        Map.entry(2252, new String[] {"cleared", ""}), Map.entry(2255, new String[] {"accident", ""}),
+        Map.entry(3500, new String[] {"laid", "conventional"}), Map.entry(3505, new String[] {"laid", "vibrabomb"}),
+        Map.entry(3510, new String[] {"laid", "active"}), Map.entry(3515, new String[] {"laid", "inferno"}),
+        Map.entry(3516, new String[] {"laid", "emp"}));
+    private static final Pattern HEX = Pattern.compile("hex (\\d{4,6})");
+
+    /** MegaMek counts the round up while clients are still in the End Phase; what is seen then belongs to the round that ends. */
+    int round(String phase, int now) {
+        Begun last = begun;
+        return last != null && last.phase() == GamePhase.END_REPORT && last.phase().name().equals(phase) ? last.round() : now;
+    }
 
     GameLogEvents(Consumer<ObjectNode> out) {
         this.out = out;
@@ -104,7 +160,7 @@ public final class GameLogEvents extends GameListenerAdapter {
             row.put("moveType", path.getLastStepMovementType().name());
             row.put("masc", masc).put("supercharger", supercharger);
             SENT.put(id, row);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal ignored) {
             // Recording must never disturb play.
         }
     }
@@ -117,11 +173,22 @@ public final class GameLogEvents extends GameListenerAdapter {
         try {
             ObjectNode made = row.make();
             if (made != null) {
+                made.put("round", round(made.path("phase").asText(), made.path("round").asInt()));
                 out.accept(made);
             }
-        } catch (RuntimeException ignored) {
-            // Recording must never disturb play.
+        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
+            failed.run();
         }
+    }
+
+    private void writeTurn(Row turn) {
+        write(() -> {
+            try {
+                return turn.make();
+            } catch (IllegalArgumentException unsupported) {
+                return null;  // BotWire cannot describe every unit or rule.
+            }
+        });
     }
 
     private static ObjectNode row(Game game, String type) {
@@ -131,7 +198,148 @@ public final class GameLogEvents extends GameListenerAdapter {
 
     @Override
     public void gamePhaseChange(GamePhaseChangeEvent event) {
+        try {
+            phaseChanged(event);
+        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
+            failed.run();
+        }
+    }
+
+    private void phaseChanged(GamePhaseChangeEvent event) {
         ordered = "";
+        begun = event.getSource() instanceof Game game ? new Begun(event.getNewPhase(), game.getCurrentRound()) : null;
+        surroundings(event.getSource());
+        if (event.getSource() instanceof Game game) {
+            write(() -> terrain(game));
+            if (event.getNewPhase() == GamePhase.END_REPORT) {
+                writeTurn(() -> turns.end(game, row(game, "turn")));
+            }
+            if (event.getNewPhase().isReport()) {
+                reportPhase.accept(game);
+            }
+        }
+    }
+
+    /** Who won, as MegaMek has it: the winning team, or the player if there are no teams; neither in a draw. */
+    @Override
+    public void gameEnd(GameEndEvent event) {
+        write(() -> {
+            if (!(event.getSource() instanceof Game game)) {
+                return null;
+            }
+            ObjectNode row = row(game, "end").put("finished", true);
+            if (game.getVictoryTeam() != Player.TEAM_NONE) {
+                row.put("winningTeam", game.getVictoryTeam());
+            }
+            if (game.getVictoryPlayerId() != Player.PLAYER_NONE) {
+                row.put("winningPlayer", game.getVictoryPlayerId());
+            }
+            return row;
+        });
+    }
+
+    /** The recording ends before MegaMek says who won: which teams have no Mek left. */
+    ObjectNode unfinished(Game game) {
+        ObjectNode row = row(game, "end").put("finished", false);
+        ArrayNode none = row.putArray("noMeksLeft");
+        game.getPlayersList().stream().filter(p -> !p.isObserver() || p.getTeam() != Player.TEAM_NONE).map(Player::getTeam).distinct().sorted()
+            .filter(team -> game.getEntitiesVector().stream().noneMatch(e -> e.getOwner().getTeam() == team && GameLogCapture.alive(e))).forEach(none::add);
+        return none.isEmpty() ? null : row;
+    }
+
+    /** Hexes that are not as they were, as [x, y, level, terrain], or null. The first call only looks. */
+    private ObjectNode terrain(Game game) {
+        var board = game.getBoard();
+        int width = board.getWidth();
+        String[] now = new String[width * board.getHeight()];
+        ObjectNode row = row(game, "terrain");
+        ArrayNode hexes = row.putArray("hexes");
+        for (int i = 0; i < now.length; i++) {
+            var hex = board.getHex(i % width, i / width);
+            now[i] = hex == null ? "" : hex.getLevel() + "/" + GameLogCapture.formatTerrain(hex);
+            if (hex != null && terrain.length == now.length && !now[i].equals(terrain[i])) {
+                hexes.addArray().add(i % width).add(i / width).add(hex.getLevel()).add(GameLogCapture.formatTerrain(hex));
+            }
+        }
+        terrain = now;
+        return hexes.isEmpty() ? null : row;
+    }
+
+    @Override
+    public void gameSettingsChange(GameSettingsChangeEvent event) {
+        surroundings(event.getSource());
+    }
+
+    @Override
+    public void gameBoardChanged(GameBoardChangeEvent event) {
+        surroundings(event.getSource());
+    }
+
+    /** Conditions and minefields if they changed, and new lines of the report on mines. */
+    private synchronized void surroundings(Object source) {
+        try {
+            // The client names itself as the source of some board changes.
+            Game game = source instanceof Game g ? g : source instanceof Client client ? client.getGame() : null;
+            if (game == null) {
+                return;
+            }
+            if (game != told || game.getCurrentRound() < toldRound) {
+                told = game;
+                toldRound = game.getCurrentRound();
+                toldLines = 0;
+                conditions = null;
+                turns.clear();
+                terrain = new String[0];
+                minefields = GameLogCapture.JSON.createArrayNode();
+            }
+            ObjectNode weather = GameLogCapture.conditions(game);
+            if (!weather.equals(conditions)) {
+                conditions = weather;
+                write(() -> row(game, "conditions").setAll(weather));
+            }
+            ArrayNode mines = GameLogCapture.minefields(game);
+            if (!mines.equals(minefields)) {
+                minefields = mines;
+                write(() -> row(game, "minefields").set("fields", mines));
+            }
+            for (; toldRound <= game.getCurrentRound(); toldRound++, toldLines = 0) {
+                List<Report> lines = game.getReports(toldRound);
+                for (; lines != null && toldLines < lines.size(); toldLines++) {
+                    Report line = lines.get(toldLines);
+                    if (MINE_LINES.containsKey(line.messageId)) {
+                        int round = toldRound;
+                        write(() -> mine(game, line).put("round", round));
+                    }
+                }
+                if (toldRound == game.getCurrentRound()) {
+                    break;
+                }
+            }
+        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
+            failed.run();
+        }
+    }
+
+    private static ObjectNode mine(Game game, Report line) {
+        String[] what = MINE_LINES.get(line.messageId);
+        ObjectNode row = row(game, "mine").put("what", what[0]);
+        if (!what[1].isEmpty()) {
+            row.put("kind", what[1]);
+        }
+        String text = line.text().replaceAll("<[^>]*>", "");
+        var hex = HEX.matcher(text);
+        if (hex.find()) {
+            row.put("hex", hex.group(1));
+        }
+        List<Entity> named = new ArrayList<>(game.getEntitiesVector());
+        named.addAll(java.util.Collections.list(game.getOutOfGameEntitiesVector().elements()));
+        named.removeIf(unit -> !text.contains(unit.getShortName()));
+        int longest = named.stream().mapToInt(unit -> unit.getShortName().length()).max().orElse(0);
+        named.removeIf(unit -> unit.getShortName().length() < longest);  // "Puma Prime" is part of "Puma Prime #2"
+        if (named.size() == 1) {
+            row.put("id", named.get(0).getId());
+        }
+        return row;
     }
 
     /** The order of turns in this phase, by player number, and the initiative rolls. */
@@ -141,6 +349,8 @@ public final class GameLogEvents extends GameListenerAdapter {
             if (!(event.getSource() instanceof Game game)) {
                 return null;
             }
+            surroundings(game);
+            writeTurn(() -> turns.turn(game, row(game, "turn")));
             String key = game.getCurrentRound() + "/" + game.getPhase();
             if (key.equals(ordered) || game.getTurnsList().isEmpty()) {
                 return null;
@@ -173,7 +383,7 @@ public final class GameLogEvents extends GameListenerAdapter {
             : null);
     }
 
-    private static ObjectNode change(Entity now, Entity before, Vector<UnitLocation> path) {
+    private ObjectNode change(Entity now, Entity before, Vector<UnitLocation> path) {
         if (now == null || before == null || now == before || now.getGame() == null) {
             return null;
         }
@@ -182,7 +392,8 @@ public final class GameLogEvents extends GameListenerAdapter {
             return place(row(game, "deploy").put("id", now.getId()), now);
         }
         boolean walked = path != null && !path.isEmpty();
-        if (game.getPhase().isMovement() && (walked || (now.isDone() && !before.isDone()))) {
+        // The last two: a Mek that tried to stand up and fell back has not moved and may go on.
+        if (game.getPhase().isMovement() && (walked || (now.isDone() && !before.isDone()) || now.mpUsed > before.mpUsed || SENT.containsKey(now.getId()))) {
             ObjectNode row = row(game, "move").put("id", now.getId());
             ArrayNode hexes = row.putArray("path");
             if (before.getPosition() != null) {
@@ -197,6 +408,16 @@ public final class GameLogEvents extends GameListenerAdapter {
                 }
             }
             place(row, now);
+            int[][] steps = new int[hexes.size()][];
+            for (int i = 0; i < steps.length; i++) {
+                steps[i] = new int[] {hexes.get(i).get(0).asInt(), hexes.get(i).get(1).asInt(), hexes.get(i).get(2).asInt()};
+            }
+            turns.moved(now.getId(), steps, now.getPosition());
+            // MegaMek's path misses the step in which a unit falls, and the facing it falls to.
+            int[] end = steps.length == 0 ? null : steps[steps.length - 1];
+            if (end != null && now.getPosition() != null && (end[0] != now.getPosition().getX() || end[1] != now.getPosition().getY() || end[2] != now.getFacing())) {
+                hexes.addArray().add(now.getPosition().getX()).add(now.getPosition().getY()).add(now.getFacing()).add(now.getElevation());
+            }
             row.put("proneBefore", before.isProne()).put("prone", now.isProne()).put("hullDown", now.isHullDown())
                 .put("mp", now.mpUsed).put("hexes", now.delta_distance)
                 .put("moveType", now.moved == null ? "MOVE_NONE" : now.moved.name())

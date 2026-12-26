@@ -61,12 +61,24 @@ impl PublicState {
         }
     }
 
+    /// Of those, the units this bot moves itself: other players may have units on its side.
+    pub fn own(&self) -> Vec<usize> {
+        bot_sim::alternating_turns::in_seat(self.eligible())
+    }
+
     /// The unit `rule` selects for the side on move. Uses public state only.
     pub fn pick(&self, rule: Activation) -> usize {
-        let pool = self.eligible();
+        self.pick_from(&self.eligible(), rule)
+    }
+
+    /// The unit `rule` selects from `pool`.
+    pub fn pick_from(&self, pool: &[usize], rule: Activation) -> usize {
         // A unit in the middle of its move goes on (Core pp.51, 204).
-        if activation_index() || pool.len() <= 1 || self.mechs[self.actor()].mid_move() {
+        if activation_index() || pool.is_empty() || self.mechs[self.actor()].mid_move() {
             return self.actor();
+        }
+        if pool.len() == 1 {
+            return pool[0];
         }
         match rule {
             Activation::Index => pool[0],
@@ -82,7 +94,7 @@ impl PublicState {
             // prone x1.1, ties to the later unit.
             Activation::Princess => {
                 let mut best: Option<(usize, f64)> = None;
-                for &i in &pool {
+                for &i in pool {
                     let u = &self.mechs[i];
                     let speed = u.effective_run_mp().max(u.effective_jump_mp());
                     let Some(closest) = self
@@ -118,6 +130,14 @@ impl PublicState {
             self.set_actor(unit);
         }
         (pool.iter().position(|&i| i == unit).unwrap_or(0), pool.len())
+    }
+
+    /// `activate` for the bot's own decision: only units it moves itself.
+    pub fn activate_own(&mut self, rule: Activation) {
+        let unit = self.pick_from(&self.own(), rule);
+        if unit != self.actor() {
+            self.set_actor(unit);
+        }
     }
 
     /// Ids are indices into the ordered legal moves.

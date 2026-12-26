@@ -39,7 +39,7 @@
          if (ae == null) {
              logger.error("Attacker not valid");
              return new ToHitData(TargetRoll.IMPOSSIBLE, "Attacker not valid");
-@@ -276,7 +308,7 @@
+@@ -285,7 +317,7 @@
          }
  
          // Check facing if the Mek is not prone.

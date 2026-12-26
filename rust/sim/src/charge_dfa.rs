@@ -371,7 +371,7 @@ pub fn live_attack(board: &Board, snapshot: &[Mech], i: usize) -> Option<Physica
         if !t.alive || t.id != o.target_id {
             return None;
         }
-        return Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::DFA, physical_twist: 0 });
+        return Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::DFA, physical_twist: 0, table: crate::combat::PhysTable::Full });
     }
     if a.prone || a.is_immobile() || !t.alive || t.prone || t.id != o.target_id || t.pos != o.target_pos {
         return None;
@@ -380,14 +380,14 @@ pub fn live_attack(board: &Board, snapshot: &[Mech], i: usize) -> Option<Physica
     if !crate::attack_rules::on(crate::attack_rules::IMPOSSIBLE_CHARGE_MISSES) {
         charge_tn(board, a, a.move_mode, t)?;
     }
-    Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::Charge, physical_twist: 0 })
+    Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::Charge, physical_twist: 0, table: crate::combat::PhysTable::Full })
 }
 
 /// True if `m` is in the air for an unresolved DFA: it cannot be attacked physically, and a failed roll makes its DFA
 /// miss (p.79).
 #[inline]
 pub fn airborne(m: &Mech) -> bool {
-    crate::attack_rules::on(crate::attack_rules::DFA) && m.charge.is_some_and(|o| o.dfa && !o.resolved)
+    m.charge.is_some_and(|o| o.dfa && !o.resolved) && crate::attack_rules::on(crate::attack_rules::DFA)
 }
 
 /// The level that a unit in the air for a DFA stands at: the higher of its own and its target's hex, plus the target's

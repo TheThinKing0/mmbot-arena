@@ -11,8 +11,8 @@ The simulator and move search of the three bot programs. It needs no other crate
 | `play/` | Games between two bots without MegaMek, and a starter bot. [How to](play/README.md) |
 
 In `src/main.rs`, `pretender_turn`, `queen_turn` and `council_turn` make each bot's decisions. Pretender scores its
-own next move. Queen also looks at the enemy's reply (`queen_scored.rs`). Council takes candidate moves from a vote
-between several planners (`vote_*.rs`) and plays each of them out (`council_move`, `council_fire`).
+own next move. Council takes candidate moves from a vote between several planners (`vote_*.rs`) and plays each of them
+out (`council_move`, `council_fire`). Queen does the same with fewer candidates, her own planner's best (`queen_plan.rs`).
 
 In names, `cd` means a charge or a death from above (DFA).
 
@@ -22,9 +22,9 @@ The tree as it stands builds Queen. The other two differ in two strings of `src/
 
 | Program | Role in `fn role` | `--identity` line |
 |---|---|---|
-| `queen.exe` | `"queen" => Ok(12),` | `Queen v0.1.2` |
-| `pretender.exe` | `"pretender" => Ok(1),` | `Pretender v0.1.2` |
-| `council.exe` | `"council" => Ok(17),` | `Council v0.1.2` |
+| `queen.exe` | `"queen" => Ok(12),` | `Queen v0.1.3` |
+| `pretender.exe` | `"pretender" => Ok(1),` | `Pretender v0.1.3` |
+| `council.exe` | `"council" => Ok(17),` | `Council v0.1.3` |
 
 ## Build
 
@@ -48,7 +48,7 @@ QKD-4G in it.
 answers one request after another; without `--serve` it answers one and ends. It writes an index file beside itself; with
 `--serve` it starts on that at once, before the first request.
 
-`BOT_THREADS`, 1 to 8, is the number of threads Council searches with. The default is 1. Decisions do not depend on it.
+`BOT_THREADS`, 1 to 8, is the number of threads Queen and Council search with. The default is 1. Decisions do not depend on it.
 
 ## Licence
 

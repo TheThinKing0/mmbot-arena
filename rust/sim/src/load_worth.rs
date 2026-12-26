@@ -1,12 +1,14 @@
-//! What a hit with a slug or with cluster rounds of an LB-X autocannon does to one target, in points of damage: the damage,
+//! What a hit with one of the loads of a weapon does to one target, in points of damage: the damage,
 //! and as shares of what the target has left the critical hits (Core pp.86-90), the injuries of its MechWarrior (p.117) and
 //! its destruction at once.
 use crate::aim_plan::{blast, blast_kills, lethal, HITS_PER_ROLL};
-use crate::combat::{consciousness_tn, prob_2d6};
-use crate::lbx::Choice;
+use crate::combat::{consciousness_tn, prob_2d6, PhysTable};
+use crate::hex::Board;
+use crate::loads::Choice;
 use crate::los::Arc;
 use crate::mech::{
-    inward_location, CritSlot, Mech, WeaponType, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_HD, LOC_LL, LOC_LT, LOC_RL, LOC_RT,
+    inward_location, CritSlot, Mech, WeaponType, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_HD, LOC_LA, LOC_LL, LOC_LT, LOC_RA,
+    LOC_RL, LOC_RT,
 };
 
 /// Share of a target that is lost while its MechWarrior is unconscious.
@@ -74,9 +76,9 @@ fn critical(t: &Mech, l: usize, all: f32, injury: f32) -> f32 {
             CritSlot::Weapon(w) if t.weapon_ready(w as usize) => {
                 let gun = &t.weapons[w as usize];
                 let spec = gun.wtype.spec();
-                let part = GUNS * gun.wtype.expected_damage_on_hit() / guns;
+                let part = if guns > 0.0 { GUNS * gun.wtype.expected_damage_on_hit() / guns } else { 0.0 };
                 let lost = if gun.wtype.is_autocannon() && !gun.ac_damaged { 0.5 } else { 1.0 };
-                lost * part + if spec.is_gauss { explosion(2 * u32::from(spec.crit_slots)) } else { 0.0 }
+                lost * part + if spec.explosive { explosion(2 * u32::from(spec.crit_slots)) } else { 0.0 }
             }
             CritSlot::Sensors => if t.sensor_hits == 0 { 0.05 } else { 0.3 },
             CritSlot::Hip => 0.1,
@@ -90,9 +92,13 @@ fn critical(t: &Mech, l: usize, all: f32, injury: f32) -> f32 {
 
 impl Worth {
     pub(crate) fn new(t: &Mech, arc: Arc, choice: Choice) -> Worth {
+        Self::on(t, arc, choice, crate::aiming::shares(arc), true)
+    }
+
+    /// With other shares of the locations; `chance` if the table has a 2 that rolls for critical hits.
+    fn on(t: &Mech, arc: Arc, choice: Choice, shares: [f32; 8], chance: bool) -> Worth {
         let scale = if let Choice::Counted(s) = choice { s } else { 1.0 };
         let all = (scale * (t.total_armor() + t.internal.iter().map(|&x| u32::from(x)).sum::<u32>()) as f32).max(1.0);
-        let shares = crate::aiming::shares(arc);
         let mut w = Worth {
             flat: if let Choice::Flat(r) = choice { Some(r) } else { None },
             all, places: Default::default(), legs: shares[LOC_LL] + shares[LOC_RL], tac: 0.0, injury: 0.0,
@@ -134,14 +140,21 @@ impl Worth {
             }
         }
         let lucky = match arc { Arc::Left => LOC_LT, Arc::Right => LOC_RT, _ => LOC_CT };
-        w.tac = inward(lucky).map_or(0.0, |l| w.places[l].roll);
+        w.tac = if chance { inward(lucky).map_or(0.0, |l| w.places[l].roll) } else { 0.0 };
         w
     }
 
     /// One attack with `wtype` that hits.
     pub(crate) fn of(&self, wtype: WeaponType, cover: bool) -> f32 {
         let spec = wtype.spec();
-        let (points, hits) = if spec.is_lbx { (1, wtype.expected_damage_on_hit()) } else { (spec.damage, 1.0) };
+        // Groups of a cluster hit, all counted as full ones, or a single hit.
+        let clusters = spec.cluster_rack > 0;
+        let points = if clusters { spec.cluster_group.min(spec.cluster_rack * spec.damage) } else { spec.damage };
+        let hits = if clusters { wtype.expected_damage_on_hit() / f32::from(points) } else { 1.0 };
+        self.hit(points, hits, clusters, cover)
+    }
+
+    fn hit(&self, points: u8, hits: f32, clusters: bool, cover: bool) -> f32 {
         let lands = if cover { 1.0 - self.legs } else { 1.0 };
         let mut sum = hits * f32::from(points) * lands;
         // Behind cover the shares of the legs count as nothing; a destroyed leg's go with them.
@@ -153,8 +166,8 @@ impl Worth {
         sum += hits / 36.0 * self.tac;
         for (l, p) in places {
             let mean = hits * p.share;
-            let (rolls, gone) = if spec.is_lbx {
-                (beyond(mean, p.armor).0, beyond(mean, p.left).1)
+            let (rolls, gone) = if clusters {
+                (beyond(mean, p.armor / points).0, beyond(mean, p.left.div_ceil(points)).1)
             } else {
                 (if points > p.armor { mean } else { 0.0 }, if points >= p.left { mean } else { 0.0 })
             };
@@ -169,6 +182,31 @@ impl Worth {
         }
         sum
     }
+}
+
+/// Shares of the locations on the Punch or Kick Location Table (Core p.81).
+fn physical_shares(table: PhysTable, arc: Arc) -> [f32; 8] {
+    let on: &[(usize, f32)] = match (table, arc) {
+        (PhysTable::Kick, Arc::Left) => &[(LOC_LL, 6.0)],
+        (PhysTable::Kick, Arc::Right) => &[(LOC_RL, 6.0)],
+        (PhysTable::Kick, _) => &[(LOC_LL, 3.0), (LOC_RL, 3.0)],
+        (_, Arc::Left) => &[(LOC_LT, 2.0), (LOC_CT, 1.0), (LOC_LA, 2.0), (LOC_HD, 1.0)],
+        (_, Arc::Right) => &[(LOC_RT, 2.0), (LOC_CT, 1.0), (LOC_RA, 2.0), (LOC_HD, 1.0)],
+        _ => &[(LOC_RA, 1.0), (LOC_RT, 1.0), (LOC_CT, 1.0), (LOC_LT, 1.0), (LOC_LA, 1.0), (LOC_HD, 1.0)],
+    };
+    let mut s = [0.0; 8];
+    on.iter().for_each(|&(l, n)| s[l] = n / 6.0);
+    s
+}
+
+/// What a hit of `points` is worth more on the called table than on the full one: heads and legs do not take damage alike.
+pub(crate) fn called_table(board: &Board, a: &Mech, t: &Mech, table: PhysTable, points: u8) -> f32 {
+    if table == PhysTable::Full {
+        return 0.0;
+    }
+    let arc = crate::los::combat_arc(board, a, t);
+    let worth = |w: Worth| w.hit(points, 1.0, false, false);
+    worth(Worth::on(t, arc, crate::loads::COUNTED, physical_shares(table, arc), false)) - worth(Worth::new(t, arc, crate::loads::COUNTED))
 }
 
 #[cfg(test)]

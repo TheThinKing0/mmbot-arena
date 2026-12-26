@@ -33,7 +33,7 @@
       * @param toHit    the to-hit data to modify
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -17884,6 +17884,74 @@
+@@ -17911,6 +17911,74 @@
      }
  
      /**
@@ -110,7 +110,7 @@
       * @param psrEntity The <code>Entity</code> that should make a PSR
 --- a/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
-@@ -202,6 +202,9 @@
+@@ -205,6 +205,9 @@
                  // Update visibility indications if using double-blind.
                  if (gameManager.doBlind()) {
                      gameManager.updateVisibilityIndicator(null);

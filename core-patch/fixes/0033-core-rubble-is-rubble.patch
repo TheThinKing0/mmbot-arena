@@ -30,7 +30,7 @@
  }
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -9572,7 +9572,8 @@
+@@ -9573,7 +9573,8 @@
              (step.getElevation() == 0) &&
              canFall()) {
              adjustDifficultTerrainPSRModifier(roll);

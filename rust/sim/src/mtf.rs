@@ -67,7 +67,24 @@ const EXACT: &[(&str, bool, WeaponType)] = {
         ("extendedlrm15", false, ExtendedLRM15), ("extendedlrm20", false, ExtendedLRM20),
         ("streaklrm5", true, ClanStreakLRM5), ("streaklrm10", true, ClanStreakLRM10),
         ("streaklrm15", true, ClanStreakLRM15), ("streaklrm20", true, ClanStreakLRM20),
-        // An LB-X autocannon by its load; `Mech::settle_loads` changes it.
+        ("improvedheavysmalllaser", true, ClanImprovedHeavySmallLaser), ("improvedsmallheavylaser", true, ClanImprovedHeavySmallLaser),
+        ("improvedheavymediumlaser", true, ClanImprovedHeavyMediumLaser), ("improvedmediumheavylaser", true, ClanImprovedHeavyMediumLaser),
+        ("improvedheavylargelaser", true, ClanImprovedHeavyLargeLaser), ("improvedlargeheavylaser", true, ClanImprovedHeavyLargeLaser),
+        ("hag20", true, HAG20), ("hag30", true, HAG30), ("hag40", true, HAG40), ("hyperassaultgaussrifle20", false, HAG20),
+        ("hyperassaultgaussrifle30", false, HAG30), ("hyperassaultgaussrifle40", false, HAG40),
+        ("lighttag", true, LightTAG),
+        ("improvedheavygaussrifle", false, ImprovedHeavyGaussRifle), ("improvedheavygauss", false, ImprovedHeavyGaussRifle),
+        ("smallvsplaser", false, SmallVSPLaser), ("mediumvsplaser", false, MediumVSPLaser), ("largevsplaser", false, LargeVSPLaser),
+        ("plasmarifle", false, PlasmaRifle), ("plasmacannon", true, ClanPlasmaCannon),
+        // Weapons with a choice of ammunition by their load; `Mech::settle_loads` changes it.
+        ("atm3", true, ATM3), ("atm3er", true, ATM3ER), ("atm3he", true, ATM3HE),
+        ("atm6", true, ATM6), ("atm6er", true, ATM6ER), ("atm6he", true, ATM6HE),
+        ("atm9", true, ATM9), ("atm9er", true, ATM9ER), ("atm9he", true, ATM9HE),
+        ("atm12", true, ATM12), ("atm12er", true, ATM12ER), ("atm12he", true, ATM12HE),
+        ("mml3", false, MML3), ("mml3lrm", false, MML3), ("mml3srm", false, MML3SRM),
+        ("mml5", false, MML5), ("mml5lrm", false, MML5), ("mml5srm", false, MML5SRM),
+        ("mml7", false, MML7), ("mml7lrm", false, MML7), ("mml7srm", false, MML7SRM),
+        ("mml9", false, MML9), ("mml9lrm", false, MML9), ("mml9srm", false, MML9SRM),
         ("lbxac2", false, LB2XSlug), ("lb2xac", false, LB2XSlug), ("lb2xcluster", false, LB2X),
         ("lbxac5", false, LB5XSlug), ("lb5xac", false, LB5XSlug), ("lb5xcluster", false, LB5X),
         ("lbxac10", false, LB10XSlug), ("lb10xac", false, LB10XSlug), ("lb10xcluster", false, LB10X),
@@ -123,7 +140,7 @@ fn match_weapon_token(tok: &str, default_clan: bool) -> Option<WeaponType> {
         .or_else(|| compact.strip_prefix("is"))
         .unwrap_or(&compact);
 
-    if stripped == "tag" || stripped == "lighttag" {
+    if stripped == "tag" {
         return Some(TAG);
     }
     if stripped.contains("narc") {
@@ -279,23 +296,11 @@ fn match_weapon_token(tok: &str, default_clan: bool) -> Option<WeaponType> {
         }
     }
 
-    if stripped.contains("atm") {
-        if stripped.contains("12") { return Some(ATM12); }
-        if stripped.contains('9') { return Some(ATM9); }
-        if stripped.contains('6') { return Some(ATM6); }
-        if stripped.contains('3') { return Some(ATM3); }
-    }
     if stripped.contains("mrm") {
         if stripped.contains("40") { return Some(MRM40); }
         if stripped.contains("30") { return Some(MRM30); }
         if stripped.contains("20") { return Some(MRM20); }
         if stripped.contains("10") { return Some(MRM10); }
-    }
-    if stripped.contains("mml") {
-        if stripped.contains('9') { return Some(MML9); }
-        if stripped.contains('7') { return Some(MML7); }
-        if stripped.contains('5') { return Some(MML5); }
-        if stripped.contains('3') { return Some(MML3); }
     }
     if stripped.contains("streak") && stripped.contains("srm") {
         if stripped.contains('6') { return Some(if is_clan { ClanStreakSRM6 } else { StreakSRM6 }); }
@@ -327,8 +332,7 @@ fn match_ammo_token(tok: &str, default_clan: bool) -> Option<(WeaponType, bool)>
     }
     // Ammunition of unmodelled weapons must not feed a modelled one.
     let compact: String = tok.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if compact.contains("hyperassault")
-        || compact.contains("silverbullet")
+    if compact.contains("silverbullet")
         || compact.contains("laser")
     {
         return None;
@@ -340,18 +344,13 @@ fn match_ammo_token(tok: &str, default_clan: bool) -> Option<(WeaponType, bool)>
     let cleaned = tok
         .replace("ammo", "")
         .replace("cluster", "")
+        .replace("artemis v-capable", "")
         .replace("artemis-capable", "")
         .replace("artemis", "")
         .replace("narc-capable", "")
         .replace("half", "")
         .replace("full", "")
         .replace("pods", "narc");
-    // Drop the ATM words "HE" and "ER". Whole words only: "heavy" contains "he".
-    let cleaned = cleaned
-        .split_whitespace()
-        .filter(|w| *w != "he" && *w != "er")
-        .collect::<Vec<_>>()
-        .join(" ");
     let wtype = match_weapon_token(cleaned.trim(), default_clan)?;
     Some((wtype, half))
 }
@@ -385,9 +384,24 @@ const MODELLED_WEAPONS: &[WeaponType] = {
         EnhancedLRM20, ExtendedLRM5, ExtendedLRM10, ExtendedLRM15, ExtendedLRM20, ClanStreakLRM5,
         ClanStreakLRM10, ClanStreakLRM15, ClanStreakLRM20, LB2X, LB5X, LB10X, LB20X, ClanLB2X, ClanLB5X, ClanLB10X,
         ClanLB20X, LB2XSlug, LB5XSlug, LB10XSlug, LB20XSlug, ClanLB2XSlug, ClanLB5XSlug,
-        ClanLB10XSlug, ClanLB20XSlug,
+        ClanLB10XSlug, ClanLB20XSlug, ClanImprovedHeavySmallLaser, ClanImprovedHeavyMediumLaser,
+        ClanImprovedHeavyLargeLaser, HAG20, HAG30, HAG40, LightTAG, ImprovedHeavyGaussRifle, SmallVSPLaser,
+        MediumVSPLaser, LargeVSPLaser, ATM3, ATM6, ATM9, ATM12, ATM3ER, ATM6ER, ATM9ER, ATM12ER, ATM3HE, ATM6HE,
+        ATM9HE, ATM12HE, MML3, MML5, MML7, MML9, MML3SRM, MML5SRM, MML7SRM, MML9SRM, PlasmaRifle,
+        ClanPlasmaCannon,
     ]
 };
+
+/// The weapon for a physical weapon attack that an item is; claws change punches instead.
+fn physical_weapon(tok: &str) -> Option<MeleeWeapon> {
+    Some(match tok {
+        "hatchet" => MeleeWeapon::Hatchet,
+        "sword" => MeleeWeapon::Sword,
+        "mace" => MeleeWeapon::Mace,
+        "retractable blade" => MeleeWeapon::RetractableBlade,
+        _ => return None,
+    })
+}
 
 /// Names that the token matchers would mistake for a modelled weapon or its ammunition. `None` if the name is the
 /// modelled item.
@@ -451,15 +465,6 @@ pub fn munition_of(tok: &str) -> Munition {
         .collect();
     let has = |w: &str| words.iter().any(|x| x == w);
     let compact: String = tok.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if compact.contains("mml") {
-        return if has("lrm") { Munition::MmlLrm } else { Munition::MmlSrm };
-    }
-    if compact.contains("atm") && has("er") {
-        return Munition::AtmEr;
-    }
-    if compact.contains("atm") && has("he") {
-        return Munition::AtmHe;
-    }
     if compact.contains("cluster") {
         return Munition::Cluster;
     }
@@ -512,7 +517,7 @@ pub fn munition_of(tok: &str) -> Munition {
         }
     }
     if compact.contains("artemisv") {
-        return Munition::Other;
+        return Munition::ArtemisV;
     }
     if compact.contains("artemis") {
         return Munition::ArtemisIv;
@@ -528,7 +533,7 @@ fn own_name(tok: &str, w: WeaponType) -> bool {
         s.strip_prefix("clan").or_else(|| s.strip_prefix("cl")).or_else(|| s.strip_prefix("is")).unwrap_or(&s).to_string()
     };
     let mut name = tok.to_string();
-    for word in ["(clan)", "artemis-capable", "narc-capable", " - full", " - half", "ammo", "rifle"] {
+    for word in ["(clan)", "artemis v-capable", "artemis-capable", "narc-capable", " - full", " - half", "ammo", "rifle"] {
         name = name.replace(word, "");
     }
     let (name, row) = (bare(&name), bare(&w.spec().name.replace(" Rifle", "")));
@@ -571,7 +576,7 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         // Core p.201: the Watchdog is a Clan ECM suite and a Clan active probe.
         "isguardianecmsuite" | "isguardianecm" | "clecmsuite" | "clanecmsuite" | "watchdogecmsuite" => return Modelled,
         "beagleactiveprobe" | "bloodhoundactiveprobe" | "clactiveprobe" | "cllightactiveprobe" => return Modelled,
-        "isartemisiv" | "clartemisiv" => return Modelled,
+        "isartemisiv" | "clartemisiv" | "clartemisv" => return Modelled,
         "istargetingcomputer" | "cltargetingcomputer" => return Modelled,
         "ismasc" | "clmasc" | "supercharger" => return Modelled,
         // C3 is carried, never networked
@@ -582,7 +587,7 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         "novacews" => return Unsupported("Nova CEWS"),
         _ => {}
     }
-    if exact_weapon(tok).is_some() {
+    if exact_weapon(tok).is_some() || physical_weapon(tok).is_some() || matches!(tok, "isclaw" | "clclaw") {
         return Modelled;
     }
     if let Some(fam) = variant_family(&compact) {
@@ -613,6 +618,8 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         ("hatchet", "physical weapon"),
         ("sword", "physical weapon"),
         ("mace", "physical weapon"),
+        // Close to last of all items to add. It pays only at 9 or more heat, which the bots would have to plan a turn ahead with
+        // the move into melee, by shutting heat sinks off, and against opponents who heat or cool the target.
         ("triplestrength", "triple-strength myomer"),
         ("tsm", "triple-strength myomer"),
         ("stealth", "stealth armour"),
@@ -1167,7 +1174,9 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                 continue;
             }
             if tok.contains("anti-missile") || tok.contains("antimissile") || tok == "isams" || tok == "clams" {
-                mech.has_ams = true;
+                if !mech.add_ams(loc, rear) {
+                    refused.push("more than four anti-missile systems".into());
+                }
                 record(&mut mech, CritSlot::AMS);
                 active_weapon = None;
                 continue;
@@ -1187,7 +1196,8 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
             }
             // "Artemis-capable" in a bin's name does not mean a fire-control system.
             if tok.contains("artemis") && !tok.contains("ammo") {
-                record(&mut mech, CritSlot::ArtemisIV(crate::guidance::UNLINKED));
+                let five = tok.contains("artemisv");
+                record(&mut mech, if five { CritSlot::ArtemisV(crate::guidance::UNLINKED) } else { CritSlot::ArtemisIV(crate::guidance::UNLINKED) });
                 active_weapon = None;
                 continue;
             }
@@ -1199,26 +1209,24 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                 continue;
             }
 
-            if loc == LOC_LA || loc == LOC_RA {
-                let arm = if loc == LOC_LA { 0 } else { 1 };
-                if tok.contains("hatchet") {
-                    mech.melee_weapon[arm] = MeleeWeapon::Hatchet;
-                    record(&mut mech, CritSlot::Melee(arm as u8));
-                    active_weapon = None;
+            // Core pp.194-196, in arms only.
+            let melee = physical_weapon(&tok);
+            if melee.is_some() || tok == "isclaw" || tok == "clclaw" {
+                active_weapon = None;
+                let Some(arm) = [LOC_LA, LOC_RA].iter().position(|&l| l == loc) else {
+                    refused.push(format!("{} [{}]: physical weapon outside an arm", raw.trim(), LOC_NAMES[loc]));
                     continue;
+                };
+                let other = mech.melee_weapon[arm] != MeleeWeapon::None && Some(mech.melee_weapon[arm]) != melee;
+                if other || melee.is_some() && mech.claw[arm] {
+                    refused.push(format!("{} [{}]: two physical weapons in an arm", raw.trim(), LOC_NAMES[loc]));
                 }
-                if tok.contains("sword") {
-                    mech.melee_weapon[arm] = MeleeWeapon::Sword;
-                    record(&mut mech, CritSlot::Melee(arm as u8));
-                    active_weapon = None;
-                    continue;
+                match melee {
+                    Some(m) => mech.melee_weapon[arm] = m,
+                    None => mech.claw[arm] = true,
                 }
-                if tok.contains("mace") {
-                    mech.melee_weapon[arm] = MeleeWeapon::Mace;
-                    record(&mut mech, CritSlot::Melee(arm as u8));
-                    active_weapon = None;
-                    continue;
-                }
+                record(&mut mech, if melee.is_some() { CritSlot::Melee(arm as u8) } else { CritSlot::Claw(arm as u8) });
+                continue;
             }
 
             if let Some((wtype, half)) = match_ammo_token(&tok, is_clan) {
@@ -1260,13 +1268,13 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                         rear_mounted: rear,
                         destroyed: false,
                         ac_damaged: false,
-                        has_artemis_iv: false,
+                        has_artemis_iv: false, artemis_v: false,
                         has_apollo: false,
                         loc2: None,
                     };
                     mech.num_weapons += 1;
                     record(&mut mech, CritSlot::Weapon(idx));
-                    if wtype == WeaponType::TAG {
+                    if wtype.is_tag() {
                         mech.has_tag = true;
                     }
                     if spec.is_lrm || spec.is_srm || spec.is_mrm {
@@ -1315,6 +1323,14 @@ pub fn parse_mtf_file<P: AsRef<Path>>(path: P, id: u8, team: u8) -> Result<Mech,
 mod tests {
     use super::*;
     use WeaponType::*;
+
+    #[test]
+    fn lone_artemis_v_in_last_torso_slot() {
+        let result = crate::new_design_checks::read(&[("techbase", "Clan")], &[
+            (LOC_RT, "CLLRM10", 1), (LOC_RT, "-Empty-", 10), (LOC_RT, "CLArtemisV", 1),
+        ]);
+        assert!(result.unwrap_err().contains("incomplete Artemis V"));
+    }
 
     /// Parse one critical-slot line as `parse_mtf_str` does.
     fn weapon(raw: &str, clan_unit: bool) -> Option<WeaponType> {
@@ -1395,9 +1411,9 @@ mod tests {
             assert_eq!(weapon("CLHeavySmallLaser", clan_unit), Some(ClanHeavySmallLaser));
             assert_eq!(weapon("CLHeavyMediumLaser", clan_unit), Some(ClanHeavyMediumLaser));
             assert_eq!(weapon("CLHeavyLargeLaser", clan_unit), Some(ClanHeavyLargeLaser));
-            assert_eq!(weapon("CLImprovedSmallHeavyLaser", clan_unit), Some(ClanHeavySmallLaser));
-            assert_eq!(weapon("CLImprovedMediumHeavyLaser", clan_unit), Some(ClanHeavyMediumLaser));
-            assert_eq!(weapon("CLImprovedHeavyLargeLaser", clan_unit), Some(ClanHeavyLargeLaser));
+            assert_eq!(weapon("CLImprovedSmallHeavyLaser", clan_unit), Some(ClanImprovedHeavySmallLaser));
+            assert_eq!(weapon("CLImprovedMediumHeavyLaser", clan_unit), Some(ClanImprovedHeavyMediumLaser));
+            assert_eq!(weapon("CLImprovedHeavyLargeLaser", clan_unit), Some(ClanImprovedHeavyLargeLaser));
         }
     }
 
@@ -1461,12 +1477,12 @@ mod tests {
         assert_eq!(ammo("IS Machine Gun Ammo - Half", false), Some((MachineGun, true)));
         assert_eq!(ammo("IS Gauss Ammo", false), Some((GaussRifle, false)));
         assert_eq!(ammo("Clan Ammo ATM-12", true), Some((ATM12, false)));
-        assert_eq!(ammo("Clan Ammo ATM-12 ER", true), Some((ATM12, false)));
-        assert_eq!(ammo("Clan Ammo ATM-12 HE", true), Some((ATM12, false)));
+        assert_eq!(ammo("Clan Ammo ATM-12 ER", true), Some((ATM12ER, false)));
+        assert_eq!(ammo("Clan Ammo ATM-12 HE", true), Some((ATM12HE, false)));
         assert_eq!(ammo("IS Heavy Machine Gun Ammo - Full", false), Some((HeavyMG, false)));
         assert_eq!(ammo("IS Heavy Machine Gun Ammo - Half", false), Some((HeavyMG, true)));
         assert_eq!(ammo("Clan Heavy Machine Gun Ammo - Full", true), Some((HeavyMG, false)));
-        assert_eq!(ammo("Hyper-Assault Gauss Rifle/20 Ammo", true), None);
+        assert_eq!(ammo("Hyper-Assault Gauss Rifle/20 Ammo", true), Some((HAG20, false)));
         assert_eq!(ammo("Silver Bullet Gauss Ammo", false), None);
         assert_eq!(ammo("CLMediumChemLaserAmmo", true), None);
     }

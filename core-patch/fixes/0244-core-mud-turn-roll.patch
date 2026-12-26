@@ -37,7 +37,7 @@
  }
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -9624,6 +9624,41 @@
+@@ -9625,6 +9625,41 @@
          return roll;
      }
  
@@ -105,7 +105,7 @@
                  mp = 2;
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4060,6 +4060,12 @@
+@@ -4098,6 +4098,12 @@
                  gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
              }
  

@@ -163,7 +163,7 @@
                  // unless the armor negates it
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -15433,10 +15433,12 @@
+@@ -15470,10 +15470,12 @@
                  damage = checkForSpikes(te, hit.getLocation(), damage, ae, Entity.LOC_NONE);
  
                  DamageType damageType = DamageType.NONE;
@@ -177,7 +177,7 @@
                  if (target instanceof VTOL) {
                      // destroy rotor
                      addReport(applyCriticalHit(te,
-@@ -17233,8 +17235,9 @@
+@@ -17270,8 +17272,9 @@
                  }
                  cluster = checkForSpikes(te, hit.getLocation(), cluster, ae, Mek.LOC_CENTER_TORSO);
  
@@ -188,7 +188,7 @@
                      checkChargingLances(ae, te, hit, throughFront);
                  }
                  firstCluster = false;
-@@ -17358,6 +17361,11 @@
+@@ -17395,6 +17398,11 @@
          }
  
          addNewLines();
@@ -200,7 +200,7 @@
      }
  
      /** Core p.194: each lance of a charge makes its check where the first group struck, if armor is left there. */
-@@ -28477,6 +28485,13 @@
+@@ -28487,6 +28495,13 @@
              return;
          }
  

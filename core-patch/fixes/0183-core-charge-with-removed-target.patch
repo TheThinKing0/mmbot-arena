@@ -1,0 +1,226 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -12145,10 +12145,14 @@
+             if (isCharging() && Game.rulesManager.getRulesPhysical().canChargeCancel()
+                 && getDisplacementAttack() instanceof ChargeAttackAction) {
+                 ChargeAttackAction chargeAttack = (ChargeAttackAction) getDisplacementAttack();
+-                if (!(chargeAttack.getTarget(game) instanceof Entity target)) {
++                Targetable chargeTarget = chargeAttack.getTarget(game);
++                // Core p.78: a target destroyed in the Ranged Attack Phase is no longer in the game
++                boolean targetRemoved = (chargeTarget == null)
++                    && (chargeAttack.getTargetType() == Targetable.TYPE_ENTITY);
++                if (!targetRemoved && !(chargeTarget instanceof Entity)) {
+                     return false;
+                 }
+-                if (target.isDestroyed() || target.isProne()) {
++                if (targetRemoved || ((Entity) chargeTarget).isDestroyed() || ((Entity) chargeTarget).isProne()) {
+                     Enumeration<AttackAction> gameDisplacementAttacks = game.getDisplacementAttacks();
+                     while (gameDisplacementAttacks != null && gameDisplacementAttacks.hasMoreElements()) {
+                         AttackAction attackAction = gameDisplacementAttacks.nextElement();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ChargeWithRemovedTargetTest.java
+@@ -0,0 +1,204 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core p.78: a charge whose target was destroyed before the Physical Attack Phase is cancelled, and the attacker can
++ * declare a different physical attack. The server has removed the target from the game by then. A 1 x 3 board, north to
++ * south: the target, the charger facing it, and a second enemy behind the charger.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class ChargeWithRemovedTargetTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    /** Every die shows a 6. */
++    private static final class Sixes extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, 6) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Mek addMek(Game game, Player player, int id, Coords position, int facing) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setFacing(facing);
++        mek.setSecondaryFacing(facing);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private Mek charger;
++    private Game game;
++
++    /** @param doomed whether the target was destroyed in the phase before */
++    private void enterPhysicalPhase(String rules, boolean doomed, boolean secondEnemyBeside, boolean chargerProne) {
++        OfflineGameManager gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.createVictoryConditions();
++        game.setBoard(BoardLoader.initializeBoard("size 1 4\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\n"
++              + "hex 0103 0 \"\" \"\"\nhex 0104 0 \"\" \"\"\nend"));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        Mek target = addMek(game, blue, 2, new Coords(0, 0), 3);
++        charger = addMek(game, red, 1, new Coords(0, 1), 0);
++        addMek(game, blue, 3, new Coords(0, secondEnemyBeside ? 2 : 3), 3);
++        charger.setSecondaryFacing(1);
++        charger.moved = EntityMovementType.MOVE_RUN;
++        ChargeAttackAction charge = new ChargeAttackAction(charger.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              target.getPosition());
++        charger.setDisplacementAttack(charge);
++        game.addDisplacementAttack(charge);
++        charger.setProne(chargerProne);
++        game.getOptions().getOption(OptionsConstants.BASE_SKIP_INELIGIBLE_PHYSICAL).setValue(true);
++        target.setDoomed(doomed);
++        Compute.setRNG(new Sixes());
++        gameManager.changePhase(GamePhase.PHYSICAL);
++        if (doomed) {
++            assertNull(game.getEntity(target.getId()), "the server removed the destroyed target");
++        }
++    }
++
++    private long turnsOfTheCharger() {
++        return game.getTurnsList().stream().filter(turn -> turn.playerId() == charger.getOwnerId()).count();
++    }
++
++    @Test
++    void coreChargerWithARemovedTargetGetsAPhysicalTurn() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, true, true, false);
++        assertNull(charger.getDisplacementAttack(), "p.78: the charge is cancelled");
++        assertTrue(game.getChargesVector().isEmpty());
++        assertFalse(charger.isDone());
++        assertEquals(1, turnsOfTheCharger(), "p.78: it can declare a different physical attack");
++    }
++
++    @Test
++    void coreChargerWithARemovedTargetAndNoOtherEnemyBesideItGetsNoTurn() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, true, false, false);
++        assertNull(charger.getDisplacementAttack());
++        assertEquals(0, turnsOfTheCharger());
++    }
++
++    @Test
++    void coreChargeAtAStandingTargetStays() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, false, true, false);
++        assertNotNull(charger.getDisplacementAttack());
++        assertEquals(1, game.getChargesVector().size());
++        assertEquals(0, turnsOfTheCharger());
++    }
++
++    @Test
++    void totalWarfareChargerWithARemovedTargetGetsNoTurn() {
++        enterPhysicalPhase(OptionsConstants.RULES_TW, true, true, false);
++        assertEquals(0, turnsOfTheCharger(), "Total Warfare unchanged");
++    }
++}

@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
 +++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
-@@ -1300,7 +1300,9 @@
+@@ -1303,7 +1303,9 @@
          }
          final int attackerElevation = attacker.getElevation() + game.getHexOf(attacker).getLevel();
          final int targetElevation = target.getElevation() + game.getHexOf(target).getLevel();
@@ -13,7 +13,7 @@
                    attacker.getShortName(), attackerElevation, targetElevation);
 --- a/megamek/src/megamek/common/actions/ClubAttackAction.java
 +++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
-@@ -604,6 +604,10 @@
+@@ -612,6 +612,10 @@
                  if (target.getHeight() == 0) {
                      if (isConvertedQuadVee(target, game)) {
                          toHit.setHitTable(ToHitData.HIT_PUNCH);
@@ -26,7 +26,7 @@
                      }
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -452,6 +452,11 @@
+@@ -507,6 +507,11 @@
          return false;
      }
  
@@ -40,7 +40,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -532,6 +532,12 @@
+@@ -580,6 +580,12 @@
          return true;
      }
  

@@ -39,7 +39,7 @@
       *
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -26103,6 +26103,27 @@
+@@ -26218,6 +26218,27 @@
          }
          hex.addTerrain(new Terrain(Terrains.FIRE, fireLevel));
          sendChangedHex(hexCoords, boardId);

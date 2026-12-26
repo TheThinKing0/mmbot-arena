@@ -32,6 +32,42 @@ final class LeagueTreeClub {
         return clubs.getFirst();
     }
 
+    /** The name of the attack with a hatchet, sword, mace or retractable blade: its arm, and the called table if it counts. */
+    static String weaponKind(Game game, ClubAttackAction action) {
+        var actor = game.getEntity(action.getEntityId());
+        var target = game.getEntity(action.getTargetId());
+        var mount = action.getClub();
+        require(game.getPhase().isPhysical() && actor instanceof Mek && target instanceof Mek && actor.isEnemyOf(target)
+                && action.getTargetType() == Targetable.TYPE_ENTITY && !action.isZweihandering() && mount != null
+                && (mount.getLocation() == Mek.LOC_LEFT_ARM || mount.getLocation() == Mek.LOC_RIGHT_ARM),
+                "unsupported physical weapon attack");
+        // At a standing Mek on another level the level gives the table (Core p. 77).
+        boolean call = level(game, actor) == level(game, target) || target.isProne();
+        String table = switch (action.getLeagueAimingTable()) {
+            case ToHitData.HIT_PUNCH -> call ? "Punch" : "";
+            case ToHitData.HIT_KICK -> call ? "Kick" : "";
+            default -> "";
+        };
+        return (mount.getLocation() == Mek.LOC_LEFT_ARM ? "WeaponLeft" : "WeaponRight") + table;
+    }
+
+    private static int level(Game game, Entity unit) {
+        return unit.getElevation() + game.getHexOf(unit).getLevel();
+    }
+
+    static ClubAttackAction swing(Game game, int actorId, int targetId, String kind) {
+        var actor = game.getEntity(actorId);
+        int arm = kind.startsWith("WeaponLeft") ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
+        int table = kind.endsWith("Punch") ? ToHitData.HIT_PUNCH : kind.endsWith("Kick") ? ToHitData.HIT_KICK : ToHitData.HIT_NORMAL;
+        var mount = actor.getClubs().stream().filter(club -> !found(club) && club.getLocation() == arm && !club.isInoperable())
+                .findFirst().orElse(null);
+        require(mount != null, "no physical weapon in this arm");
+        var action = new ClubAttackAction(actorId, Targetable.TYPE_ENTITY, targetId, mount, table, false);
+        var roll = action.toHit(game);
+        require(roll.getValue() != TargetRoll.CHECK_FALSE && roll.getValue() <= 12, "the physical weapon is unusable: " + roll.getDesc());
+        return action;
+    }
+
     static int accepted(Game game, ClubAttackAction action) {
         var actor = game.getEntity(action.getEntityId());
         var target = game.getEntity(action.getTargetId());

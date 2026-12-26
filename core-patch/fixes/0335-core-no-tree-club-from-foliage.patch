@@ -14,7 +14,7 @@
                && (hex.terrainLevel(Terrains.LEGS) < 1)) {
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -445,4 +445,9 @@
+@@ -485,4 +485,9 @@
       * as its one physical action. Core p.61
       */
      public abstract boolean canTorsoTwistInPhysicalPhase();
@@ -26,7 +26,7 @@
  }
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -522,4 +522,10 @@
+@@ -552,4 +552,10 @@
      public boolean canTorsoTwistInPhysicalPhase() {
          return true;
      }

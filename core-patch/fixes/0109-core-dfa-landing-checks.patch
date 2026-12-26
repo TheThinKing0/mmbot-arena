@@ -33,7 +33,7 @@
       * Running at least one hex forces one PSR for each gyro hit, hip actuator hit or destroyed leg, at most one per leg
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -17854,6 +17854,13 @@
+@@ -18237,6 +18237,13 @@
                dest,
                new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
                      "executed death from above")));

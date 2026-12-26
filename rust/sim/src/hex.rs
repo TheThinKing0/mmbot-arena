@@ -99,13 +99,9 @@ impl Coord {
         if self == target {
             return DIR_N;
         }
-        let (ax, ay) = self.to_world();
-        let (tx, ty) = target.to_world();
-        let dx = tx - ax;
-        let dy = ty - ay;
         // Degrees clockwise from north.
-        let deg = dx.atan2(-dy).to_degrees();
-        let norm = (deg + 360.0 + 30.0) % 360.0;
+        let deg = bearing_deg(self, target);
+        let norm = rem_360(deg + 360.0 + 30.0);
         ((norm / 60.0) as u8) % 6
     }
 
@@ -114,11 +110,9 @@ impl Coord {
         if self == target {
             return 0.0;
         }
-        let (ax, ay) = self.to_world();
-        let (tx, ty) = target.to_world();
-        let deg = (tx - ax).atan2(-(ty - ay)).to_degrees();
+        let deg = bearing_deg(self, target);
         let face_deg = (facing % 6) as f64 * 60.0;
-        let mut rel = (deg - face_deg) % 360.0;
+        let mut rel = rem_360(deg - face_deg);
         if rel > 180.0 {
             rel -= 360.0;
         } else if rel <= -180.0 {
@@ -126,6 +120,61 @@ impl Coord {
         }
         rel
     }
+}
+
+/// `v % 360.0`, bit for bit, without the library call where one subtraction is exact.
+#[inline(always)]
+pub fn rem_360(v: f64) -> f64 {
+    if v > -360.0 && v < 360.0 {
+        v
+    } else if v >= 360.0 && v < 720.0 {
+        v - 360.0
+    } else if v <= -360.0 && v > -720.0 {
+        let r = v + 360.0;
+        if r == 0.0 { -0.0 } else { r }
+    } else {
+        v % 360.0
+    }
+}
+
+#[inline(always)]
+fn bearing_direct(from: Coord, to: Coord) -> f64 {
+    let (ax, ay) = from.to_world();
+    let (tx, ty) = to.to_world();
+    (tx - ax).atan2(-(ty - ay)).to_degrees()
+}
+
+// The angle is the same arithmetic on the same numbers for every pair of hexes with the same difference of columns and
+// the same two half-rows (twice the row, plus one in an odd column): a hex's world x is its column times 1.5, exact in
+// both terms and in their difference, and its world y is computed from its half-row alone. One table for all threads;
+// a slot holds the bits of the angle inverted, 0 while empty.
+const BEARING_SPAN: u32 = 128;
+static BEARINGS: [std::sync::atomic::AtomicU64; (BEARING_SPAN * BEARING_SPAN * BEARING_SPAN) as usize] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; (BEARING_SPAN * BEARING_SPAN * BEARING_SPAN) as usize];
+
+pub(crate) const PAIR_SLOTS: usize = (BEARING_SPAN * BEARING_SPAN * BEARING_SPAN) as usize;
+/// The place of a pair of hexes in a table of angles, if it has one: every pair there has the same angle.
+#[inline(always)]
+pub(crate) fn pair_slot(from: Coord, to: Coord) -> Option<usize> {
+    let dx = (i32::from(to.x) - i32::from(from.x) + 64) as u32;
+    let ya = (2 * i32::from(from.y) + i32::from(from.x & 1) + 8) as u32;
+    let yt = (2 * i32::from(to.y) + i32::from(to.x & 1) + 8) as u32;
+    ((dx | ya | yt) < BEARING_SPAN).then(|| ((dx * BEARING_SPAN + ya) * BEARING_SPAN + yt) as usize)
+}
+
+/// Degrees clockwise from north of the line from one hex centre to another, in [-180, 180].
+#[inline]
+pub(crate) fn bearing_deg(from: Coord, to: Coord) -> f64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(place) = pair_slot(from, to) else { return bearing_direct(from, to) };
+    let slot = &BEARINGS[place];
+    let kept = slot.load(Relaxed);
+    if kept != 0 {
+        return f64::from_bits(!kept);
+    }
+    let deg = bearing_direct(from, to);
+    slot.store(!deg.to_bits(), Relaxed);
+    deg
 }
 
 /// `delta` is -1 for left, +1 for right.
@@ -204,8 +253,86 @@ pub struct InterveningStep {
     pub alt: Option<Coord>,
 }
 
+// The hexes of a line, as steps from its first hex. The line between two hexes is the same shape wherever it lies, for
+// a first hex in an even column and for one in an odd column: `lines_are_the_same_everywhere` compares every pair of
+// hexes with columns and rows 0 to 63 with the calculation. Other hexes are calculated each time.
+const LINE_REACH: i32 = 63;
+const LINE_SPAN: usize = (2 * LINE_REACH + 1) as usize;
+#[derive(Clone, Copy)]
+struct LineStep {
+    primary: (i8, i8),
+    alt: Option<(i8, i8)>,
+    near: u8,
+}
+/// One step of a line with what the sight rules ask of its hexes. `near`: `NEAR_FIRST` if `primary` is next to the
+/// line's first hex, `NEAR_LAST` if next to its last; the same two for `alt`, shifted left by two.
+#[derive(Clone, Copy)]
+pub struct SightStep {
+    pub primary: Coord,
+    pub alt: Option<Coord>,
+    pub near: u8,
+}
+pub const NEAR_FIRST: u8 = 1;
+pub const NEAR_LAST: u8 = 2;
+fn near(from: Coord, to: Coord, primary: Coord, alt: Option<Coord>) -> u8 {
+    let of = |c: Coord| u8::from(from.distance(c) == 1) * NEAR_FIRST | u8::from(to.distance(c) == 1) * NEAR_LAST;
+    of(primary) | alt.map_or(0, of) << 2
+}
+static LINES: [std::sync::OnceLock<Box<[LineStep]>>; 2 * LINE_SPAN * LINE_SPAN] =
+    [const { std::sync::OnceLock::new() }; 2 * LINE_SPAN * LINE_SPAN];
+
+/// The line's steps from the table, if both hexes are in its part of the map.
+#[inline(always)]
+fn kept_line(from: Coord, to: Coord) -> Option<&'static [LineStep]> {
+    if ((from.x | from.y | to.x | to.y) as u16) >= 64 {
+        return None;
+    }
+    let (dx, dy) = (i32::from(to.x) - i32::from(from.x), i32::from(to.y) - i32::from(from.y));
+    let odd = (from.x & 1) as usize;
+    Some(LINES[(odd * LINE_SPAN + (dx + LINE_REACH) as usize) * LINE_SPAN + (dy + LINE_REACH) as usize].get_or_init(|| {
+        let origin = Coord::new(64 + odd as i16, 64);
+        let end = Coord::new(origin.x + dx as i16, origin.y + dy as i16);
+        let mut steps = [InterveningStep { primary: origin, alt: None }; 64];
+        let n = intervening_hexes_direct(origin, end, &mut steps);
+        let rel = |c: Coord| ((c.x - origin.x) as i8, (c.y - origin.y) as i8);
+        steps[..n].iter().map(|s| LineStep { primary: rel(s.primary), alt: s.alt.map(rel), near: near(origin, end, s.primary, s.alt) }).collect()
+    }))
+}
+
 /// Hexes strictly between `from` and `to`, as MegaMek's `Coords.intervening`.
+#[inline]
 pub fn intervening_hexes(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> usize {
+    let Some(line) = kept_line(from, to) else { return intervening_hexes_direct(from, to, out) };
+    let at = |d: (i8, i8)| Coord::new(from.x + i16::from(d.0), from.y + i16::from(d.1));
+    for (o, s) in out.iter_mut().zip(line.iter()) {
+        *o = InterveningStep { primary: at(s.primary), alt: s.alt.map(at) };
+    }
+    line.len()
+}
+
+/// The steps of `intervening_hexes`, one after another, each with its `near` marks, until `each` answers false.
+/// A line has steps with two hexes only if its first step has two.
+#[inline(always)]
+pub fn sight_line(from: Coord, to: Coord, mut each: impl FnMut(SightStep) -> bool) {
+    if let Some(line) = kept_line(from, to) {
+        let at = |d: (i8, i8)| Coord::new(from.x + i16::from(d.0), from.y + i16::from(d.1));
+        for s in line {
+            if !each(SightStep { primary: at(s.primary), alt: s.alt.map(at), near: s.near }) {
+                return;
+            }
+        }
+    } else {
+        let mut steps = [InterveningStep { primary: from, alt: None }; 64];
+        let n = intervening_hexes_direct(from, to, &mut steps);
+        for s in &steps[..n] {
+            if !each(SightStep { primary: s.primary, alt: s.alt, near: near(from, to, s.primary, s.alt) }) {
+                return;
+            }
+        }
+    }
+}
+
+fn intervening_hexes_direct(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> usize {
     let dist = from.distance(to);
     if dist <= 1 {
         return 0;
@@ -300,9 +427,11 @@ pub struct Hex {
     pub water: u8,
     /// Core p.124. None for open terrain, Some(0) for ice on land, Some(depth) for ice over water.
     pub ice: Option<u8>,
-    /// Rough terrain (+1 MP).
+    /// Rough terrain or rubble (+1 MP).
     pub rough: bool,
-    /// Core p.53: road to road, a level change costs 1 MP less and may be 1 level more.
+    /// Rough terrain beside `rubble`: +1 MP more (Core p.47: the modifiers of stacked terrain are cumulative).
+    pub rough_too: bool,
+    /// Core p.53: road to road, a level change costs 1 MP less.
     pub road: bool,
     /// Building class; 0 means no building.
     pub building_class: u8,
@@ -331,6 +460,12 @@ pub struct Hex {
     pub magma: u8,
     /// Hazardous liquid, `water` deep.
     pub acid: bool,
+    /// Rapids (`ground.rs`): 1 rapids, 2 a torrent.
+    pub rapids: u8,
+    /// Core p.125: cools a 'Mech; does not burn.
+    pub snow: bool,
+    /// Core pp.121, 123: rain keeps the hex from being set on fire.
+    pub rain: bool,
 }
 
 pub const FIRE_NEW: u8 = 1;
@@ -356,6 +491,12 @@ impl Hex {
     #[inline(always)]
     pub const fn shelter(self, prone: bool) -> u8 {
         if self.above_foliage(prone) { self.haze } else { self.cover() }
+    }
+
+    /// MP of rough terrain and rubble, one for each (Core pp.47, 122). Rubble costs nothing `along_road`.
+    #[inline(always)]
+    pub const fn rough_mp(self, along_road: bool) -> i32 {
+        (self.rough && (!self.rubble || self.rough_too)) as i32 + (self.rubble && !along_road) as i32
     }
 
     /// Level where a BattleMech's feet rest.
@@ -456,27 +597,8 @@ impl Board {
                     .parse()
                     .map_err(|e| format!("bad elev '{elev_str}': {e}"))?;
 
-                let mut hex = Hex {
-                    elevation: elev,
-                    woods: 0,
-                    water: 0,
-                    ice: None,
-                    rough: false,
-                    road: false,
-                    building_class: 0,
-                    building_height: 0,
-                    fire: 0,
-                    smoke: 0,
-                    haze: 0,
-                    rubble: false,
-                    swamp: false,
-                    sand: false,
-                    mud: false,
-                    low: false,
-                    pit: false,
-                    magma: 0,
-                    acid: false,
-                };
+                let mut hex = Hex { elevation: elev, ..Hex::default() };
+                let mut stones = false;
 
                 if let Some(q1) = tail.find('"') {
                     let after_q1 = &tail[q1 + 1..];
@@ -507,6 +629,7 @@ impl Board {
                                 "rough" | "rubble" => {
                                     hex.rough = true;
                                     hex.rubble |= name == "rubble";
+                                    stones |= name == "rough";
                                 }
                                 "swamp" => hex.swamp = level == 1,
                                 "sand" => hex.sand = true,
@@ -515,6 +638,8 @@ impl Board {
                                 "ultra_sublevel" => hex.pit = true,
                                 "magma" => hex.magma = level.min(2),
                                 "hazardous_liquid" => hex.acid = true,
+                                "rapids" => hex.rapids = level.min(2),
+                                "snow" => hex.snow = true,
                                 "road" | "pavement" => {
                                     hex.road = true;
                                 }
@@ -526,6 +651,7 @@ impl Board {
                         }
                     }
                 }
+                hex.rough_too = stones && hex.rubble;
                 // Tokens may come in either order. The submerged depth is kept apart so that surface movement stays
                 // dry.
                 if hex.ice.is_some() {
@@ -622,5 +748,57 @@ impl Board {
         }
 
         board
+    }
+}
+
+#[cfg(test)]
+mod table_checks {
+    use super::*;
+
+    #[test]
+    fn rem_360_is_the_remainder() {
+        let mut values = vec![0.0, -0.0, 360.0, -360.0, 720.0, -720.0, 359.99999999999994, -359.99999999999994, 1e300, -1e300, 5e-324];
+        let mut rng = Rng::new(7);
+        for _ in 0..2_000_000 {
+            let unit = (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+            values.push((unit - 0.5) * 2000.0);
+        }
+        for angle in -1500..=1500 {
+            values.push(f64::from(angle));
+            values.push(f64::from(angle) + 0.5);
+        }
+        for v in values {
+            assert_eq!(rem_360(v).to_bits(), (v % 360.0).to_bits(), "{v}");
+        }
+    }
+
+    #[test]
+    fn angles_from_the_table_are_the_calculated_ones() {
+        for round in 0..2 {
+            for fx in -3..70i16 { for fy in -3..70i16 { for tx in -3..70i16 { for ty in (-3..70i16).step_by(if round == 0 { 1 } else { 7 }) {
+                let (from, to) = (Coord::new(fx, fy), Coord::new(tx, ty));
+                assert_eq!(bearing_deg(from, to).to_bits(), bearing_direct(from, to).to_bits(), "{from:?} {to:?}");
+            } } } }
+        }
+    }
+
+    #[test]
+    fn lines_are_the_same_everywhere() {
+        let blank = InterveningStep { primary: Coord::new(-9, -9), alt: None };
+        for fx in -2..66i16 { for fy in -2..66i16 { for tx in -2..66i16 { for ty in -2..66i16 {
+            let (from, to) = (Coord::new(fx, fy), Coord::new(tx, ty));
+            let (mut kept, mut made) = ([blank; 64], [blank; 64]);
+            let (n, m) = (intervening_hexes(from, to, &mut kept), intervening_hexes_direct(from, to, &mut made));
+            assert!(n == m && kept[..n] == made[..m], "{from:?} {to:?}");
+            let mut k = 0;
+            sight_line(from, to, |s| {
+                assert!(s.primary == made[k].primary && s.alt == made[k].alt && s.near == near(from, to, s.primary, s.alt), "{from:?} {to:?} step {k}");
+                k += 1;
+                true
+            });
+            assert_eq!(k, m, "{from:?} {to:?}");
+            // what lets a blocked line end its walk: only a line whose first step has two hexes has such a step at all
+            assert!(made[..m].iter().all(|s| s.alt.is_none()) || made[0].alt.is_some(), "{from:?} {to:?}");
+        } } } }
     }
 }

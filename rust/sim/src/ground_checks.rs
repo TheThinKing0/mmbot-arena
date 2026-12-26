@@ -79,7 +79,74 @@ fn a_step_costs_one_more_except_along_a_road() {
     assert_eq!(step_mp_cost(clear, hex(true, true, 0), 2), Some(2));
     assert_eq!((step_rolls(clear, hex(true, false, 0)), step_rolls(clear, hex(true, true, 0))), (1, 1));
     assert_eq!((step_rolls(hex(false, true, 0), hex(true, true, 0)), step_rolls(hex(true, false, 0), clear)), (0, 0));
-    assert_eq!(step_rolls(clear, Hex { water: 1, ..hex(true, false, 0) }), 0);
+    assert_eq!(step_rolls(clear, Hex { water: 1, ..hex(true, false, 0) }), 1);
+}
+
+// Core pp.47, 48, 51, 122-124; Core patch 0272: "all modifiers (including Piloting Skill Rolls required) are cumulative", also on
+// the bottom of water. The same cases as TerrainUnderWaterTest in Java.
+#[test]
+fn terrain_under_water_adds_up() {
+    let clear = Hex::default();
+    let kinds = [
+        (Hex::default(), 0), (Hex { mud: true, ..clear }, 0), (Hex { sand: true, ..clear }, 0), (Hex { swamp: true, ..clear }, 1),
+        (Hex { rough: true, ..clear }, 1), (Hex { rough: true, rubble: true, ..clear }, 1), (Hex { woods: 1, ..clear }, 1),
+        (Hex { woods: 2, ..clear }, 2), (Hex { woods: 1, rough: true, ..clear }, 2),
+    ];
+    for (h, extra) in kinds {
+        for (depth, water) in [(0u8, 1), (1, 3), (2, 5)] {
+            assert_eq!(step_mp_cost(clear, Hex { water: depth, ..h }, 2), Some(water + extra), "{h:?} {depth}");
+        }
+    }
+    let wet = |lay: fn(&mut Hex)| {
+        let (mut b, ms) = field();
+        for n in 1..=2 {
+            b.get_mut(north(n)).water = 1;
+            lay(b.get_mut(north(n)));
+        }
+        (b, ms)
+    };
+    let (rubble, sand, mud): (fn(&mut Hex), fn(&mut Hex), fn(&mut Hex)) =
+        (|h| (h.rubble, h.rough) = (true, true), |h| h.sand = true, |h| h.mud = true);
+    // (terrain, mode, hexes, facing, rolls)
+    for (name, lay, mode, n, facing, rolls) in [
+        ("rubble", rubble, MoveMode::Walk, 1, 0, 1), ("sand", sand, MoveMode::Walk, 1, 0, 1), ("mud", mud, MoveMode::Walk, 1, 1, 0),
+        ("rubble", rubble, MoveMode::Run, 1, 3, 2), ("mud", mud, MoveMode::Run, 1, 3, 2), ("sand, the second hex level", sand, MoveMode::Run, 2, 1, 3),
+        ("rubble", rubble, MoveMode::Jump, 1, 0, 2), ("rubble", rubble, MoveMode::Jump, 1, 2, 2), ("sand", sand, MoveMode::Jump, 1, 0, 1),
+    ] {
+        let (b, ms) = wet(lay);
+        let mv = pick(&b, &ms, |c| c.dest == north(n) && c.mode == mode && c.facing == facing && !c.run_path.has_backward());
+        let (share, at) = falls(&b, &ms, mv);
+        if name == "mud" && rolls == 2 {
+            // the turn in mud at -1 fails on 2 and 3 only
+            assert!((share - (1.0 - 30.0 / 36.0 * 33.0 / 36.0)).abs() < 0.02, "{share}");
+        } else {
+            near(share, rolls);
+        }
+        assert!(at.iter().all(|c| (1..=n).any(|k| *c == north(k))), "{name}: a fall on the bottom");
+        if mode != MoveMode::Jump {
+            assert_eq!(i32::from(crate::move_paths::path_psrs(&b, &ms[0], &mv)), rolls, "{name}: what the planners count");
+        }
+    }
+}
+
+// Core pp.46, 47, 53, 90; Core patch 0014. The bots planned a step of three levels between two road hexes, which the server refuses.
+#[test]
+fn a_road_makes_a_level_change_cheaper_and_not_higher() {
+    let road = |elevation| Hex { road: true, elevation, ..Default::default() };
+    for (from, to) in [(0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 0)] {
+        let levels = (to - from as i8).unsigned_abs();
+        assert_eq!(step_mp_cost(road(from), road(to), 2), (levels <= 2).then_some(levels), "{from} to {to}");
+        assert_eq!(step_mp_cost(road(from), road(to), 1), (levels <= 1).then_some(levels), "{from} to {to}, one level at most");
+    }
+    let (mut b, ms) = field();
+    for n in 0..=2 { b.get_mut(north(n)).road = true; }
+    b.get_mut(north(1)).elevation = 2;
+    assert_eq!(pick(&b, &ms, |c| c.dest == north(1) && c.mode == MoveMode::Walk && c.facing == 0).mp_spent, 2);
+    b.get_mut(north(1)).elevation = 3;
+    assert!(menu(&b, &ms).iter().all(|c| c.dest != north(1) || c.mode == MoveMode::Jump), "three levels up");
+    b.get_mut(START).elevation = 3;
+    b.get_mut(north(1)).elevation = 0;
+    assert!(menu(&b, &ms).iter().all(|c| c.dest != north(1) || c.mode == MoveMode::Jump), "three levels down");
 }
 
 #[test]
@@ -614,4 +681,331 @@ fn a_waiting_unit_counts_the_rolls_of_its_own_way() {
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
     let straight = out.iter().find(|c| c.mode == MoveMode::Walk && c.dest == Coord::new(5, 10) && c.facing == 0 && c.hexes_moved == 2).unwrap();
     assert_eq!(count(&b, &ms[0], straight), 2, "the entry hex and the next");
+}
+
+/// MegaMek's numbers for a downpour under a storm.
+fn storm() -> crate::mech::Weather {
+    crate::mech::Weather { shots: [2, 4, 5, 2], balance: 5, cooling: 0, gravity: 0 }
+}
+
+#[test]
+fn weather_changes_every_shot_by_its_kind() {
+    use crate::mech::WeaponType::*;
+    for (w, kind) in [(MediumLaser, 0), (ClanFlamer, 0), (AC5, 1), (LB10X, 1), (LB10XSlug, 1), (GaussRifle, 1), (MachineGun, 3), (ClanMG, 3), (LRM5, 2), (StreakSRM2, 2), (MRM10, 2)] {
+        assert_eq!(w.wind_class(), kind, "{w:?}");
+    }
+    let (b, mut ms) = field();
+    ms[1].pos = north(4);
+    let shots = |ms: &[Mech]| -> Vec<Option<i32>> {
+        let los = crate::los::compute_los(&b, START, false, north(4), false);
+        (0..ms[0].num_weapons as usize).map(|w| crate::combat::weapon_to_hit_precomputed(&b, &ms[0], &ms[1], w, 0, false, los, None, false).map(|x| x.0)).collect()
+    };
+    let clear = shots(&ms);
+    ms.iter_mut().for_each(|m| m.weather = storm());
+    let windy = shots(&ms);
+    assert!(clear.iter().flatten().count() > 2);
+    for (w, (c, n)) in clear.iter().zip(&windy).enumerate() {
+        let k = ms[0].weapons[w].wtype.wind_class();
+        assert_eq!(*n, c.map(|c| c + i32::from(storm().shots[k])).filter(|&n| n <= 12));
+    }
+}
+
+/// What the weapons of a volley share (`PairFacts`) names no weapon: energy, ballistic and missile weapons each keep their own wind.
+#[test]
+fn a_volleys_shared_facts_leave_each_weapon_its_wind() {
+    use crate::mech::WeaponType::*;
+    let (b, mut ms) = field();
+    ms[1].pos = north(3);
+    ms.iter_mut().for_each(|m| m.weather = storm());
+    for (w, kind) in [MediumLaser, AC5, LRM5, MachineGun].into_iter().enumerate() {
+        (ms[0].weapons[w].wtype, ms[0].weapons[w].loc, ms[0].weapons[w].rear_mounted) = (kind, LOC_CT as u8, false);
+    }
+    (ms[0].num_weapons, ms[0].num_ammo, ms[0].gunnery) = (4, 3, 0);
+    for (k, w) in [AC5, LRM5, MachineGun].into_iter().enumerate() {
+        (ms[0].ammo[k].wtype, ms[0].ammo[k].munition, ms[0].ammo[k].shots, ms[0].ammo[k].destroyed) = (w, Default::default(), 10, false);
+        ms[0].ammo[k].loc = LOC_CT as u8;
+    }
+    let los = crate::los::compute_los(&b, START, false, north(3), false);
+    let numbers: Vec<_> = (0..4).map(|w| crate::combat::weapon_to_hit_precomputed(&b, &ms[0], &ms[1], w, 0, false, los, None, false).map(|x| x.0)).collect();
+    assert!(numbers.iter().all(|n| n.is_some()), "every weapon can fire: {numbers:?}");
+    for first in 0..4 {
+        let facts = crate::combat::PairFacts::default();
+        for w in (0..4).map(|k| (first + k) % 4) {
+            let alone = crate::combat::weapon_to_hit_precomputed(&b, &ms[0], &ms[1], w, 0, false, los, None, false);
+            assert_eq!(crate::combat::weapon_to_hit_fit(&b, &ms[0], &ms[1], w, 0, false, los, None, false, &facts), alone, "weapon {w} after {first}");
+        }
+    }
+}
+
+#[test]
+fn wind_makes_every_piloting_roll_harder() {
+    let (mut b, mut ms) = field();
+    ms.iter_mut().for_each(|m| m.weather.balance = 2);
+    lay(&mut b, north(1));
+    let mv = pick(&b, &ms, |c| c.mode == MoveMode::Walk && c.dest == north(1));
+    let (share, _) = falls(&b, &ms, mv);
+    assert!((share - 15.0 / 36.0).abs() < 0.02, "{share}"); // 7 instead of 5
+    let mut calm = ms[0].clone();
+    calm.weather = Default::default();
+    assert_eq!(ms[0].psr_forecast_mod(), calm.psr_forecast_mod() + 2);
+}
+
+#[test]
+fn rapids_unbalance_except_on_entry() {
+    let (mut b, mut ms) = field();
+    (b.get_mut(START).water, b.get_mut(START).rapids) = (1, 2);
+    assert_eq!(current(b.get(START)), 3);
+    let share = |ok: &dyn Fn(&mut Rng) -> bool| (0..7200).filter(|&s| ok(&mut Rng::new(s))).count() as f64 / 7200.0;
+    ms[0].piloting = 5;
+    assert!((share(&|r| roll_into_water(&b, &ms[0], START, r)) - 30.0 / 36.0).abs() < 0.02);
+    assert!((share(&|r| roll_psr_at(&b, &ms[0], START, 0, r)) - 15.0 / 36.0).abs() < 0.02);
+}
+
+#[test]
+fn snow_and_cold_cool_and_heat_burns() {
+    let (mut b, mut ms) = field();
+    let heat = |b: &Board, ms: &[Mech], built: u8, stored: i16| {
+        let mut u = ms.to_vec();
+        (u[0].heat, u[0].movement_heat, u[0].active_heat_sinks, u[0].double_heat_sinks) = (stored, built, 3, false);
+        crate::combat::resolve_heat_phase(b, &mut u, &mut Rng::new(1));
+        u[0].heat
+    };
+    assert_eq!(heat(&b, &ms, 4, 8), 9);
+    ms[0].weather.cooling = 3;
+    assert_eq!((heat(&b, &ms, 4, 8), heat(&b, &ms, 1, 8)), (6, 5), "the cold takes nothing from stored heat");
+    assert_eq!(ms[0].base_cooling(), ms[0].sink_cooling() + 3);
+    ms[0].weather.cooling = -3;
+    assert_eq!(heat(&b, &ms, 4, 8), 12);
+    ms[0].weather.cooling = 0;
+    b.get_mut(START).snow = true;
+    assert_eq!(heat(&b, &ms, 4, 8), 7);
+    ms[0].prone = true;
+    assert_eq!(heat(&b, &ms, 4, 8), 5);
+    ms[0].prone = false;
+    ms[0].internal[LOC_LL] = 0;
+    assert_eq!(snow_cooling(b.get(START), &ms[0]), 1);
+}
+
+#[test]
+fn nothing_catches_fire_in_rain_or_snow() {
+    let wood = Hex { woods: 1, ..Default::default() };
+    assert!(crate::fire_smoke::ignitable(wood));
+    assert!(!crate::fire_smoke::ignitable(Hex { rain: true, ..wood }) && !crate::fire_smoke::ignitable(Hex { snow: true, ..wood }));
+}
+
+/// Core p.117: a consciousness roll in the Movement Phase comes as soon as it is triggered. One left open stopped the next unit's turn.
+#[test]
+fn a_fall_from_the_damage_of_a_move_leaves_no_consciousness_roll_open() {
+    for (kind, from, jump) in [("magma", false, false), ("magma", true, false), ("magma", false, true), ("liquid", false, false), ("liquid", true, false)] {
+        let (mut b, mut ms) = field();
+        let h = b.get_mut(if from { START } else { north(1) });
+        (h.magma, h.acid) = (if kind == "magma" { 2 } else { 0 }, kind == "liquid");
+        ms[0].piloting = 7;
+        for leg in [LOC_LL, LOC_RL] { ms[0].armor[leg] = 1; } // critical hits, so rolls
+        let mv = pick(&b, &ms, |c| c.dest == north(1) && c.hexes_moved == 1 && (c.mode == MoveMode::Jump) == jump);
+        let (mut hurt, mut out) = (0, 0);
+        for seed in 0..4000 {
+            let mut u = ms.clone();
+            apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+            hurt += u32::from(u[0].alive && u[0].prone && u[0].pilot_hits > 0);
+            out += u32::from(u[0].alive && u[0].pilot_unconscious);
+            assert!(!u[0].alive || !u[0].pending_con_roll, "{kind} from {from} jump {jump} seed {seed}");
+        }
+        assert!(hurt > 0 && out > 0, "{kind} from {from} jump {jump}: {hurt} hurt, {out} unconscious");
+    }
+}
+
+// Core p.117: in the Movement Phase a Consciousness Roll is made as soon as it is due. A fall from the damage of magma or hazardous
+// liquid left it open, and the next decision of the round was refused ("pending consciousness").
+#[test]
+fn a_fall_from_the_damage_of_magma_rolls_for_consciousness_at_once() {
+    let (mut b, ms) = field();
+    b.get_mut(START).magma = 2;
+    b.get_mut(north(1)).magma = 2;
+    let through = pick(&b, &ms, |c| c.dest == north(2) && c.facing == 0 && c.mode == MoveMode::Walk && harm(&b, &ms[0], c) > 0);
+    for mv in [hold(&ms[0]), through] {
+        let (mut hurt, mut out) = (0, 0);
+        for seed in 0..7200 {
+            let mut u = ms.to_vec();
+            apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+            assert!(!u[0].pending_con_roll && !u[0].crew2.pending_con, "seed {seed}: a roll is left open");
+            assert!(crate::phase_history::movement_view(&u).is_ok(), "seed {seed}: the next unit cannot move");
+            hurt += u32::from(u[0].alive && u[0].prone && u[0].pilot_hits > 0);
+            out += u32::from(u[0].alive && u[0].pilot_unconscious);
+        }
+        assert!(hurt > 50 && out > 0, "the case was not met: {hurt} hurt, {out} out");
+    }
+}
+
+/// Core pp.117, 204: the critical hits of a failed booster come at the end of the move, still in the Movement Phase. In a fall from
+/// them every hit on the MechWarrior is rolled for as soon as it is dealt; the one roll for all hits of a phase is for the combat phases.
+#[test]
+fn a_fall_after_a_failed_booster_rolls_for_each_hit_at_once() {
+    let (b, ms) = field();
+    let mut before = ms[0];
+    before.piloting = 7;
+    let mut hit = before;
+    hit.internal[LOC_LL] = 0; // the leg is gone: a fall without a roll
+    let state = |m: &Mech, r: &Rng| (m.alive, m.pilot_hits, m.pilot_unconscious, m.pending_con_roll, m.armor, m.internal, r.clone().next_u64());
+    let (mut twice, mut unlike) = (0, 0);
+    for seed in 0..7200 {
+        let (mut m, mut r) = (hit, Rng::new(seed));
+        crate::combat::checks_after_hits(&b, &mut m, &before, &mut r);
+        let (mut fall, mut rf) = (hit, Rng::new(seed));
+        crate::combat::apply_fall(&b, &mut fall, 0, true, &mut rf);
+        assert_eq!(state(&m, &r), state(&fall, &rf), "seed {seed}: not a fall of the Movement Phase");
+        let (mut one, mut ro) = (hit, Rng::new(seed));
+        crate::combat::apply_fall(&b, &mut one, 0, false, &mut ro);
+        crate::combat::resolve_deferred_consciousness(&mut one, &mut ro);
+        twice += u32::from(m.alive && m.pilot_hits == 2);
+        unlike += u32::from(state(&m, &r) != state(&one, &ro));
+        // The whole of a failed MASC: no roll is left open for the next unit.
+        let (mut m, mut r) = (before, Rng::new(seed));
+        m.boosters[0].owed = true;
+        crate::boosters::settle(&b, &mut m, &mut r);
+        assert!(!m.alive || !m.pending_con_roll && !m.crew2.pending_con, "seed {seed}: a roll is left open");
+    }
+    assert!(twice > 50 && unlike > 50, "the case was not met: {twice} hit twice, {unlike} unlike one roll at the end");
+}
+
+// Core p.121, Gravity.
+#[test]
+fn every_jump_in_strange_gravity_needs_a_roll_at_one_easier() {
+    let (b, mut ms) = field();
+    let mv = pick(&b, &ms, |c| c.mode == MoveMode::Jump && c.dest == north(2));
+    assert_eq!((falls(&b, &ms, mv).0, count(&b, &ms[0], &mv)), (0.0, 0));
+    for tenths in [-3, 4] {
+        ms.iter_mut().for_each(|m| m.weather.gravity = tenths);
+        assert!((falls(&b, &ms, mv).0 - 3.0 / 36.0).abs() < 0.01); // 4 instead of 5
+        assert_eq!(count(&b, &ms[0], &mv), 1);
+        let walk = pick(&b, &ms, |c| c.mode == MoveMode::Walk && c.dest == north(2));
+        assert_eq!((falls(&b, &ms, walk).0, count(&b, &ms[0], &walk)), (0.0, 0));
+    }
+    let far = |ms: &[Mech]| menu(&b, ms).len();
+    let strange = far(&ms);
+    ms.iter_mut().for_each(|m| m.weather.gravity = 0);
+    assert_eq!(strange, far(&ms), "gravity changes no MP");
+}
+
+#[test]
+fn a_fall_does_its_damage_times_gravity_rounded_up() {
+    let (mut b, mut ms) = field();
+    ms[0].tonnage = 60;
+    let loss = |b: &Board, m: &Mech, levels: u8| {
+        let mut u = *m;
+        crate::combat::apply_fall(b, &mut u, levels, true, &mut Rng::new(3));
+        m.total_armor() as i32 - u.total_armor() as i32
+    };
+    for (tenths, here, two_down) in [(0, 6, 18), (3, 8, 24), (-8, 2, 4), (10, 12, 36), (-9, 1, 2)] {
+        ms[0].weather.gravity = tenths;
+        assert_eq!((loss(&b, &ms[0], 0), loss(&b, &ms[0], 2)), (here, two_down), "{tenths}");
+        assert_eq!(i32::from(ms[0].fall_damage()), here);
+    }
+    b.get_mut(START).water = 1;
+    ms[0].weather.gravity = 5;
+    assert_eq!(loss(&b, &ms[0], 0), 5); // 6, half of it in water, 4.5
+}
+
+// Core p.47: "Multiple terrain types can occur in the same hex [...] all modifiers (including Piloting Skill Rolls required) are
+// cumulative." Every pair costs what its two terrains cost, dry and under water, on the level and up a level.
+#[test]
+fn two_terrains_in_one_hex_add_up() {
+    let clear = Hex::default();
+    let stone = |rough: bool, rubble: bool| Hex { rough: rough || rubble, rubble, rough_too: rough && rubble, ..clear };
+    // (terrain, MP, rolls on the level, rolls with a level change)
+    let kinds = [
+        (stone(true, false), 1, 0, 0), (stone(false, true), 1, 1, 1), (Hex { woods: 1, ..clear }, 1, 0, 0), (Hex { woods: 2, ..clear }, 2, 0, 0),
+        (Hex { swamp: true, ..clear }, 1, 0, 0), (Hex { magma: 2, ..clear }, 1, 0, 0), (Hex { sand: true, ..clear }, 0, 0, 1),
+        (Hex { mud: true, ..clear }, 0, 0, 0), (Hex { snow: true, ..clear }, 0, 0, 0),
+    ];
+    let join = |a: Hex, b: Hex| Hex {
+        woods: a.woods.max(b.woods), swamp: a.swamp || b.swamp, magma: a.magma.max(b.magma), sand: a.sand || b.sand,
+        mud: a.mud || b.mud, snow: a.snow || b.snow, ..stone(a.rough && !a.rubble || b.rough && !b.rubble, a.rubble || b.rubble)
+    };
+    for (i, &(a, mp_a, flat_a, up_a)) in kinds.iter().enumerate() {
+        for &(b, mp_b, flat_b, up_b) in &kinds[i + 1..] {
+            if a.woods > 0 && b.woods > 0 { continue; } // light and heavy woods are one terrain
+            for (water, climb) in [(0u8, 0i8), (0, 1), (1, 1), (2, 2)] {
+                let to = Hex { water, elevation: if water > 0 { 0 } else { climb }, ..join(a, b) };
+                let step = i32::from(climb) + 1 + i32::from(water);
+                assert_eq!(step_mp_cost(clear, to, 2).map(i32::from), Some(step + mp_a + mp_b), "{to:?}");
+                assert_eq!(step_rolls(clear, to), if climb == 0 { flat_a + flat_b } else { up_a + up_b }, "{to:?}");
+            }
+        }
+    }
+    // As a board file writes it, in either order; along a road the rubble alone is free, as before.
+    for text in ["rough:1;rubble:1", "rubble:1;rough:1"] {
+        let b = Board::from_megamek_board_str(&format!("size 1 1\nhex 0101 0 \"{text}\" \"\"\nend")).unwrap();
+        let h = b.get(Coord::new(0, 0));
+        assert_eq!(h, stone(true, true), "{text}");
+        let road = Hex { road: true, ..clear };
+        assert_eq!((step_mp_cost(clear, h, 2), step_mp_cost(road, Hex { road: true, ..h }, 2)), (Some(3), Some(2)));
+    }
+    // The menu charges it: two such hexes to the north are 6 MP.
+    let (mut b, ms) = field();
+    for n in 1..=2 {
+        *b.get_mut(north(n)) = stone(true, true);
+        for side in [-1, 1] { b.get_mut(Coord::new(START.x + side, START.y - n + 1)).pit = true; b.get_mut(Coord::new(START.x + side, START.y - n)).pit = true; }
+    }
+    assert_eq!(pick(&b, &ms, |c| c.dest == north(2) && c.mode != MoveMode::Jump && c.facing == 0).mp_spent, 6);
+}
+
+// Core pp.51, 127: "Submerging one or more locations without armor will automatically breach those locations", in the hex where a unit
+// walks on too. A breached leg is a destroyed one: the 'Mech falls there and its move is over.
+#[test]
+fn a_bare_leg_floods_in_the_entry_hex() {
+    let (mut b, mut ms) = field();
+    ms[0].walk_on = 3; // south
+    ms[0].armor[LOC_LL] = 0;
+    for x in 0..12 { b.get_mut(Coord::new(x, 11)).water = 1; }
+    for (mode, dry) in [(MoveMode::Walk, false), (MoveMode::Walk, true), (MoveMode::Run, false)] {
+        let mut b = b.clone();
+        if dry { for x in 0..12 { b.get_mut(Coord::new(x, 11)).water = 0; } }
+        let all = menu(&b, &ms);
+        let mv = *all.iter().filter(|c| c.mode == mode && c.hexes_moved >= 2).min_by_key(|c| c.mp_spent).unwrap();
+        assert_eq!(crate::move_paths::path_psrs(&b, &ms[0], &mv) >= crate::move_paths::CERTAIN_FALL, !dry);
+        for seed in 0..200 {
+            let mut u = ms.clone();
+            apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+            if dry {
+                assert!(!u[0].leg_flooded(LOC_LL) && !u[0].prone && u[0].pos == mv.dest);
+            } else {
+                assert!(!u[0].alive || u[0].leg_flooded(LOC_LL) && u[0].prone && u[0].pos.y == 11 && !u[0].mid_move(),
+                    "{mode:?} {seed} {} {} {} {:?}", u[0].leg_flooded(LOC_LL), u[0].prone, u[0].mid_move(), u[0].internal);
+            }
+        }
+    }
+}
+
+// Core pp.110, 111: "20+ damage in one phase" is one roll at +1, in the Movement Phase too, and falls are no exception. It is made when
+// the phase ends, as in MegaMek, by a 'Mech that stands.
+#[test]
+fn twenty_points_in_the_movement_phase_need_a_roll_at_its_end() {
+    let (b, mut ms) = field();
+    ms[1].moved_this_turn = true;
+    let stay = *menu(&b, &ms).iter().find(|c| c.mode == MoveMode::Stationary && !c.end_prone).unwrap();
+    let share_of = |k: usize, change: fn(&mut Vec<Mech>)| {
+        let mut n = 0;
+        for seed in 0..7200 {
+            let mut u = ms.clone();
+            change(&mut u);
+            let lay = u[k].prone;
+            apply_move(&b, &mut u, 0, stay, &mut Rng::new(seed));
+            n += i32::from(u[k].prone && !lay);
+        }
+        f64::from(n) / 7200.0
+    };
+    let share = |change| share_of(0, change);
+    // Piloting 5 and +1: 2 to 5 fail, 10 of 36, once
+    assert!((share(|u| u[0].damage_taken_this_phase = 20) - 10.0 / 36.0).abs() < 0.02);
+    assert!((share(|u| u[0].damage_taken_this_phase = 45) - 10.0 / 36.0).abs() < 0.02);
+    assert_eq!(share(|u| u[0].damage_taken_this_phase = 19), 0.0);
+    assert_eq!(share(|u| (u[0].damage_taken_this_phase, u[1].moved_this_turn) = (20, false)), 0.0, "another unit is still to move");
+    // The last move settles it for a unit that moved before.
+    assert!((share_of(1, |u| u[1].damage_taken_this_phase = 20) - 10.0 / 36.0).abs() < 0.02);
+    // Two falls of a 100-ton 'Mech on level ground make 20 points.
+    let mut heavy = ms[0];
+    (heavy.tonnage, heavy.armor) = (100, [60; 11]);
+    for _ in 0..2 { crate::combat::apply_fall(&b, &mut heavy, 0, true, &mut Rng::new(4)); }
+    assert_eq!((heavy.damage_taken_this_phase, heavy.prone), (20, true));
 }

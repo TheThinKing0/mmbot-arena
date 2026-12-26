@@ -1,0 +1,408 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3710,8 +3710,8 @@ public class MoveStep implements Serializable {
+                 (moveMode != EntityMovementMode.QUAD_SWIM) &&
+                 getClearance() == 0) {
+                 mp += destHex.movementCost(getEntity());
+-            } else if (isSwampUnderWater(destHex)) {
+-                mp += destHex.getTerrain(Terrains.SWAMP).movementCost(getEntity());
++            } else if ((elevation < 0) && getEntity().isOnGroundOf(destHex, elevation)) {
++                mp += terrainUnderWaterCost(destHex);
+             }
+ 
+             // if this is an amphibious unit crossing water, increment movement cost by 1
+@@ -4792,11 +4792,16 @@ public class MoveStep implements Serializable {
+         return false;
+     }
+ 
+-    /** Core p.127: does the Mek walk on the bottom of a water hex that is a swamp too? */
+-    private boolean isSwampUnderWater(Hex hex) {
+-        return (entity instanceof Mek) && !movementMode.isBipedSwim() && !movementMode.isQuadSwim()
+-              && (elevation < 0) && (elevation == -hex.depth()) && hex.containsTerrain(Terrains.SWAMP)
+-              && Game.rulesManager.getRulesTerrain().isSwampOnlySlowForMeks();
++    /** The MP of the terrain on the bottom of a water hex, beside those of the water itself (Core pp.47, 48). */
++    private int terrainUnderWaterCost(Hex hex) {
++        int cost = 0;
++        for (int terrain : new int[] { Terrains.SWAMP, Terrains.ROUGH, Terrains.RUBBLE, Terrains.WOODS,
++                                       Terrains.JUNGLE }) {
++            if (hex.containsTerrain(terrain)) {
++                cost += hex.getTerrain(terrain).movementCost(getEntity());
++            }
++        }
++        return cost;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -209,4 +209,9 @@ public abstract class RulesTerrain {
+     public boolean isHazardousLiquidAsPrinted() {
+         return false;
+     }
++
++    /** Whether the terrain on the bottom of a water hex costs a Mek that walks there MP and calls for its rolls. */
++    public boolean isTerrainCountedUnderWater() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -201,4 +201,10 @@ public class CoreRulesTerrain extends RulesTerrain {
+     public boolean isHazardousLiquidAsPrinted() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.47, 123 */
++    @Override
++    public boolean isTerrainCountedUnderWater() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9614,7 +9614,7 @@ public abstract class Entity extends TurnOrdered
+             ((moveType != EntityMovementType.MOVE_JUMP) || isLastStep) &&
+             (curHex.terrainLevel(Terrains.RUBBLE) > 0) &&
+             !isPavementStep &&
+-            (step.getElevation() == 0) &&
++            isOnGroundOf(curHex, step.getElevation()) &&
+             canFall()) {
+             adjustDifficultTerrainPSRModifier(roll);
+             if ((curHex.terrainLevel(Terrains.RUBBLE) > 5)
+@@ -9632,13 +9632,24 @@ public abstract class Entity extends TurnOrdered
+         return roll;
+     }
+ 
++    /**
++     * Does the ground of the hex count for this unit at this elevation? For a Mek that walks on the bottom of water it
++     * does too (Core pp.47, 123).
++     */
++    public boolean isOnGroundOf(Hex hex, int elevation) {
++        return (elevation == 0) || ((elevation < 0) && (elevation == -hex.depth()) && (this instanceof Mek)
++              && !getMovementMode().isBipedSwim() && !getMovementMode().isQuadSwim()
++              && Game.rulesManager.getRulesTerrain().isTerrainCountedUnderWater());
++    }
++
+     /** The roll of a Mek that enters a sand hex on the ground with a level change (Core p.122). */
+     public PilotingRollData checkSandMove(MoveStep step, EntityMovementType moveType, Hex lastHex, int lastElevation,
+           Hex curHex, Coords lastPos, Coords curPos, boolean isPavementStep) {
+         PilotingRollData roll = getBasePilotingRoll(moveType);
+         if (!lastPos.equals(curPos) && (moveType != EntityMovementType.MOVE_JUMP) && !isPavementStep
+               && (this instanceof Mek) && canFall() && curHex.containsTerrain(Terrains.SAND)
+-              && (step.getElevation() == 0) && (lastHex.getLevel() + lastElevation != curHex.getLevel())
++              && isOnGroundOf(curHex, step.getElevation())
++              && (lastHex.getLevel() + lastElevation != curHex.getLevel() + step.getElevation())
+               && Game.rulesManager.getRulesTerrain().isSandRolledForLevelChange()) {
+             addPilotingModifierForTerrain(roll, curPos, step.getBoardId());
+             roll.append(new PilotingRollData(getId(), 0, "entering sand with a level change"));
+@@ -9657,7 +9668,7 @@ public abstract class Entity extends TurnOrdered
+         PilotingRollData roll = getBasePilotingRoll(moveType);
+         boolean runs = (moveType == EntityMovementType.MOVE_RUN) || (moveType == EntityMovementType.MOVE_SPRINT);
+         if (runs && (this instanceof BipedMek) && !step.isProne() && hex.containsTerrain(Terrains.MUD)
+-              && (step.getElevation() == 0)
++              && isOnGroundOf(hex, step.getElevation())
+               && isEndOfFacingChange(step, steps)
+               && Game.rulesManager.getRulesTerrain().isMudOnlySlipperyForMeks()) {
+             roll.append(new PilotingRollData(getId(), -1, "changing facing in mud"));
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1728,6 +1728,15 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                         entity.setElevation(currElevation);
+                     }
+                 }
++                // then that for rubble on the bottom, unless the Mek jumped on the spot
++                if ((prevStep.getElevation() < 0)
++                      && (!curPos.equals(md.getStartCoords()) || md.contains(MoveStepType.DEPLOY))) {
++                    rollTarget = entity.checkRubbleMove(prevStep, overallMoveType, curHex, curPos.translated(0), curPos,
++                          true, false);
++                    if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++                        gameManager.doSkillCheckInPlace(entity, rollTarget);
++                    }
++                }
+                 if (waterLevel > 1) {
+                     // Any swarming infantry will be destroyed.
+                     gameManager.drownSwarmer(entity, curPos);
+@@ -4074,7 +4083,9 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                                                 curPos,
+                                                 isLastStep,
+                                                 isPavementStep);
+-            if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++            // Landing in water: the roll for the water comes first, at the end of the move
++            boolean isLandingUnderWater = (overallMoveType == EntityMovementType.MOVE_JUMP) && (step.getElevation() < 0);
++            if ((rollTarget.getValue() != TargetRoll.CHECK_FALSE) && !isLandingUnderWater) {
+                 if ((entity instanceof Mek) && Game.rulesManager.getRulesTerrain().isRubbleRolledInTheHexEntered()) {
+                     gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
+                 } else {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10371,10 +10371,10 @@ public class TWGameManager extends AbstractGameManager {
+                 }
+             }
+         }
+-        if ((entity == attackerOnItsOwnMove) && (entity instanceof Mek) && (entity.getElevation() == 0)
++        if ((entity == attackerOnItsOwnMove) && (entity instanceof Mek) && entity.isOnGroundOf(destHex, entity.getElevation())
+               && Game.rulesManager.getRulesMovement().isAttackerRollingForGroundEntered()) {
+             boolean isLevelChanged = !entity.isMakingDfa()
+-                  && ((srcHex.getLevel() + oldElev) != destHex.getLevel());
++                  && ((srcHex.getLevel() + oldElev) != (destHex.getLevel() + entity.getElevation()));
+             rollForGroundEntered(entity, srcHex, destHex, isLevelChanged, displacementReport);
+         }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/TerrainUnderWaterTest.java
+@@ -0,0 +1,236 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.client.ui.SharedUtility;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.47, 48, 50, 122-124: the terrain on the bottom of a water hex. Every die shows the given face. */
++class TerrainUnderWaterTest {
++
++    private static final class FixedDice extends MMRandom {
++        private final int face;
++        private int rolls;
++
++        private FixedDice(int face) {
++            this.face = face;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            rolls++;
++            return Math.min(face, maxValue) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private static final String CORE = OptionsConstants.RULES_CORE;
++    private static final String TOTAL_WARFARE = OptionsConstants.RULES_TW;
++    private static final MoveStepType AHEAD = MoveStepType.FORWARDS;
++    private static final MoveStepType RIGHT = MoveStepType.TURN_RIGHT;
++    private static final MoveStepType JUMP = MoveStepType.START_JUMP;
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private OfflineGameManager manager;
++    private Game game;
++    private Entity mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    /** A Wolverine (5/8/5, Piloting 5) at the south end of a 1 x 8 strip, facing the hex under test and one more like it. */
++    private void place(String rules, String terrain, int depth) {
++        manager = new OfflineGameManager();
++        game = manager.getGame();
++        game.initializeRulesManager(rules);
++        String wet = terrain + (terrain.isEmpty() || (depth == 0) ? "" : ";") + ((depth == 0) ? "" : "water:" + depth);
++        StringBuilder board = new StringBuilder("size 1 8\n");
++        for (int y = 1; y <= 8; y++) {
++            board.append(String.format("hex 01%02d 0 \"%s\" \"\"\n", y, ((y == 7) || (y == 6)) ? wet : ""));
++        }
++        game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        game.setCurrentRound(2);
++        Player player = new Player(0, "Player");
++        game.addPlayer(0, player);
++        mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 7));
++        mek.setFacing(0);
++        mek.setSecondaryFacing(0);
++        mek.setDeployed(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++    }
++
++    private MovePath path(MoveStepType... steps) {
++        MovePath path = new MovePath(game, mek);
++        for (MoveStepType step : steps) {
++            path.addStep(step);
++        }
++        return path;
++    }
++
++    /** Moves with every die on the given face and returns the number of 2D6 rolls. */
++    private int move(int face, MoveStepType... steps) {
++        MovePath path = path(steps);
++        assertTrue(path.isMoveLegal(), "Control: a legal move");
++        FixedDice dice = new FixedDice(face);
++        Compute.setRNG(dice);
++        new MovePathHandler(manager, mek, path, null).processMovement();
++        return dice.rolls / 2;
++    }
++
++    /** All rolls passed: their number, the Mek on its feet on the bottom, and the same number in the client's warning. */
++    private void assertRolls(int expected, String terrain, int depth, MoveStepType... steps) {
++        place(CORE, terrain, depth);
++        assertEquals(expected, SharedUtility.getPSRList(path(steps)).size(), "warnings, " + terrain);
++        assertEquals(expected, move(3, steps), terrain);
++        assertTrue(!mek.isProne() && (mek.getElevation() == -depth));
++    }
++
++    private void assertFallsNoLevels(int row) {
++        assertTrue(mek.isProne());
++        assertEquals(new Coords(0, row), mek.getPosition());
++        assertEquals(-1, mek.getElevation());
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "'', 0", "mud:1, 0", "sand:1, 0", "swamp:1, 1", "rough:1, 1", "rubble:1, 1",
++                 "woods:1;foliage_elev:2, 1", "woods:2;foliage_elev:2, 2", "jungle:1;foliage_elev:2, 1",
++                 "jungle:2;foliage_elev:2, 2", "rough:1;woods:1;foliage_elev:2, 2" })
++    void coreTheMPAddUp(String terrain, int extra) {
++        int[] water = { 1, 3, 5 };  // the hex, its depth and the levels down
++        for (int depth = 0; depth <= 2; depth++) {
++            place(CORE, terrain, depth);
++            assertEquals(water[depth] + extra, path(AHEAD).getMpUsed(), terrain + ", Depth " + depth);
++        }
++        place(TOTAL_WARFARE, terrain, 1);
++        assertEquals(3, path(AHEAD).getMpUsed(), "Total Warfare control");
++    }
++
++    @Test
++    void coreAWalkRollsForRubbleAndForSandWithALevelChange() {
++        assertRolls(0, "", 1, AHEAD);
++        assertRolls(1, "rubble:1", 1, AHEAD);
++        assertRolls(1, "sand:1", 1, AHEAD);
++        assertRolls(1, "sand:1", 1, AHEAD, AHEAD);
++        assertRolls(0, "sand:1", 0, AHEAD);
++        assertRolls(0, "mud:1", 1, AHEAD, RIGHT);
++    }
++
++    @Test
++    void coreARunRollsForTheWaterToo() {
++        assertRolls(1, "", 1, AHEAD, RIGHT, RIGHT, RIGHT);
++        assertRolls(2, "rubble:1", 1, AHEAD, RIGHT, RIGHT, RIGHT);
++        assertRolls(2, "mud:1", 1, AHEAD, RIGHT, RIGHT, RIGHT);
++    }
++
++    @Test
++    void coreAJumpRollsForTheWaterAndTheRubble() {
++        assertRolls(1, "", 1, JUMP, AHEAD);
++        assertRolls(2, "rubble:1", 1, JUMP, AHEAD);
++        assertRolls(2, "rubble:1", 1, JUMP, AHEAD, RIGHT);
++        assertRolls(1, "sand:1", 1, JUMP, AHEAD);
++    }
++
++    /** 55 tons: 6 points, halved in water. */
++    @Test
++    void coreAFailedRollIsAFallOnTheBottom() {
++        for (String terrain : new String[] { "rubble:1", "sand:1" }) {
++            place(CORE, terrain, 1);
++            int armor = mek.getTotalArmor();
++            move(2, AHEAD);
++            assertFallsNoLevels(6);
++            assertEquals(3, armor - mek.getTotalArmor(), terrain);
++        }
++    }
++
++    @Test
++    void totalWarfareRollsForTheWaterOnly() {
++        for (String terrain : new String[] { "", "rubble:1", "sand:1" }) {
++            place(TOTAL_WARFARE, terrain, 1);
++            assertEquals(1, move(6, AHEAD), terrain);
++        }
++    }
++}
+--- a/megamek/unittests/megamek/server/totalWarfare/AttackerOwnMoveIntoRubbleTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/AttackerOwnMoveIntoRubbleTest.java
+@@ -217,6 +217,16 @@ class AttackerOwnMoveIntoRubbleTest {
+         assertEquals(0, rolls(attacker, "sand"));
+     }
+ 
++    /** Core p.47: on the bottom of water the rubble and the sand count too. */
++    @Test
++    void coreAChargerRollsOnTheBottomOfWaterToo() {
++        charge(OptionsConstants.RULES_CORE, EntityMovementType.MOVE_WALK, "0 \"rubble:1;water:1\"");
++        assertEquals(-1, attacker.getElevation());
++        assertEquals(1, rolls(attacker, "Rubble"));
++        charge(OptionsConstants.RULES_CORE, EntityMovementType.MOVE_WALK, "0 \"sand:1;water:1\"");
++        assertEquals(1, rolls(attacker, "sand"));
++    }
++
+     @Test
+     void coreADeathFromAboveAttackerRollsWhereItLands() {
+         deathFromAbove(OptionsConstants.RULES_CORE, new Sixes());

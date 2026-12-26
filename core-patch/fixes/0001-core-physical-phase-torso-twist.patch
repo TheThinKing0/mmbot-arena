@@ -39,7 +39,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -12317,6 +12317,10 @@
+@@ -12344,6 +12344,10 @@
              EntityAction action = i.nextElement();
              if (action.getEntityId() != entityId) {
                  toKeep.addElement(action);
@@ -50,7 +50,7 @@
              } else if (allowed > 0) {
                  toKeep.addElement(action);
                  if (!(action instanceof SearchlightAttackAction)) {
-@@ -12332,6 +12336,16 @@
+@@ -12359,6 +12363,16 @@
          for (EntityAction entityAction : toKeep) {
              game.addAction(entityAction);
          }

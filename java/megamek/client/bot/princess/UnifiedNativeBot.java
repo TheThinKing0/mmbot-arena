@@ -61,7 +61,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     private static final MMLogger LOGGER = MMLogger.create(UnifiedNativeBot.class);
     private static final long DEFAULT_PLANNING_SEED = 6119013L;
     /** The most threads council.exe accepts. Queen decides on one. */
-    private static final int COUNCIL_MAX_THREADS = 8;
+    private static final int MAX_THREADS = 8;
     private static final Pattern SHA_WORD = Pattern.compile("\\bsha(?:-?256)?\\b");
     private static final Pattern DIR_WORD = Pattern.compile("\\b(?:dir|directory)\\b");
     private static final String[] COMPASS_FACINGS = { "N", "NE", "SE", "S", "SW", "NW" };
@@ -78,6 +78,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     private volatile ClientGUI uiRef;
     private volatile Path verifiedExe;
+    volatile String verifiedSha256;
     private volatile String exeFailure;
     private volatile boolean exeChecked;
 
@@ -94,7 +95,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     private volatile int pendingPhysicalActor = Entity.NONE;
     private volatile int physicalEchoCount;
 
-    /** The units given a place in the zone "Any", by game, round and unit. */
+    /** The units given a place, by game, round and unit. */
     private final java.util.Set<String> placed = ConcurrentHashMap.newKeySet();
 
     private Board checkedBoard;
@@ -229,7 +230,7 @@ public class UnifiedNativeBot extends PrincessFixed {
                 throw new LeagueSeat.Refusal("Could not find native executable for role '" + role
                       + "' under " + nativeDir + " (checked " + candidates + ")");
             }
-            LeagueSeat.verifyExecutable(role, found);
+            verifiedSha256 = LeagueSeat.verifyExecutable(role, found);
             this.verifiedExe = found;
             this.exeFailure = null;
             LOGGER.info("{}: verified native executable {} (role={})", getName(), found, role);
@@ -286,14 +287,14 @@ public class UnifiedNativeBot extends PrincessFixed {
      * -Dmegamek.bots.threads overrides the default.
      */
     static int programThreads(AIType type, String override, int cores) {
-        if (type != AIType.COUNCIL) {
+        if (type != AIType.COUNCIL && type != AIType.QUEEN) {
             return 1;
         }
         int wanted = cores - 2;
         if (override != null && override.strip().matches("[0-9]{1,4}")) {
             wanted = Integer.parseInt(override.strip());
         }
-        return Math.clamp(wanted, 1, COUNCIL_MAX_THREADS);
+        return Math.clamp(wanted, 1, MAX_THREADS);
     }
 
     private static int physicalCores() {
@@ -305,7 +306,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     }
 
     private int programThreads() {
-        if (aiType != AIType.COUNCIL) {
+        if (aiType != AIType.COUNCIL && aiType != AIType.QUEEN) {
             return 1;
         }
         String override = System.getProperty("megamek.bots.threads", System.getenv("MEGAMEK_BOT_THREADS"));
@@ -598,6 +599,12 @@ public class UnifiedNativeBot extends PrincessFixed {
         return !closed && getGame() != null && wholeGameReason() == null && !hasLiveEnemy();
     }
 
+    /** False for a bot whose units are gone while its allies fight on. */
+    private boolean hasUnit() {
+        return getGame().getEntitiesVector().stream().anyMatch(unit -> unit.getOwnerId() == localPlayerNumber
+              && !unit.isDestroyed() && !unit.isDoomed() && !unit.getCrew().isDead());
+    }
+
     private boolean hasLiveEnemy() {
         Player me = getLocalPlayer();
         Game currentGame = getGame();
@@ -622,7 +629,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     @Override
     protected void initMovement() {
         super.initMovement();
-        if (!programPlays() || noEnemyLeft()) {
+        if (!programPlays() || noEnemyLeft() || !hasUnit()) {
             return;
         }
         try (var ignored = LeagueSeat.bind(this)) {
@@ -758,11 +765,12 @@ public class UnifiedNativeBot extends PrincessFixed {
             GameTurn turn = currentGame.getTurnForPlayer(localPlayerNumber);
             Entity unit = getEntityToDeploy(turn);
             if (unit instanceof BipedMek && programPlays()) {
-                NativeDeployment.Placement order = NativeDeployment.choose(currentGame, unit);
-                // The server hands a turn back if it refuses a place in the zone "Any"; Princess Fixed knows of refused hexes.
-                boolean refused = unit.getStartingPos() == Board.START_ANY
-                      && !placed.add(getGameId() + ":" + currentGame.getCurrentRound() + ":" + unit.getId());
-                if (order != null && !refused) {
+                NativeDeployment.Placement order = programPlacement();
+                if (order == null) {
+                    order = NativeDeployment.choose(currentGame, unit);
+                }
+                // The server hands a turn back if it refuses a place; Princess Fixed knows of refused hexes.
+                if (order != null && placed.add(getGameId() + ":" + currentGame.getCurrentRound() + ":" + order.actor())) {
                     deploy(order.actor(), order.hex(), order.board(), order.facing(), order.elevation(),
                           List.of(), false);
                     return;
@@ -772,6 +780,26 @@ public class UnifiedNativeBot extends PrincessFixed {
             notifyFallback("deployment", failure);
         }
         super.calculateDeployment();
+    }
+
+    /** The bot program's choice of unit, hex and facing, or null: then the unit goes where {@link NativeDeployment} puts it. */
+    private NativeDeployment.Placement programPlacement() {
+        String reason;
+        try (var ignored = LeagueSeat.bind(this)) {
+            NativeDeployment.Placement order = DeployWire.choose(this);
+            if (order != null) {
+                recordDecision("DEPLOYMENT", order.actor(), "dest=" + order.hex() + " f=" + order.facing());
+            }
+            return order;
+        } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
+            if (failure instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            LOGGER.warn("{}: [{}] the bot program placed no unit: {}", getName(), role, failure.toString());
+            reason = humanFallbackReason(failure, failure.getMessage());
+        }
+        BotDecisionLog.record(getGame().getCurrentRound(), "deployment", activeTurnEntityId(), aiType.displayName(), true, reason, "");
+        return null;
     }
 
     private boolean tryManualDeploymentPrompt() {

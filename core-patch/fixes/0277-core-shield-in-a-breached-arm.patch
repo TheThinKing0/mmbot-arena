@@ -1,0 +1,140 @@
+--- a/megamek/src/megamek/common/equipment/MiscMounted.java
++++ b/megamek/src/megamek/common/equipment/MiscMounted.java
+@@ -37,6 +37,7 @@ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Messages;
+ import megamek.common.equipment.enums.MiscTypeFlag;
++import megamek.common.game.Game;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ 
+@@ -162,25 +163,7 @@ public class MiscMounted extends Mounted<MiscType> {
+                 }
+             }
+         }
+-        if (entity.hasSystem(Mek.ACTUATOR_SHOULDER, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_SHOULDER,
+-              location)) {
+-            base -= 2;
+-        }
+-
+-        if (entity.hasSystem(Mek.ACTUATOR_LOWER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_LOWER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_UPPER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_HAND, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_HAND,
+-              location)) {
+-            base--;
+-        }
+-
+-        return Math.max(0, base);
++        return Math.max(0, base - lossByArmActuators(entity, location));
+     }
+ 
+     /**
+@@ -222,25 +205,34 @@ public class MiscMounted extends Mounted<MiscType> {
+                 }
+             }
+         }
+-        if (entity.hasSystem(Mek.ACTUATOR_SHOULDER, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_SHOULDER,
+-              location)) {
+-            base -= 2;
+-        }
++        return Math.max(0, base - lossByArmActuators(entity, location) - damageTaken);
++    }
+ 
+-        if (entity.hasSystem(Mek.ACTUATOR_LOWER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_LOWER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_UPPER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_HAND, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_HAND,
+-              location)) {
+-            base--;
++    /**
++     * What the lost actuators of its arm take from a shield's absorption and capacity: 2 for the shoulder, 1 for each other
++     * one. Core pp.127, 195-196: only hits count, and a hull breach is none.
++     */
++    private static int lossByArmActuators(Entity entity, int location) {
++        boolean onlyHits = Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach();
++        int loss = 0;
++        for (int system : new int[] { Mek.ACTUATOR_SHOULDER, Mek.ACTUATOR_UPPER_ARM, Mek.ACTUATOR_LOWER_ARM,
++                                      Mek.ACTUATOR_HAND }) {
++            if (entity.hasSystem(system, location) && !entity.hasWorkingSystem(system, location)
++                  && !(onlyHits && isIntact(entity, system, location))) {
++                loss += (system == Mek.ACTUATOR_SHOULDER) ? 2 : 1;
++            }
+         }
++        return loss;
++    }
+ 
+-        return Math.max(0, base - damageTaken);
++    private static boolean isIntact(Entity entity, int system, int location) {
++        for (int slot = 0; slot < entity.getNumberOfCriticalSlots(location); slot++) {
++            CriticalSlot cs = entity.getCritical(location, slot);
++            if ((cs != null) && (cs.getType() == CriticalSlot.TYPE_SYSTEM) && (cs.getIndex() == system)) {
++                return !cs.isDamaged() && !cs.isMissing();
++            }
++        }
++        return false;
+     }
+ 
+     public int getDamageTaken() {
+--- a/megamek/unittests/megamek/server/totalWarfare/ShieldAndSpikesExceptionsTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/ShieldAndSpikesExceptionsTest.java
+@@ -52,6 +52,7 @@ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.RulesManager;
+@@ -165,10 +166,14 @@ class ShieldAndSpikesExceptionsTest {
+     }
+ 
+     private MiscMounted shield() throws Exception {
++        return shield("ISMediumShield");
++    }
++
++    private MiscMounted shield(String name) throws Exception {
+         for (int slot = 4; slot < target.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); slot++) {
+             target.setCritical(Mek.LOC_LEFT_ARM, slot, null);
+         }
+-        return (MiscMounted) target.addEquipment(EquipmentType.get("ISMediumShield"), Mek.LOC_LEFT_ARM);
++        return (MiscMounted) target.addEquipment(EquipmentType.get(name), Mek.LOC_LEFT_ARM);
+     }
+ 
+     private static int points(Entity unit) {
+@@ -200,6 +205,25 @@ class ShieldAndSpikesExceptionsTest {
+         assertEquals(damage, before - points(target));
+     }
+ 
++    /** Core pp.127, 195-196: a breach by water is no hit on the arm's actuators; an actuator that was hit takes its point. */
++    @ParameterizedTest
++    @CsvSource({ "CORE, ISSmallShield, false, 6", "CORE, ISMediumShield, false, 4", "CORE, ISLargeShield, false, 2",
++                 "CORE, ISMediumShield, true, 5", "TW, ISMediumShield, false, 9" })
++    void armBreachedUnderWater(String rules, String name, boolean isActuatorHit, int damage) throws Exception {
++        setUp(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        shield(name);
++        if (isActuatorHit) {
++            target.getCritical(Mek.LOC_LEFT_ARM, 2).setDestroyed(true);
++        }
++        target.setArmor(0, Mek.LOC_LEFT_ARM);
++        target.setLocationStatus(Mek.LOC_LEFT_ARM, ILocationExposureStatus.WET);
++        gameManager.breachCheck(target, Mek.LOC_LEFT_ARM, null);
++        assertEquals(ILocationExposureStatus.BREACHED, target.getLocationStatus(Mek.LOC_LEFT_ARM));
++        int before = points(target);
++        gameManager.damageEntity(target, new HitData(Mek.LOC_LEFT_ARM), 9);
++        assertEquals(damage, before - points(target));
++    }
++
+     /** A punch of 10 at the right torso */
+     @ParameterizedTest
+     @CsvSource({ "CORE, 6, 2", "TW, 10, 0" })

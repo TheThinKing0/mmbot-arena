@@ -5,7 +5,7 @@ Make a MegaMek source tree with the Core Rulebook fixes applied.
   .\make-patched.ps1 MEGAMEK_DIR [-Commit] [-Build] [-Test]
 
   -Clone DIR    clone MegaMek into DIR\megamek (DIR is created and must not exist yet)
-  -Ref REF      commit, tag or branch to check out after cloning (default: 0ac3c79, the commit the fixes are
+  -Ref REF      commit, tag or branch to check out after cloning (default: 32eca55, the commit the fixes are
                 cut against; "main" is MegaMek's current development line, which the nightly builds come from)
   MEGAMEK_DIR   use an existing MegaMek checkout instead (it must have no uncommitted changes)
   -Commit       commit each fix on its own (message: the fix's title); with -Clone, on a new branch core-rules
@@ -22,7 +22,7 @@ The same script for sh: make-patched.sh. If PowerShell refuses to run scripts:
 param(
     [Parameter(Position = 0)][string]$MegaMek = '',
     [string]$Clone = '',
-    [string]$Ref = '0ac3c79d3818d11e37341186fe885e2119ddd973',
+    [string]$Ref = '32eca550339e172153cac4db084e228dd80cc945',
     [string]$DataRef = 'main',
     [switch]$Commit,
     [switch]$Build,
@@ -30,7 +30,7 @@ param(
     [switch]$Help
 )
 
-$PinShort = '0ac3c79'
+$PinShort = '32eca55'
 $MegaMekUrl = 'https://github.com/MegaMek/megamek.git'
 $MmDataUrl = 'https://github.com/MegaMek/mm-data.git'
 $Fixes = Join-Path $PSScriptRoot 'fixes'

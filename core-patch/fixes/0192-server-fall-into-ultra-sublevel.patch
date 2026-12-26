@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9921,6 +9921,14 @@
+@@ -9948,6 +9948,14 @@
              src = origSrc;
              dest = origDest;
          }

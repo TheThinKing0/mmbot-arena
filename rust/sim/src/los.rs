@@ -107,6 +107,17 @@ pub fn compute_los(
     sight(board,attacker,attacker_prone,target,target_prone,true,&mut None)
 }
 
+/// A hex between the two, on either side of a divided line, has no water of Depth 1.
+pub(crate) fn leaves_the_water(board: &Board, a: Coord, b: Coord) -> bool {
+    let dry = |c: Coord| board.in_bounds(c) && board.get(c).water == 0;
+    let mut found = false;
+    crate::hex::sight_line(a, b, |s| {
+        found = dry(s.primary) || s.alt.is_some_and(dry);
+        !found
+    });
+    found
+}
+
 // A fire planner's line of sight. A DFA attacker in the air stands in no water (Core p.79).
 pub fn fire_los(board: &Board, a: &crate::mech::Mech, t: &crate::mech::Mech) -> LosResult {
     if crate::game_rules::on(crate::game_rules::PLANNERS_SEE_DRY) && crate::charge_dfa::airborne(t) {
@@ -172,7 +183,7 @@ pub fn combat_arc(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech)->Arc {
 }
 
 #[inline]
-fn zone_fa(rel:f64)->f64 { ((rel%360.0)+360.0)%360.0 }
+fn zone_fa(rel:f64)->f64 { crate::hex::rem_360(crate::hex::rem_360(rel)+360.0) }
 
 /// True when the attack direction lies on a border between two hit zones.
 #[inline]
@@ -275,12 +286,6 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
         return LosResult::default()
     }
 
-    let mut steps_buf = [InterveningStep {
-        primary: Coord::new(0, 0),
-        alt: None,
-    }; 64];
-    let n_steps = intervening_hexes(attacker, target, &mut steps_buf);
-
     let mut common = PathAccum::default();
     let mut left_acc = PathAccum::default();
     let mut right_acc = PathAccum::default();
@@ -289,10 +294,10 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
     let (mut left_end,mut right_end)=(None,None);
     let mut edge_side=None;
 
-    for i in 0..n_steps {
-        let step = steps_buf[i];
-        let adj_att_1 = attacker.distance(step.primary) == 1;
-        let adj_tgt_1 = target.distance(step.primary) == 1;
+    crate::hex::sight_line(attacker, target, |step| {
+        use crate::hex::{NEAR_FIRST, NEAR_LAST};
+        let adj_att_1 = step.near & NEAR_FIRST != 0;
+        let adj_tgt_1 = step.near & NEAR_LAST != 0;
 
         let h1 = if board.in_bounds(step.primary) {
             board.get(step.primary)
@@ -302,8 +307,8 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
 
         if let Some(alt_c) = step.alt {
             any_split = true;
-            let adj_att_2 = attacker.distance(alt_c) == 1;
-            let adj_tgt_2 = target.distance(alt_c) == 1;
+            let adj_att_2 = step.near & NEAR_FIRST << 2 != 0;
+            let adj_tgt_2 = step.near & NEAR_LAST << 2 != 0;
             let h2 = if board.in_bounds(alt_c) {
                 board.get(alt_c)
             } else {
@@ -328,7 +333,10 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
                 h1, a_top, t_top, t_floor, target_prone, adj_att_1, adj_tgt_1, underwater_combat,
             );
         }
-    }
+        // A line blocked in a step of one hex, with no step of two hexes so far, has none at all (`sight_line`): no side
+        // is chosen and nothing further can unblock it, so the answer is known.
+        !(common.blocked && !any_split)
+    });
 
     // A divided line takes the side that is worse for the attacker
     let mut total = common;
@@ -389,9 +397,48 @@ fn sight_x(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_p
     }
 }
 
+// For a pair of hexes and each of the six facings of the first: the arc that holds the second (2 bits a facing, from
+// bit 0) and its hit zone when struck from the second (3 bits a facing, from bit 12: the zone, and 4 if the direction
+// lies on a border between two zones, which the table does not settle). Bit 31 marks a filled slot. Pairs as in
+// `hex::pair_slot`; the arcs and zones are those the calculation gives, which reads only the angle and the facing.
+static ARCS: [std::sync::atomic::AtomicU32; crate::hex::PAIR_SLOTS] = [const { std::sync::atomic::AtomicU32::new(0) }; crate::hex::PAIR_SLOTS];
+
+#[inline(always)]
+fn kept_arcs(origin: Coord, other: Coord) -> Option<u32> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let slot = &ARCS[crate::hex::pair_slot(origin, other)?];
+    let kept = slot.load(Relaxed);
+    if kept != 0 {
+        return Some(kept);
+    }
+    let mut made = 1u32 << 31;
+    for facing in 0..6u8 {
+        made |= (relative_arc_made(origin, facing, other) as u32) << (2 * facing);
+        let rel = origin.relative_angle_deg(facing, other);
+        made |= (if zone_border(rel) { 4 } else { zone_from_angle(rel, 2) as u32 }) << (12 + 3 * facing);
+    }
+    slot.store(made, Relaxed);
+    Some(made)
+}
+
+#[inline(always)]
+fn arc_of(bits: u32) -> Arc {
+    match bits & 3 { 0 => Arc::Front, 1 => Arc::Right, 2 => Arc::Left, _ => Arc::Rear }
+}
+
 /// Arc of `origin` (facing `facing`) that holds the hex `other`.
 #[inline]
 pub fn relative_arc(origin: Coord, facing: u8, other: Coord) -> Arc {
+    if origin == other {
+        return Arc::Front;
+    }
+    match kept_arcs(origin, other) {
+        Some(kept) => arc_of(kept >> (2 * (facing % 6))),
+        None => relative_arc_made(origin, facing, other),
+    }
+}
+
+fn relative_arc_made(origin: Coord, facing: u8, other: Coord) -> Arc {
     if origin == other {
         return Arc::Front;
     }
@@ -420,6 +467,12 @@ pub fn firing_arc(attacker: Coord, facing: u8, torso_twist: i8, target: Coord) -
 pub fn hit_arc(target: Coord, target_facing: u8, attacker: Coord) -> Arc {
     if target == attacker {
         return Arc::Front;
+    }
+    if let Some(kept) = kept_arcs(target, attacker) {
+        let zone = kept >> (12 + 3 * (target_facing % 6));
+        if zone & 4 == 0 {
+            return arc_of(zone);
+        }
     }
     let rel = target.relative_angle_deg(target_facing, attacker);
     if !zone_border(rel) {
@@ -494,6 +547,24 @@ pub fn reset_rule_counts() {
     RULE_COUNTS.with(|c| c.set([0; 3]));
 }
 
+/// `weapon_in_arc` with the arcs that hold the target for each of the attacker's six facings (`relative_arc`).
+#[inline]
+pub fn weapon_in_arc_known(arcs: &[Arc; 6], leg_facing: u8, torso_twist: i8, loc: usize, rear_mounted: bool) -> bool {
+    if loc == 6 || loc == 7 {
+        let arc = arcs[usize::from(leg_facing % 6)];
+        return if rear_mounted { arc == Arc::Rear } else { arc == Arc::Front };
+    }
+    let arc = arcs[usize::from(rotate_facing(leg_facing, torso_twist.clamp(-1, 1)) % 6)];
+    if rear_mounted {
+        return arc == Arc::Rear;
+    }
+    match loc {
+        4 => arc == Arc::Front || arc == Arc::Left,
+        5 => arc == Arc::Front || arc == Arc::Right,
+        _ => arc == Arc::Front,
+    }
+}
+
 /// Can a weapon in location `loc` fire at `target`?
 #[inline]
 pub fn weapon_in_arc(
@@ -539,5 +610,26 @@ pub(crate) fn scoped(board:&Board) -> ScopeGuard {
     ScopeGuard {
         model_board: MODEL_BOARD.with(|v| v.replace(Some(board.clone()))),
         rule_counts: RULE_COUNTS.with(|v| v.replace([0;3])),
+    }
+}
+
+#[cfg(test)]
+mod table_checks {
+    use super::*;
+
+    #[test]
+    fn arcs_and_zones_from_the_table_are_the_calculated_ones() {
+        for ox in -3..68i16 { for oy in -3..68i16 { for tx in -3..68i16 { for ty in (-3..68i16).step_by(3) {
+            let (origin, other) = (Coord::new(ox, oy), Coord::new(tx, ty + (ox + oy + tx).rem_euclid(3)));
+            for facing in 0..6u8 {
+                assert_eq!(relative_arc(origin, facing, other), relative_arc_made(origin, facing, other), "{origin:?} {facing} {other:?}");
+                if origin != other {
+                    let rel = origin.relative_angle_deg(facing, other);
+                    if !zone_border(rel) {
+                        assert_eq!(hit_arc(origin, facing, other), zone_from_angle(rel, 2), "{origin:?} {facing} {other:?}");
+                    }
+                }
+            }
+        } } } }
     }
 }

@@ -4,7 +4,7 @@
 //! move first.
 //! routes: discount moves that take a hex an ally needs. threats: answer the 1 or 2 most dangerous unmoved enemies.
 //! order: which unit moves next.
-//! fire_coord, lance_fire: joint target assignment. knapsack: exact salvo under the heat budget. heat_plan: choose
+//! fire_coord, lance_fire: joint target assignment. heat_plan: choose
 //! end-of-turn heat per unit.
 
 use crate::bot::{
@@ -12,12 +12,12 @@ use crate::bot::{
     LosCache,
 };
 use crate::combat::{
-    find_indirect_spotter_mod, is_under_enemy_ecm, kick_to_hit, leg_hit_frac, melee_to_hit,
-    prob_2d6, torso_hit_fracs, weapon_to_hit_precomputed, WeaponDeclaration,
+    find_indirect_spotter_mod, is_under_enemy_ecm, kick_to_hit, melee_to_hit,
+    prob_2d6, torso_hit_fracs, WeaponDeclaration,
 };
 use crate::hex::{Board, Coord};
-use crate::los::{compute_los, hit_arc, Arc, LosResult};
-use crate::mech::{Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LT, LOC_RA, LOC_RT, MAX_WEAPONS};
+use crate::los::{compute_los, hit_arc, Arc};
+use crate::mech::{Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LT, LOC_RT};
 use crate::movement::{enumerate_moves, MoveCandidate, MoveScratch};
 use crate::queen_bot::{
     arc_vulnerability_mult, choose_queen_weapon_declaration_with_focus, expected_kill_bonus,
@@ -90,7 +90,6 @@ pub struct PlannerConfig {
     pub order: u8,
     pub fire_coord: bool,
     pub lance_fire: bool,
-    pub knapsack: bool,
     pub heat_plan: bool,
     /// One-turn rollout over the top `roll_k` two-ply candidates (0 = off).
     pub roll_k: usize,
@@ -111,7 +110,6 @@ impl Default for PlannerConfig {
             order: 0,
             fire_coord: false,
             lance_fire: false,
-            knapsack: false,
             heat_plan: false,
             roll_k: 0,
             roll_n: 8,
@@ -143,7 +141,6 @@ impl PlannerConfig {
             "order" => self.order = us(v)? as u8,
             "fire" | "fire_coord" => self.fire_coord = b(v),
             "lance_fire" => self.lance_fire = b(v),
-            "knap" | "knapsack" => self.knapsack = b(v),
             "heat" | "heat_plan" => self.heat_plan = b(v),
             "roll" | "roll_k" => self.roll_k = us(v)?.min(64),
             "roll_n" => self.roll_n = us(v)?.min(16),
@@ -378,9 +375,10 @@ fn evaluate_move(
                     best_out_phys = kv;
                 }
             }
-            for arm in 0..2 {
+            for arm in 0..3 {
                 if let Some(mtn) = melee_to_hit(board, hyp, enemy, arm, 0) {
-                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if !enemy.prone { 3.0 } else { 0.0 });
+                    let falls = arm == crate::mech::HELD && !enemy.prone;
+                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if falls { 3.0 } else { 0.0 });
                     if mv > best_out_phys {
                         best_out_phys = mv;
                     }
@@ -488,16 +486,19 @@ fn evaluate_move(
     if cand.end_prone {
         score -= w[W_PRONE];
     }
-    if crate::game_rules::on(crate::game_rules::PATHS) {
+    let fall_risk = crate::fall_risk::charge(board, mechs, mech_idx, cand, w[W_IN], w[W_RUN_WATER]);
+    if let Some(risk) = fall_risk {
+        score -= risk;
+    } else if crate::game_rules::on(crate::game_rules::PATHS) {
         // Every piloting roll the path requires, at the run-into-water weight
         score -= w[W_RUN_WATER] * f32::from(crate::move_paths::path_psrs(board, &mechs[mech_idx], cand) + crate::ground::price(board, &mechs[mech_idx], cand));
     } else if cand.mode == MoveMode::Run && cand.entered_water {
         score -= w[W_RUN_WATER];
     }
-    if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
+    if fall_risk.is_none() && cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= w[W_RISKY];
     }
-    if cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
+    if fall_risk.is_none() && cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
         score -= w[W_RISKY];
     }
     score -= (cand.heat as f32) * w[W_MHEAT];
@@ -626,7 +627,7 @@ fn rollout_value(
                 continue;
             }
             let cap = cfg.caps_for(t, a);
-            let (edmg, mask, _, _) = salvo_full(cfg, board, sim, a_idx, t_idx, cap);
+            let (edmg, mask, _, _) = salvo_full(board, sim, a_idx, t_idx, cap);
             if mask == 0 {
                 continue;
             }
@@ -1319,15 +1320,23 @@ fn heat_cost(w: &[f32; NW], end_heat: i32, has_ammo: bool) -> f32 {
         + if has_ammo { w[W_HC_AMMO] * p_ammo_at(h) } else { 0.0 }
 }
 
+/// Price of ending the round at `heat`: weights per +1 to hit, per MP lost, for a shutdown and for an ammunition
+/// explosion. Triple-Strength Myomer gives 2 MP back at 9 or more.
+pub(crate) fn heat_price(heat: i32, m: &Mech, [to_hit, mp, shutdown, explosion]: [f32; 4]) -> f32 {
+    let h = heat.max(0);
+    to_hit * fire_mod_at(h) + mp * (mp_pen_at(h) - if m.has_tsm && h >= 9 { 2.0 } else { 0.0 }) + shutdown * p_shutdown_at(h)
+        + if m.has_live_ammo() { explosion * p_ammo_at(h) } else { 0.0 }
+}
+
 /// (base heat this turn excluding weapons, cooling)
-fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
+pub(crate) fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
     let hex = board.get(a.pos);
     let water_bonus = if hex.water >= 2 || (a.prone && hex.water >= 1) {
         a.active_heat_sinks.min(6)
     } else if hex.water == 1 {
         a.leg_heat_sinks.min(6)
     } else {
-        0
+        crate::ground::snow_cooling(hex, a)
     };
     let cooling = (a.base_cooling() as i32) + (water_bonus as i32);
     let stealth = if a.stealth_active { 10 } else { 0 };
@@ -1335,116 +1344,7 @@ fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
     (base, cooling)
 }
 
-/// Exact 0/1 knapsack salvo over weapon heat, with the items of `best_salvo_vs_target_precomputed`.
-fn best_salvo_knapsack(
-    board: &Board,
-    attacker: &Mech,
-    target: &Mech,
-    heat_budget_cap: i32,
-    los: LosResult,
-    spot: Option<i32>,
-    ecm: bool,
-) -> (f32, u32, u8, i8) {
-    if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious || attacker.sensors_blind() {
-        return (0.0, 0, 0, 0);
-    }
-    if !los.has_los && (spot.is_none() || !has_ready_lrm(attacker)) {
-        return (0.0, 0, 0, 0);
-    }
-    let (base, cooling) = heat_base_and_cooling(board, attacker);
-    let cap = (heat_budget_cap + cooling - base).max(0) as usize;
-    // Core p.62: reversed arms are one more choice in place of a torso twist
-    let twists: &[i8] = if attacker.prone { &[0] } else if attacker.can_reverse_arms() { &[0, -1, 1, crate::combat::ARMS_REVERSED] } else { &[0, -1, 1] };
-    let tgt_arc = hit_arc(target.pos, target.facing, attacker.pos);
-    let pc_scale = if los.has_los && los.partial_cover { 1.0 - leg_hit_frac(tgt_arc) } else { 1.0 };
-
-    let mut best = (-1.0f32, 0u32, 0u8, 0i8);
-    let mut items = [(0usize, 0.0f32, 0u8, 0usize); MAX_WEAPONS];
-    const HMAX: usize = 96;
-    let cap = cap.min(HMAX - 1);
-    for &twist in twists {
-        let mut n = 0usize;
-        for w_idx in 0..(attacker.num_weapons as usize) {
-            if let Some((tn, pc, is_indirect)) =
-                weapon_to_hit_precomputed(board, attacker, target, w_idx, twist, false, los, spot, ecm)
-            {
-                let p = prob_2d6(tn);
-                if p <= 0.0 {
-                    continue;
-                }
-                let w = attacker.weapons[w_idx];
-                let spec = w.wtype.spec();
-                let mut cmod = if spec.is_mrm && w.has_apollo { 0 } else { spec.cluster_mod as i32 };
-                if !ecm {
-                    if !is_indirect && w.has_artemis_iv && (spec.is_lrm || spec.is_srm) {
-                        cmod += 2;
-                    } else if target.narc_attached && (spec.is_lrm || spec.is_srm) {
-                        cmod += 2;
-                    }
-                } else if spec.is_atm {
-                    cmod = 0;
-                }
-                let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, target), cmod) * hit_scale;
-                if spec.uses_ammo && edmg < 0.35 {
-                    continue;
-                }
-                let h = spec.heat.saturating_mul(spec.max_shots.max(1));
-                items[n] = (w_idx, edmg, h, attacker.weapons[w_idx].limb());
-                n += 1;
-            }
-        }
-        if n == 0 {
-            continue;
-        }
-        // A prone unit fires weapons from at most one arm: try without LA, then without RA.
-        let variants: &[Option<usize>] = if attacker.prone { &[Some(LOC_LA), Some(LOC_RA)] } else { &[None] };
-        for &excl in variants {
-            let mut dp = [(0.0f32, 0u32); HMAX];
-            for i in 0..n {
-                let (w_idx, edmg, wh, loc) = items[i];
-                if Some(loc) == excl {
-                    continue;
-                }
-                let wh = wh as usize;
-                if wh == 0 {
-                    for h in 0..=cap {
-                        dp[h].0 += edmg;
-                        dp[h].1 |= 1 << w_idx;
-                    }
-                    continue;
-                }
-                if wh > cap {
-                    continue;
-                }
-                for h in (wh..=cap).rev() {
-                    let cand = dp[h - wh].0 + edmg;
-                    if cand > dp[h].0 {
-                        dp[h] = (cand, dp[h - wh].1 | (1 << w_idx));
-                    }
-                }
-            }
-            let (d, m) = dp[cap];
-            if d > best.0 {
-                let mut heat = 0u32;
-                for i in 0..n {
-                    if m & (1 << items[i].0) != 0 {
-                        heat += items[i].2 as u32;
-                    }
-                }
-                best = (d, m, heat.min(255) as u8, twist);
-            }
-        }
-    }
-    if best.0 < 0.0 {
-        (0.0, 0, 0, 0)
-    } else {
-        best
-    }
-}
-
 fn salvo_full(
-    cfg: &PlannerConfig,
     board: &Board,
     mechs: &[Mech],
     a_idx: usize,
@@ -1465,11 +1365,7 @@ fn salvo_full(
         None
     };
     let ecm = is_under_enemy_ecm(board, mechs, attacker.team, target.pos) || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
-    if cfg.knapsack {
-        best_salvo_knapsack(board, attacker, target, cap, los, spot, ecm)
-    } else {
-        best_salvo_vs_target_precomputed(board, attacker, target, cap, los, spot, ecm)
-    }
+    best_salvo_vs_target_precomputed(board, attacker, target, cap, los, spot, ecm)
 }
 
 /// Kill probability from expected damage `d` through `arc`: centre torso, or an XL engine's side torso.
@@ -1650,7 +1546,7 @@ fn team_fire_options(
                 let mut best_u = f32::NEG_INFINITY;
                 for &cv in caps {
                     let cap = if cfg.heat_plan { cv } else { cfg.caps_for(t, a) };
-                    let (edmg, mask, heat, twist) = salvo_full(cfg, board, mechs, i, t_idx, cap);
+                    let (edmg, mask, heat, twist) = salvo_full(board, mechs, i, t_idx, cap);
                     if mask == 0 {
                         continue;
                     }
@@ -1687,7 +1583,7 @@ pub fn choose_planned_weapons(
     out: &mut Vec<WeaponDeclaration>,
 ) {
     let joint = use_lance_fire(cfg, mechs, team);
-    if !joint && !cfg.fire_coord && !cfg.knapsack && !cfg.heat_plan {
+    if !joint && !cfg.fire_coord && !cfg.heat_plan {
         for (i, m) in mechs.iter().enumerate() {
             if m.alive && m.team == team {
                 out.push(choose_queen_weapon_declaration_with_focus(board, mechs, i, focus));
@@ -1713,7 +1609,7 @@ pub fn choose_planned_weapons(
             aim: crate::combat::NO_AIM,
             single_mask: 0,
             bin: crate::combat::NO_BIN,
-            other_load: 0,
+            other_load: crate::loads::Reload::NONE,
         };
         if let Some(k) = choice[u] {
             let o = opts[u][k];

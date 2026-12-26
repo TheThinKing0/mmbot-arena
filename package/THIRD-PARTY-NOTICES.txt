@@ -1,4 +1,4 @@
-THIRD-PARTY NOTICES - MMBot Arena 0.1.2
+THIRD-PARTY NOTICES - MMBot Arena 0.1.3
 =======================================
 
 This package contains modified MegaMek code, the bot programs Queen and Council,
@@ -33,7 +33,7 @@ All source code in the MegaMek, MegaMekLab, and MekHQ repositories is licensed u
 - Any modifications or derivative works must also be licensed under GPLv3
 - You must provide source code for any distributed modifications
 - The code has patent protection provisions
-- Full license text: [LICENSE.code](https://github.com/MegaMek/megamek/blob/0ac3c79d3818d11e37341186fe885e2119ddd973/LICENSE.code)
+- Full license text: [LICENSE.code](https://github.com/MegaMek/megamek/blob/32eca550339e172153cac4db084e228dd80cc945/LICENSE.code)
 
 **Applies to:**
 
@@ -51,7 +51,7 @@ All game data, artwork, and other non-code assets are licensed under CC-BY-NC-4.
 - You must give appropriate credit to the MegaMek project
 - You cannot use the materials for commercial purposes
 - You can license your derivatives under different terms as long as they remain non-commercial
-- Full license text: [LICENSE.assets](https://github.com/MegaMek/megamek/blob/0ac3c79d3818d11e37341186fe885e2119ddd973/LICENSE.assets)
+- Full license text: [LICENSE.assets](https://github.com/MegaMek/megamek/blob/32eca550339e172153cac4db084e228dd80cc945/LICENSE.assets)
 
 **Applies to:**
 
@@ -115,7 +115,7 @@ By contributing to the MegaMek project, you agree that:
 - Code contributions will be licensed under GPLv3
 - Data and asset contributions will be licensed under CC-BY-NC-SA-4.0
 
-See our [MegaMek style guide](https://github.com/MegaMek/megamek/blob/0ac3c79d3818d11e37341186fe885e2119ddd973/README.md#style-guide) for more details about the contribution process.
+See our [MegaMek style guide](https://github.com/MegaMek/megamek/blob/32eca550339e172153cac4db084e228dd80cc945/README.md#style-guide) for more details about the contribution process.
 
 ## Questions
 

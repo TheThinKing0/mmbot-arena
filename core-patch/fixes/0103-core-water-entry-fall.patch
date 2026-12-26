@@ -32,7 +32,7 @@
       * Successful DFA is PSR+2 Core p.80
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -2405,6 +2405,26 @@
+@@ -2410,6 +2410,26 @@
          return false;
      }
  
@@ -59,7 +59,7 @@
      /**
       * Iterate through the steps of the movement path and handle each step.
       */
-@@ -4346,7 +4366,11 @@
+@@ -4351,7 +4371,11 @@
  
                  // Now do the skill check.
                  entity.setFacing(curFacing);

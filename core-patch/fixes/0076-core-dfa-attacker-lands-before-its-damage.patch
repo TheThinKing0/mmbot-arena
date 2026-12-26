@@ -32,7 +32,7 @@
       * @param toHit    the to-hit data to modify
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -17484,6 +17484,17 @@
+@@ -17631,6 +17631,17 @@
          infantry.turnsLayingExplosives = -1;
      }
  
@@ -50,7 +50,7 @@
      /**
       * Handle a death from above attack
       */
-@@ -17805,6 +17816,12 @@
+@@ -17952,6 +17963,12 @@
              }
          }
  
@@ -63,7 +63,7 @@
          // damage attacker
          r = new Report(4240);
          r.subject = ae.getId();
-@@ -17839,13 +17856,15 @@
+@@ -17986,13 +18003,15 @@
                (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) {
              return;
          }

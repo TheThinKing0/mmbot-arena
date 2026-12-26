@@ -66,23 +66,32 @@ const ALL: u32 = 536870911;
 const UNSET: u32 = u32::MAX;
 
 thread_local! {
-    static STAGES: Cell<u32> = const { Cell::new(UNSET) };
     static COUNTS: Cell<[u32; N_COUNTS]> = const { Cell::new([0; N_COUNTS]) };
+}
+// Read for every weapon of every planned volley: see thread_number.rs.
+crate::thread_number! {
+    static STAGES: u32 = UNSET;
+    static NO_CAP: bool = false;
 }
 
 #[inline]
 fn stages() -> u32 {
-    STAGES.with(|c| {
-        if c.get() == UNSET {
-            let v = if std::env::var("BOT_ATTACK_RULES_OFF").is_ok_and(|v| v == "1") {
-                0
-            } else {
-                std::env::var("BOT_ATTACK_RULES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(ALL) & ALL
-            };
-            c.set(v);
-        }
-        c.get()
-    })
+    let v = STAGES.get();
+    if v != UNSET {
+        return v;
+    }
+    stages_from_environment()
+}
+
+#[cold]
+fn stages_from_environment() -> u32 {
+    let v = if std::env::var("BOT_ATTACK_RULES_OFF").is_ok_and(|v| v == "1") {
+        0
+    } else {
+        std::env::var("BOT_ATTACK_RULES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(ALL) & ALL
+    };
+    STAGES.set(v);
+    v
 }
 
 /// True when stage `s` is on.
@@ -147,10 +156,6 @@ pub fn reset_counts() {
 /// Restore the counters after a planning playout.
 pub fn set_counts(v: [u32; N_COUNTS]) {
     COUNTS.with(|c| c.set(v));
-}
-
-thread_local! {
-    static NO_CAP: Cell<bool> = const { Cell::new(false) };
 }
 
 /// True while a declared attack asks for its target number above 12.

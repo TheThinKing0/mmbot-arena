@@ -32,7 +32,7 @@
       */
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -23780,7 +23780,14 @@
+@@ -23764,7 +23764,14 @@
  
          // Roll critical hits in this location.
          boolean hasUsedEdge = false;
@@ -47,7 +47,7 @@
  
              // Have we hit all available slots in this location?
              int hittableCritSlots = en.getHittableCriticalSlots(loc);
-@@ -23898,12 +23905,82 @@
+@@ -23882,12 +23889,82 @@
                          }
                      }
                  }

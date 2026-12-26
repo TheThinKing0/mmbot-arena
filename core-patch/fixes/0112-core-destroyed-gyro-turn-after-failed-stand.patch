@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/moves/MoveStep.java
 +++ b/megamek/src/megamek/common/moves/MoveStep.java
-@@ -2767,7 +2767,11 @@
+@@ -2826,7 +2826,11 @@
              !((entity instanceof LandAirMek) && (entity.getConversionMode() == LandAirMek.CONV_MODE_FIGHTER))) {
              // A prone `Mek with a destroyed gyro can only change a single hex side, or eject
              if (entity.isProne()) {
@@ -15,7 +15,7 @@
                          LOGGER.debug("[CLIMB-TRACE] gyro destroyed (prone): set MOVE_ILLEGAL, stepType={}",
 --- a/megamek/src/megamek/common/rules/RulesMovement.java
 +++ b/megamek/src/megamek/common/rules/RulesMovement.java
-@@ -374,4 +374,12 @@
+@@ -399,4 +399,12 @@
      public boolean isJumpInPlaceAllowed(Entity entity) {
          return false;
      }
@@ -30,7 +30,7 @@
  }
 --- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
-@@ -430,4 +430,10 @@
+@@ -461,4 +461,10 @@
      public boolean isJumpInPlaceAllowed(Entity entity) {
          return entity instanceof Mek;
      }

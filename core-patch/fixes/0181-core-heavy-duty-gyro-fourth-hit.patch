@@ -15,7 +15,7 @@
      @Override
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -23331,10 +23331,9 @@
+@@ -23315,10 +23315,9 @@
      private void handleGyroCriticalHit(Entity en, int loc, Vector<Report> reports) {
          int actualGyroHits = en.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_GYRO, loc);
  

@@ -11,7 +11,7 @@ use move_planner::{PublicState, ShotOrders};
 use bot_sim::{
     bot::choose_physical_declaration,
     combat::{
-        apply_move, find_indirect_spotter_mod, is_under_enemy_ecm, kick_to_hit, melee_to_hit,
+        apply_move, find_indirect_spotter_mod, kick_to_hit, melee_to_hit_on,
         prob_2d6, punch_to_hit_with_twist, resolve_heat_phase, resolve_physical_phase,
         resolve_weapon_phase, weapon_to_hit_full, weapon_to_hit_precomputed, PhysicalDeclaration,
         PhysicalKind, WeaponDeclaration, leg_hit_frac,
@@ -172,10 +172,10 @@ pub fn physical_packets(
                     );
                 }
             }
-            MeleeLeft | MeleeRight => {
-                let arm = usize::from(d.kind == MeleeRight);
+            MeleeLeft | MeleeRight | Club => {
+                let arm = d.kind.weapon().unwrap();
                 add(
-                    melee_to_hit(board, a, b, arm, d.physical_twist),
+                    melee_to_hit_on(board, a, b, arm, d.physical_twist, d.table),
                     a.melee_damage(arm),
                 );
             }
@@ -253,7 +253,7 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
     } else if water == 1 {
         a.leg_heat_sinks.min(6)
     } else {
-        0
+        bot_sim::ground::snow_cooling(board.get(a.pos), a)
     };
     let net = (a.base_cooling() as f64 + bonus as f64
         - 5. * a.engine_hits as f64
@@ -289,7 +289,9 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
         if !los.has_los && spot.is_none() {
             continue;
         }
-        let ecm = b.narc_attached && is_under_enemy_ecm(board, mechs, a.team, b.pos);
+        let a = if los.has_los { bot_sim::loads::at_distance(a, dist) } else { std::borrow::Cow::Borrowed(a) };
+        let a = &*a;
+        let ecm = bot_sim::guidance::ecm_counts(board, mechs, a, b);
         let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
         // Partial cover absorbs leg hits.
         let keep = if cfg().cover && los.has_los && los.partial_cover {
@@ -298,7 +300,7 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
             1.
         };
 
-                let key = volley::Target::new(b,los,spot,ecm,guided);
+                let key = volley::Target::new(board,a,b,los,spot,ecm,guided);
                 if let Some((old,power)) = volley.targets[j] {
                     if old == key {
                         best = best.max(armor * power * keep);
@@ -308,6 +310,7 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
                 let mut power = 0f64;
                 for twist in -1..=1 {
             let (mut heat, mut free, mut hot) = (0f64, 0f64, 0f64);
+            let mut heats = bot_sim::heat_worth::Heats::on(board, b);
             let mut prone_arm = None;
             let mut ammo = *a;
             for w in 0..a.num_weapons as usize {
@@ -344,11 +347,11 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
                     };
                     hits * kind.damage_at_range(dist) as f32
                 } else {
-                    let hits = if guided { weapon.clear_cluster_mod() } else { spec.cluster_mod as i32 };
+                    let hits = weapon.direct_cluster_mod(guided);
                     kind.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, w, b), hits)
                 };
                 let success = prob_2d6(tn) as f64;
-                let value = damage as f64 * success;
+                let value = damage as f64 * success + f64::from(heats.add(kind, success as f32));
                 if spec.heat == 0 {
                     free += value;
                 } else {
@@ -459,7 +462,7 @@ fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
     } else if water == 1 {
         a.leg_heat_sinks.min(6)
     } else {
-        0
+        bot_sim::ground::snow_cooling(board.get(a.pos), a)
     };
     let net = (a.base_cooling() as f64 + bonus as f64
         - 5. * a.engine_hits as f64
@@ -487,10 +490,13 @@ fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
         if !los.has_los && spot.is_none() {
             continue;
         }
-        let ecm = b.narc_attached && is_under_enemy_ecm(board, mechs, a.team, b.pos);
+        let a = if los.has_los { bot_sim::loads::at_distance(a, dist) } else { std::borrow::Cow::Borrowed(a) };
+        let a = &*a;
+        let ecm = bot_sim::guidance::ecm_counts(board, mechs, a, b);
         let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
         for twist in -1..=1 {
             let (mut heat, mut free, mut hot) = (0f64, 0f64, 0f64);
+            let mut heats = bot_sim::heat_worth::Heats::on(board, b);
             let mut prone_arm = None;
             let mut ammo = *a;
             for w in 0..a.num_weapons as usize {
@@ -527,11 +533,11 @@ fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
                     };
                     hits * kind.damage_at_range(dist) as f32
                 } else {
-                    let hits = if guided { weapon.clear_cluster_mod() } else { spec.cluster_mod as i32 };
+                    let hits = weapon.direct_cluster_mod(guided);
                     kind.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, w, b), hits)
                 };
                 let success = prob_2d6(tn) as f64;
-                let value = damage as f64 * success;
+                let value = damage as f64 * success + f64::from(heats.add(kind, success as f32));
                 if spec.heat == 0 {
                     free += value;
                 } else {
@@ -582,6 +588,8 @@ struct Shooter {
     modifiers: [i32; 4],
     cooling: u64,
     mounts: Vec<(WeaponType, u8, bool, bool, u16, bool)>,
+    /// Rounds of every load of the launchers whose load follows the distance.
+    loads: Vec<u16>,
 }
 impl Shooter {
     fn new(a: &Mech, net: f64) -> Self {
@@ -615,6 +623,7 @@ impl Shooter {
             ],
             cooling: net.to_bits(),
             mounts,
+            loads: a.weapons[..a.num_weapons as usize].iter().flat_map(|w| w.wtype.loads()).map(|&x| a.ammo_for(x)).collect(),
         }
     }
 }
@@ -631,9 +640,11 @@ pub(super) struct Target {
     spot: Option<i32>,
     ecm: bool,
     guided: bool,
+    /// What heat does to it, if the shooter has a plasma weapon: it follows the target's heat, guns and armour.
+    heat: u64,
 }
 impl Target {
-    pub(super) fn new(b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
+    pub(super) fn new(board: &Board, a: &Mech, b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
         Self {
             pos: b.pos,
             prone: b.prone,
@@ -645,6 +656,11 @@ impl Target {
             spot,
             ecm,
             guided,
+            heat: if a.weapons[..a.num_weapons as usize].iter().any(|w| w.wtype.is_plasma()) {
+                bot_sim::heat_worth::key(board, b)
+            } else {
+                0
+            },
         }
     }
 }

@@ -35,7 +35,7 @@
      /** Passed the sensor check against Low Visibility this turn (Core p.121). */
      private boolean ignoringLowVisibility = false;
      protected int taggedBy = -1;
-@@ -12734,6 +12736,14 @@
+@@ -12751,6 +12753,14 @@
      /**
       * Is the Entity stuck in a swamp?
       */
@@ -50,7 +50,7 @@
      public boolean isIgnoringLowVisibility() {
          return ignoringLowVisibility;
      }
-@@ -14114,6 +14124,7 @@
+@@ -14131,6 +14141,7 @@
          setProne(false);
          setHullDown(false);
          setStuck(false);
@@ -60,7 +60,7 @@
          setConversionMode(0);
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -3265,6 +3265,20 @@
+@@ -3303,6 +3303,20 @@
                  }
              } else if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
                  entity.setHullDown(false);
@@ -83,7 +83,7 @@
              if (step.getType() == MoveStepType.UNJAM_RAC) {
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -10200,6 +10200,7 @@
+@@ -10395,6 +10395,7 @@
          // unstick the entity if it was stuck in swamp
          boolean wasStuck = entity.isStuck();
          entity.setStuck(false);
@@ -91,7 +91,7 @@
          int oldElev = entity.getElevation();
          // move the entity into the new location gently
          entity.setPosition(dest);
-@@ -26286,6 +26287,11 @@
+@@ -26781,6 +26782,11 @@
              vPhaseReport.addAll(doSetLocationsExposure(entity, fallHex, false, newElevation));
          }
  

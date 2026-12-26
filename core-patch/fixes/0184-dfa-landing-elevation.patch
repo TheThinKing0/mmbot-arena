@@ -1,0 +1,488 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -2856,6 +2856,13 @@
+             return retVal;
+         }
+ 
++        // A DFA attacker comes down from the air, whatever the hex it left: onto ice, the ground or the bottom of the
++        // water. Buildings and bridges are handled below.
++        if (isMakingDfa() && (assumedElevation == 0) && !climb
++            && !next.containsTerrain(Terrains.BUILDING) && !next.containsTerrain(Terrains.BRIDGE)) {
++            return next.containsTerrain(Terrains.ICE) ? 0 : -next.depth();
++        }
++
+         // Special case for DFA attacks into water - we want to land on the bottom of the hex
+         if (isMakingDfa() &&
+             (assumedElevation == 0) &&
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10177,7 +10177,11 @@
+         final Hex srcHex = game.getBoard(entity).getHex(src);
+         final Hex destHex = game.getBoard(entity).getHex(dest);
+         final int direction = src.direction(dest);
+-        if (Game.rulesManager.getRulesMovement().isFallFromWaterBottomIntoDeeperWater(entity, srcHex, destHex)) {
++        // A death from above attacker that lands has the elevation of its new hex already, and jumps down any height
++        final boolean isLanding = (entity == attackerOnItsOwnMove) && entity.isMakingDfa() && (destHex != null)
++              && !destHex.containsTerrain(Terrains.BUILDING) && !destHex.containsTerrain(Terrains.BRIDGE);
++        if (!isLanding
++              && Game.rulesManager.getRulesMovement().isFallFromWaterBottomIntoDeeperWater(entity, srcHex, destHex)) {
+             // doEntityFallsInto measures the fall from floor to floor
+             return doEntityFallsInto(entity, entity.getElevation(), src, dest,
+                   (roll == null) ? entity.getBasePilotingRoll() : roll, true);
+@@ -10201,7 +10205,7 @@
+               && game.getEntitiesVector(dest, entity.getBoardId()).isEmpty()) {
+             fallElevation = srcHex.getLevel() - destHex.floor();
+         }
+-        if (fallElevation > 1) {
++        if ((fallElevation > 1) && !isLanding) {
+             if (roll == null) {
+                 roll = entity.getBasePilotingRoll();
+             }
+@@ -10219,7 +10223,9 @@
+         int oldElev = entity.getElevation();
+         // move the entity into the new location gently
+         entity.setPosition(dest);
+-        entity.setElevation(entity.calcElevation(srcHex, destHex));
++        if (!isLanding) {
++            entity.setElevation(entity.calcElevation(srcHex, destHex));
++        }
+         IBuilding bldg = game.getBoard(entity).getBuildingAt(dest);
+         if (bldg != null) {
+             if (destHex.terrainLevel(Terrains.BLDG_ELEV) > oldElev) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DfaLandingElevationTest.java
+@@ -0,0 +1,434 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.Report;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * The attacker of a death from above stands on the ground of the hex it lands in, on the bottom of its water or on its
++ * ice, whatever the hex it jumped from. A 1 x 4 board, north to south: the attacker, its target and two empty hexes.
++ * Afterwards the attacker must be able to turn in its hex. The landings in a building or bridge hex are not
++ * changed: those tests note what they do, not what is right.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class DfaLandingElevationTest {
++
++    private static final class OfflineGameManager extends TWGameManager {
++        private int waterRolls;
++
++        @Override
++        boolean doSkillCheckInPlace(Entity entity, PilotingRollData roll, Vector<Report> reports) {
++            waterRolls += roll.getDesc().toLowerCase().contains("water") ? 1 : 0;
++            return super.doSkillCheckInPlace(entity, roll, reports);
++        }
++
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++
++        @Override
++        protected void transmitPlayerUpdate(Player player) {
++        }
++    }
++
++    /** Every die shows a 6. */
++    private static final class Sixes extends MMRandom {
++        @Override
++        public int randomInt(int maxValue) {
++            return Math.min(maxValue, 6) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private RulesManager previousRulesManager;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @BeforeEach
++    void rememberGlobals() {
++        previousRulesManager = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restoreGlobals() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRulesManager;
++    }
++
++    private Mek addMek(Game game, Player player, int id, Coords position, int facing) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(mek);
++        mek.setId(id);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(position);
++        mek.setFacing(facing);
++        mek.setSecondaryFacing(facing);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    private Mek attacker;
++    private Game game;
++
++    private OfflineGameManager gameManager;
++
++    private static final Coords TARGET_HEX = new Coords(0, 1);
++
++    private static final String BRIDGE = "bridge:4:9;bridge_cf:150;bridge_elev:";
++
++    private static final String ROOF = "0 \"building:4;bldg_elev:2;bldg_cf:150\"";
++
++    /** The target was destroyed or removed before the Physical Attack Phase, or killed by an attack in it. */
++    private enum Target { STANDS, DESTROYED, REMOVED, KILLED_IN_PHASE }
++
++    /** Lands the attacker; both units start on the ground or the bottom of their hex. */
++    private void land(String rules, String fromHex, String targetHex, Target state) {
++        land(rules, fromHex, targetHex, state, null);
++    }
++
++    /**
++     * @param fromHex   the attacker's hex, as a board file's level and terrain
++     * @param targetHex the target's hex, the same way
++     * @param state     what became of the target
++     * @param deck      the elevation of the roof or bridge the target stands on, or null
++     */
++    private void land(String rules, String fromHex, String targetHex, Target state, Integer deck) {
++        gameManager = new OfflineGameManager();
++        game = gameManager.getGame();
++        game.initializeRulesManager(rules);
++        game.createVictoryConditions();
++        String level = targetHex.split(" ")[0];
++        game.setBoard(BoardLoader.initializeBoard("size 1 4\nhex 0101 " + fromHex + " \"\"\nhex 0102 " + targetHex
++              + " \"\"\nhex 0103 " + level + " \"\" \"\"\nhex 0104 " + level + " \"\" \"\"\nend"));
++        Player red = new Player(1, "Red");
++        Player blue = new Player(2, "Blue");
++        blue.setTeam(2);
++        game.addPlayer(1, red);
++        game.addPlayer(2, blue);
++        attacker = addMek(game, red, 1, new Coords(0, 0), 3);
++        Mek target = addMek(game, blue, 2, TARGET_HEX, 3);
++        for (Mek mek : new Mek[] { attacker, target }) {
++            Hex hex = game.getBoard().getHex(mek.getPosition());
++            mek.setElevation(-Math.max(0, hex.terrainLevel(Terrains.WATER)));
++        }
++        if (deck != null) {
++            target.setElevation(deck);
++        }
++        attacker.moved = EntityMovementType.MOVE_JUMP;
++        attacker.delta_distance = 1;
++        DfaAttackAction dfa = new DfaAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(), TARGET_HEX);
++        attacker.setDisplacementAttack(dfa);
++        game.addDisplacementAttack(dfa);
++        game.setupTeams();
++        Compute.setRNG(new Sixes());
++        if (state == Target.REMOVED) {
++            game.removeEntity(target.getId(), IEntityRemovalConditions.REMOVE_SALVAGEABLE);
++        } else if (state == Target.DESTROYED) {
++            target.setDestroyed(true);
++        } else if (state == Target.KILLED_IN_PHASE) {
++            target.setDoomed(true);
++        }
++        if (rules.equals(OptionsConstants.RULES_CORE) && (state == Target.REMOVED)) {
++            gameManager.changePhase(GamePhase.PHYSICAL);
++        } else if (rules.equals(OptionsConstants.RULES_CORE) && (state == Target.DESTROYED)) {
++            gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
++        } else {
++            game.setPhase(GamePhase.PHYSICAL);
++            gameManager.resolvePhysicalAttacks();
++        }
++        assertEquals(TARGET_HEX, attacker.getPosition(), "landed in the target's hex");
++        assertNull(attacker.getDisplacementAttack());
++        assertFalse(attacker.isProne());
++    }
++
++    private void assertStandsAt(int elevation) {
++        assertEquals(elevation, attacker.getElevation());
++        game.setPhase(GamePhase.MOVEMENT);
++        attacker.moved = EntityMovementType.MOVE_NONE;
++        attacker.delta_distance = 0;
++        attacker.mpUsed = 0;
++        attacker.setDone(false);
++        MovePath path = new MovePath(game, attacker);
++        path.addStep(MoveStepType.TURN_RIGHT);
++        assertTrue(path.isMoveLegal(), "it can turn in its hex");
++    }
++
++    @Test
++    void coreFromWaterOntoDryGround() {
++        land(OptionsConstants.RULES_CORE, "0 \"water:1\"", "0 \"\"", Target.STANDS);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void coreFromWaterOntoDryGroundOneLevelUp() {
++        land(OptionsConstants.RULES_CORE, "-2 \"water:1\"", "-1 \"\"", Target.STANDS);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void coreFromWaterOntoDryGroundAfterAGoneTarget() {
++        land(OptionsConstants.RULES_CORE, "0 \"water:1\"", "0 \"\"", Target.REMOVED);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void totalWarfareFromWaterOntoDryGround() {
++        land(OptionsConstants.RULES_TW, "0 \"water:1\"", "0 \"\"", Target.STANDS);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void coreIntoWaterBelowLevelZero() {
++        land(OptionsConstants.RULES_CORE, "-2 \"\"", "-2 \"water:1\"", Target.STANDS);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void coreIntoWaterAboveLevelZero() {
++        land(OptionsConstants.RULES_CORE, "2 \"\"", "2 \"water:1\"", Target.STANDS);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void coreFromWaterIntoWater() {
++        land(OptionsConstants.RULES_CORE, "0 \"water:1\"", "0 \"water:1\"", Target.STANDS);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void coreFromDryGroundOntoDryGround() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", Target.STANDS);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void coreFromWaterOntoDryGroundAfterADestroyedTargetStillOnTheBoard() {
++        land(OptionsConstants.RULES_CORE, "0 \"water:1\"", "0 \"\"", Target.DESTROYED);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void coreFromHighGroundIntoWaterBelowLevelZero() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", "-2 \"water:1\"", Target.STANDS);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void coreFromWaterOntoIce() {
++        land(OptionsConstants.RULES_CORE, "0 \"water:1\"", "0 \"water:1;ice:1\"", Target.STANDS);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void totalWarfareIntoWaterAfterAGoneTarget() {
++        land(OptionsConstants.RULES_TW, "0 \"\"", "0 \"water:1\"", Target.REMOVED);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void coreIntoWaterBesideATargetKilledInThePhase() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"water:1\"", Target.KILLED_IN_PHASE);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void totalWarfareFromWaterIntoLowerWaterAfterAGoneTarget() {
++        land(OptionsConstants.RULES_TW, "0 \"water:1\"", "-2 \"water:1\"", Target.REMOVED);
++        assertStandsAt(-1);
++    }
++
++    @Test
++    void totalWarfareTwoLevelsDownAfterAGoneTarget() {
++        land(OptionsConstants.RULES_TW, "2 \"\"", "0 \"\"", Target.REMOVED);
++        assertStandsAt(0);
++    }
++
++    @Test
++    void coreOntoABridgeAtTheWaterSurfaceIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"water:1;" + BRIDGE + "0\"", Target.STANDS, 0);
++        assertEquals(0, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreOntoAHighBridgeOverWaterIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "2 \"\"", "0 \"water:1;" + BRIDGE + "2\"", Target.STANDS, 2);
++        assertEquals(-1, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    @Test
++    void totalWarfareOntoAHighBridgeOverWaterIsNotChanged() {
++        land(OptionsConstants.RULES_TW, "2 \"\"", "0 \"water:1;" + BRIDGE + "2\"", Target.STANDS, 2);
++        assertEquals(-1, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreOntoABridgeOverDryGroundIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "1 \"\"", "0 \"" + BRIDGE + "1\"", Target.STANDS, 1);
++        assertEquals(1, attacker.getElevation());
++        assertEquals(0, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreOntoABridgeAfterAGoneTargetIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "2 \"\"", "0 \"water:1;" + BRIDGE + "2\"", Target.REMOVED, 2);
++        assertEquals(-1, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    @Test
++    void totalWarfareOntoABridgeAfterAGoneTargetIsNotChanged() {
++        land(OptionsConstants.RULES_TW, "2 \"\"", "0 \"water:1;" + BRIDGE + "2\"", Target.REMOVED, 2);
++        assertEquals(2, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreOntoARoofIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", ROOF, Target.STANDS, 2);
++        assertEquals(0, attacker.getElevation());
++        assertEquals(0, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreFromWaterOntoARoofIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "0 \"water:1\"", ROOF, Target.STANDS, 2);
++        assertEquals(1, attacker.getElevation());
++        assertEquals(0, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreOntoARoofAfterAGoneTargetIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", ROOF, Target.REMOVED, 2);
++        assertEquals(0, attacker.getElevation());
++        assertEquals(0, gameManager.waterRolls);
++    }
++
++    @Test
++    void coreOntoTheRoofOfALevelOneBuildingIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"building:4;bldg_elev:1;bldg_cf:150\"", Target.STANDS, 1);
++        assertEquals(0, attacker.getElevation());
++        assertEquals(0, gameManager.waterRolls);
++    }
++
++    /** A unit pushed onto a bridge over water */
++    @Test
++    void totalWarfareWaterRollOfAUnitDisplacedOntoABridgeIsNotChanged() {
++        land(OptionsConstants.RULES_TW, "0 \"\"", "0 \"\"", Target.STANDS);
++        layBridgeOverWater(new Coords(0, 2));
++        gameManager.waterRolls = 0;
++        gameManager.doEntityDisplacement(attacker, TARGET_HEX, new Coords(0, 2), null);
++        assertEquals(0, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    /** A charger that advances onto a bridge over water; its target has been moved out of that hex */
++    @Test
++    void coreWaterRollOfAChargerThatAdvancesOntoABridgeIsNotChanged() {
++        land(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", Target.STANDS);
++        Coords bridge = new Coords(0, 2);
++        layBridgeOverWater(bridge);
++        Mek target = addMek(game, game.getPlayer(2), 3, new Coords(0, 3), 3);
++        attacker.moved = EntityMovementType.MOVE_RUN;
++        ChargeAttackAction charge = new ChargeAttackAction(attacker.getId(), Targetable.TYPE_ENTITY, target.getId(),
++              bridge);
++        attacker.setDisplacementAttack(charge);
++        game.clearActions();
++        game.addDisplacementAttack(charge);
++        gameManager.waterRolls = 0;
++        gameManager.resolvePhysicalAttacks();
++        assertEquals(bridge, attacker.getPosition());
++        assertEquals(0, attacker.getElevation());
++        assertEquals(1, gameManager.waterRolls);
++    }
++
++    private void layBridgeOverWater(Coords coords) {
++        game.getBoard().setHex(coords, new Hex(0, "water:1;" + BRIDGE + "0", "", coords));
++    }
++}

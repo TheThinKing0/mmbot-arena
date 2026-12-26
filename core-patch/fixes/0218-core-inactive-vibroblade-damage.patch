@@ -26,7 +26,7 @@
              nDamage = 3;
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -467,6 +467,11 @@
+@@ -522,6 +522,11 @@
          return false;
      }
  
@@ -40,7 +40,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -550,6 +550,12 @@
+@@ -598,6 +598,12 @@
          return true;
      }
  

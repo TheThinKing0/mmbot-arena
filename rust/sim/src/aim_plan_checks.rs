@@ -32,7 +32,7 @@ fn aims(b: &Board, ms: &[Mech]) -> Vec<Option<usize>> {
     let all = [choose_weapon_declaration(b, ms, 0), queen(b, ms, 0, Some(1))].map(|d| {
         assert_eq!(crate::phase_history::check_volley(&ms[0], &d, &[]), Ok(()));
         let mut ms = ms.to_vec();
-        let d = crate::lbx::commit(&mut ms, d);
+        let d = crate::loads::commit(&mut ms, d);
         (0..ms[0].num_weapons as usize).filter(|&w| d.weapon_mask >> w & 1 == 1).map(|w| {
             let (tn, cover, indirect) = weapon_to_hit_full(b, &ms, 0, 1, w, d.torso_twist, false).unwrap();
             let shots = rapid_fire_shots(&ms[0], w, d.single_mask >> w & 1 == 1);

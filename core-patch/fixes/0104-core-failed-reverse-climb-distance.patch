@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -3303,6 +3303,8 @@
+@@ -3320,6 +3320,8 @@
                  }
              }
  
@@ -9,7 +9,7 @@
              // set most step parameters
              moveType = stepMoveType;
              distance = step.getDistance();
-@@ -4907,8 +4909,7 @@
+@@ -4924,8 +4926,7 @@
                      rollTarget.addModifier(0, "moving backwards over an elevation change");
                      gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
                      if (byStandingHeight && entity.hasFallen()) {

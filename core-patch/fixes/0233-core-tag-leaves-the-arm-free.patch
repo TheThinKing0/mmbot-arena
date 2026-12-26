@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/actions/ClubAttackAction.java
 +++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
-@@ -412,8 +412,8 @@
+@@ -416,8 +416,8 @@
                  return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
              }
              // check if attacker has fired arm-mounted weapons
@@ -11,7 +11,7 @@
                  return new ToHitData(TargetRoll.IMPOSSIBLE,
                        "Weapons fired from arm this turn");
              }
-@@ -435,7 +435,7 @@
+@@ -438,7 +438,7 @@
                  return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
              }
              // check if attacker has fired arm-mounted weapons
@@ -22,7 +22,7 @@
              }
 --- a/megamek/src/megamek/common/actions/PunchAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
-@@ -201,7 +201,7 @@
+@@ -202,7 +202,7 @@
          }
  
          // check if attacker has fired arm-mounted weapons
@@ -33,7 +33,7 @@
  
 --- a/megamek/src/megamek/common/actions/PushAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PushAttackAction.java
-@@ -208,7 +208,7 @@
+@@ -214,7 +214,7 @@
          }
  
          // check if attacker has fired arm-mounted weapons
@@ -44,7 +44,7 @@
  
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -497,6 +497,11 @@
+@@ -572,6 +572,11 @@
          return false;
      }
  
@@ -58,7 +58,7 @@
          return false;
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -586,6 +586,12 @@
+@@ -658,6 +658,12 @@
          return true;
      }
  
@@ -73,7 +73,7 @@
      public boolean isPunchBladeUsedByLocation() {
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -5552,6 +5552,16 @@
+@@ -5553,6 +5553,16 @@
          return false;
      }
  

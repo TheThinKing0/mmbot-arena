@@ -171,7 +171,7 @@
  
      private final ArrayList<int[]> scheduledNukes = new ArrayList<>();
      private final ArrayList<OrbitalBombardment> scheduledOrbitalBombardment = new ArrayList<>();
-@@ -7570,6 +7574,12 @@
+@@ -7597,6 +7601,12 @@
                      vPhaseReport.addElement(r);
                  }
                  vPhaseReport.addAll(tryClearHex(t.getPosition(), t.getBoardId(), missiles * 4, attId));
@@ -184,7 +184,7 @@
                  tryIgniteHex(t.getPosition(), t.getBoardId(), attId, false, true, new TargetRoll(0, "inferno"), -1,
                        vPhaseReport);
                  break;
-@@ -12418,8 +12428,9 @@
+@@ -12445,8 +12455,9 @@
                    ObjectiveDestructionHandler.FragileRisk.HEAT_WEAPON);
          }
  
@@ -196,7 +196,7 @@
              return false;
          }
  
-@@ -12535,6 +12546,63 @@
+@@ -12562,6 +12573,63 @@
            TargetRoll nTargetRoll,
            int accidentTarget, Vector<Report> vPhaseReport) {
          return tryIgniteHex(c, boardId, entityId, bHotGun, bInferno, nTargetRoll, false, accidentTarget, vPhaseReport);
@@ -262,7 +262,7 @@
      public Vector<Report> tryClearHex(Coords c, int nDamage, int entityId) {
 --- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
-@@ -202,6 +202,7 @@
+@@ -203,6 +203,7 @@
                  gameManager.resolveOnlyWeaponAttacks();
                  gameManager.assignAMS();
                  gameManager.handleAttacks();

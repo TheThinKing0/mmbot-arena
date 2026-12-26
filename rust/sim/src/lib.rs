@@ -1,3 +1,5 @@
+#[macro_use]
+pub mod thread_number;
 pub mod bot;
 pub mod charge;
 pub mod combat;
@@ -23,6 +25,7 @@ pub mod ground;
 pub mod map_entry;
 pub mod alternating_turns;
 pub mod boosters;
+pub mod fall_risk;
 
 pub mod phase_history;
 mod split_weapons;
@@ -31,11 +34,17 @@ pub mod aim_plan;
 pub mod aiming;
 pub mod probe;
 mod jump_jets;
-pub mod lbx;
+pub mod keyed_dice;
+pub mod loads;
 pub mod battle_value;
 mod load_worth;
+pub mod heat_worth;
 #[cfg(test)]
 mod aim_plan_checks;
+#[cfg(test)]
+mod batch_three_checks;
+#[cfg(test)]
+mod review_batch_three;
 #[cfg(test)]
 mod new_design_checks;
 #[cfg(test)]

@@ -62,6 +62,43 @@ fn only_an_attacker_that_is_down_misses() {
     assert_eq!(check_settled_cd(&board, &ms), Err("unsettled movement displacement"));
 }
 
+// A friend fell in the hex of a unit that had declared a charge, and the domino effect (Core p.114) moved the charger. Every later
+// view of the round was refused: "a charge or DFA no longer matches the movement". The charge is cancelled before the Physical
+// Attack Phase; until then the unit is a charger: it does not fire.
+#[test]
+fn a_charge_whose_attacker_or_target_was_displaced_is_carried_to_its_cancellation() {
+    for mover in [0, 2] {
+        let (mut moved, mut stood) = (0, 0);
+        for seed in 0..60 {
+            let (board, mut ms) = setup();
+            order(&mut ms, false);
+            ms[mover].piloting = 7;
+            check_settled_cd(&board, &ms).unwrap();
+            crate::displace::domino(&board, &mut ms, 1, mover, 2, true, &mut Rng::new(seed));
+            assert_ne!(ms[mover].pos, Coord::new(6, if mover == 0 { 7 } else { 6 }));
+            check_cd_state(&board, &ms).unwrap();
+            movement_view(&ms).unwrap();
+            let seen = fire_view(&ms).unwrap();
+            assert!(seen[0].charge.is_some() && !alternating_turns::fire_pool(&seen, 0, &[]).contains(&0));
+            assert_eq!(check_settled_cd(&board, &ms), Err("unsettled movement displacement"));
+            combat::resolve_weapon_phase(&board, &mut ms, &[], &mut Rng::new(seed));
+            assert!(ms[0].charge.unwrap().cancelled);
+            check_settled_cd(&board, &ms).unwrap();
+            let before = (ms[0].pos, ms[2].pos);
+            let done = physical_continuation(&board, &mut ms, 0, &mut Rng::new(seed)).unwrap();
+            assert!(done.iter().all(|d| d.kind != combat::PhysicalKind::Charge));
+            if !done.iter().any(|d| d.kind == combat::PhysicalKind::Push) { assert_eq!((ms[0].pos, ms[2].pos), before); }
+            if ms[mover].prone { moved += 1 } else { stood += 1 }
+        }
+        assert!(moved > 0 && stood > 0, "{moved} fell, {stood} stood");
+    }
+    // A charger still in its hex that no longer faces its target is an error, as before.
+    let (board, mut ms) = setup();
+    order(&mut ms, false);
+    ms[0].facing = 2;
+    assert_eq!(check_cd_state(&board, &ms), Err("a charge or DFA no longer matches the movement"));
+}
+
 #[test]
 fn a_modelled_phase_after_a_fallen_charge_resolves_without_it() {
     let (board, mut ms) = setup();
@@ -117,4 +154,82 @@ fn a_pilot_hurt_on_a_cancelled_dfas_landing_rolls_before_the_physical_phase() {
         check_boundary(&ms).unwrap();
     }
     assert!(hurt > 0, "no landing hurt the pilot");
+}
+
+/// The order of a charger or DFA attacker that was destroyed ends with its round. It stood in the list for good, and a later one declared as the
+/// same unit in the order of movement was refused.
+#[test]
+fn a_destroyed_chargers_order_ends_with_the_round() {
+    for dfa in [false, true] {
+        let (board, mut ms) = setup();
+        crate::charge_dfa::live_charge_order(&mut ms, 0, 2, dfa, 6);
+        ms[0].charge.as_mut().unwrap().seq = 2;
+        if dfa { ms[0].move_mode = MoveMode::Jump; }
+        ms[0].alive = false;
+        check_cd_state(&board, &ms).unwrap();
+        combat::resolve_end_phase(&board, &mut ms, &mut Rng::new(1));
+        combat::begin_round(&mut ms);
+        assert!(ms.iter().all(|m| m.charge.is_none()));
+        // The next round: another unit's charge gets the same place.
+        for m in &mut ms[1..] { (m.moved_this_turn, m.move_mode) = (true, MoveMode::Run); }
+        (ms[1].pos, ms[1].facing) = (Coord::new(6, 7), 0);
+        crate::charge_dfa::live_charge_order(&mut ms, 1, 2, false, 5);
+        ms[1].charge.as_mut().unwrap().seq = 2;
+        check_cd_state(&board, &ms).unwrap();
+    }
+}
+
+// A unit destroyed while it charged kept its order on the wreck. In a later round another unit's order got the same place in the
+// Movement Phase, and every view of the state was refused ("duplicate movement sequence").
+#[test]
+fn the_order_of_a_destroyed_charger_ends_with_the_round() {
+    let (board, mut ms) = setup();
+    order(&mut ms, false);
+    ms[0].alive = false; // destroyed in the Ranged Attack Phase, before its charge
+    combat::resolve_end_phase(&board, &mut ms, &mut Rng::new(1));
+    combat::begin_round(&mut ms);
+    assert!(ms.iter().all(|m| m.charge.is_none()), "an order outlived its round");
+    // The next round: unit 1 moves, then unit 3 charges it, first of the units that still live.
+    (ms[1].moved_this_turn, ms[1].move_mode) = (true, MoveMode::Walk);
+    (ms[3].moved_this_turn, ms[3].move_mode, ms[3].pos, ms[3].facing) = (true, MoveMode::Run, Coord::new(6, 4), 3);
+    crate::charge_dfa::live_charge_order(&mut ms, 3, 1, false, 6);
+    ms[3].charge.as_mut().unwrap().seq = 1;
+    check_cd_state(&board, &ms).unwrap();
+    movement_view(&ms).unwrap();
+}
+
+// Round 4 of league game s15 (0.1.2, 23 Dec 2026), as the bot was asked. The Legionnaire's charge was cancelled: its target was
+// destroyed in the Ranged Attack Phase (Core p.78), so it "can declare a different physical attack": a punch after a torso twist
+// reaches the Men Shen behind it. Its side has two turns. MegaMek 0.1.2 gave it none (Core patch 0183), and Queen refused the
+// turn of the Fire Moth beside it: "changed or inactive physical pool". TREE_CLUB_MTF names a file two folders below mekfiles/meks.
+#[test]
+fn a_mek_whose_charge_was_cancelled_takes_a_physical_turn() {
+    setup();
+    let meks = std::path::PathBuf::from(std::env::var("TREE_CLUB_MTF").expect("TREE_CLUB_MTF"));
+    let meks = meks.parent().unwrap().parent().unwrap();
+    let ms: Vec<Mech> = [("3145/NTNU RS/Legionnaire LGN-2K.mtf", 0, 10, 8, 1), ("3050U/Dasher (Fire Moth) B.mtf", 0, 8, 8, 2),
+        ("3060u/Men Shen MS1-OC.mtf", 1, 9, 8, 2)].into_iter().enumerate().map(|(i, (file, team, x, y, facing))| {
+        let mut m = crate::mtf::parse_mtf_file(&meks.join(file), i as u8 + 1, team).unwrap();
+        (m.pos, m.facing, m.moved_this_turn, m.move_mode) = (Coord::new(x, y), facing, true, MoveMode::Run);
+        m
+    }).collect();
+    let board = Board::new_flat(16, 17);
+    assert_eq!(ms[0].pos.neighbor((ms[0].facing + 3) % 6), ms[2].pos, "the Men Shen stands behind the Legionnaire");
+    assert_eq!(physical_pool(&board, &ms, 0, &[]), vec![0, 1]);
+    assert_eq!(physical_turns(&board, &ms, 1, 0), vec![1, 0, 0], "MegaMek's turns were 1, 0");
+}
+
+// The same wreck with another message: the MechWarrior of a charging unit was knocked out, so its charge missed (Core p.78),
+// and was killed later in the round. The End Phase takes the mark "unconscious" off a dead MechWarrior, and the order left
+// on the wreck was then one that missed without cause: "invalid displacement order".
+#[test]
+fn the_order_of_a_charger_whose_mechwarrior_died_ends_with_the_round() {
+    let (board, mut ms) = setup();
+    order(&mut ms, true);
+    (ms[0].prone, ms[0].pilot_unconscious) = (false, true);
+    check_cd_state(&board, &ms).unwrap();
+    (ms[0].pilot_hits, ms[0].alive) = (6, false);
+    combat::resolve_end_phase(&board, &mut ms, &mut Rng::new(1));
+    combat::begin_round(&mut ms);
+    movement_view(&ms).unwrap();
 }

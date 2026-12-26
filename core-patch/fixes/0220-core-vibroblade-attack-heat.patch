@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -12167,7 +12167,7 @@
+@@ -12184,7 +12184,7 @@
  
          // Issue with Vibroblades only being turned on/off during Physical phase
          // -- Torren
@@ -22,7 +22,7 @@
                  vibroHeat = entity.getActiveVibrobladeHeat(Mek.LOC_RIGHT_ARM);
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -15152,6 +15152,11 @@
+@@ -15179,6 +15179,11 @@
          // restore club attack
          caa.getClub().restore();
  

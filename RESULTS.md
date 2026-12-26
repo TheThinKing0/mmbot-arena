@@ -1,73 +1,73 @@
-# Bot results · MMBot Arena 0.1
+# Bot results · MMBot Arena 0.1.3
 
-The three bots of this release played each other in MegaMek itself, with the Core patch: PrincessFixed, Queen v0.1 and
-Council v0.1. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](princess-fixes/PRINCESS_FIXES.md).
+The three bots of this release played each other in MegaMek itself, with the Core patch: PrincessFixed, Queen v0.1.3 and
+Council v0.1.3. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](princess-fixes/PRINCESS_FIXES.md).
 
-Note: All results are from release 0.1, future results will be provided for updated bots soon.
+Note: All results are from release 0.1.3.
 
 Each cell is the score of the bot in that row against the bot in that column. A draw counts as half a win.
+Undecided games do not count.
 
 ## 1v1
 
-| | Council v0.1 | Queen v0.1 | PrincessFixed |
+| | Council v0.1.3 | Queen v0.1.3 | PrincessFixed |
 |---|---:|---:|---:|
-| Council v0.1 | - | 53.5% | 64.9% |
-| Queen v0.1 | 46.5% | - | 54.0% |
-| PrincessFixed | 35.1% | 46.0% | - |
+| Council v0.1.3 | - | 65.0% | 68.6% |
+| Queen v0.1.3 | 35.0% | - | 65.0% |
+| PrincessFixed | 31.4% | 35.0% | - |
 
-| Pairing | Won-lost-drawn | 95% interval |
-|---|---:|---|
-| Council - Queen | 53-46-2 | [43.8%, 62.9%] |
-| Council - PrincessFixed | 67-36-1 | [55.3%, 73.4%] |
-| Queen - PrincessFixed | 54-46-0 | [44.3%, 63.4%] |
+| Pairing | Won-lost-drawn | Undecided | 95% interval |
+|---|---:|---:|---|
+| Council - Queen | 39-21-0 | 0 | [52.4%, 75.8%] |
+| Council - PrincessFixed | 40-18-1 | 1 | [56.0%, 79.0%] |
+| Queen - PrincessFixed | 39-21-0 | 0 | [52.4%, 75.8%] |
 
 ## 2v2
 
-| | Council v0.1 | Queen v0.1 | PrincessFixed |
+| | Council v0.1.3 | Queen v0.1.3 | PrincessFixed |
 |---|---:|---:|---:|
-| Council v0.1 | - | 70.0% | 71.0% |
-| Queen v0.1 | 30.0% | - | 58.4% |
-| PrincessFixed | 29.0% | 41.6% | - |
+| Council v0.1.3 | - | 61.0% | 65.8% |
+| Queen v0.1.3 | 39.0% | - | 65.0% |
+| PrincessFixed | 34.2% | 35.0% | - |
 
-| Pairing | Won-lost-drawn | 95% interval |
-|---|---:|---|
-| Council - Queen | 70-30-0 | [60.4%, 78.1%] |
-| Council - PrincessFixed | 71-29-0 | [61.5%, 79.0%] |
-| Queen - PrincessFixed | 59-42-0 | [48.7%, 67.5%] |
+| Pairing | Won-lost-drawn | Undecided | 95% interval |
+|---|---:|---:|---|
+| Council - Queen | 36-23-0 | 1 | [48.3%, 72.4%] |
+| Council - PrincessFixed | 39-20-1 | 0 | [53.2%, 76.6%] |
+| Queen - PrincessFixed | 39-21-0 | 0 | [52.4%, 75.8%] |
 
 ## 4v4
 
-| | Council v0.1 | Queen v0.1 | PrincessFixed |
+| | Council v0.1.3 | Queen v0.1.3 | PrincessFixed |
 |---|---:|---:|---:|
-| Council v0.1 | - | 76.0% | 71.0% |
-| Queen v0.1 | 24.0% | - | 50.0% |
-| PrincessFixed | 29.0% | 50.0% | - |
+| Council v0.1.3 | - | 55.1% | 75.9% |
+| Queen v0.1.3 | 44.9% | - | 79.7% |
+| PrincessFixed | 24.1% | 20.3% | - |
 
-| Pairing | Won-lost-drawn | 95% interval |
-|---|---:|---|
-| Council - Queen | 76-24-0 | [66.8%, 83.3%] |
-| Council - PrincessFixed | 71-29-0 | [61.5%, 79.0%] |
-| Queen - PrincessFixed | 50-50-0 | [40.4%, 59.6%] |
+| Pairing | Won-lost-drawn | Undecided | 95% interval |
+|---|---:|---:|---|
+| Council - Queen | 32-26-1 | 1 | [42.5%, 67.1%] |
+| Council - PrincessFixed | 44-14-0 | 2 | [63.5%, 85.0%] |
+| Queen - PrincessFixed | 47-12-0 | 1 | [67.7%, 88.0%] |
 
 ## Estimated Elo
 
 | Bot | 1v1 | 2v2 | 4v4 |
 |---|---:|---:|---:|
-| Council v0.1 | 1588 [1530, 1651] | 1674 [1625, 1729] | 1671 [1611, 1739] |
-| Queen v0.1 | 1546 [1489, 1605] | 1544 [1495, 1594] | 1487 [1435, 1540] |
+| Council v0.1.3 | 1665 [1598, 1742] | 1639 [1564, 1719] | 1726 [1638, 1823] |
+| Queen v0.1.3 | 1582 [1521, 1649] | 1584 [1516, 1660] | 1710 [1637, 1794] |
 | PrincessFixed | 1500 | 1500 | 1500 |
-| Princess | - | 1450 [1405, 1493] | 1312 [1235, 1377] |
 
 PrincessFixed is set to 1500 in every format, so a rating is the distance to her, with its 95% interval in brackets.
 
 ## What the numbers show
 
-Council beats PrincessFixed in all three formats, and Queen in 2v2 and 4v4. Its lead over Queen in 1v1 is within chance.
-Queen and PrincessFixed are too close to call in every format.
+Queen and Council beat PrincessFixed in all three formats. Council's lead over Queen is beyond chance in 1v1 and within
+chance in 2v2 and 4v4.
 
 ## How the games were played
 
-- Every pairing played until it had at least 100 finished games in each format.
+- Every pairing played 60 games in each format.
 - Each start was played twice with the same dice seed, the bots swapping sides.
 - The two forces have different Mek designs with Battle Value within 3% of each other: 20 to 100 tons, gunnery 2
   to 5, piloting 3 to 6. About half the starts begin at short range, the others at long range.
@@ -83,38 +83,38 @@ decision in ten takes longer than the time under Slow.
 
 | Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
 |---|---:|---:|---:|---:|
-| PrincessFixed | 370 ms | 1,153 ms | 10 ms | 67 ms |
-| Queen v0.1.2 | 70 ms | 261 ms | 23 ms | 128 ms |
-| Council v0.1.2 | 112 ms | 315 ms | 23 ms | 127 ms |
+| PrincessFixed | 385 ms | 1,221 ms | 11 ms | 59 ms |
+| Queen v0.1.3 | 44 ms | 197 ms | 22 ms | 134 ms |
+| Council v0.1.3 | 69 ms | 211 ms | 25 ms | 92 ms |
 
 4v4
 
 | Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
 |---|---:|---:|---:|---:|
-| PrincessFixed | 202 ms | 1,030 ms | 5.2 ms | 55 ms |
-| Queen v0.1.2 | 111 ms | 433 ms | 14 ms | 93 ms |
-| Council v0.1.2 | 220 ms | 832 ms | 21 ms | 113 ms |
+| PrincessFixed | 202 ms | 1,115 ms | 7 ms | 57 ms |
+| Queen v0.1.3 | 58 ms | 259 ms | 17 ms | 116 ms |
+| Council v0.1.3 | 117 ms | 372 ms | 18 ms | 104 ms |
 
 6v6
 
 | Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
 |---|---:|---:|---:|---:|
-| PrincessFixed | 182 ms | 529 ms | 4.2 ms | 47 ms |
-| Queen v0.1.2 | 288 ms | 865 ms | 12 ms | 84 ms |
-| Council v0.1.2 | 766 ms | 2,429 ms | 30 ms | 133 ms |
+| PrincessFixed | 185 ms | 544 ms | 3.8 ms | 48 ms |
+| Queen v0.1.3 | 164 ms | 563 ms | 17 ms | 90 ms |
+| Council v0.1.3 | 299 ms | 916 ms | 19 ms | 125 ms |
 
 8v8
 
 | Bot | Move, usual | Move, slow | Fire, usual | Fire, slow |
 |---|---:|---:|---:|---:|
-| PrincessFixed | 89 ms | 387 ms | 3.3 ms | 53 ms |
-| Queen v0.1.2 | 429 ms | 1,226 ms | 14 ms | 73 ms |
-| Council v0.1.2 | 695 ms | 3,910 ms | 45 ms | 170 ms |
+| PrincessFixed | 87 ms | 474 ms | 3.5 ms | 57 ms |
+| Queen v0.1.3 | 158 ms | 609 ms | 25 ms | 103 ms |
+| Council v0.1.3 | 279 ms | 865 ms | 17 ms | 58 ms |
 
-Council can use up to eight threads and gives the same answer on any number. The other bots use one thread.
+Queen and Council can use up to eight threads and give the same answer on any number. PrincessFixed uses one
+thread. With eight threads a usual move takes Queen 17, 24, 56 and 62 ms and Council 37, 67, 163 and 156 ms at these four
+sizes.
 
-## Unresolved games
+## Undecided games
 
-The simulator and bridge still contain known bugs, and some bot vs bot games throw an error and leave the game
-unresolved. For the 100-game panels we rerolled those games to hit the full intended sample size. These will be fixed
-in the v0.2 release.
+A game without a winner after 150 rounds counts as undecided.

@@ -3,6 +3,8 @@
 #[derive(Clone, Copy, Debug)]
 pub struct Rng {
     s: [u64; 4],
+    /// Every die shows the opposite face (`keyed_dice`).
+    mirror: bool,
 }
 
 impl Rng {
@@ -16,7 +18,11 @@ impl Rng {
             x ^ (x >> 31)
         };
         let s = [next_sm(), next_sm(), next_sm(), next_sm()];
-        Self { s }
+        Self { s, mirror: false }
+    }
+
+    pub fn mirrored(self, mirror: bool) -> Self {
+        Self { mirror, ..self }
     }
 
     #[inline(always)]
@@ -51,7 +57,8 @@ impl Rng {
 
     #[inline(always)]
     pub fn d6(&mut self) -> u8 {
-        (self.gen_range(6) + 1) as u8
+        let face = (self.gen_range(6) + 1) as u8;
+        if self.mirror { 7 - face } else { face }
     }
 
     #[inline(always)]

@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
 +++ b/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
-@@ -293,6 +293,19 @@
+@@ -346,6 +346,19 @@
      }
  
      /**
@@ -22,7 +22,7 @@
       * can only be made here, once its deployment elevation is known. A hidden unit that deploys in the air deploys
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -4770,6 +4770,15 @@
+@@ -4798,6 +4798,15 @@
                  return;
              }
  
@@ -35,9 +35,9 @@
 +                return;
 +            }
 +
-             // looks like mostly everything's okay
              Coords positionBeforeMovement = entity.getPosition();
              MovePathHandler handler = new MovePathHandler(this, entity, movePath, losCache);
+             handler.processMovement();
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/WalkOnSkippedTurnTest.java
 @@ -0,0 +1,202 @@

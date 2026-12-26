@@ -118,6 +118,7 @@ pub fn plan_aim(
         choices: Vec<Choice>,
     }
     let mut shots: Vec<Shot> = Vec::new();
+    let mut heats = crate::heat_worth::Heats::on(board, t);
     for w in (0..a.num_weapons as usize).filter(|w| mask & (1u32 << w) != 0) {
         let Some((tn, cover, indirect)) = weapon_to_hit_full(board, mechs, a_idx, t_idx, w, twist, secondary) else {
             continue;
@@ -125,7 +126,8 @@ pub fn plan_aim(
         let wt = a.weapons[w].wtype;
         let spec = wt.spec();
         let double = is_rapid_fire(&spec) && single_mask & (1u32 << w) == 0 && a.ammo_for(wt) >= 2;
-        let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, indirect));
+        let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, indirect))
+            + heats.add(wt, prob_2d6(tn)) / prob_2d6(tn).max(1e-6);
         let one = if is_rapid_fire(&spec) { f32::from(wt.damage_at_range(dist)) } else { full };
         let e = prob_2d6(tn) * if double { full } else { one };
         let mut choices = vec![Choice {
@@ -229,7 +231,7 @@ pub fn plan_aim(
         return None;
     }
     crate::los::count_rule(crate::los::RULE_AIMED_SHOT);
-    let mut plan = AimPlan { aim: NO_AIM, single_mask, edmg_delta: now.1 - base.1, kill_bonus: now.2, heat_saved: 0, switched: 0 };
+    let mut plan = AimPlan { aim: NO_AIM, single_mask, edmg_delta: now.1 - base.1, kill_bonus: now.2, heat_saved: 0, switched: crate::loads::Reload::NONE };
     for (s, &c) in shots.iter().zip(&pick) {
         if let Some(l) = s.choices[c].aim {
             plan.aim[s.w] = l as u8;

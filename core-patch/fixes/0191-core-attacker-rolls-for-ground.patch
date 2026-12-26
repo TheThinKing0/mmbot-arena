@@ -25,7 +25,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9781,7 +9781,7 @@
+@@ -9808,7 +9808,7 @@
  
      /**
       * The charger that advances or steps aside, or the death from above attacker that lands, else null. Its own
@@ -34,7 +34,7 @@
       */
      private Entity attackerOnItsOwnMove;
  
-@@ -9818,6 +9818,37 @@
+@@ -9845,6 +9845,37 @@
          }
      }
  
@@ -72,7 +72,7 @@
      /**
       * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
       * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
-@@ -10283,6 +10314,12 @@
+@@ -10310,6 +10341,12 @@
                  }
              }
          }

@@ -129,7 +129,7 @@
       * Only with TacOps Prone firing enabled
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -945,6 +945,10 @@
+@@ -946,6 +946,10 @@
      private int spotTargetId = Entity.NONE;
      /** Non-entity spot orders also identify what occupies the target hex. Absent in earlier saves. */
      private @Nullable Integer spotTargetType;
@@ -140,7 +140,7 @@
  
      /** The unit this unit's Recon Camera spotted this turn, or {@link Entity#NONE} (TO:AUE p.150). */
      private int reconCameraSpotTargetId = Entity.NONE;
-@@ -8135,6 +8139,7 @@
+@@ -8136,6 +8140,7 @@
          setSpotting(false);
          spotTargetId = Entity.NONE;
          spotTargetType = null;
@@ -148,7 +148,7 @@
          reconCameraSpotTargetId = Entity.NONE;
          hasTriedReconCameraSpot = false;
          getReconCameraViewerIds().clear();
-@@ -13999,6 +14004,7 @@
+@@ -14016,6 +14021,7 @@
       * or listed, with the reason it may persist, in its allowed-to-persist.txt.</p>
       */
      public void clearGameState() {
@@ -156,7 +156,7 @@
          // Improvised clubs picked up during the last game
          removeMisc(EquipmentTypeLookup.LIMB_CLUB);
          removeMisc(EquipmentTypeLookup.GIRDER_CLUB);
-@@ -14219,6 +14225,19 @@
+@@ -14236,6 +14242,19 @@
  
      public void setSpotTargetId(int targetId) {
          setSpotTarget(Targetable.TYPE_ENTITY, targetId);
@@ -178,7 +178,7 @@
      public void setSpotTarget(int targetType, int targetId) {
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -10617,6 +10617,12 @@
+@@ -10764,6 +10764,12 @@
          // Not **all** actions take up the entity's turn.
          boolean setDone = !((game.getTurn() instanceof TriggerAPPodTurn) ||
                (game.getTurn() instanceof TriggerBPodTurn));
@@ -191,7 +191,7 @@
          for (EntityAction ea : entityActions) {
              // is this the right entity?
              Entity weaponEntity = game.getEntity(ea.getEntityId());
-@@ -10629,10 +10635,22 @@
+@@ -10776,10 +10782,22 @@
                  LOGGER.error("Attack packet has invalid attacker entity");
                  continue;
              }
@@ -214,7 +214,7 @@
              datasetLogger.append(game, ea, withHeader);
              withHeader = false;
  
-@@ -10829,7 +10847,7 @@
+@@ -10976,7 +10994,7 @@
          }
          entityUpdate(entity.getId());
  
@@ -223,7 +223,7 @@
          if (getGame().getPhase().isSimultaneous(getGame())) {
              // Update attack only to player who declared it & observers
              for (Player player : game.getPlayersList()) {
-@@ -11784,6 +11802,7 @@
+@@ -11931,6 +11949,7 @@
       * Called during the fire phase to resolve all (and only) weapon attacks
       */
      void resolveOnlyWeaponAttacks() {
@@ -231,7 +231,7 @@
          // loop through received attack actions, getting attack handlers
          for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
              EntityAction ea = i.nextElement();
-@@ -11809,6 +11828,201 @@
+@@ -11956,6 +11975,201 @@
          }
          // and clear the attacks Vector
          game.clearActions();

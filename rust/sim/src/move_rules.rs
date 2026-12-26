@@ -20,23 +20,31 @@ const ALL: u16 = 8191;
 const UNSET: u16 = 0xFFFF;
 
 thread_local! {
-    static STAGES: Cell<u16> = const { Cell::new(UNSET) };
     static COUNTS: Cell<[u32; N_COUNTS]> = const { Cell::new([0; N_COUNTS]) };
+}
+// Read in inner loops: see thread_number.rs.
+crate::thread_number! {
+    static STAGES: u16 = UNSET;
 }
 
 #[inline]
 fn stages() -> u16 {
-    STAGES.with(|c| {
-        if c.get() == UNSET {
-            let v = if std::env::var("BOT_MOVE_RULES_OFF").is_ok_and(|v| v == "1") {
-                0
-            } else {
-                std::env::var("BOT_MOVE_RULES").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(ALL) & ALL
-            };
-            c.set(v);
-        }
-        c.get()
-    })
+    let v = STAGES.get();
+    if v != UNSET {
+        return v;
+    }
+    stages_from_environment()
+}
+
+#[cold]
+fn stages_from_environment() -> u16 {
+    let v = if std::env::var("BOT_MOVE_RULES_OFF").is_ok_and(|v| v == "1") {
+        0
+    } else {
+        std::env::var("BOT_MOVE_RULES").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(ALL) & ALL
+    };
+    STAGES.set(v);
+    v
 }
 
 /// True when stage `s` is on.

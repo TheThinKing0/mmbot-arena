@@ -1,13 +1,13 @@
 # Core patch: changes to MegaMek's Core Rules
 
-The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 168 small changes. MMBot Arena
+The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 176 small changes. MMBot Arena
 contains all of them, and each is a separate patch file in `fixes/`. They apply under the rules system **Core Rules**.
 Total Warfare games play as before, except for the corrections that say "every rules system".
 
 ## The fixes
 
 Page numbers refer to the Core Rulebook. The changes are for Meks unless an entry says otherwise. The patches apply in
-the order of `fixes/series.txt`, to MegaMek `0ac3c79` (20 December 2026); some need earlier ones. `make-patched.ps1`
+the order of `fixes/series.txt`, to MegaMek `32eca55` (24 December 2026); some need earlier ones. `make-patched.ps1`
 and `make-patched.sh` do this.
 
 ### Movement
@@ -51,6 +51,12 @@ and `make-patched.sh` do this.
 - 0334: Light and heavy jungle cost a Mek what woods cost, and no longer make its rolls harder (pp. 48, 122; new in 0.1.2)
 - 0244: Mud costs a Mek no MP and no longer makes its rolls harder. A running Mek that changes its facing in mud rolls at
   -1 (p. 124; new in 0.1.2)
+- 0270: Snow costs a Mek no MP, does not hold it and does not make its rolls harder. In the Heat Phase it takes off 1 heat
+  for each leg, or 4 if the Mek is prone (pp. 103, 125; new in 0.1.3)
+- 0271: Gravity changes no MP and no target numbers. The damage of a fall is multiplied by it and rounded up, and outside
+  Terran standard every jump needs a roll at -1 (p. 121; new in 0.1.3)
+- 0272: Rough, rubble, woods and jungle on the bottom of water cost a Mek their MP too, and rubble, sand and mud there call for
+  their rolls (pp. 47, 48, 123; new in 0.1.3)
 - 0190: A jump into rubble needs its roll also when the Mek turns after landing. A Mek that fails the roll for rubble falls
   in the rubble, for no levels (pp. 50, 113, 115; new in 0.1.2)
 - 0192: A Mek that falls into an ultra sublevel is destroyed, as one that walks in, under every rules system (p. 231; new in
@@ -67,6 +73,8 @@ and `make-patched.sh` do this.
   still intact at the end of the movement (pp. 81, 204; new in 0.1.2)
 - 0264: A Mek that walks onto the map into a hex dearer than its Running MP does so by Minimum Movement, which is a run. It
   counted as standing still (pp. 49, 224; new in 0.1.2)
+- 0276: A Mek with a destroyed gyro cannot walk onto the map: it is destroyed in its turn to enter instead of waiting forever
+  (pp. 98, 224; new in 0.1.3)
 - 0265: A Mek that jumps onto the map through water jumps with the jets that are dry there. The move was offered with all
   jets and then lost (pp. 50, 224; new in 0.1.2)
 - 0266: A burning hex heats a Mek that enters the map through it (pp. 102, 224; new in 0.1.2)
@@ -138,7 +146,10 @@ and `make-patched.sh` do this.
 - 0191: A charger that advances and a death from above attacker that lands roll for rubble, and the charger for sand with a
   level change (pp. 46, 50, 78-80, 122; new in 0.1.2)
 - 0335: Foliage, one level high, gives no tree to use as a club (pp. 79, 122; new in 0.1.2)
-- 0210: A claw attack takes +0, not the punch's -1 as well (pp. 81-82, 194; new in 0.1.2)
+- 0183: A charger whose target was destroyed by weapons fire gets its turn for another physical attack (p. 78; new in 0.1.3)
+- 0184: A Mek that lands from a death from above stands on the ground of its new hex. After a jump out of water, or into
+  water that is not at level 0, it stood above or below it and could only jump from then on, under every rules system
+  (pp. 50, 80; new in 0.1.3)
 - 0211: A hand missing by design does not stop a hatchet, sword or mace. A destroyed hand stops every physical weapon
   but the retractable blade, and a claw stands in only for the hand of its own arm (pp. 79, 82, 195; new in 0.1.2)
 - 0212: A retractable blade is always ready and no longer rules out punches and pushes (pp. 194-195; new in 0.1.2)
@@ -167,6 +178,8 @@ and `make-patched.sh` do this.
 - 0234: A Mek that needs its unused torso twist to use a club or physical weapon gets its physical attack turn (pp.
   61-62; new in 0.1.2)
 - 0235: Mines ignore shields. Shields and spikes work in a breached location (pp. 195-196; new in 0.1.2)
+- 0277: A hull breach of the arm by water takes no points from its shield. A small or medium shield stopped working
+  (pp. 127, 195-196; new in 0.1.3)
 
 ### Ranged attacks
 
@@ -182,6 +195,12 @@ and `make-patched.sh` do this.
 - 0095: Aiming with a targeting computer takes +3 only at a mobile target. Aimed shots at the head or with pulse weapons
   get no bonus from it (pp. 70, 185, 200)
 - 0100: Underwater fire at a Mek standing in Depth 1 hits its legs (pp. 62, 67, 81, 127)
+- 0273: Aimed shots follow the same rules under water, and one from under water at a Mek standing in Depth 1 can only name a leg
+  (pp. 67, 70, 127, 200; new in 0.1.3)
+- 0274: Leg weapons fired between two Meks standing in Depth 1 get no +1 for partial cover and cannot fire across Depth 0 or dry
+  ground (pp. 62, 67, 127; new in 0.1.3)
+- 0275: Under water a snub-nose PPC and variable-speed pulse lasers deal the damage of the next range bracket, and the lasers take
+  its pulse modifier (p. 127; new in 0.1.3)
 - 0111: For a shot along a hex border, the side hit matches the line of sight used. MegaMek still chooses the line
   (pp. 56, 73)
 - 0182: A prone Mek counts a breached arm as destroyed when it fires: it must prop itself up on the other arm
@@ -197,7 +216,6 @@ and `make-patched.sh` do this.
 - 0260: A weapon whose bin runs empty reloads only with the ammunition its attack was declared with. If none is left, the
   attack is not made (pp. 72, 190; new in 0.1.2)
 - 0261: An attack cannot be declared with a round that an earlier attack of the Mek already uses (pp. 61, 72; new in 0.1.2)
-- 0237: A ton of acid missiles holds as many shots as standard missiles (p. 192; new in 0.1.2)
 
 ### Damage and critical hits
 

@@ -67,7 +67,7 @@
      protected boolean startupThisPhase = false;
  
      protected boolean shutDown = false;
-@@ -1961,6 +1963,20 @@
+@@ -1962,6 +1964,20 @@
          setManualShutdown(true);
      }
  
@@ -88,7 +88,7 @@
      public void performManualStartup() {
          if (!isManualShutdown()) {
              return;
-@@ -14011,6 +14027,8 @@
+@@ -14028,6 +14044,8 @@
          removeMisc(EquipmentTypeLookup.GIRDER_CLUB);
          removeMisc(EquipmentTypeLookup.TREE_CLUB);
  
@@ -145,7 +145,7 @@
                                  report.choose(false);
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -3472,14 +3472,23 @@
+@@ -3477,14 +3477,23 @@
                        entity.getLocationName(step.getBraceLocation()), curPos, entity.isHullDown());
              }
  

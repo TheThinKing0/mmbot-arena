@@ -29,7 +29,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -2176,6 +2176,13 @@
+@@ -2212,6 +2212,13 @@
              }
          }
  
@@ -43,7 +43,7 @@
          // brief everybody on the turn update, if they changed
          if (turnsChanged) {
              send(packetHelper.createTurnListPacket());
-@@ -2187,6 +2194,46 @@
+@@ -2223,6 +2230,46 @@
          } else {
              changeToNextTurn(playerId);
          }
@@ -92,7 +92,7 @@
      private static class BVCountHelper {
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -1964,6 +1964,8 @@
+@@ -1978,6 +1978,8 @@
                                           && !wasProne
                                           && entity.isProne())
                                         && (fellDuringMovement && !entity.isCarefulStand())

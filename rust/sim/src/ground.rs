@@ -15,11 +15,12 @@ pub fn along_road(from: Hex, to: Hex) -> bool {
     from.road && to.road
 }
 
-/// Rolls of a ground step from `from` into `to` (Core pp.46, 47, 122): one for rubble, one for sand if the level changes. None on
-/// the bottom of water, as MegaMek plays it.
+/// Rolls of a ground step from `from` into `to` (Core pp.46, 47, 122): one for rubble, one for sand if the level changes. On the
+/// bottom of water too, beside the roll for the water (p.47: "all modifiers (including Piloting Skill Rolls required) are
+/// cumulative"; Core patch 0272).
 #[inline]
 pub fn step_rolls(from: Hex, to: Hex) -> u8 {
-    if !(to.rubble || to.sand) || to.water > 0 || along_road(from, to) {
+    if !(to.rubble || to.sand) || along_road(from, to) {
         return 0;
     }
     u8::from(to.rubble) + u8::from(to.sand && from.floor_elevation() != to.floor_elevation())
@@ -28,22 +29,65 @@ pub fn step_rolls(from: Hex, to: Hex) -> u8 {
 /// Extra MP to enter a swamp, also under water (Core p.127), or liquid magma; none along a road.
 #[inline]
 pub fn swamp_mp(from: Hex, to: Hex) -> i32 {
-    i32::from((to.swamp || to.magma == 2) && !along_road(from, to))
+    if along_road(from, to) { 0 } else { i32::from(to.swamp) + i32::from(to.magma == 2) }
+}
+
+// Rapids and torrents, which MegaMek makes of the water in heavy rain and strong wind. Core has no rule for them. Rolls
+// made there are at +2 or +3, except the roll for entering the water. MegaMek takes no MP for them from a 'Mech, which walks below the
+// surface, and moves nobody with the flow.
+
+/// The roll for entering water at `c` (Core pp.45, 50).
+pub fn roll_into_water(board: &Board, m: &Mech, c: Coord, rng: &mut Rng) -> bool {
+    roll_psr_at(board, m, c, -current(board.get(c)), rng)
+}
+
+/// Modifier of the other piloting rolls in rapids.
+#[inline]
+pub fn current(h: Hex) -> i32 {
+    if h.rapids == 0 { 0 } else { 1 + i32::from(h.rapids) }
+}
+
+/// Heat that snow takes off `m` in the Heat Phase (Core pp.103, 125): 1 for each leg, 4 if prone.
+#[inline]
+pub fn snow_cooling(h: Hex, m: &Mech) -> u8 {
+    if !h.snow || h.water > 0 {
+        0
+    } else if m.prone {
+        4
+    } else {
+        u8::from(m.internal[LOC_LL] > 0) + u8::from(m.internal[LOC_RL] > 0)
+    }
+}
+
+/// Extra MP of woods, jungle, rough and rubble on the bottom of water (Core pp.47, 48; Core patch 0272).
+#[inline]
+pub fn bottom_mp(from: Hex, to: Hex) -> i32 {
+    if along_road(from, to) { 0 } else { i32::from(to.woods.min(2)) + to.rough_mp(false) }
 }
 
 /// A jump of at least one hex into `to` needs the roll on landing (Core p.50).
 #[inline]
 pub fn landing_rolls(to: Hex, hexes: u8) -> bool {
-    to.rubble && to.water == 0 && hexes > 0
+    to.rubble && hexes > 0
+}
+
+/// The roll that every jump needs where gravity is not Terran standard (Core p.121).
+pub const STRANGE_GRAVITY_ROLL: i32 = -1;
+
+/// `m`, which has just landed from a jump, falls for that roll.
+#[inline]
+pub(crate) fn falls_in_strange_gravity(board: &Board, m: &Mech, rng: &mut Rng) -> bool {
+    m.weather.gravity != 0 && !roll_psr_at(board, m, m.pos, STRANGE_GRAVITY_ROLL, rng)
 }
 
 /// Modifier of the roll for a change of facing in mud (Core p.124).
 pub const MUD_ROLL: i32 = -1;
 
-/// Changes of facing in this hex need the roll. Not on the bottom of water, as MegaMek plays it.
+/// Changes of facing in this hex need the roll, also on the bottom of water (Core p.123: the effects of terrain modifications
+/// stack "with those of the original terrain modified"; Core patch 0272).
 #[inline]
 pub fn muddy(h: Hex) -> bool {
-    h.mud && h.water == 0
+    h.mud
 }
 
 /// Changes of facing in mud that need a roll, `m` being the unit before the move: only when it runs (Core p.124).
@@ -64,10 +108,11 @@ pub fn lost(board: &Board, c: Coord) -> bool {
 pub fn count(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
     if let Some((u, e)) = crate::map_entry::at_origin(board, m, mv) {
         let h = board.get(e);
-        return u8::from(mv.mode != MoveMode::Jump && h.rubble && h.water == 0).saturating_add(count(board, &u, mv));
+        return u8::from(mv.mode != MoveMode::Jump && h.rubble).saturating_add(count(board, &u, mv));
     }
     match mv.mode {
-        MoveMode::Jump => u8::from(mv.run_path.attack().is_none() && landing_rolls(board.get(mv.dest), mv.hexes_moved)),
+        MoveMode::Jump if mv.run_path.attack().is_some() => 0,
+        MoveMode::Jump => u8::from(landing_rolls(board.get(mv.dest), mv.hexes_moved)) + u8::from(m.weather.gravity != 0),
         MoveMode::Walk | MoveMode::Run => {
             if m.prone && !mv.attempt_stand {
                 return 0;
@@ -107,6 +152,7 @@ pub fn magma(board: &Board, m: &Mech, c: Coord) -> u8 {
 }
 
 fn burn(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
+    if crate::fall_risk::watching() { return; }
     for loc in 0..8 {
         if m.prone || loc == LOC_LL || loc == LOC_RL {
             for rear in [false, true] {
@@ -120,6 +166,7 @@ fn burn(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
 }
 
 fn corrode(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
+    if crate::fall_risk::watching() { return; }
     let mut points = match rng.d6() {
         1 | 2 => return,
         3 => u32::from(rng.d6() / 2),

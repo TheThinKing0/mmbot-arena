@@ -16,14 +16,16 @@ final class R1Movement {
         require(phase.isMovement() && !phase.isSimultaneous(g)
                 && !g.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND),
                 "MOVECTX requires open sequential movement");
-        require(!g.getOptions().booleanOption(OptionsConstants.RPG_INDIVIDUAL_INITIATIVE),
-                "MOVECTX requires team initiative");
         var turn = g.getTurn();
         require(actor != null && turn != null && g.getEntity(actor.getId()) == actor
                 && (BotWire.waiting(g, actor) || actor.isDeployed() && actor.getPosition() != null) && !actor.isHidden()
                 && !actor.isDone() && !actor.isDestroyed() && !actor.isDoomed()
                 && turn.isValid(actor.getOwnerId(), actor, g), "MOVECTX requires an active own turn");
 
+        if (!Sides.two(g)) {
+            require(local != null && actor.getOwnerId() == local.getId() && turn.playerId() == local.getId(), "MOVECTX actor has no local turn");
+            return Sides.movement(g, actor);
+        }
         var players = WirePhase.seats(g).stream().sorted(Comparator.comparingInt(Player::getTeam)).toList();
         require(players.size() == 2
                 && players.get(0).getTeam() > Player.TEAM_NONE

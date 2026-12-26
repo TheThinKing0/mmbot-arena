@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/moves/MoveStep.java
 +++ b/megamek/src/megamek/common/moves/MoveStep.java
-@@ -3696,6 +3696,8 @@
+@@ -3824,6 +3824,8 @@
                  (moveMode != EntityMovementMode.QUAD_SWIM) &&
                  getClearance() == 0) {
                  mp += destHex.movementCost(getEntity());
@@ -9,7 +9,7 @@
              }
  
              // if this is an amphibious unit crossing water, increment movement cost by 1
-@@ -4759,6 +4761,13 @@
+@@ -4887,6 +4889,13 @@
          return false;
      }
  

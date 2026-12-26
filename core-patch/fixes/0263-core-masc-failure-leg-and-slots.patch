@@ -125,7 +125,7 @@
  }
 --- a/megamek/src/megamek/common/units/Entity.java
 +++ b/megamek/src/megamek/common/units/Entity.java
-@@ -16831,7 +16831,8 @@ public abstract class Entity extends TurnOrdered
+@@ -16848,7 +16848,8 @@ public abstract class Entity extends TurnOrdered
                          vCriticalSlots.put(Mek.LOC_CENTER_TORSO, new LinkedList<>());
                          for (int i = 0; (i < 12) && (hits > 0); i++) {
                              CriticalSlot cs = getCritical(Mek.LOC_CENTER_TORSO, i);
@@ -137,7 +137,7 @@
                                  vCriticalSlots.get(Mek.LOC_CENTER_TORSO).add(cs);
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -6898,8 +6898,8 @@ public class TWGameManager extends AbstractGameManager {
+@@ -6966,8 +6966,8 @@ public class TWGameManager extends AbstractGameManager {
          return false;
      }
  
@@ -148,7 +148,7 @@
  
      /**
       * Holds a failed booster's critical hits until the end of the movement and gives the unit a new plot. Core p.204
-@@ -6913,22 +6913,23 @@ public class TWGameManager extends AbstractGameManager {
+@@ -6981,22 +6981,23 @@ public class TWGameManager extends AbstractGameManager {
          if (heldBoosterCriticalSlots == null) {
              heldBoosterCriticalSlots = new HashMap<>();
          }

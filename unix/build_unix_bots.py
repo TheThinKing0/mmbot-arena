@@ -77,8 +77,8 @@ def use_steady_atan2(src: Path) -> None:
     """Direction ties hang on the last bit of atan2, which differs between systems."""
     path = src / "sim/src/hex.rs"
     text = path.read_text(encoding="utf-8")
-    if text.count(".atan2(") != 3:
-        raise RuntimeError(f"{path}: expected three calls of atan2")
+    if text.count(".atan2(") != 2:  # the angle between two hexes and the line between them; both fill tables
+        raise RuntimeError(f"{path}: expected two calls of atan2")
     text = text.replace(".atan2(", ".steady_atan2(") + (HERE / "steady_atan2.rs").read_text(encoding="utf-8")
     path.write_text(text, encoding="utf-8", newline="\n")
 

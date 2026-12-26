@@ -32,7 +32,7 @@
      public abstract int hardenedLocationCriticalModifier(HitData hit);
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -23767,7 +23767,9 @@
+@@ -23751,7 +23751,9 @@
          possibleReactiveCrit &= locContainsReactiveArmor;
  
          // transfer criticalSlots, if needed

@@ -68,6 +68,7 @@ fn envelope(board: &Board, a: &Mech, t: &Mech) -> f32 {
         return 0.;
     }
     let dist = a.pos.distance(t.pos);
+    let a = &*bot_sim::loads::at_distance(a, dist);
     let covered = if los.partial_cover {
         leg_hit_frac(hit_arc(t.pos, t.facing, a.pos))
     } else {
@@ -76,15 +77,16 @@ fn envelope(board: &Board, a: &Mech, t: &Mech) -> f32 {
     let mut best = 0.0f32;
     for twist in [-1, 0, 1] {
         let mut x = 0.;
+        let mut heats = bot_sim::heat_worth::Heats::on(board, t);
         for i in 0..a.num_weapons as usize {
             if let Some((tn, _, _)) =
                 weapon_to_hit_precomputed(board, a, t, i, twist, false, los, None, false)
             {
                 let weapon = a.weapons[i].wtype;
-                x += prob_2d6(tn)
-                    * weapon
+                let hit = prob_2d6(tn) * (1. - covered);
+                x += hit * weapon
                         .expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, i, t), a.weapons[i].clear_cluster_mod())
-                    * (1. - covered);
+                    + heats.add(weapon, hit);
             }
         }
         best = best.max(x)
@@ -99,7 +101,7 @@ fn cooling(b: &Board, m: &Mech) -> i16 {
     } else if water == 1 {
         m.leg_heat_sinks.min(6)
     } else {
-        0
+        bot_sim::ground::snow_cooling(b.get(m.pos), m)
     };
     (m.heat
         + m.movement_heat as i16
@@ -190,7 +192,7 @@ fn enemies(s: &PublicState) -> Vec<Enemy> {
             .sum();
         let range = (0..e.num_weapons as usize)
             .filter(|&i| e.weapon_ready(i))
-            .map(|i| e.weapons[i].wtype.spec().long_range)
+            .map(|i| e.reach(i))
             .max()
             .unwrap_or(0);
         out.push(Enemy {
@@ -272,9 +274,10 @@ fn facts(s: &PublicState, id: usize, m: &Mech, opponents: &[Enemy], sight: Space
                 continue;
             }
             let dist = next.distance(foe.pos);
+            let loaded = bot_sim::loads::at_distance(m, dist);
             let ready = (0..m.num_weapons as usize)
                 .filter(|&i| {
-                    let w = m.weapons[i];
+                    let w = loaded.weapons[i];
                     m.weapon_ready(i)
                         && weapon_in_arc(next, dir, 0, w.loc as usize, w.rear_mounted, foe.pos)
                         && w.wtype.range_modifier(dist).is_some()

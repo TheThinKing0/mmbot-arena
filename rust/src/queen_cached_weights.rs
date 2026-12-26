@@ -5,7 +5,7 @@
 // first.
 // routes: discount moves that take a hex an ally needs. threats: answer the 1 or 2 most dangerous unmoved enemies.
 // order: which unit moves next.
-// fire_coord, lance_fire: joint target assignment. knapsack: exact salvo under the heat budget. heat_plan: choose
+// fire_coord, lance_fire: joint target assignment. heat_plan: choose
 // end-of-turn heat per unit.
 
 use bot_sim::bot::{
@@ -97,7 +97,6 @@ pub struct PlannerConfig {
     pub order: u8,
     pub fire_coord: bool,
     pub lance_fire: bool,
-    pub knapsack: bool,
     pub heat_plan: bool,
     /// One-turn rollout over the top `roll_k` two-ply candidates (0 = off).
     pub roll_k: usize,
@@ -119,7 +118,6 @@ impl Default for PlannerConfig {
             order: 0,
             fire_coord: false,
             lance_fire: false,
-            knapsack: false,
             heat_plan: false,
             roll_k: 0,
             roll_n: 8,
@@ -151,7 +149,6 @@ impl PlannerConfig {
             "order" => self.order = us(v)? as u8,
             "fire" | "fire_coord" => self.fire_coord = b(v),
             "lance_fire" => self.lance_fire = b(v),
-            "knap" | "knapsack" => self.knapsack = b(v),
             "heat" | "heat_plan" => self.heat_plan = b(v),
             "roll" | "roll_k" => self.roll_k = us(v)?.min(64),
             "roll_n" => self.roll_n = us(v)?.min(16),
@@ -399,9 +396,10 @@ fn evaluate_move(
                     best_out_phys = kv;
                 }
             }
-            for arm in 0..2 {
+            for arm in 0..3 {
                 if let Some(mtn) = melee_to_hit(board, hyp, enemy, arm, 0) {
-                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if !enemy.prone { 3.0 } else { 0.0 });
+                    let falls = arm == bot_sim::mech::HELD && !enemy.prone;
+                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if falls { 3.0 } else { 0.0 });
                     if mv > best_out_phys {
                         best_out_phys = mv;
                     }
@@ -514,16 +512,19 @@ fn evaluate_move(
     if cand.end_prone {
         score -= w[W_PRONE];
     }
-    if bot_sim::game_rules::on(bot_sim::game_rules::PATHS) {
+    let fall_risk = bot_sim::fall_risk::charge(board, mechs, mech_idx, cand, w[W_IN], w[W_RUN_WATER]);
+    if let Some(risk) = fall_risk {
+        score -= risk;
+    } else if bot_sim::game_rules::on(bot_sim::game_rules::PATHS) {
         // Every piloting roll the path requires, at the run-into-water weight
         score -= w[W_RUN_WATER] * f32::from(bot_sim::move_paths::path_psrs(board, &mechs[mech_idx], cand) + bot_sim::ground::price(board, &mechs[mech_idx], cand));
     } else if cand.mode == MoveMode::Run && cand.entered_water {
         score -= w[W_RUN_WATER];
     }
-    if cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
+    if fall_risk.is_none() && cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= w[W_RISKY];
     }
-    if cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
+    if fall_risk.is_none() && cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
         score -= w[W_RISKY];
     }
     let s_f = score;
@@ -1451,120 +1452,12 @@ fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
     } else if hex.water == 1 {
         a.leg_heat_sinks.min(6)
     } else {
-        0
+        bot_sim::ground::snow_cooling(hex, a)
     };
     let cooling = (a.base_cooling() as i32) + (water_bonus as i32);
     let stealth = if a.stealth_active { 10 } else { 0 };
     let base = (a.heat as i32) + (a.movement_heat as i32) + (a.engine_hits as i32) * 5 + stealth;
     (base, cooling)
-}
-
-/// Exact 0/1 knapsack salvo over weapon heat, with the items of `best_salvo_vs_target_precomputed`.
-fn best_salvo_knapsack(
-    board: &Board,
-    attacker: &Mech,
-    target: &Mech,
-    heat_budget_cap: i32,
-    los: LosResult,
-    spot: Option<i32>,
-    ecm: bool,
-) -> (f32, u32, u8, i8) {
-    if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious || attacker.sensors_blind() {
-        return (0.0, 0, 0, 0);
-    }
-    if !los.has_los && (spot.is_none() || !has_ready_lrm(attacker)) {
-        return (0.0, 0, 0, 0);
-    }
-    let (base, cooling) = heat_base_and_cooling(board, attacker);
-    let cap = (heat_budget_cap + cooling - base).max(0) as usize;
-    // Core p.62: reversed arms are one more choice in place of a torso twist
-    let twists: &[i8] = if attacker.prone { &[0] } else if attacker.can_reverse_arms() { &[0, -1, 1, bot_sim::combat::ARMS_REVERSED] } else { &[0, -1, 1] };
-    let tgt_arc = hit_arc(target.pos, target.facing, attacker.pos);
-    let pc_scale = if los.has_los && los.partial_cover { 1.0 - leg_hit_frac(tgt_arc) } else { 1.0 };
-
-    let mut best = (-1.0f32, 0u32, 0u8, 0i8);
-    let mut items = [(0usize, 0.0f32, 0u8, 0usize); MAX_WEAPONS];
-    const HMAX: usize = 96;
-    let cap = cap.min(HMAX - 1);
-    for &twist in twists {
-        let mut n = 0usize;
-        for w_idx in 0..(attacker.num_weapons as usize) {
-            if let Some((tn, pc, is_indirect)) =
-                weapon_to_hit_precomputed(board, attacker, target, w_idx, twist, false, los, spot, ecm)
-            {
-                let p = prob_2d6(tn);
-                if p <= 0.0 {
-                    continue;
-                }
-                let w = attacker.weapons[w_idx];
-                let spec = w.wtype.spec();
-                let mut cmod = if spec.is_mrm && w.has_apollo { 0 } else { spec.cluster_mod as i32 };
-                if !ecm {
-                    if !is_indirect && w.has_artemis_iv && (spec.is_lrm || spec.is_srm) {
-                        cmod += 2;
-                    } else if target.narc_attached && (spec.is_lrm || spec.is_srm) {
-                        cmod += 2;
-                    }
-                } else if spec.is_atm {
-                    cmod = 0;
-                }
-                let hit_scale = if pc { pc_scale } else { 1.0 };
-                let edmg = p * w.wtype.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, attacker, w_idx, target), cmod) * hit_scale;
-                if spec.uses_ammo && edmg < 0.35 {
-                    continue;
-                }
-                let h = spec.heat.saturating_mul(spec.max_shots.max(1));
-                items[n] = (w_idx, edmg, h, attacker.weapons[w_idx].limb());
-                n += 1;
-            }
-        }
-        if n == 0 {
-            continue;
-        }
-        // A prone unit fires weapons from at most one arm: try without LA, then without RA.
-        let variants: &[Option<usize>] = if attacker.prone { &[Some(LOC_LA), Some(LOC_RA)] } else { &[None] };
-        for &excl in variants {
-            let mut dp = [(0.0f32, 0u32); HMAX];
-            for i in 0..n {
-                let (w_idx, edmg, wh, loc) = items[i];
-                if Some(loc) == excl {
-                    continue;
-                }
-                let wh = wh as usize;
-                if wh == 0 {
-                    for h in 0..=cap {
-                        dp[h].0 += edmg;
-                        dp[h].1 |= 1 << w_idx;
-                    }
-                    continue;
-                }
-                if wh > cap {
-                    continue;
-                }
-                for h in (wh..=cap).rev() {
-                    let cand = dp[h - wh].0 + edmg;
-                    if cand > dp[h].0 {
-                        dp[h] = (cand, dp[h - wh].1 | (1 << w_idx));
-                    }
-                }
-            }
-            let (d, m) = dp[cap];
-            if d > best.0 {
-                let mut heat = 0u32;
-                for i in 0..n {
-                    if m & (1 << items[i].0) != 0 {
-                        heat += items[i].2 as u32;
-                    }
-                }
-                best = (d, m, heat.min(255) as u8, twist);
-            }
-        }
-    }
-    if best.0 < 0.0 {
-        (0.0, 0, 0, 0)
-    } else {
-        best
-    }
 }
 
 fn salvo_full(
@@ -1589,11 +1482,7 @@ fn salvo_full(
         None
     };
     let ecm = is_under_enemy_ecm(board, mechs, attacker.team, target.pos) || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
-    if cfg.knapsack {
-        best_salvo_knapsack(board, attacker, target, cap, los, spot, ecm)
-    } else {
-        memoized(cfg,board, attacker, target, cap, los, spot, ecm)
-    }
+    memoized(cfg,board, attacker, target, cap, los, spot, ecm)
 }
 
 /// Kill probability from expected damage `d` through `arc`: centre torso, or an XL engine's side torso.
@@ -1811,7 +1700,7 @@ pub fn choose_planned_weapons(
     out: &mut Vec<WeaponDeclaration>,
 ) {
     let joint = use_lance_fire(cfg, mechs, team);
-    if !joint && !cfg.fire_coord && !cfg.knapsack && !cfg.heat_plan {
+    if !joint && !cfg.fire_coord && !cfg.heat_plan {
         for (i, m) in mechs.iter().enumerate() {
             if m.alive && m.team == team {
                 out.push(choose_queen_weapon_declaration_with_focus(board, mechs, i, focus));
@@ -1837,7 +1726,7 @@ pub fn choose_planned_weapons(
             aim: bot_sim::combat::NO_AIM,
             single_mask: 0,
             bin: bot_sim::combat::NO_BIN,
-            other_load: 0,
+            other_load: bot_sim::loads::Reload::NONE,
         };
         if let Some(k) = choice[u] {
             let o = opts[u][k];
@@ -1939,6 +1828,10 @@ impl Pose {
 struct Query{
     attack:Pose, target:Pose, cap:i32, direct:bool, cover:bool, modifier:i32,
     light:u8,heavy:u8,woods:u8, spot:Option<i32>, ecm:bool,
+    /// Snow at the shooter changes its heat budget, and at the target changes the value of plasma hits.
+    snow:u8,
+    /// Heat of the target, which counts for a shooter with a plasma weapon.
+    heat:Option<(u8,u8)>,
 }
 type Salvo=(f32,u32,u8,i8);
 #[derive(Default)]
@@ -1995,14 +1888,16 @@ fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResul
     let calc=||best_salvo_vs_target_precomputed(board,a,t,cap,los,spot,ecm);
     if c.slots.is_empty(){return calc()}
     if !los.has_los && spot.is_none(){return calc()}
-    // An LB-X autocannon chooses its load by the side it hits; other shots need the side only with partial cover.
-    let side=los.partial_cover||a.weapons[..a.num_weapons as usize].iter().any(|w|w.wtype.other_load().is_some());
+    // A weapon with a choice of loads chooses by the side it hits; other shots need the side only with partial cover.
+    let side=los.partial_cover||a.weapons[..a.num_weapons as usize].iter().any(|w|!w.wtype.loads().is_empty());
+    let (here,there)=(board.get(a.pos),board.get(t.pos));
     let mut q=Query{attack:Pose::of(a,c.now[a.id as usize],true,false),target:Pose::of(t,c.now[t.id as usize],false,side),cap,direct:los.has_los,
          cover:los.partial_cover,modifier:los.modifier,light:los.intervening_light,
-         heavy:los.intervening_heavy,woods:los.target_woods,spot,ecm};
-    let there=board.get(t.pos);
-    if c.plain[q.attack.state as usize] && a.charge.is_none() && t.charge.is_none() && board.get(a.pos).water==0 && there.water==0 {
-        // On dry ground the volley is the same wherever distance, arcs and the target's cover are. No board has a negative row.
+         heavy:los.intervening_heavy,woods:los.target_woods,spot,ecm,
+         snow:u8::from(here.snow) | (u8::from(there.snow)<<1),
+         heat:a.weapons[..a.num_weapons as usize].iter().any(|w|w.wtype.is_plasma()).then_some((t.movement_heat,t.outside_heat))};
+    if c.plain[q.attack.state as usize] && a.charge.is_none() && t.charge.is_none() && here.water==0 && there.water==0 {
+        // With snow recorded separately, distance, arcs and cover suffice on dry ground. No board has a negative row.
         let arcs=[0,1,5].map(|turn|bot_sim::los::relative_arc(a.pos,(a.facing+turn)%6,t.pos) as u8);
         q.attack.p=Coord::new(a.pos.distance(t.pos) as i16,-1);
         q.attack.facing=arcs[0]+4*arcs[1]+16*arcs[2];
@@ -2011,7 +1906,8 @@ fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResul
         (q.light,q.heavy,q.woods)=(0,0,0);
     }
     let rest=(q.cap as u64&0xff)|(q.modifier as u64&0xff)<<8|(q.spot.map_or(255,|s|s as u64&0x7f))<<16
-        |(q.light as u64)<<24|(q.heavy as u64)<<28|(q.woods as u64)<<32|(q.direct as u64)<<36|(q.cover as u64)<<37|(q.ecm as u64)<<38;
+        |(q.light as u64)<<24|(q.heavy as u64)<<28|(q.woods as u64)<<32|(q.direct as u64)<<36|(q.cover as u64)<<37|(q.ecm as u64)<<38
+        |(q.snow as u64)<<39;
     let bits=q.attack.hash()^q.target.hash().rotate_left(23)^rest.wrapping_mul(0xd6e8feb86659fd93);
     let key=(bits^(bits>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let key=(key^(key>>27)).wrapping_mul(0x94d049bb133111eb);
@@ -2026,4 +1922,38 @@ fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResul
     }
     c.miss+=1;
     let answer=calc();c.slots[i]=Some((q,answer));answer
+}
+
+#[test]
+fn snow_salvo_is_independent_of_cache_history() {
+    use bot_sim::mech::{EngineType, WeaponType};
+    let mut board = Board::new_flat(8, 8);
+    board.get_mut(Coord::new(4, 6)).snow = true;
+    board.get_mut(Coord::new(6, 1)).snow = true;
+    let mut a = Mech::new_empty(0, 0, 0, "Test", 55, 1000, false, EngineType::Standard,
+        false, 5, 0, 10, [12; 11], [true; 2], [true; 2]);
+    let mut t = a;
+    (t.id, t.team) = (1, 1);
+    a.add_weapon(WeaponType::PPC, LOC_RT, false).unwrap();
+    (a.heat, a.move_mode, a.movement_heat) = (13, MoveMode::Walk, 1);
+    let shot = |cfg: &PlannerConfig, x| {
+        let (mut a, mut t) = (a, t);
+        (a.pos, t.pos) = (Coord::new(x, 6), Coord::new(x, 1));
+        let los = compute_los(&board, a.pos, a.prone, t.pos, t.prone);
+        memoized(cfg, &board, &a, &t, 13, los, None, false)
+    };
+    let mut cold = PlannerConfig::default();
+    let mut warm = PlannerConfig::default();
+    cold.memo.get_mut().enable(&[a, t]);
+    warm.memo.get_mut().enable(&[a, t]);
+    let snow = shot(&cold, 4);
+    assert_eq!((snow.1, snow.2), (1, 10));
+    let clear = shot(&warm, 0);
+    assert_eq!(clear.1, 0);
+    assert_eq!(shot(&warm, 2), clear);
+    assert_eq!(warm.memo.borrow().hit, 1, "clear lanes still share a key");
+    assert_eq!(shot(&warm, 4), snow);
+    assert_eq!(shot(&cold, 0), clear);
+    assert_eq!(shot(&warm, 6), clear);
+    assert_eq!(warm.memo.borrow().miss, 3, "target snow also keeps a separate key");
 }

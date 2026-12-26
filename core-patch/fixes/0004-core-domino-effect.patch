@@ -75,7 +75,7 @@
       * @param b true if using cumulative leg damage
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9864,6 +9864,17 @@
+@@ -9891,6 +9891,17 @@
          }
          int bldgElev = destHex.containsTerrain(Terrains.BLDG_ELEV) ? destHex.terrainLevel(Terrains.BLDG_ELEV) : 0;
          int fallElevation = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + bldgElev);
@@ -93,7 +93,7 @@
          if (fallElevation > 1) {
              if (roll == null) {
                  roll = entity.getBasePilotingRoll();
-@@ -10021,8 +10032,13 @@
+@@ -10048,8 +10059,13 @@
              stepBackwards.addStep(MoveStepType.BACKWARDS, bNoCost);
              stepForward.compile(getGame(), violation, false);
              stepBackwards.compile(getGame(), violation, false);
@@ -109,7 +109,7 @@
                  // First, the unit already in the hex makes a PSR to see if it can step out
                  Roll diceRoll = Compute.rollD6(2);
                  PilotingRollData dodgeRoll = violation.getBasePilotingRoll();
-@@ -10035,7 +10051,21 @@
+@@ -10062,7 +10078,21 @@
                  r.add(diceRoll);
                  displacementReport.add(r);
  
@@ -132,7 +132,7 @@
                      r.choose(false);
                      Vector<Report> newReports = doEntityDisplacement(violation,
                            dest,
-@@ -10080,8 +10110,10 @@
+@@ -10107,8 +10137,10 @@
                                  displacementReport.add(r);
                                  // Move unit
                                  violation.setPosition(mp.getFinalCoords());
@@ -145,7 +145,7 @@
                              } else { // User decided to do nothing
                                  r = new Report(2358);
                                  r.indent(3);
-@@ -10107,11 +10139,20 @@
+@@ -10134,11 +10166,20 @@
                  r.subject = violation.getId();
                  r.addDesc(violation);
                  displacementReport.add(r);
@@ -171,7 +171,7 @@
              }
              // Update the violating entity's position on the client,
              // if it didn't get displaced off the board.
-@@ -10121,6 +10162,32 @@
+@@ -10148,6 +10189,32 @@
          }
  
          return displacementReport;
@@ -204,7 +204,7 @@
      }
  
      private void sendDominoEffectCFR(Entity e, int direction) {
-@@ -15006,7 +15073,8 @@
+@@ -15033,7 +15100,8 @@
  
          PilotingRollData pushPRD = getKickPushPSR(te, ae, te, "was pushed");
  
@@ -214,7 +214,7 @@
              r = new Report(4170);
              r.subject = ae.getId();
              r.newlines = 0;
-@@ -16452,7 +16520,9 @@
+@@ -16479,7 +16547,9 @@
              Coords src = te.getPosition();
              Coords dest = src.translated(direction);
  
@@ -225,7 +225,7 @@
                  addNewLines();
                  addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
                  addReport(doEntityDisplacement(ae, ae.getPosition(), src, chargePSR));
-@@ -17288,7 +17358,10 @@
+@@ -17315,7 +17385,10 @@
              }
              // Target entities are pushed away or destroyed.
              if (targetEntity != null) {

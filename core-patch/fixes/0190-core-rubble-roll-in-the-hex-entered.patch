@@ -11,7 +11,7 @@
              rollTarget = entity.checkSandMove(step, overallMoveType, prevHex, lastElevation, curHex, lastPos, curPos,
 --- a/megamek/src/megamek/common/moves/MovePath.java
 +++ b/megamek/src/megamek/common/moves/MovePath.java
-@@ -2228,4 +2228,22 @@
+@@ -2246,4 +2246,22 @@
      public BoardLocation getFlightPathHex() {
          return flightPathHex;
      }
@@ -61,7 +61,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -4041,7 +4041,8 @@
+@@ -4079,7 +4079,8 @@
              boolean isWalkOnEntry = (step.getType() == MoveStepType.DEPLOY) && (entity instanceof Mek)
                    && (!md.isJumping() || isLastStep)
                    && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard();
@@ -71,7 +71,7 @@
              rollTarget = entity.checkRubbleMove(step,
                                                  overallMoveType,
                                                  curHex,
-@@ -4050,7 +4051,11 @@
+@@ -4088,7 +4089,11 @@
                                                  isLastStep,
                                                  isPavementStep);
              if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {

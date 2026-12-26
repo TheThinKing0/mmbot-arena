@@ -28,7 +28,7 @@
       * Road to road elevation change is -1 MP
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -1655,7 +1655,7 @@
+@@ -1660,7 +1660,7 @@
              // jumped into water?
              int waterLevel = curHex.terrainLevel(Terrains.WATER);
              if (curHex.containsTerrain(Terrains.ICE) && (waterLevel > 0)) {
@@ -37,7 +37,7 @@
                      // check for breaking ice
                      Roll diceRoll = Compute.rollD6(1);
                      report = new Report(2122);
-@@ -1667,7 +1667,7 @@
+@@ -1672,7 +1672,7 @@
                      if (diceRoll.getIntValue() >= 4) {
                          // oops!
                          entity.setPosition(curPos);
@@ -46,7 +46,7 @@
                          curPos = entity.getPosition();
                      } else {
                          // TacOps: immediate PSR with +4 for terrain. If you
-@@ -1686,7 +1686,7 @@
+@@ -1691,7 +1691,7 @@
  
                              if (diceRoll2.getIntValue() == 6) {
                                  entity.setPosition(curPos);
@@ -55,7 +55,7 @@
                                  curPos = entity.getPosition();
                              }
                          }
-@@ -4384,6 +4384,7 @@
+@@ -4389,6 +4389,7 @@
  
              // check for breaking ice by breaking through from below
              if ((lastElevation < 0)
@@ -63,7 +63,7 @@
                  && (step.getElevation() == 0)
                  && lastHex.containsTerrain(Terrains.ICE)
                  && lastHex.containsTerrain(
-@@ -4396,15 +4397,15 @@
+@@ -4401,15 +4402,15 @@
                  report = new Report(2410);
                  report.addDesc(entity);
                  addReport(report);
@@ -84,7 +84,7 @@
                  if (step.getElevation() == 0) {
                      Roll diceRoll = Compute.rollD6(1);
                      report = new Report(2118);
-@@ -4415,7 +4416,7 @@
+@@ -4420,7 +4421,7 @@
  
                      if (diceRoll.getIntValue() == 6) {
                          entity.setPosition(curPos);
@@ -93,7 +93,7 @@
                          curPos = entity.getPosition();
                      }
                  }
-@@ -4424,7 +4425,7 @@
+@@ -4429,7 +4430,7 @@
                      report = new Report(2410);
                      report.addDesc(entity);
                      addReport(report);
@@ -104,7 +104,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -10170,7 +10170,7 @@
+@@ -10197,7 +10197,7 @@
          int waterDepth = destHex.terrainLevel(Terrains.WATER);
  
          if (destHex.containsTerrain(Terrains.ICE) && destHex.containsTerrain(Terrains.WATER)) {
@@ -113,7 +113,7 @@
                  Roll diceRoll = Compute.rollD6(1);
                  r = new Report(2118);
                  r.addDesc(entity);
-@@ -10179,7 +10179,7 @@
+@@ -10206,7 +10206,7 @@
                  displacementReport.add(r);
  
                  if (diceRoll.getIntValue() == 6) {
@@ -122,7 +122,7 @@
                  }
              }
          }
-@@ -12892,14 +12892,14 @@
+@@ -12919,14 +12919,14 @@
              }
              jungle.setTerrainFactor(tf);
          }
@@ -139,7 +139,7 @@
              } else {
                  ice.setTerrainFactor(tf);
              }
-@@ -32674,6 +32674,17 @@
+@@ -32690,6 +32690,17 @@
       * @return a <code>Vector<Report></code> for the phase report
       */
      Vector<Report> resolveIceBroken(Coords c, int boardId) {
@@ -157,7 +157,7 @@
          Vector<Report> vPhaseReport = new Vector<>();
          Hex hex = game.getBoard(boardId).getHex(c);
          hex.removeTerrain(Terrains.ICE);
-@@ -32722,8 +32733,8 @@
+@@ -32738,8 +32749,8 @@
              hex.removeTerrain(Terrains.SNOW);
              sendChangedHex(c, boardId);
          }

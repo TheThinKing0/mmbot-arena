@@ -45,7 +45,7 @@
              return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is making a charge/DFA attack");
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -10816,6 +10816,14 @@
+@@ -10843,6 +10843,14 @@
          if (entityActions == null) {
              entityActions = new Vector<>(0);
          }

@@ -83,7 +83,7 @@ public final class BotWire {
         return m instanceof BipedMek && !m.isDeployed() && !m.isDone() && !m.isOffBoard() && !m.isTransported() && !m.isDestroyed()
               && !m.isDoomed() && !m.getCrew().isDead() && !g.getOutOfGameEntitiesVector().contains(m)
               && !g.getPhase().isFiring() && !g.getPhase().isPhysical() && !g.getPhase().isOffboard()
-              && Game.rulesManager.getRulesGame().canWalkOnThisRound(m);
+              && (Game.rulesManager.getRulesGame().canWalkOnThisRound(m) || DeployWire.walksOnNext(g, m));
     }
     /** The seat's units that wait to walk on: Princess's own list leaves out those without a position. */
     private static List<Entity> withWaiting(Princess bot, List<Entity> onBoard) {
@@ -141,8 +141,8 @@ public final class BotWire {
         return before < missing;
     }
     static void unit(StringBuilder b, Game g, Entity m, Entity actor) {
-        boolean waits = waiting(g, m);
-        require(m instanceof BipedMek && !m.isAirborne() && (waits || m.getBoardId() == actor.getBoardId()
+        boolean waits = waiting(g, m), placing = DeployWire.placing(g, m), off = waits || placing;
+        require(m instanceof BipedMek && !m.isAirborne() && (off || m.getBoardId() == actor.getBoardId()
                 && m.isDeployed() && m.getPosition() != null && !m.isOffBoard()), "unsupported unit " + m.getId());
         String name = m.getShortNameRaw();
         require(!name.isBlank() && name.chars().noneMatch(Character::isISOControl) && !name.contains("\t"), "unit name");
@@ -175,11 +175,11 @@ public final class BotWire {
         for (int i = 0; i < LOC.length; i++)
             if (m.getLocationStatus(LOC[i]) == megamek.common.interfaces.ILocationExposureStatus.BREACHED) breached |= 1 << i;
         var p = m.getCrew();
-        boolean movement = g.getPhase().isMovement();
+        boolean movement = g.getPhase().isMovement() || g.getPhase().isDeployment();
         boolean done = movement ? m.isDone() : true;
         b.append("UNIT\t").append(m.getId()).append('\t').append(bit(actor.isEnemyOf(m))).append('\t')
-         .append(name).append('\t').append(waits ? 0 : m.getPosition().getX()).append('\t').append(waits ? 0 : m.getPosition().getY())
-         .append('\t').append(waits ? 0 : m.getFacing()).append('\t').append(p.getGunnery()).append('\t')
+         .append(name).append('\t').append(off ? 0 : m.getPosition().getX()).append('\t').append(off ? 0 : m.getPosition().getY())
+         .append('\t').append(off ? 0 : m.getFacing()).append('\t').append(p.getGunnery()).append('\t')
          .append(p.getPiloting()).append('\t').append(m.heat).append('\t').append(bit(m.isProne()))
          .append('\t').append(bit(m.isShutDown())).append('\t').append(bit(p.isUnconscious())).append('\t')
          .append(p.getHits()).append('\t').append(bit(done)).append('\t').append(done ? mode(m.moved) : 0)
@@ -190,6 +190,7 @@ public final class BotWire {
          .append(m.calculateBattleValue()).append('\t').append(breached == 0 ? "-" : Integer.toString(breached))
          .append('\t').append(m.getTotalOArmor()).append('\n');
         if (waits) b.append("WAIT\t").append(m.getId()).append('\t').append(m.getStartingPos()).append('\t').append(m.getStartingOffset()).append('\n');
+        if (placing) b.append(DeployWire.row(g, m));
         // Values the program must derive for this unit. It logs any difference.
         b.append("CHECK\t").append(m.getId()).append('\t').append(m.getWalkMP()).append('\t').append(m.getRunMPWithoutMASC())
          .append('\t').append(m.getJumpMP()).append('\t').append(m.getBasePilotingRoll().getValue()).append('\t')
@@ -197,8 +198,8 @@ public final class BotWire {
         StringJoiner rounds = new StringJoiner(",");
         for (var bin : m.getAmmo()) {
             int l = loc(bin.getLocation()), s = slot(m, bin);
-            if (l < 0 || s < 0 || bin.getType().getAmmoType() != AmmoType.AmmoTypeEnum.AC_LBX) continue;
-            rounds.add(l + ":" + s + ":" + bit(bin.getType().getMunitionType().contains(AmmoType.Munitions.M_CLUSTER)));
+            if (l < 0 || s < 0 || load(bin.getType()) < 0) continue;
+            rounds.add(l + ":" + s + ":" + load(bin.getType()));
         }
         if (rounds.length() > 0) b.append("ROUNDS\t").append(m.getId()).append('\t').append(rounds).append('\n');
         // MASC and the supercharger (Core pp.180, 204): works:level:target:state. State: 0 not used this turn, 1 used, 2 failed
@@ -270,6 +271,32 @@ public final class BotWire {
          .append(m.calculateBattleValue()).append("\t-\t").append(m.getTotalOArmor()).append('\n');
     }
 
+    /** What rain, snow, wind and extreme temperatures do to every unit, in MegaMek's own numbers; nothing on an ordinary day.
+     *  Modifiers of energy, ballistic, missile and other weapon attacks and of piloting rolls, the heat that the cold takes
+     *  off (less than 0: heat added), and 1 if rain keeps hexes from being set on fire. */
+    private static String weather(Game g, Entity actor) {
+        var sky = g.getPlanetaryConditions();
+        var row = new StringJoiner("\t", "WEATHER\t", "\n");
+        boolean any = false;
+        for (String type : new String[] {"ISMediumLaser", "ISAC5", "ISLRM5", "ISMachine Gun"}) {
+            var weapon = (megamek.common.equipment.WeaponType) megamek.common.equipment.EquipmentType.get(type);
+            int n = megamek.common.actions.compute.ComputeEnvironmentalToHitMods.compileEnvironmentalToHitMods(g, actor, actor, weapon,
+                  null, null, false).getModifiers().stream().filter(x -> !x.description().equals("low visibility"))
+                  .mapToInt(megamek.common.TargetRollModifier::value).sum();
+            any |= n != 0;
+            row.add(Integer.toString(n));
+        }
+        int balance = actor.addConditionBonuses(new megamek.common.rolls.PilotingRollData(actor.getId(), 0, "weather"),
+              EntityMovementType.MOVE_NONE).getValue();
+        int extreme = sky.getTemperatureDifference(50, -30), cooling = sky.getTemperature() > 50 ? -extreme : extreme;
+        var w = sky.getWeather();
+        boolean rain = w.isLightRain() || w.isModerateRain() || w.isHeavyRainOrDownpour() || w.isGustingRain() || w.isLightningStorm();
+        row.add(Integer.toString(balance)).add(Integer.toString(cooling)).add(Integer.toString(bit(rain)));
+        // Core p.121: tenths of a G above Terran standard. The Core patch makes it change falls and jumps only.
+        int gravity = Math.round(sky.getGravity() * 10) - 10;
+        return (any || balance != 0 || cooling != 0 || rain ? row.toString() : "") + (gravity != 0 ? "GRAVITY\t" + gravity + "\n" : "");
+    }
+
     static StringBuilder snapshot(Game g, Entity actor, String kind, String policy) {
         require(POLICIES.contains(policy), "unknown policy");
         require(OptionsConstants.RULES_CORE.equals(g.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
@@ -278,9 +305,11 @@ public final class BotWire {
         var state = clientState(g);
         var fireSeen = state.fireSeen;
         var b = new StringBuilder(32768);
-        b.append("BOT2\t").append(kind).append('\t').append(policy).append('\t').append(g.getCurrentRound())
+        String weather = weather(g, actor);
+        b.append("BOT2\t").append(kind).append('\t').append(policy).append('\t')
+         .append(g.getPhase().isDeployment() ? Math.max(1, g.getCurrentRound()) : g.getCurrentRound())
          .append('\t').append(actor.getId()).append('\t').append(board.getWidth()).append('\t')
-         .append(board.getHeight()).append('\n');
+         .append(board.getHeight()).append('\n').append(weather);
         for (int y = 0; y < board.getHeight(); y++) for (int x = 0; x < board.getWidth(); x++) {
             Hex h = board.getHex(x, y);
             if (h.terrainLevel(Terrains.RUBBLE) >= Game.rulesManager.getRulesPhysical().getClubFindInRubble())
@@ -290,6 +319,9 @@ public final class BotWire {
             // Core pp.122, 124, 127. A swamp of level 2 or 3 is quicksand, which the lobby does not let through.
             if (level(h, Terrains.SWAMP) == 1) b.append("SWAMP\t").append(x).append('\t').append(y).append('\n');
             if (h.containsTerrain(Terrains.SAND)) b.append("SAND\t").append(x).append('\t').append(y).append('\n');
+            if (h.containsTerrain(Terrains.SNOW)) b.append("SNOW\t").append(x).append('\t').append(y).append('\n');
+            int rapids = Math.min(2, level(h, Terrains.RAPIDS));
+            if (rapids > 0) b.append("RAPIDS\t").append(x).append('\t').append(y).append('\t').append(rapids).append('\n');
             if (h.containsTerrain(Terrains.MUD)) b.append("MUD\t").append(x).append('\t').append(y).append('\n');
             if (h.terrainLevel(Terrains.FOLIAGE_ELEV) == 1) b.append("LOW\t").append(x).append('\t').append(y).append('\n');
             if (h.containsTerrain(Terrains.ULTRA_SUBLEVEL)) b.append("PIT\t").append(x).append('\t').append(y).append('\n');
@@ -300,7 +332,7 @@ public final class BotWire {
             int woods = Math.min(2, Math.max(level(h, Terrains.WOODS), level(h, Terrains.JUNGLE)));
             b.append("HEX\t").append(x).append('\t').append(y).append('\t').append(h.getLevel()).append('\t')
              .append(woods).append('\t').append(level(h, Terrains.WATER)).append('\t')
-             .append(bit(h.containsTerrain(Terrains.ROUGH) || h.containsTerrain(Terrains.RUBBLE))).append('\t')
+             .append(bit(h.containsTerrain(Terrains.ROUGH)) + bit(h.containsTerrain(Terrains.RUBBLE))).append('\t')
              .append(bit(h.containsTerrain(Terrains.ROAD) || h.containsTerrain(Terrains.PAVEMENT))).append('\t')
              .append(bit(h.containsTerrain(Terrains.ICE))).append('\t')
              // Building class and height.
@@ -324,12 +356,16 @@ public final class BotWire {
             if (!(m instanceof Mek)) continue;
             // Destroyed, off the map or off the board (Core Rulebook pp.83, 114).
             if (outOfGame.contains(m) || m.isOffBoard() || m.isDestroyed() || m.isDoomed() || m.getCrew().isDead()
-                  || !waiting(g, m) && (!m.isDeployed() || m.getPosition() == null || !g.getBoard(actor).contains(m.getPosition()))) {
+                  || !waiting(g, m) && !DeployWire.placing(g, m) && (!m.isDeployed() || m.getPosition() == null || !g.getBoard(actor).contains(m.getPosition()))) {
                 gone(b, m, actor);
                 continue;
             }
             unit(b, g, m, actor);
             M1Actions.held(b, m);
+        }
+        b.append(Sides.allies(g, actor, units));
+        if (kind.equals("FOCUS")) {
+            b.append(Sides.seat(g, units.stream().filter(e -> e.getOwnerId() == actor.getOwnerId() && e instanceof Mek).map(Entity::getId).toList()));
         }
         if (!kind.equals("FOCUS") && state.focusRound == g.getCurrentRound()) b.append(state.focusRow);
         return b;
@@ -374,7 +410,7 @@ public final class BotWire {
               + ",\"decision\":" + json("ok".equals(reason) ? "accepted" : "fallback") + "}", "queen.live.activationlog");
         LeagueSeat.requireAccepted(bot, "FOCUS", "ok".equals(reason), reason);
     }
-    private static String slots(Game g, Entity actor) {
+    static String slots(Game g, Entity actor) {
         var turns = g.getTurnsList();
         var later = new ArrayList<Integer>();
         for (int j = g.getTurnIndex() + 1; j < turns.size(); j++) later.add(turns.get(j).playerId());
@@ -383,7 +419,7 @@ public final class BotWire {
             if (at >= 0) later.remove(at);
         }
         var s = new StringBuilder("SLOTS");
-        for (int player : later) s.append('\t').append(bit(player != actor.getOwnerId()));
+        for (int player : later) s.append('\t').append(Sides.of(g, player, actor));
         return later.isEmpty() ? "" : s.append('\n').toString();
     }
     /** The ejected crews that take turns in this phase. */
@@ -391,7 +427,7 @@ public final class BotWire {
         return g.getEntitiesVector().stream().filter(e -> e instanceof megamek.common.units.EjectedCrew && e.isDeployed()
               && !e.isDestroyed() && !e.isDoomed() && !e.isOffBoard() && e.isEligibleFor(g.getPhase())).toList();
     }
-    private static String exe() { return LeagueSeat.executable(); }
+    static String exe() { return LeagueSeat.executable(); }
 
     static String json(String text) {
         var s = new StringBuilder("\"");
@@ -663,6 +699,15 @@ public final class BotWire {
             int mp = Integer.parseInt(f[5]), mode = Integer.parseInt(declared[0]);
             int boosters = declared.length == 1 ? 0 : Integer.parseInt(declared[1]);
             require(boosters == 0 || mode == 2, "boosters of a move that is no run");
+            if (f[7].equals("H") && waiting(g, actor)) {
+                // The unit cannot enter. A path without steps tells the server that it stays off the map.
+                log("{\"version\":2,\"bot\":" + json(bot.getName()) + ",\"policy\":" + json(policy) + ",\"used\":" + json(policy)
+                      + ",\"round\":" + round + ",\"actor\":" + actor.getId() + ",\"decision\":\"accepted\",\"route\":\"H\",\"exact\":true"
+                      + ",\"reply\":" + json(reply) + ",\"reason\":\"stays off the map\",\"ms\":" + (System.nanoTime() - start) / 1_000_000
+                      + "}", "queen.live.log");
+                LeagueSeat.requireAccepted(bot, "MOVE", true, reason);
+                return new MovePath(g, actor);
+            }
             boolean continued = !windowRow.isEmpty();
             MovePath loose = null;
             var errors = new ArrayList<String>();
@@ -882,7 +927,7 @@ public final class BotWire {
         }
         b.append("POOL");
         for (var u : pool) b.append('\t').append(u.getId());
-        b.append('\n').append(declRows(g, a));
+        b.append('\n').append(Sides.phase(g, a, pool.stream().map(Entity::getId).toList(), Sides.Turns.of(g).players())).append(declRows(g, a));
         WirePhase.append(b, g, a);
         b.append(LeagueSeat.seed());
         excluded.stream().sorted().forEach(id -> b.append("EXCLUDE\t").append(id).append('\n'));
@@ -897,9 +942,29 @@ public final class BotWire {
         ownTurns.add(new int[] {round, shooter.getId(), Collections.list(g.getActions()).size()});
     }
     /** One unit's declaration as read from the public action list. */
+    /** The load of a weapon with a choice of ammunition: LB-X slug 0, cluster round 1; ATM standard 0, extended-range 1,
+     *  high-explosive 2; MML LRM 0, SRM 1. Others -1. */
+    static int load(AmmoType type) {
+        var munitions = type.getMunitionType();
+        return switch (type.getAmmoType()) {
+            case AC_LBX -> munitions.contains(AmmoType.Munitions.M_CLUSTER) ? 1 : 0;
+            case ATM -> munitions.contains(AmmoType.Munitions.M_HIGH_EXPLOSIVE) ? 2 : munitions.contains(AmmoType.Munitions.M_EXTENDED_RANGE) ? 1 : 0;
+            case MML -> type.hasFlag(AmmoType.F_MML_LRM) ? 0 : 1;
+            default -> -1;
+        };
+    }
+
+    static boolean hasLoads(Mounted<?> gun) {
+        return gun.getType() instanceof megamek.common.equipment.WeaponType type && switch (type.getAmmoType()) {
+            case AC_LBX, ATM, MML -> true;
+            default -> false;
+        };
+    }
+
     private static final class Decl {
         final Entity u;
         int twist = 0, spotter = -1;
+        boolean among;  // it shot at another enemy of the bot, which the programs are not told
         final java.util.Map<Integer, Integer> targets = new java.util.LinkedHashMap<>();
         final List<List<String>> ws = List.of(new ArrayList<>(), new ArrayList<>());
         final List<String> single = new ArrayList<>(), aim = new ArrayList<>(), loads = new ArrayList<>();
@@ -924,14 +989,18 @@ public final class BotWire {
         var holds = new ArrayList<int[]>();
         for (var t : clientState(g).ownTurns) if (t[0] == g.getCurrentRound()) holds.add(t);
         // A noted unit that is not done did not take that turn. If a unit that held did, it is done without an action.
-        var held = g.getEntitiesVector().stream().filter(e -> e instanceof Mek && e.isDone() && e.getOwnerId() == actor.getOwnerId()
-              && e.isEligibleFor(g.getPhase()) && e.getId() != actor.getId() && holds.stream().noneMatch(t -> t[1] == e.getId())
+        var held = g.getEntitiesVector().stream().filter(e -> Sides.tookTurn(g, e) && e.getOwnerId() == actor.getOwnerId()
+              && e.getId() != actor.getId() && holds.stream().noneMatch(t -> t[1] == e.getId())
               && actions.stream().noneMatch(x -> x.getEntityId() == e.getId())).map(Entity::getId).sorted().iterator();
         // Nor did one that is noted again later.
         var notTaken = holds.stream().filter(t -> g.getEntity(t[1]) != null && !g.getEntity(t[1]).isDone()
               || holds.subList(holds.indexOf(t) + 1, holds.size()).stream().anyMatch(s -> s[1] == t[1])).toList();
         holds.replaceAll(t -> notTaken.contains(t) && held.hasNext() ? new int[] {t[0], held.next(), t[2]} : t);
         holds.removeIf(notTaken::contains);
+        if (!Sides.two(g)) {
+            holds.clear();
+            holds.addAll(Sides.holds(g, actor));
+        }
         Decl cur = null;
         for (int j = 0; j <= actions.size(); j++) {
             for (var t : holds) {
@@ -963,6 +1032,10 @@ public final class BotWire {
                 if (l < 0 || sl < 0 || !(mount instanceof WeaponMounted gun && declarable(gun))) continue;
                 // The server consumes a teammate's SpotAction; the named spotter arrives in an entity update.
                 Entity target = g.getEntity(w.getTargetId());
+                if (Sides.among(actor, e, target)) {
+                    cur.among = true;
+                    continue;
+                }
                 if (target != null && !g.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)) {
                     int bound = namedSpotter(e, target);
                     if (bound != Entity.NONE) {
@@ -983,10 +1056,10 @@ public final class BotWire {
                 }
                 cur.ws.get(k).add(ls);
                 if (mount.curMode().equals("Single")) cur.single.add(ls);
-                if (gun.getType() instanceof megamek.common.weapons.autoCannons.LBXACWeapon) {
+                if (hasLoads(gun)) {
                     var bin = w.getAmmoId() < 0 ? null : e.getAmmo(w.getAmmoId());
                     if (bin == null) bin = gun.getLinkedAmmo();
-                    cur.loads.add(ls + ":" + bit(bin != null && bin.getType().getMunitionType().contains(AmmoType.Munitions.M_CLUSTER)));
+                    cur.loads.add(ls + ":" + (bin == null ? 0 : load(bin.getType())));
                 }
                 if (w.getAimedLocation() != Entity.LOC_NONE) {
                     for (int i = 0; i < LOC.length; i++) if (LOC[i] == w.getAimedLocation()) cur.aim.add(ls + ":" + i);
@@ -994,7 +1067,15 @@ public final class BotWire {
             }
         }
         var b = new StringBuilder();
-        for (var d : order) if (d.u.getId() != actor.getId()) b.append(d.row()).append(M1Actions.extras(g, d.u, d.twist, !d.targets.isEmpty()));
+        for (var d : order) {
+            if (d.u.getId() == actor.getId()) continue;
+            if (!d.among) {
+                b.append(d.row()).append(M1Actions.extras(g, d.u, d.twist, !d.targets.isEmpty()));
+            } else if (!d.targets.isEmpty() || d.twist != 0 || actions.stream().anyMatch(x ->
+                  x instanceof megamek.common.actions.SpotAction && x.getEntityId() == d.u.getId())) {
+                b.append(d.row());
+            }
+        }
         return b.toString();
     }
     /** The side's units that may take this firing turn, in ascending order. */
@@ -1148,7 +1229,7 @@ public final class BotWire {
                             require(mount instanceof WeaponMounted w && actor.getWeaponList().contains(w) && ready(w), "invalid weapon");
                             var shot = new WeaponAttackAction(uid, targetId, idx);
                             nameBin(shot, bins.get(idx));
-                            if (bins.get(idx) != null && mount.getType() instanceof megamek.common.weapons.autoCannons.LBXACWeapon) {
+                            if (bins.get(idx) != null && hasLoads(mount)) {
                                 links.put(idx, ((WeaponMounted) mount).getLinkedAmmo());
                                 actor.loadWeapon((WeaponMounted) mount, bins.get(idx));
                             }

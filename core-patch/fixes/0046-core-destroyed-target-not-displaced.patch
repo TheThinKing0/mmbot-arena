@@ -32,7 +32,7 @@
       * @param game      the game instance
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -16834,12 +16834,21 @@
+@@ -16981,12 +16981,21 @@
              Coords src = te.getPosition();
              Coords dest = src.translated(direction);
  
@@ -57,7 +57,7 @@
              } else {
                  PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", false);
                  game.addPSR(psr);
-@@ -17672,8 +17681,11 @@
+@@ -17819,8 +17828,11 @@
                        0,
                        false));
              }

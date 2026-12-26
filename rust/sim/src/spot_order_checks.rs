@@ -39,7 +39,7 @@ fn shot(actor: usize, target: usize, mask: u32, spotter: Option<usize>) -> Shot 
 /// Team 0 has declared `shots`; it is team 1's turn after `used` turns, team 0 losing the initiative.
 fn import(shots: &[Shot], standalone: &[(usize, usize)], observer: u8, used: [usize; 2]) -> Result<Prefix, &'static str> {
     let (board, mut ms) = setup();
-    let phase = PublicPhase { session: 1, round: 1, observer, loser: 0, used };
+    let phase = PublicPhase { session: 1, round: 1, observer, loser: 0, used, dealt: None };
     let h = PublicHistory { phase, actor_ids: &IDS, shots, hex: &[], finders: &[], standalone };
     let expected = bind_public(&board, &ms, h)?;
     import_public(&board, &mut ms, &expected, h).map(Imported::into_prefix)
@@ -103,7 +103,7 @@ fn a_named_spotter_may_only_repeat_its_target() {
 fn a_spot_order_after_a_direct_volley_is_not_that_volleys_spotter() {
     let (board, mut ms) = setup();
     ms[0].pos = Coord::new(7, 5); // in sight of unit 2
-    let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [2, 1] };
+    let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [2, 1], dealt: None };
     let read = |named: Option<usize>, standalone: &[(usize, usize)]| {
         let shots = [shot(0, 2, 3, named), Shot::hold(2), Shot::hold(1)];
         let h = PublicHistory { phase, actor_ids: &IDS, shots: &shots, hex: &[], finders: &[], standalone };
@@ -157,7 +157,7 @@ fn a_spotter_withdraws_the_shots_that_its_spotting_makes_impossible() {
 #[test]
 fn an_accepted_shot_above_twelve_is_a_miss() {
     let (board, mut ms) = needing(12);
-    let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [1, 0] };
+    let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [1, 0], dealt: None };
     let shots = [shot(1, 2, 1, None)];
     let mut read = |gunnery: u8| {
         ms[1].gunnery = gunnery;
@@ -214,4 +214,43 @@ fn of_two_targets_the_one_in_the_forward_arc_is_primary() {
     let d = published(&board, &mut ms, d, &[]);
     // The side target pays the +1.
     assert_eq!(d.weapon_mask | d.secondary_weapon_mask, if near + 1 > 12 { 2 } else { 3 });
+}
+
+// Core p.64: "If any declared targets are in the attacker's forward arc ..., one of these must be the primary target." Another
+// player's unit burns a wood in front of it and fires at a unit beside it. The bots refused every later turn of that phase:
+// "unsupported hex-primary ordering".
+#[test]
+fn a_hex_in_the_forward_arc_is_primary_before_a_unit_beside_it() {
+    let (mut board, mut ms) = needing(11);
+    let wood = Coord::new(8, 3);
+    board.get_mut(wood).woods = 1;
+    ms[3].pos = Coord::new(10, 6); // unit 1 stands on (8, 5) and faces north
+    ms[1].weapons[0].loc = crate::mech::LOC_RA as _;
+    ms[1].add_weapon(WeaponType::Flamer, LOC_RT, false).unwrap();
+    let alone = combat::weapon_to_hit(&board, &ms[1], &ms[3], 0, 0, false).unwrap().0;
+    ms[1].gunnery = (i32::from(ms[1].gunnery) + 9 - alone) as _;
+    let d = shot(1, 3, 1, None);
+    let hex = |secondary| [fire_smoke::HexAttack { attacker: 1, w_idx: 1, hex: wood, secondary, twist: 0 }];
+    let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [1, 0], dealt: None };
+    let read = |ms: &[Mech], secondary| {
+        let (shots, hex) = ([d], hex(secondary));
+        let h = PublicHistory { phase, actor_ids: &IDS, shots: &shots, hex: &hex, finders: &[], standalone: &[] };
+        let expected = bind_public(&board, ms, h)?;
+        import_public(&board, &mut ms.to_vec(), &expected, h).map(Imported::into_prefix)
+    };
+    assert!(hex_is_primary(&ms[1], &ms, &d, &hex(false)));
+    assert_eq!(read(&ms, true).unwrap_err(), "invalid hex role or target");
+    let prefix = read(&ms, false).unwrap();
+    // The laser needs 9 and takes +1 beside the hex: 6 of 36, not 10.
+    let rest = [Shot::hold(2), Shot::hold(0), Shot::hold(3)];
+    let hits = (0..3600).filter(|&seed| {
+        let (mut b, mut u) = (board.clone(), ms.clone());
+        let _ = resolve_first_phase(&mut b, &mut u, &prefix, &rest, [equipment_rules::BinPolicy::Drain; 2], &mut Rng::new(seed));
+        u[1].total_damage_dealt > 0
+    }).count();
+    assert!((500..700).contains(&hits), "{hits} of 3600");
+    // A unit in front stays the primary target, the hex a secondary one.
+    ms[3].pos = Coord::new(7, 2);
+    assert!(!hex_is_primary(&ms[1], &ms, &d, &hex(true)));
+    assert!(read(&ms, true).is_ok() && read(&ms, false).is_err());
 }

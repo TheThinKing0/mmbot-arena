@@ -136,7 +136,6 @@
 0208-core-blown-off-equipment-battle-value.patch
 0240-server-skipped-walk-on-keeps-other-turns.patch
 0241-bot-done-in-end-phase.patch
-0210-core-claw-modifier.patch
 0211-core-physical-weapon-hands.patch
 0212-core-retractable-blade-ready.patch
 0213-core-reversed-arms-weapons.patch
@@ -158,7 +157,6 @@
 0234-core-physical-weapon-after-torso-twist.patch
 0235-core-shield-and-spikes-exceptions.patch
 0236-core-partial-wing-critical-cooling.patch
-0237-core-acid-missile-shots.patch
 0260-core-declared-munition-reload.patch
 0261-core-no-attack-without-a-round.patch
 0262-core-booster-idle-turn-interval.patch
@@ -166,3 +164,13 @@
 0264-core-walk-on-minimum-movement.patch
 0265-core-jump-on-from-entry-depth.patch
 0266-core-walk-on-fire-heat.patch
+0270-core-snow-only-cools-meks.patch
+0183-core-charge-with-removed-target.patch
+0184-dfa-landing-elevation.patch
+0272-core-terrain-under-water.patch
+0273-core-aimed-shots-under-water.patch
+0274-core-leg-weapons-in-shallow-water.patch
+0275-core-underwater-bracket-effects.patch
+0271-core-gravity.patch
+0276-core-no-walk-on-without-a-gyro.patch
+0277-core-shield-in-a-breached-arm.patch

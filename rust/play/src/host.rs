@@ -2,7 +2,7 @@
 // to MegaMek, so that Queen and Council decide through the same functions as in a game there.
 use super::*;
 use crate::bot_turn;
-use bot_sim::{alternating_turns, combat, equipment_rules, fire_smoke, mech::MeleeWeapon, phase_history};
+use bot_sim::{alternating_turns, battle_value::Design, combat, equipment_rules, fire_smoke, mech::MeleeWeapon, phase_history};
 use player::{FireTurn, MoveTurn, PhysicalTurn, Player};
 use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
 
@@ -52,7 +52,9 @@ struct Played { outcome: Outcome, rounds: u32, note: String, digest: u64, log: V
 /// A turn that a bot could not play, or a state in which the game cannot go on.
 type Turn<T> = Result<T, String>;
 
-struct Game { setup: Setup, bots: [Bot; 2], start: PublicState, plan: u64, dice: Rng, log: Vec<String>, digest: u64, round: u32 }
+struct Game { setup: Setup, bots: [Bot; 2], start: PublicState, designs: std::sync::Arc<Vec<Option<Design>>>, plan: u64, dice: Rng, log: Vec<String>, digest: u64, round: u32,
+              /// Rounds without a hit or a shot, for the rule of `contact` that ends standoffs; each side counts its own.
+              quiet: [crate::contact::Counter; 2] }
 
 impl Game {
     /// A line of the log. The digest covers every line, kept or not.
@@ -84,6 +86,11 @@ fn ask<T: Send + 'static>(board: &Board, f: impl FnOnce() -> R<T> + Send + 'stat
     }).map_err(|e| e.to_string())?.join().map_err(|_| "the bot program stopped")?
 }
 
+/// A movement decision, told how many rounds have been quiet, as serve() tells it.
+fn ask_move<T: Send + 'static>(board: &Board, quiet: u32, f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    ask(board, move || { crate::contact::set_quiet(quiet); f() })
+}
+
 fn label(s: &PublicState, i: usize) -> String {
     let m = &s.mechs[i];
     let place = s.mechs[..=i].iter().filter(|x| x.team == m.team).count();
@@ -91,33 +98,12 @@ fn label(s: &PublicState, i: usize) -> String {
 }
 fn hex_name(c: Coord) -> String { format!("{:02}{:02}", c.x + 1, c.y + 1) }
 
-// MegaMek sends each unit's battle value in its present state; it falls with armor, structure and weapons. An estimate:
-// the defensive half by MegaMek's formula (BVCalculator.java), the rest shrinking with the share of weapons left.
-const SKILL: [[f32; 9]; 9] = [
-    [2.42, 2.31, 2.21, 2.10, 1.93, 1.75, 1.68, 1.59, 1.50], [2.21, 2.11, 2.02, 1.92, 1.76, 1.60, 1.54, 1.46, 1.38],
-    [1.93, 1.85, 1.76, 1.68, 1.54, 1.40, 1.35, 1.28, 1.21], [1.66, 1.58, 1.51, 1.44, 1.32, 1.20, 1.16, 1.10, 1.04],
-    [1.38, 1.32, 1.26, 1.20, 1.10, 1.00, 0.95, 0.90, 0.85], [1.31, 1.19, 1.13, 1.08, 0.99, 0.90, 0.86, 0.81, 0.77],
-    [1.24, 1.12, 1.07, 1.02, 0.94, 0.85, 0.81, 0.77, 0.72], [1.17, 1.06, 1.01, 0.96, 0.88, 0.80, 0.76, 0.72, 0.68],
-    [1.10, 0.99, 0.95, 0.90, 0.83, 0.75, 0.71, 0.68, 0.64]];
-
-fn present_value(fresh: &Mech, m: &Mech) -> u16 {
-    use bot_sim::mech::EngineType as E;
-    let hexes = |n: u32| match n { 0..=2 => 0, 3..=4 => 1, 5..=6 => 2, 7..=9 => 3, 10..=17 => 4, 18..=24 => 5, _ => 6 };
-    let run = (u32::from(fresh.base_walk) * 3).div_ceil(2);
-    let jump = if fresh.base_jump > 0 { hexes(fresh.base_jump.into()) + 1 } else { 0 };
-    let target = 1.0 + 0.1 * (hexes(run).max(jump) + if fresh.has_stealth_armor { 2 } else { 0 }) as f32;
-    let engine = match fresh.engine_type { E::ISXL => 0.5, E::ClanXL | E::Light => 0.75, E::XXL => if fresh.is_clan { 0.5 } else { 0.25 }, _ => 1.0 };
-    let guard = |u: &Mech| target * (2.5 * u.total_armor() as f32 + 1.5 * engine * u.internal.iter().map(|&x| f32::from(x)).sum::<f32>());
-    let guns = |u: &Mech| (0..u.num_weapons as usize).filter(|&k| !u.weapons[k].destroyed && u.internal[u.weapons[k].loc as usize] > 0)
-        .map(|k| u.weapons[k].wtype.expected_damage_on_hit()).sum::<f32>();
-    let skill = SKILL[usize::from(fresh.gunnery.min(8))][usize::from(fresh.piloting.min(8))];
-    let gyro = 0.5 * f32::from(fresh.tonnage) * target;
-    let rest = (f32::from(fresh.bv) / skill - guard(fresh) - gyro).max(0.0);
-    let left = if guns(fresh) > 0.0 { guns(m) / guns(fresh) } else { 1.0 };
-    (skill * (guard(m) + gyro + rest * left)).round() as u16
-}
+// MegaMek sends each unit's Battle Value in its present state. The simulator has MegaMek's own calculation; a design that it does not
+// take keeps its starting value.
 fn revalue(g: &Game, s: &mut PublicState) {
-    for (m, fresh) in s.mechs.iter_mut().zip(&g.start.mechs) { m.bv = present_value(fresh, m); }
+    for (m, design) in s.mechs.iter_mut().zip(g.designs.iter()) {
+        if let Some(d) = design { m.bv = d.live_value(m).min(u16::MAX.into()) as u16; }
+    }
 }
 
 fn alive(s: &PublicState, team: u8) -> bool { s.mechs.iter().any(|m| m.alive && m.team == team) }
@@ -137,13 +123,14 @@ fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], 
         steps += 1;
         if steps > 64 { return Err(g.stop(team, "movement", "a move that never ends")); }
         let (plan, round) = (g.plan, g.round);
+        let quiet = g.quiet[team as usize].note(round as i32, &s.mechs, team);
         let answer = match &mut g.bots[team as usize] {
             Bot::Release(role) => {
                 let role = *role;
                 let mut view = s.clone();
                 revalue(g, &mut view);
                 view.focus = own_focus(s, held, team);
-                ask(&s.board, move || {
+                ask_move(&s.board, quiet, move || {
                     let (i, mv) = bot_turn::try_move(&view, loser, plan, role)?;
                     if routes(&view.board, &view.mechs, i, &mv).is_empty() { return Err(format!("no route for {mv:?}")); }
                     Ok((i, mv))
@@ -195,7 +182,7 @@ fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], lose
         let mut auth = s.clone();
         // MegaMek fires TAG in a phase of its own, and it does no damage: no bot fires it here.
         for m in &mut auth.mechs {
-            m.weapons.iter_mut().filter(|w| w.wtype == bot_sim::mech::WeaponType::TAG).for_each(|w| w.destroyed = true);
+            m.weapons.iter_mut().filter(|w| w.wtype.is_tag()).for_each(|w| w.destroyed = true);
         }
         let (seed, round) = (g.plan, g.round);
         let (answer, bins) = match &mut g.bots[team as usize] {
@@ -267,7 +254,7 @@ fn physical_phase(g: &mut Game, s: &mut PublicState, loser: u8) -> Turn<()> {
                         PhysicalKind::Kick if marked => return Err("a kick cannot change the torso twist".into()),
                         PhysicalKind::Kick => { phase_history::with_physical_prefix(&before, || kick_leg(&auth.board, &auth.mechs, d))?; }
                         PhysicalKind::None | PhysicalKind::Push | PhysicalKind::PunchLeft | PhysicalKind::PunchRight
-                            | PhysicalKind::PunchBoth | PhysicalKind::MeleeRight => {}
+                            | PhysicalKind::PunchBoth | PhysicalKind::MeleeLeft | PhysicalKind::MeleeRight | PhysicalKind::Club => {}
                         _ => return Err("this physical attack is not supported".into()),
                     }
                     Ok((d, marked))
@@ -347,11 +334,11 @@ fn mix(seed: u64, salt: u64) -> u64 {
 /// The same start, bots and seed give the same game, whatever else runs.
 fn play(start: &Start, setup: &Setup) -> R<Played> {
     let t = Instant::now();
-    let (setup, state) = (setup.clone(), start.state.clone());
+    let (setup, state, designs) = (setup.clone(), start.state.clone(), start.designs.clone());
     let done = std::thread::Builder::new().stack_size(4 * STACK).spawn(move || -> R<Played> {
         rules_on();
         let bots = [bot(&setup.bots[0], mix(setup.seed, 2))?, bot(&setup.bots[1], mix(setup.seed, 3))?];
-        let mut g = Game { bots, start: state.clone(), plan: mix(setup.seed, 1), dice: Rng::new(setup.seed), log: vec![], digest: 0xcbf2_9ce4_8422_2325, round: 0, setup };
+        let mut g = Game { bots, start: state.clone(), designs, plan: mix(setup.seed, 1), dice: Rng::new(setup.seed), log: vec![], digest: 0xcbf2_9ce4_8422_2325, round: 0, quiet: Default::default(), setup };
         let mut s = state;
         let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rounds(&mut g, &mut s)));
         let (outcome, note) = match end {
@@ -372,4 +359,35 @@ fn play(start: &Start, setup: &Setup) -> R<Played> {
         Ok(Played { outcome, rounds: g.round, note, digest: g.digest, log: g.log, seconds: 0.0 })
     }).map_err(|e| e.to_string())?.join().map_err(|_| "the game's thread stopped")??;
     Ok(Played { seconds: t.elapsed().as_secs_f64(), ..done })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_movement_decision_is_told_how_many_rounds_were_quiet() {
+        let board = Board::new_flat(16, 17);
+        let mut mechs = vec![Mech::from_template(1, 0, 0), Mech::from_template(2, 1, 0)];
+        (mechs[0].pos, mechs[1].pos) = (Coord::new(1, 1), Coord::new(14, 15));
+        let mut s = PublicState { board, mechs, order: vec![], focus: [None; 2] };
+        let setup = Setup { bots: ["starter".into(), "starter".into()], seed: 1, rounds: 20, log: false };
+        let bots = [bot("starter", 1).unwrap(), bot("starter", 2).unwrap()];
+        let mut g = Game { bots, start: s.clone(), designs: Default::default(), plan: 1, dice: Rng::new(1), log: vec![], digest: 0, round: 0, quiet: Default::default(), setup };
+        rules_on();
+        let mut round = |g: &mut Game, s: &mut PublicState, n: u32| {
+            g.round = n;
+            combat::begin_round(&mut s.mechs);
+            s.order = compute_movement_order(&s.mechs, 0, 1);
+            movement_phase(g, s, &[Some(1), Some(0)], 0).unwrap();
+            let now = [0, 1].map(|t| g.quiet[t as usize].note(n as i32, &s.mechs, t));
+            now.map(|q| ask_move(&s.board, q, || Ok(crate::contact::quiet())).unwrap())
+        };
+        assert_eq!(round(&mut g, &mut s, 1), [0, 0]);
+        for n in 2..8 { round(&mut g, &mut s, n); }
+        assert_eq!(round(&mut g, &mut s, 8), [7, 7]);
+        s.mechs[0].armor[1] -= 1; // a hit in round 8, seen in round 9
+        assert_eq!(round(&mut g, &mut s, 9), [0, 0]);
+        assert_eq!(round(&mut g, &mut s, 10), [1, 1]);
+    }
 }

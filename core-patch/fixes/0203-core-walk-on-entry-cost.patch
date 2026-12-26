@@ -83,7 +83,7 @@
  }
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -2651,6 +2651,11 @@
+@@ -2656,6 +2656,11 @@
                          fellDuringMovement = mascFailed || superchargerFailed;
                          if (fellDuringMovement) {
                              // the Mek has not moved yet and plots again

@@ -25,7 +25,7 @@
  }
 --- a/megamek/src/megamek/common/units/Mek.java
 +++ b/megamek/src/megamek/common/units/Mek.java
-@@ -2383,6 +2383,14 @@
+@@ -2384,6 +2384,14 @@
          for (MiscMounted mounted : getMisc()) {
              MiscType miscType = mounted.getType();
              // A heat sink the player has switched off dissipates nothing until it is switched back on

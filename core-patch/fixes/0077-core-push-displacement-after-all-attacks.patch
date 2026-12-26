@@ -54,7 +54,7 @@
  
      /** @param direction the direction in which the faller entered the hex */
      private record PendingFallDomino(Coords hex, int direction) {
-@@ -12860,6 +12863,7 @@
+@@ -12887,6 +12890,7 @@
                  }
              }
          }
@@ -62,7 +62,7 @@
          int cen = Entity.NONE;
          for (PhysicalResult pr : physicalResults) {
              resolvePhysicalAttack(pr, cen);
-@@ -15464,7 +15468,21 @@
+@@ -15491,7 +15495,21 @@
  
          PilotingRollData pushPRD = getKickPushPSR(te, ae, te, "was pushed");
  
@@ -85,7 +85,7 @@
                || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
              r = new Report(4170);
              r.subject = ae.getId();
-@@ -15484,7 +15502,14 @@
+@@ -15511,7 +15529,14 @@
              addReport(doEntityDisplacement(te, src, dest, pushPRD));
  
              // if push actually moved the target, attacker follows through
@@ -101,7 +101,7 @@
                  ae.setPosition(src);
              }
          } else {
-@@ -15511,6 +15536,39 @@
+@@ -15538,6 +15563,39 @@
                Mek.LOC_RIGHT_ARM);
  
          addNewLines();

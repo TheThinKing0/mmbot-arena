@@ -133,7 +133,7 @@
      public ToHitData toHit(Game game) {
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
-@@ -482,6 +482,11 @@
+@@ -542,6 +542,11 @@
          return false;
      }
  
@@ -147,7 +147,7 @@
       *
 --- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
-@@ -568,6 +568,12 @@
+@@ -622,6 +622,12 @@
          return true;
      }
  
@@ -162,7 +162,7 @@
       * otherwise remains in effect for the entire battle. Core p.188, p.193
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -13465,7 +13465,7 @@
+@@ -13710,7 +13710,7 @@
                            false));
                  }
                  // check for extending retractable blades

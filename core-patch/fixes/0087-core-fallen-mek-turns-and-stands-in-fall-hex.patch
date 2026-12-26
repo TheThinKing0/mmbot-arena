@@ -122,7 +122,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
-@@ -1952,8 +1952,10 @@
+@@ -1957,8 +1957,10 @@
          // Need to check here if the 'Mek actually went from non-prone to prone
          // here because 'fellDuringMovement' is sometimes abused just to force
          // another turn and so doesn't reliably tell us.
@@ -137,7 +137,7 @@
          boolean continueTurnFromFall = !(getGame().getOptions()
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9978,7 +9978,9 @@
+@@ -10005,7 +10005,9 @@
          return ((pending != null) && pending.hex().equals(faller.getPosition())) ? pending.hex() : null;
      }
  
@@ -148,7 +148,7 @@
      boolean isFallDominoStopRefused(Entity faller, MovePath path) {
          Coords hex = getPendingFallDominoHex(faller);
          return (hex != null) && (faller instanceof Mek)
-@@ -9989,28 +9991,7 @@
+@@ -10016,28 +10018,7 @@
  
      /** Can the unit stand up (if prone) and legally end its movement in an adjacent hex with the MP it has left? */
      boolean canLeaveFallHex(Entity faller) {

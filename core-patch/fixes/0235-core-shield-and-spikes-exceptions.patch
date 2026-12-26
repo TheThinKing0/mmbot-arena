@@ -116,7 +116,7 @@
  
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -8440,6 +8440,7 @@
+@@ -8476,6 +8476,7 @@
                      } else { // Minesweepers cause mines to hit minesweeper loc
                          hit = new HitData(minesweeper.getLocation());
                      }
@@ -124,7 +124,7 @@
                      vMineReport.addAll(damageEntity(entity, hit, cur_damage));
                  }
  
-@@ -8772,6 +8773,7 @@
+@@ -8808,6 +8809,7 @@
                      int cur_damage = Math.min(5, damage);
                      damage = damage - cur_damage;
                      HitData hit = entity.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
@@ -132,7 +132,7 @@
                      vMineReport.addAll(damageEntity(entity, hit, cur_damage));
                  }
                  vMineReport.addAll(resolvePilotingRolls(entity, true, lastPos, curPos));
-@@ -17167,7 +17169,7 @@
+@@ -17204,7 +17206,7 @@
          if ((ae instanceof Mek) && (!oneWeapon || (ChargeAttackAction.SPIKES.equals(weapon)))) {
              int spikeDamage = 0;
              for (int loc = 0; loc < ae.locations(); loc++) {
@@ -141,7 +141,7 @@
                      spikeDamage += 2;
                  }
              }
-@@ -17451,7 +17453,7 @@
+@@ -17488,7 +17490,7 @@
       */
      private int checkForSpikes(Entity target, int targetLocation, int damage, Entity attacker, int attackerLocation,
            int attackerLocation2) {

@@ -34,7 +34,9 @@ import megamek.common.units.Targetable;
 
 /** Keeps the order of physical declarations and checks each one against the server's echo. */
 final class LeaguePhysical {
-    private enum Kind { None, Push, KickLeft, KickRight, PunchLeft, PunchRight, PunchBoth, FoundClub }
+    private enum Kind { None, Push, KickLeft, KickRight, PunchLeft, PunchRight, PunchBoth, FoundClub,
+        // The hatchet, sword, mace or retractable blade of an arm; a called hit table (Core p. 81) in the name.
+        WeaponLeft, WeaponLeftPunch, WeaponLeftKick, WeaponRight, WeaponRightPunch, WeaponRightKick }
 
     private record Pose(int twist, boolean spent, boolean left, boolean right,
                         boolean spotting, boolean flipped, boolean leftLeg, boolean rightLeg) {
@@ -66,7 +68,9 @@ final class LeaguePhysical {
     private final List<Row> visible = new ArrayList<>();
     private final List<Row> accepted = new ArrayList<>();
     private final Map<Integer, Pose> start = new LinkedHashMap<>();
+    /** The two players of a game of two teams, else empty. */
     private List<Integer> players = List.of();
+    private int me;
     private List<Integer> schedule = List.of();
     private int observer;
     private int loser;
@@ -103,6 +107,33 @@ final class LeaguePhysical {
 
     private static List<Integer> schedule(Game game) {
         return game.getTurnsList().stream().map(t -> t.playerId()).toList();
+    }
+
+    private int side(Game game, int player) {
+        return players.isEmpty() ? game.getPlayer(player).isEnemyOf(game.getPlayer(me)) ? 1 : 0 : players.indexOf(player);
+    }
+
+    /** The visible orders as the programs are told. An ally's turn without an order is that of a unit of the ally that is done.
+     *  Of what one enemy does to another only a push matters here. */
+    private List<Row> told(Game game) {
+        if (!players.isEmpty()) return visible;
+        var known = new HashSet<Integer>();
+        for (var row : visible) known.add(row.actor());
+        var out = new ArrayList<Row>();
+        for (var row : visible) {
+            if (row.actor() == Entity.NONE) {
+                var unit = live(game).stream().filter(e -> e.getOwnerId() == row.target() && Sides.tookTurn(game, e)
+                      && !known.contains(e.getId())).findFirst();
+                require(unit.isPresent(), "a physical turn of no known unit");
+                int id = unit.get().getId();
+                known.add(id);
+                out.add(new Row(id, id, Kind.None, start.get(id).twist(), false));
+            } else if (Sides.told(row.kind() == Kind.Push, side(game, actor(game, row.actor()).getOwnerId()),
+                  side(game, actor(game, row.target()).getOwnerId()))) {
+                out.add(row);
+            }
+        }
+        return out;
     }
 
     private Entity actor(Game game, int id) {
@@ -207,12 +238,14 @@ final class LeaguePhysical {
         var game = bot.getGame();
         require(!failed && round != game.getCurrentRound(), "restarted or failed physical phase");
         require(!game.getPhase().isSimultaneous(game) && !game.getActions().hasMoreElements()
-              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)
-              && !game.getOptions().booleanOption(OptionsConstants.RPG_INDIVIDUAL_INITIATIVE),
+              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND),
               "physical phase is not sequential open team initiative");
         require(game.getChargesVector().stream().noneMatch(PushAttackAction.class::isInstance),
               "physical start has prior pushes");
         forgetCharges(game, false);
+        me = bot.getLocalPlayer().getId();
+        schedule = schedule(game);
+        if (Sides.two(game)) {
         var sides = WirePhase.seats(game).stream()
               .sorted(Comparator.comparingInt(Player::getTeam)).toList();
         require(sides.size() == 2 && sides.get(0).getTeam() > Player.TEAM_NONE
@@ -225,12 +258,16 @@ final class LeaguePhysical {
         require(low != null && high != null && low.size() > 0 && high.size() > 0
               && low.compareTo(high) != 0, "unavailable physical initiative");
         loser = low.compareTo(high) < 0 ? 0 : 1;
-        schedule = schedule(game);
-        require(!schedule.isEmpty() && players.containsAll(schedule), "unmapped physical turn vector");
+        } else {
+            players = List.of();
+            observer = 0;
+            loser = schedule.isEmpty() ? 0 : side(game, schedule.getFirst());
+        }
+        require(!schedule.isEmpty() && (players.isEmpty() || players.containsAll(schedule)), "unmapped physical turn vector");
         start.clear();
         for (var unit : live(game)) {
             var pose = Pose.read(unit);
-            require(players.contains(unit.getOwnerId()) && !unit.isHidden() && Math.abs(pose.twist()) <= 1,
+            require((players.isEmpty() || players.contains(unit.getOwnerId())) && !unit.isHidden() && Math.abs(pose.twist()) <= 1,
                   "unsupported phase-start pose");
             start.put(unit.getId(), pose);
         }
@@ -285,6 +322,10 @@ final class LeaguePhysical {
             LeagueTreeClub.accepted(game, club);
             return new Row(id, club.getTargetId(), Kind.FoundClub, twist, marked);
         }
+        if (action instanceof ClubAttackAction swing) {
+            require(batch.size() == from + 1, "unsupported physical weapon grouping");
+            return new Row(id, swing.getTargetId(), Kind.valueOf(LeagueTreeClub.weaponKind(game, swing)), twist, marked);
+        }
         if (!(action instanceof PunchAttackAction first)) {
             throw new IllegalArgumentException("unsupported accepted physical action");
         }
@@ -294,8 +335,7 @@ final class LeaguePhysical {
             require(batch.get(index) instanceof PunchAttackAction, "mixed punch grouping");
             var punch = (PunchAttackAction) batch.get(index);
             require(punch.getTargetType() == Targetable.TYPE_ENTITY && punch.getTargetId() == target.getId()
-                        && !punch.isZweihandering() && !punch.isBladeExtended(PunchAttackAction.LEFT)
-                        && !punch.isBladeExtended(PunchAttackAction.RIGHT),
+                        && !punch.isZweihandering(),
                   "unsupported punch modifiers or target");
             int arm = switch (punch.getArm()) {
                 case PunchAttackAction.LEFT -> 1;
@@ -325,7 +365,7 @@ final class LeaguePhysical {
         int owner = schedule.get(completed);
         var row = decode(game, packet.getEntityActionList(0));
         require(row == null || actor(game, row.actor()).getOwnerId() == owner, "physical echo for wrong side");
-        boolean own = owner == players.get(observer);
+        boolean own = owner == me;
         if (own) {
             require(sent && proposed != null, "untracked local physical order");
             boolean hold = proposed.kind() == Kind.None && !proposed.marked();
@@ -338,6 +378,8 @@ final class LeaguePhysical {
             sent = false;
         } else if (row != null) {
             visible.add(row);
+        } else if (players.isEmpty() && side(game, owner) == 0) {
+            visible.add(new Row(Entity.NONE, owner, Kind.None, 0, false));
         }
         if (row != null) accepted.add(row);
         completed++;
@@ -423,14 +465,14 @@ final class LeaguePhysical {
         current(game);
         int index = game.getTurnIndex();
         require(hint != null && index == completed && index >= 0 && index < schedule.size()
-                    && schedule.get(index).equals(players.get(observer)), "absent local physical turn");
+                    && schedule.get(index) == me, "absent local physical turn");
         var byActor = checkHistory(game);
         var units = live(game);
         require(start.keySet().equals(new HashSet<>(units.stream().map(Entity::getId).toList())),
               "physical roster changed");
         var ownUsed = new HashSet<Integer>();
         for (var row : visible) {
-            if (actor(game, row.actor()).getOwnerId() == players.get(observer)) {
+            if (row.actor() != Entity.NONE && actor(game, row.actor()).getOwnerId() == me) {
                 require(ownUsed.add(row.actor()), "repeated local physical activation");
             }
         }
@@ -450,7 +492,7 @@ final class LeaguePhysical {
                       "unannounced push state");
             }
             phase.append(inherited.line(id));
-            if (unit.getOwnerId() == players.get(observer)) {
+            if (unit.getOwnerId() == me) {
                 require(!ownUsed.contains(id) || unit.isDone(), "local completion contradicts accepted order");
                 if (!unit.isDone() && game.getTurn().isValid(unit.getOwnerId(), unit, game)
                       && unit.isEligibleForPhysical()) pool.add(id);
@@ -458,8 +500,8 @@ final class LeaguePhysical {
         }
         require(!pool.isEmpty() && pool.contains(hint.getId()), "wrong local physical pool");
         int[] used = new int[2];
-        for (int slot = 0; slot < index; slot++) used[players.indexOf(schedule.get(slot))]++;
-        require(ownUsed.size() == used[observer], "local physical history incomplete");
+        for (int slot = 0; slot < index; slot++) used[side(game, schedule.get(slot))]++;
+        require(ownUsed.size() == Collections.frequency(schedule.subList(0, index), me), "local physical history incomplete");
         var base = BotWire.snapshot(game, hint, "PHYS", policy);
         var wire = new StringBuilder();
         base.toString().lines().filter(line -> !line.startsWith("FOCUS\t"))
@@ -467,8 +509,8 @@ final class LeaguePhysical {
         wire.append(fields("PHASE", session, round, observer, loser)).append(fields("USED", used[0], used[1]))
             .append(phase).append("POOL");
         for (int id : pool) wire.append('\t').append(id);
-        wire.append('\n');
-        for (var row : visible) wire.append(row.line());
+        wire.append('\n').append(Sides.phase(game, hint, pool, schedule));
+        for (var row : told(game)) wire.append(row.line());
         wire.append("END\n");
         String context = String.join(",", Long.toString(session), Integer.toString(round),
               Integer.toString(observer), Integer.toString(loser), Integer.toString(used[0]), Integer.toString(used[1]));
@@ -539,6 +581,8 @@ final class LeaguePhysical {
                         actions.add(new KickAttackAction(row.actor(), row.target(), leg));
                     }
                     case FoundClub -> actions.add(LeagueTreeClub.order(game, row.actor(), row.target(), club.tn(), club.damage()));
+                    case WeaponLeft, WeaponLeftPunch, WeaponLeftKick, WeaponRight, WeaponRightPunch, WeaponRightKick ->
+                          actions.add(LeagueTreeClub.swing(game, row.actor(), row.target(), row.kind().name()));
                     case PunchLeft, PunchRight, PunchBoth -> {
                         if (row.kind() != Kind.PunchRight) {
                             checkPunch(game, unit, target, PunchAttackAction.LEFT, Mek.LOC_LEFT_ARM);

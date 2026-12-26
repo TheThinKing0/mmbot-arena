@@ -32,7 +32,7 @@
       * @return The reports
 --- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
 +++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -9784,11 +9784,16 @@
+@@ -9811,11 +9811,16 @@
                  // Off the board there is no hex to fall into: the unit is forced from the field
                  vPhaseReport.addAll(doEntityDisplacement(entity, dest, targetDest, null));
              } else if (targetDest != null) {

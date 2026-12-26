@@ -194,7 +194,7 @@ pub(crate) fn declared_attack(mechs: &[Mech], attacker_idx: usize) -> Option<Phy
         attacker_idx,
         target_idx: order.target_idx,
         kind: PhysicalKind::Charge,
-        physical_twist: 0,
+        physical_twist: 0, table: crate::combat::PhysTable::Full,
     })
 }
 

@@ -31,7 +31,7 @@
       */
 --- a/megamek/src/megamek/common/actions/PunchAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
-@@ -380,7 +380,9 @@
+@@ -378,7 +378,9 @@
          } else {
              if ((attackerHeight == targetElevation) && !ae.isHullDown()) {
                  if (target.getHeight() == 0) {
