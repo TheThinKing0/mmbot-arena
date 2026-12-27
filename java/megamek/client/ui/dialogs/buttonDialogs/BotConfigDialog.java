@@ -120,7 +120,7 @@ public class BotConfigDialog extends AbstractButtonDialog
     private static final String CARD_NEW_BOT = "native";
     private static final String CARD_BUILTIN = "builtin";
 
-    /** Radio-button group for choosing which bot AI to use; defaults to {@link AIType#COUNCIL}. */
+    /** Radio-button group for choosing which bot AI to use; defaults to {@link AIType#QUEEN}. */
     private final ButtonGroup aiTypeGroup = new ButtonGroup();
     private final JCheckBox manualDeployCheck = new JCheckBox("I will place this bot's force during Deployment");
     /** Names this dialog suggested. Choosing another AI replaces only these. */
@@ -338,7 +338,7 @@ public class BotConfigDialog extends AbstractButtonDialog
             radioButton.setEnabled(false);
             radioButton.setToolTipText(Messages.getString("BotConfigDialog.aiTypeLocked.tooltip"));
         } else {
-            radioButton.setSelected(aiType == AIType.COUNCIL);
+            radioButton.setSelected(aiType == AIType.QUEEN);
             String tooltip = aiType.tooltip();
             if ((tooltip != null) && !tooltip.isBlank()) {
                 radioButton.setToolTipText(tooltip);
@@ -356,7 +356,7 @@ public class BotConfigDialog extends AbstractButtonDialog
         return radioButton;
     }
 
-    /** The bot AI chooser, in two sections. Defaults to {@link AIType#COUNCIL}. */
+    /** The bot AI chooser, in two sections. Defaults to {@link AIType#QUEEN}. */
     private JPanel aiTypePanel() {
         JPanel result = new JPanel(new GridLayout(1, 2, 10, 0));
         result.setBorder(new EmptyBorder(4, 6, 4, 6));
@@ -396,12 +396,12 @@ public class BotConfigDialog extends AbstractButtonDialog
     }
 
     /**
-     * @return the {@link AIType} selected in the AI chooser, or {@link AIType#COUNCIL} if nothing is selected
+     * @return the {@link AIType} selected in the AI chooser, or {@link AIType#QUEEN} if nothing is selected
      */
     public AIType getSelectedAIType() {
         ButtonModel selection = aiTypeGroup.getSelection();
         AIType selected = (selection != null) ? AIType.fromString(selection.getActionCommand()) : null;
-        return (selected != null) ? selected : AIType.COUNCIL;
+        return (selected != null) ? selected : AIType.QUEEN;
     }
 
     /** @return whether the player will place this bot's units */
@@ -454,7 +454,7 @@ public class BotConfigDialog extends AbstractButtonDialog
 
         var namePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
         nameField.setToolTipText(Messages.getString("BotConfigDialog.namefield.tooltip"));
-        AIType initialType = (lockedAIType != null) ? lockedAIType : AIType.COUNCIL;
+        AIType initialType = (lockedAIType != null) ? lockedAIType : AIType.QUEEN;
         // When the dialog configures an existing player, the name must not be changed
         if (fixedBotPlayerName == null) {
             String initialName = getFreeBotName(initialType);

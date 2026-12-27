@@ -36,7 +36,7 @@ pub struct ChargeOrder {
     pub dfa: bool,
     /// The hex the attacker declared from, adjacent to the target.
     pub from: Coord,
-    /// Core p.79: the attacker failed a piloting roll in the Ranged Attack Phase, so its DFA misses.
+    /// Core pp.78-79: an automatic miss, still pending until the Physical Attack Phase resolves it.
     pub forced_miss: bool,
     /// Cancelled before the Physical Attack Phase; the unit may make another physical attack.
     pub cancelled: bool,
@@ -82,7 +82,7 @@ impl GameState {
             self.mechs
                 .iter()
                 .enumerate()
-                .any(|(i, m)| i != attacker_idx && m.alive && m.pos == pos)
+                .any(|(i, m)| i != attacker_idx && m.pos == pos && crate::displace::occupies_ground(m))
         };
         let mut pos = a.pos;
         let mut facing = a.facing;
@@ -164,7 +164,7 @@ impl GameState {
         } else {
             MoveMode::Run
         };
-        a.movement_heat = if a.move_mode == MoveMode::Walk { 1 } else { 2 };
+        a.movement_heat = crate::build6::movement_heat(a, a.move_mode, distance);
         a.hexes_moved = distance;
         a.pos = pos;
         a.facing = facing;
@@ -179,7 +179,7 @@ pub(crate) fn declared_attack(mechs: &[Mech], attacker_idx: usize) -> Option<Phy
     let a = &mechs[attacker_idx];
     let order = a.charge?;
     let t = mechs.get(order.target_idx)?;
-    if order.resolved
+    if order.resolved_or_cancelled_live() || order.forced_miss
         || !a.alive
         || a.prone
         || a.is_immobile()
@@ -194,7 +194,7 @@ pub(crate) fn declared_attack(mechs: &[Mech], attacker_idx: usize) -> Option<Phy
         attacker_idx,
         target_idx: order.target_idx,
         kind: PhysicalKind::Charge,
-        physical_twist: 0, table: crate::combat::PhysTable::Full,
+        physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default(),
     })
 }
 
@@ -203,7 +203,7 @@ pub(crate) fn displace(board: &Board, mechs: &mut [Mech], attacker: usize, targe
     let old = mechs[target].pos;
     let next = old.neighbor(mechs[attacker].facing);
     if mechs[target].alive {
-        if !board.in_bounds(next) || mechs.iter().any(|m| m.alive && m.pos == next) {
+        if !board.in_bounds(next) || mechs.iter().any(|m| m.pos == next && crate::displace::occupies_ground(m)) {
             return;
         }
         mechs[target].pos = next;

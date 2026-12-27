@@ -83,6 +83,7 @@ public final class UnifiedLobbyFixture {
     private static final String RAVEN_1X_REL = "mekfiles/meks/3039u/Raven RVN-1X.mtf";
     private static final String DAISHI_C_REL = "mekfiles/meks/3050U/Daishi (Dire Wolf) C.mtf";
     private static final String SCORPION_1N_REL = "mekfiles/meks/3039u/Scorpion SCP-1N.mtf";
+    private static final String ARES_ZEUS_REL = "mekfiles/meks/3145/Republic/Ares ARS-V1 Zeus.mtf";
     private static final String DEMOLISHER_REL = "mekfiles/meks/vehicles/3039u/Demolisher Heavy Tank (Mk. I).blk";
 
     private static final long JOIN_LIMIT_MS = 60_000L;
@@ -133,14 +134,14 @@ public final class UnifiedLobbyFixture {
             require(row[3].equals(threads.invoke(null, row[0], row[1], row[2])), "bot threads for " + java.util.Arrays.toString(row));
         }
         require(AIType.OFFERED.equals(List.of(AIType.QUEEN, AIType.COUNCIL)), "Expected Queen and Council in the Add Bot window");
-        require("Queen v0.1.3".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
-        require("Queen v0.1.3".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
-        require("Queen v0.1.3".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
+        require("Queen v0.1.4".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
+        require("Queen v0.1.4".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
+        require("Queen v0.1.4".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
         require(AIType.QUEEN.isNativeBot(), "QUEEN must be native");
 
-        require("Council v0.1.3".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
-        require("Council v0.1.3".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
-        require("Council v0.1.3".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
+        require("Council v0.1.4".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
+        require("Council v0.1.4".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
+        require("Council v0.1.4".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
         require(AIType.COUNCIL.isNativeBot(), "COUNCIL must be native");
 
         require("Caspar".equals(AIType.CASPAR.displayName()), "CASPAR displayName mismatch");
@@ -153,6 +154,7 @@ public final class UnifiedLobbyFixture {
             require(aiType.tooltip() != null && !aiType.tooltip().isBlank(),
                   "Missing tooltip for " + aiType);
 
+            if (aiType == AIType.PRINCESS) continue; // Human selection only.
             BotClient bot = BotFactory.createBot(
                   aiType,
                   "Check-" + aiType.name(),
@@ -163,9 +165,7 @@ public final class UnifiedLobbyFixture {
             try {
                 require(bot instanceof Princess, "Expected Princess base for " + aiType);
                 boolean isFixed = isPrincessFixed(bot);
-                if (aiType == AIType.PRINCESS) {
-                    require(!isFixed, "Stock AIType.PRINCESS must have isPrincessFixed() == false");
-                } else if (aiType == AIType.PRINCESS_FIXED) {
+                if (aiType == AIType.PRINCESS_FIXED) {
                     require(isFixed, "AIType.PRINCESS_FIXED must have isPrincessFixed() == true");
                 } else if (aiType.isNativeBot()) {
                     nativeCount++;
@@ -202,7 +202,7 @@ public final class UnifiedLobbyFixture {
             require(AIType.COUNCIL.isNativeBot(), "AIType.COUNCIL must be a native bot");
             require("council".equals(AIType.COUNCIL.nativeRole()),
                   "AIType.COUNCIL nativeRole must be council");
-            System.out.println("CHECK-2-OK dialogMeta=verified headlessSwingSkipped=true default=COUNCIL manualDeployDefault=false");
+            System.out.println("CHECK-2-OK dialogMeta=verified headlessSwingSkipped=true default=QUEEN manualDeployDefault=false");
             return;
         }
 
@@ -211,8 +211,8 @@ public final class UnifiedLobbyFixture {
             BotConfigDialog dialog = null;
             try {
                 dialog = new BotConfigDialog(null, null);
-                require(dialog.getSelectedAIType() == AIType.COUNCIL,
-                      "Expected BotConfigDialog default COUNCIL, got " + dialog.getSelectedAIType());
+                require(dialog.getSelectedAIType() == AIType.QUEEN,
+                      "Expected BotConfigDialog default QUEEN, got " + dialog.getSelectedAIType());
                 require(!dialog.isManualNativeDeployment(),
                       "Expected BotConfigDialog manual deployment default false");
 
@@ -222,7 +222,7 @@ public final class UnifiedLobbyFixture {
 
                 JTabbedPane tabs = findFirst(dialog.getContentPane(), JTabbedPane.class);
                 require(tabs != null, "Expected Behavior/Strategic Targets JTabbedPane in BotConfigDialog");
-                require(!tabs.isVisible(), "Princess tabs must be hidden when COUNCIL is selected");
+                require(!tabs.isVisible(), "Princess tabs must be hidden when QUEEN is selected");
 
                 JCheckBox manualBox = findCheckBox(dialog.getContentPane(), "I will place this bot's force during Deployment");
                 require(manualBox != null && manualBox.isVisible(), "Manual deploy checkbox must be visible for New Bots");
@@ -249,7 +249,7 @@ public final class UnifiedLobbyFixture {
         if (failure.get() != null) {
             throw new RuntimeException("BotConfigDialog verification failed", failure.get());
         }
-        System.out.println("CHECK-2-OK dialog=verified twoSections=true tabToggle=true default=COUNCIL manualDeployDefault=false");
+        System.out.println("CHECK-2-OK dialog=verified twoSections=true tabToggle=true default=QUEEN manualDeployDefault=false");
     }
 
     private static void verifyEditBotsAndAddBotUtil() throws Exception {
@@ -435,10 +435,12 @@ public final class UnifiedLobbyFixture {
         game.setTurnVector(List.of(new SpecificEntityTurn(1, 1), new SpecificEntityTurn(2, 6)));
         game.setTurnIndex(0, Player.PLAYER_NONE);
 
+        System.setProperty("megamek.bots.diagnostics", "true");
         BotDecisionLog.reset();
-        BotDecisionLog.record(1, "MOVEMENT", 6, "Council", false, "", "dest=(2,10) f=0 mp=3 MOVE_WALK");
-        BotDecisionLog.record(1, "MOVEMENT", 7, "Queen", true, "unsupported unit or rule", "");
+        BotDecisionLog.record(game, 1, "MOVEMENT", 6, "Council", false, "", "dest=(2,10) f=0 mp=3 MOVE_WALK");
+        BotDecisionLog.record(game, 1, "MOVEMENT", 7, "Queen", true, "unsupported unit or rule", "");
 
+        System.clearProperty("megamek.bots.diagnostics");
         int side = GameLogCapture.sideOf(p1);
         var sessionNode = GameLogCapture.buildSession(game, side, Map.of(), p1.getId(), anonId);
         var captured = GameLogCapture.captureWithDecisions(game, side, 0L);
@@ -590,7 +592,7 @@ public final class UnifiedLobbyFixture {
         daishiGame.addPlayer(1, p1);
         daishiGame.addEntity(loadEntity(dataDir, DAISHI_C_REL, 1, p1));
         List<String> daishiIssues = LobbyCompatibility.issues(daishiGame, cleanMap);
-        require(!daishiIssues.isEmpty(), "Expected LobbyCompatibility to flag Daishi C");
+        require(daishiIssues.isEmpty(), "Daishi C: " + daishiIssues);
         assertSoftWording(daishiIssues);
 
         // Not bipeds
@@ -598,9 +600,15 @@ public final class UnifiedLobbyFixture {
         quadGame.addPlayer(1, p1);
         quadGame.addEntity(loadEntity(dataDir, SCORPION_1N_REL, 1, p1));
         List<String> quadIssues = LobbyCompatibility.issues(quadGame, cleanMap);
-        require(quadIssues.stream().anyMatch(s -> s.toLowerCase().contains("biped")),
-              "Expected non-biped issue for Scorpion SCP-1N, got: " + quadIssues);
+        require(quadIssues.isEmpty(), "Scorpion SCP-1N: " + quadIssues);
         assertSoftWording(quadIssues);
+        Game tripodGame = newCoreGame();
+        tripodGame.addPlayer(1, p1);
+        tripodGame.addEntity(loadEntity(dataDir, ARES_ZEUS_REL, 1, p1));
+        List<String> tripodIssues = LobbyCompatibility.issues(tripodGame, cleanMap);
+        require(tripodIssues.stream().anyMatch(s -> s.toLowerCase().contains("biped")),
+              "Expected non-biped issue for Ares Zeus, got: " + tripodIssues);
+        assertSoftWording(tripodIssues);
 
         Path demolisherPath = dataDir.resolve(DEMOLISHER_REL);
         if (Files.isRegularFile(demolisherPath)) {
@@ -684,11 +692,12 @@ public final class UnifiedLobbyFixture {
         cleanGame.addEntity(hunchback);
         requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
         load(hunchback, AmmoType.Munitions.M_PRECISION);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
-              hunchback.getDisplayName() + ": has special ammunition. The new bots take it for standard ammunition.");
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
+        // Core p.192: a gun that fires caseless rounds can fire nothing else, so the first bin alone is refused.
         load(hunchback, AmmoType.Munitions.M_CASELESS);
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap),
-              hunchback.getDisplayName() + ": has caseless ammunition. Princess Fixed plays the turns for the new bots.");
+        String mixed = hunchback.getDisplayName() + ": unsupported ammunition or mixed caseless and other rounds for the same gun.";
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), mixed);
+        require(mixed.equals(LobbyCompatibility.blocked(cleanGame)), "Mixed caseless rounds must stop a game with a new bot");
         load(hunchback, AmmoType.Munitions.M_STANDARD);
         requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
 

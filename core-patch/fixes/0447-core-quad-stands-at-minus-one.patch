@@ -1,0 +1,128 @@
+--- a/megamek/src/megamek/common/units/QuadMek.java
++++ b/megamek/src/megamek/common/units/QuadMek.java
+@@ -52,10 +52,12 @@ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
++import megamek.common.moves.MoveStep;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.preference.PreferenceManager;
+ import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
+ import megamek.logging.MMLogger;
+ 
+ public class QuadMek extends Mek {
+@@ -319,6 +321,16 @@ public class QuadMek extends Mek {
+         return countBadLegs() != 0;
+     }
+ 
++    /** {@inheritDoc} The rules system's modifier for standing; Core p.51 */
++    @Override
++    public PilotingRollData checkGetUp(MoveStep step, EntityMovementType moveType) {
++        PilotingRollData roll = super.checkGetUp(step, moveType);
++        if ((roll.getValue() != TargetRoll.CHECK_FALSE) && (roll.getValue() != TargetRoll.AUTOMATIC_SUCCESS)) {
++            Game.rulesManager.getRulesPSR().standing(roll);
++        }
++        return roll;
++    }
++
+     @Override
+     public PilotingRollData addEntityBonuses(PilotingRollData roll) {
+         int destroyedLegs;
+--- /dev/null
++++ b/megamek/unittests/megamek/common/units/QuadStandingModifierTest.java
+@@ -0,0 +1,93 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.units;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.IArmorState;
++import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.51, 111, 238 */
++class QuadStandingModifierTest {
++    private final RulesManager previous = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    @ParameterizedTest(name = "{0}, {1} legs lost: {2}")
++    @CsvSource({ "RULES_CORE, 1, -1", "RULES_CORE, 2, -1", "RULES_CORE, 0, 0", "RULES_TW, 1, 0" })
++    void standing(String rules, int legsLost, int modifier) {
++        Game game = new Game();
++        game.initializeRulesManager(rules.equals("RULES_TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE);
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        game.addPlayer(1, new Player(1, "Player"));
++        Entity quad = MMTestUtilities.getEntityForUnitTesting("Great Turtle GTR-1", false);
++        assertNotNull(quad);
++        quad.setId(1);
++        quad.setOwner(game.getPlayer(1));
++        game.addEntity(quad);
++        quad.setPosition(new Coords(0, 0));
++        quad.setDeployed(true);
++        quad.setProne(true);
++        int[] legs = { Mek.LOC_LEFT_LEG, Mek.LOC_RIGHT_LEG };
++        for (int i = 0; i < legsLost; i++) {
++            quad.setInternal(IArmorState.ARMOR_DESTROYED, legs[i]);
++        }
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, quad).addStep(MoveStepType.GET_UP);
++        PilotingRollData roll = quad.checkGetUp(path.getLastStep(), EntityMovementType.MOVE_WALK);
++        if (legsLost == 0) {
++            assertEquals(TargetRoll.AUTOMATIC_SUCCESS, roll.getValue(), "p.238");
++        } else {
++            int base = quad.getBasePilotingRoll(EntityMovementType.MOVE_WALK).getValue();
++            assertEquals(base + modifier, roll.getValue());
++        }
++    }
++}

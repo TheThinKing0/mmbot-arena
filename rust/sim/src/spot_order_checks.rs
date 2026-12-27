@@ -230,7 +230,7 @@ fn a_hex_in_the_forward_arc_is_primary_before_a_unit_beside_it() {
     let alone = combat::weapon_to_hit(&board, &ms[1], &ms[3], 0, 0, false).unwrap().0;
     ms[1].gunnery = (i32::from(ms[1].gunnery) + 9 - alone) as _;
     let d = shot(1, 3, 1, None);
-    let hex = |secondary| [fire_smoke::HexAttack { attacker: 1, w_idx: 1, hex: wood, secondary, twist: 0 }];
+    let hex = |secondary| [fire_smoke::HexAttack { attacker: 1, w_idx: 1, hex: wood, secondary, twist: 0, x6: Default::default() }];
     let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [1, 0], dealt: None };
     let read = |ms: &[Mech], secondary| {
         let (shots, hex) = ([d], hex(secondary));

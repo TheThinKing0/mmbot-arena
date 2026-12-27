@@ -22,11 +22,36 @@ struct Decision<'s>{
     evaluations:usize,
     reuses:usize,
 }
+// The voter still needs a proposal and a projected board for its sampled
+// judge when the rollout term is disabled. Keep the two-ply winner alone.
+fn vote_config(spec: &str) -> fast::PlannerConfig {
+    let mut cfg = fast::PlannerConfig::parse(&format!("roll=3,{spec}")).unwrap();
+    if cfg.roll_k == 0 || search_plan::plan().noroll {
+        cfg.roll_k = 1;
+        cfg.w[fast::W_ROLL] = 0.;
+    }
+    cfg
+}
+
+#[test]
+fn disabling_rollouts_still_gives_the_ballot_an_offer() {
+    let cfg = vote_config("roll=0");
+    assert_eq!((cfg.roll_k, cfg.w[fast::W_ROLL]), (1, 0.));
+    let usual = vote_config("");
+    assert_eq!((usual.roll_k, usual.w[fast::W_ROLL]), (3, 1.));
+    search_plan::set(search_plan::parse("noroll=1"));
+    let alias = vote_config("");
+    assert_eq!((alias.roll_k, alias.w[fast::W_ROLL]), (1, 0.));
+}
+
 impl<'s> Decision<'s>{
     fn new(s:&'s PublicState,seed:u64,cache:bool)->Self{
-        let mut cfg=fast::PlannerConfig::parse(&format!("roll=3,{}",base_cfg())).unwrap();
+        Self::with_menu(s, seed, cache, s.legal())
+    }
+    fn with_menu(s:&'s PublicState,seed:u64,cache:bool,legal:Vec<MoveCandidate>)->Self{
+        let mut cfg=vote_config(&base_cfg());
         if cache{cfg.memo.get_mut().enable(&s.mechs);}
-        Self{s,legal:s.legal(),cfg,focus:s.target(s.team()),forecasts:Vec::with_capacity(6),
+        Self{s,legal,cfg,focus:s.target(s.team()),forecasts:Vec::with_capacity(6),
            scratch:fast::PlannerScratch::default(),plain:None,seed,evaluations:0,reuses:0}
     }
     fn control(&mut self,id:Option<usize>)->MoveCandidate{
@@ -91,12 +116,18 @@ pub struct Result{
 }
 /// `FastPre` holds everything before the sampled evaluation, which is the only use of `seed`.
 pub enum FastPre{Move(MoveCandidate),Judge{share:f64,ids:Vec<usize>,cands:Vec<MoveCandidate>,p:Vec<f64>,q:Vec<f64>,units:Vec<Vec<Mech>>}}
-fn fast_pre(s:&PublicState,seed:u64)->FastPre{
-    let mut plan=Decision::new(s,seed,true);
+fn fast_pre(s:&PublicState,seed:u64,cache:&FastCache,legal:Vec<MoveCandidate>)->FastPre{
+    let mut plan=Decision::with_menu(s,seed,true,legal);
     let fq=super::council_model();if fq==2{plan.cfg.roll_k=1;}   // the fast vote's variant in playouts (0 = exact)
     if plan.legal.len()<=1{return FastPre::Move(plan.control(None))}
-    let m0=plan.control(None);
-    if fq==1{return FastPre::Move(m0)}
+    if fq == 1 {
+        plan.scratch.pairs = cache.lock().unwrap().pairs.pop().unwrap_or_default();
+        plan.scratch.pairs.prepare(&s.board, &s.mechs, &plan.cfg);
+        let chosen = plan.control(None);
+        cache.lock().unwrap().pairs.push(plan.scratch.pairs);
+        return FastPre::Move(chosen);
+    }
+    plan.control(None);
     let mut scores=vec![];let (mut best,mut held)=(f64::NEG_INFINITY,0);
     for id in plan.scratch.ids.clone(){let v=plan.queen_score(id);scores.push((id,v));}
     for (id,v) in plan.held(&scores){if v>best{held=id;best=v;}}
@@ -123,6 +154,7 @@ pub type FastCache=std::sync::Arc<std::sync::Mutex<FastStore>>;
 /// get the same number exactly when they print alike, and a position's key is its units' numbers and the rest.
 #[derive(Default)]
 pub struct FastStore{
+    pairs: Vec<fast::PairTable>,
     kept:std::collections::HashMap<(Vec<u32>,String),std::sync::Arc<FastPre>>,
     /// Length of the printed keys of `kept`, as if they had been written out.
     bytes:usize,
@@ -132,7 +164,7 @@ pub struct FastStore{
     seen:std::collections::HashMap<u64,Vec<(Mech,u32)>>,
 }
 impl FastStore{
-    fn clear(&mut self){self.kept.clear();self.bytes=0;self.numbers.clear();self.lengths.clear();self.seen.clear();}
+    fn clear(&mut self){self.pairs.clear();self.kept.clear();self.bytes=0;self.numbers.clear();self.lengths.clear();self.seen.clear();}
     /// The units' numbers and the length of their print as a list.
     fn number(&mut self,units:&[Mech])->(Vec<u32>,usize){
         let mut ids=Vec::with_capacity(units.len());
@@ -166,6 +198,9 @@ const FAST_CACHE_BYTES:usize=48<<20;
 pub fn fast_cache_clear(){FAST_CACHE.with(|c|{let c=c.borrow();c.lock().unwrap().clear();})}
 /// Same move as `fast_choose(s,seed)` for every state and seed.
 pub fn fast_choose_cached(s:&PublicState,seed:u64)->MoveCandidate{
+    with_legal(s, seed, || s.legal())
+}
+pub(super) fn with_legal(s:&PublicState,seed:u64,legal: impl FnOnce() -> Vec<MoveCandidate>)->MoveCandidate{
     let (units,rest)=super::council_move::cache_key(s).expect("invalid projected movement state");
     let cache=fast_cache_handle();
     let (key,length,hit)={
@@ -177,7 +212,7 @@ pub fn fast_choose_cached(s:&PublicState,seed:u64)->MoveCandidate{
         (key,length,hit)
     };
     let pre=match hit{Some(x)=>x,None=>{
-        let x=std::sync::Arc::new(fast_pre(s,seed));
+        let x=std::sync::Arc::new(fast_pre(s,seed,&cache,legal()));
         {let mut c=cache.lock().unwrap();if !c.kept.contains_key(&key)&&c.bytes+length<=FAST_CACHE_BYTES{c.bytes+=length;c.kept.insert(key,x.clone());}}
         x}};
     match &*pre{
@@ -200,6 +235,7 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     if plan.legal.len()<=1{
         return Result{path:(plan.control(None),false,false),ballot:None,counts:[0;4]};
     }
+    let lap=audit::lap();
     plan.control(None);
     let mut scores=vec![];
     let mut best=f64::NEG_INFINITY;
@@ -212,7 +248,9 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     let shown=plan.held(&scores);
     for &(id,v) in &shown{if v>best{held=id;best=v;}}
     assert!(!scores.is_empty());
-    let first=pretender::choose(s);
+    audit::add(1,lap);
+    let first=audit::timed(0,||pretender::choose(s));
+    let lap=audit::lap();
     let mut spatial=proposer::propose(s);
     assert_eq!(plan.legal,spatial.legal);
     if plan.legal.iter().all(|m|m.dest==plan.legal[0].dest){spatial.finalists.truncate(2);}
@@ -220,6 +258,9 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     let marks=spatial.finalists.iter().map(|&i|plan.mark(i)).collect();
     let proposer=spatial.finalists.iter().copied().zip(plan.weigh(&spatial.finalists,marks,plan.share()))
        .reduce(|a,b|if b.1>a.1||(a.1==b.1&&b.0<a.0){b}else{a}).unwrap().0;
+    audit::add(2,lap);
+    let lap=audit::lap();
+    if audit::on(){for &i in &spatial.finalists{audit::offer(s.actor(),&plan.legal[i],audit::FINAL,0);}}
     let picks=[first,plan.legal[held],plan.legal[proposer]]
        .map(|mv|plan.legal.iter().position(|&m|m==mv).unwrap());
     let mut ids=picks.to_vec();ids.sort_unstable();ids.dedup();plan.with_plain(&mut ids);
@@ -233,8 +274,21 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     let rows=match *MODE.get_or_init(||std::env::var("BOT_VOTE_JUDGES").ok().and_then(|v|v.parse().ok()).unwrap_or(DEFAULT_VOTE_JUDGES)){
         1=>vec![p,q,r.clone(),r],2=>vec![q,r.clone(),r],_=>vec![p,q,r]};
     let winner=policy::decide(&ids,&rows);
+    audit::add(3,lap);
     let m=plan.cfg.memo.borrow();
     Result{path:(plan.legal[winner],true,plan.legal[winner]!=plan.legal[held]),
             ballot:Some(policy::Ballot{stage:policy::classification(s),picks,ids,scores:rows,winner}),
             counts:[plan.evaluations,plan.reuses,m.hit,m.miss]}
+}
+
+/// Like ranked(), but keep the one-ply tail to fill a requested minimum.
+pub fn floor_order(s: &PublicState, seed: u64, floor: usize) -> Vec<usize> {
+    let mut d = Decision::new(s, seed, true);
+    if d.legal.len() <= 1 { return (0..d.legal.len()).collect(); }
+    d.cfg.roll_k = floor.min(64);
+    d.cfg.top_k = floor.clamp(12, 64);
+    d.control(None);
+    let mut order = d.scratch.ids;
+    order.extend(d.scratch.scored.into_iter().map(|x| x.1));
+    order
 }

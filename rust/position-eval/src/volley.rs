@@ -79,7 +79,7 @@ impl Target {
             immobile: b.is_immobile(),
             tmm: b.tmm(),
             stealth: b.stealth_active,
-            narc: b.narc_attached,
+            narc: bot_sim::narc6::carries(b, bot_sim::narc6::HOMING),
             los,
             spot,
             ecm,

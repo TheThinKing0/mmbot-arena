@@ -1,6 +1,6 @@
 # Core patch: changes to MegaMek's Core Rules
 
-The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 176 small changes. MMBot Arena
+The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 253 small changes. MMBot Arena
 contains all of them, and each is a separate patch file in `fixes/`. They apply under the rules system **Core Rules**.
 Total Warfare games play as before, except for the corrections that say "every rules system".
 
@@ -35,8 +35,7 @@ and `make-patched.sh` do this.
 - 0104: A failed backward climb keeps the distance moved before it (pp. 63, 115)
 - 0112: A Mek whose gyro is destroyed during its move may still turn one hexside (pp. 46, 98)
 - 0200: A Mek whose MASC or supercharger roll failed is still running this turn (pp. 44-45, 204; new in 0.1.1)
-- 0201: MASC, supercharger or both can be named for a move. MegaMek's movement controls do not offer this yet, so the
-  distance still decides (p. 204; new in 0.1.1)
+- 0201: MASC, the supercharger or both can be named for a move (p. 204; new in 0.1.1)
 - 0202: When MASC or a supercharger is lost during the move, one that was not activated no longer replaces it
   (p. 204; new in 0.1.1)
 - 0203: Walking onto the map into water costs no level change: 2 MP for Depth 1 and 3 for Depth 2
@@ -78,6 +77,24 @@ and `make-patched.sh` do this.
 - 0265: A Mek that jumps onto the map through water jumps with the jets that are dry there. The move was offered with all
   jets and then lost (pp. 50, 224; new in 0.1.2)
 - 0266: A burning hex heats a Mek that enters the map through it (pp. 102, 224; new in 0.1.2)
+- 0337: ProtoMeks again use their own terrain modifiers and roll against bogging down in deep snow and swamp
+  (pp. 48, 111, 122, 124-125, 127; new in 0.1.4)
+- 0340: Units other than Meks keep their own rules for jumps, reversing before a charge, displacement into water
+  and physical damage under water (pp. 44-45, 51, 63, 77-78, 113, 127; new in 0.1.4)
+- 0341: QuadVees on wheels or tracks and Land-Air Meks in flight use the road, ice, mud and gravity rules for that
+  mode (pp. 46, 48, 53, 121, 124, 142, errata v0.2; new in 0.1.4)
+- 0411: A Mek may unjam a rotary autocannon while standing still or using Walking MP, even in a charge. A fall no
+  longer cancels the attempt (p. 183; new in 0.1.4)
+- 0412: A quad that has lost a leg can no longer shift sideways (p. 238; new in 0.1.4)
+- 0413: Before moving, use the Boosters button to choose MASC, the supercharger, both or neither, or let the
+  distance decide (p. 204; new in 0.1.4)
+- 0422: Triple-strength myomer still adds Walking MP to a biped or quad with at least one leg left
+  (pp. 90, 238; new in 0.1.4)
+- 0447: A quad that has to roll to stand up gets the usual -1 (pp. 51, 111, 238; new in 0.1.4)
+- 0455: A quad with three legs destroyed still makes Piloting Skill Rolls at +4 but cannot try to stand
+  (pp. 90, 238; new in 0.1.4)
+- 0456: A Mek rolls for its boosters before walking onto the map. If a roll fails, the player plots the run again
+  from off the map (pp. 37, 49, 204, 224; new in 0.1.4)
 
 ### Falls and displacement
 
@@ -107,6 +124,10 @@ and `make-patched.sh` do this.
   under every rules system (pp. 46, 115)
 - 0118: Dropping prone at the end of a run no longer avoids the roll for a damaged gyro or leg
   (pp. 51, 113; new in 0.1.1)
+- 0442: The target of a death from above can be asked where to move after a miss or to break a tie after a hit.
+  MegaMek chooses by default (p. 80; new in 0.1.4)
+- 0445: Quads and other Meks now follow the same displacement rules, including the free step aside in a domino
+  effect and falls into water (pp. 80, 113-114, 238; new in 0.1.4)
 
 ### Physical attacks
 
@@ -180,6 +201,23 @@ and `make-patched.sh` do this.
 - 0235: Mines ignore shields. Shields and spikes work in a breached location (pp. 195-196; new in 0.1.2)
 - 0277: A hull breach of the arm by water takes no points from its shield. A small or medium shield stopped working
   (pp. 127, 195-196; new in 0.1.3)
+- 0338: If the target of a death from above is destroyed, the attacker still rolls at -1 for landing in unusual
+  gravity (pp. 80, 121; new in 0.1.4)
+- 0339: Vibrabombs and mines set off while clearing a minefield now bypass a raised shield (p. 195; new in 0.1.4)
+- 0410: Punching a standing quad in Depth 1 takes +1 for partial cover. A punch that hits a leg does nothing
+  (p. 238; new in 0.1.4)
+- 0428: On landing after a successful death from above, the total penalty for a damaged heavy-duty gyro is +2
+  (pp. 80, 111, 204; new in 0.1.4)
+- 0439: If the target of a death from above is destroyed, a pilot hurt on landing rolls for consciousness before
+  the Physical Attack Phase (pp. 80, 117; new in 0.1.4)
+- 0450: A death from above ignores the cover penalty for Depth 1 water but does no damage on a hit to a standing
+  quad's leg (pp. 80, 238; new in 0.1.4)
+- 0453: On a quad's Kick Location Table, 1-3 hits a right leg from the front or rear and a front leg from either
+  side (pp. 80, 239; new in 0.1.4)
+- 0464: A hit on a missing limb moves inward before a lance check. In a charge between Meks, the charger takes its
+  own damage on the raised shield arm before checking spikes (pp. 78, 89, 194-196; new in 0.1.4)
+- 0465: Spikes cannot break twice or on a hit reduced to zero. Half a pip of damage counts for spikes and lance
+  checks (pp. 90, 194, 196, 201-202, 205; new in 0.1.4)
 
 ### Ranged attacks
 
@@ -201,8 +239,8 @@ and `make-patched.sh` do this.
   ground (pp. 62, 67, 127; new in 0.1.3)
 - 0275: Under water a snub-nose PPC and variable-speed pulse lasers deal the damage of the next range bracket, and the lasers take
   its pulse modifier (p. 127; new in 0.1.3)
-- 0111: For a shot along a hex border, the side hit matches the line of sight used. MegaMek still chooses the line
-  (pp. 56, 73)
+- 0111: For a shot along a hex border, the side hit matches the line of sight used. MegaMek chooses the line by
+  default (pp. 56, 73)
 - 0182: A prone Mek counts a breached arm as destroyed when it fires: it must prop itself up on the other arm
   (pp. 67, 127; new in 0.1.1)
 - 0225: An ECM suite acts only on its own side of the water surface (p. 196; new in 0.1.1)
@@ -216,6 +254,36 @@ and `make-patched.sh` do this.
 - 0260: A weapon whose bin runs empty reloads only with the ammunition its attack was declared with. If none is left, the
   attack is not made (pp. 72, 190; new in 0.1.2)
 - 0261: An attack cannot be declared with a round that an earlier attack of the Mek already uses (pp. 61, 72; new in 0.1.2)
+- 0401: A Thunderbolt may aim at an immobile target. An M-pod or a weapon firing flak ammunition cannot aim
+  (pp. 70, 187, 189, 192, 200; new in 0.1.4)
+- 0406: A Mek may fire several TAGs in one turn, all at the same target (pp. 190, 200; new in 0.1.4)
+- 0408: A Mek with a Haywire pod cannot spot for indirect fire. A TAG hit still designates the target
+  (p. 193; new in 0.1.4)
+- 0409: Torpedoes fired at a Mek standing in Depth 1 use the standard hit table instead of the Kick Location Table
+  (pp. 127, 187; new in 0.1.4)
+- 0414: A rotary autocannon firing two shots jams on a roll of 2. With caseless ammunition the feed fails instead
+  (p. 183; new in 0.1.4)
+- 0419: A rifle does full damage to a bare facing. Any armor left reduces the whole hit by 3, to a minimum of 0
+  (p. 190, errata v0.2; new in 0.1.4)
+- 0438: Each group of torpedoes that would hit above water on a Mek standing in Depth 1 rolls again until it hits a
+  leg (p. 187; new in 0.1.4)
+- 0440: If asked, the defender chooses which hex the line of sight passes through at each border. The choice holds
+  both ways for the turn (pp. 56, 73; new in 0.1.4)
+- 0441: The server can ask about a line of sight before a shot or when direct fire is declared. MegaMek chooses by
+  default and on a timeout (p. 56; new in 0.1.4)
+- 0443: An enemy Nemesis pod on a friendly Mek in sight along the line of fire can divert Artemis IV, Narc-capable
+  and semi-guided missiles fired directly (pp. 192, 194; new in 0.1.4)
+- 0444: The same hex border choice applies to all Meks, even under water. Only the chosen hexes count for water
+  depth (pp. 56, 62, 238; new in 0.1.4)
+- 0446: A Mek can aim any Narc or iNarc pod at an immobile target (pp. 70, 188, 193, 200; new in 0.1.4)
+- 0448: When firing at several targets, a Mek counts the arc of a turned turret as forward unless all its weapons
+  are destroyed (pp. 61, 64; new in 0.1.4)
+- 0449: With a hip hit or one or two legs lost, a prone quad can prop itself on any remaining leg. It cannot fire
+  leg weapons (pp. 67, 238; new in 0.1.4)
+- 0452: Missiles diverted to a friendly Mek by a Nemesis pod make just one attack roll and heat the launcher only
+  once (p. 194; new in 0.1.4)
+- 0575: The nearest visible friendly Mek with an enemy Nemesis pod on the line of fire draws the missiles. Ties are
+  random. A miss ends the attack (p. 194; new in 0.1.4)
 
 ### Damage and critical hits
 
@@ -232,6 +300,24 @@ and `make-patched.sh` do this.
 - 0055: Equipment in a flooded location does not explode when hit. Ammunition still does (p. 127)
 - 0110: Two actuator hits on one leg in a phase count together in one roll (pp. 110-111, 245)
 - 0181: A heavy-duty gyro is destroyed by its fourth critical hit, not its third (pp. 98, 204; new in 0.1.1)
+- 0336: If a fully submerged Mek has a torso-mounted cockpit, loss of life support in either side torso gives the
+  pilot one hit each End Phase (pp. 98, 127, 203; new in 0.1.4)
+- 0416: Heavy flamer ammunition explodes for 5 damage per round left. An unused coolant pod explodes for 2
+  (pp. 184, 208; new in 0.1.4)
+- 0420: On an attack roll of 2 with caseless ammunition, the shot misses and the autocannon breaks down. Check the
+  weapon for critical hits (pp. 191-192, 207; new in 0.1.4)
+- 0429: Each pip lost from composite structure counts towards the 20 points of damage that force a Piloting Skill
+  Roll (pp. 111, 205; new in 0.1.4)
+- 0432: Equipment in a location breached during the Ranged or Physical Attack Phase keeps working until the phase
+  ends (pp. 86, 127; new in 0.1.4)
+- 0433: If only reactive armor slots remain in a location that survived the hit, a critical hit transfers inward
+  unless the armor roll is 2 (p. 202; new in 0.1.4)
+- 0460: A critical hit from a MASC failure can set off reactive armor in the leg on a roll of 2. It never transfers
+  to the torso (pp. 202, 204; new in 0.1.4)
+- 0467: An armored hip or shoulder can save the limb from being blown off only if the joint is undamaged
+  (pp. 90, 191-192, 204-205, 207; new in 0.1.4)
+- 0468: With a torso-mounted cockpit, reroll hits on a missing head. Rear kicks on quads transfer to rear armor.
+  Shields cannot stop fall damage (pp. 77-81, 86-90, 115, 195-196, 203, 238-239; new in 0.1.4)
 
 ### Heat
 
@@ -243,12 +329,26 @@ and `make-patched.sh` do this.
 - 0063: A voluntary shutdown or restart takes effect in the Heat Phase. It is still declared during movement
   (pp. 104-105, errata v0.2)
 - 0236: Each critical hit on a partial wing takes 1 point of its cooling, not all of it at once (p. 204; new in 0.1.2)
+- 0415: A rotary autocannon short of ammunition makes heat only for the shots it fires (p. 182; new in 0.1.4)
+- 0418: A bombast laser set to 12 damage makes 9 heat (p. 185; new in 0.1.4)
+- 0421: A Mek with an XXL engine and improved jump jets makes 1 heat per hex jumped, with a minimum of 3
+  (pp. 45, 102, 204; new in 0.1.4)
+- 0424: Stealth armor adds 10 heat only while active. It adds none during shutdown or without working ECM
+  (pp. 102, 202; new in 0.1.4)
+- 0427: Each idle turn lowers a radical heat sink system's count by one. If destroyed, it adds 1 heat for movement
+  only when the Mek moves (pp. 180, 208-209; new in 0.1.4)
+- 0436: When heat sets off the bin with the most damaging round, heavy flamer ammunition counts as 5 damage per
+  round (pp. 107, 184; new in 0.1.4)
+- 0451: One-shot launchers cause no roll for ammunition exploding from heat, even when loaded with infernos
+  (p. 107; new in 0.1.4)
+- 0454: Roll for shutdown before inferno ammunition and then other ammunition. Heat from an inferno explosion can
+  force more rolls at once (pp. 95, 104, 107, 192; new in 0.1.4)
 
 ### Fire and smoke
 
 - 0027: Smoke and woods together count at most +2 for a hex, for all units (p. 124)
 - 0035: Woods and jungle catch fire at the end of a phase in which they took 4 heat or 4 inferno missiles, without a
-  roll. MegaMek's map menu offers this only with the option TacOps Starting Fires on (p. 123)
+  roll (p. 123)
 - 0038: Fire stays in its hex: it does not spread, burn down woods or blow smoke downwind (pp. 123-124, 135)
 - 0039: A burning hex counts as light smoke (p. 124)
 - 0040: A Mek takes 2 heat for each burning hex it enters, not for those it leaves (pp. 102, 124)
@@ -261,6 +361,45 @@ and `make-patched.sh` do this.
 - 0081: A jump in place in a burning hex takes the 2 heat for landing there (pp. 50, 102)
 - 0226: In indirect fire the firing Mek's own probe decides which smoke is ignored, not the spotter's
   (pp. 70, 124; new in 0.1.1)
+- 0407: The map menu lets a Mek fire at woods or jungle to set the hex on fire without the Tactical Operations fire
+  option (p. 123; new in 0.1.4)
+
+### Equipment
+
+- 0403: A Mek projects no ECM field while its Null-Signature or Void-Signature System is on (p. 209; new in 0.1.4)
+- 0404: Active stealth armor or a Void-Signature System jams the Mek's own electronics. Even a Bloodhound probe
+  stops working (pp. 202, 209; new in 0.1.4)
+- 0417: A machine gun array can draw the same ammunition from full-ton and half-ton bins in one attack
+  (p. 72; new in 0.1.4)
+- 0423: A breached PPC capacitor counts as uncharged. An intact one holds its charge without heat while the Mek is
+  shut down (pp. 102, 127; new in 0.1.4)
+- 0425: A Void-Signature System needs working ECM. Spending MP without leaving the hex counts as moving one hex
+  (p. 209; new in 0.1.4)
+- 0426: An active Blue Shield cancels the Mek's stealth systems and their heat. Its ECM field works again
+  (pp. 207, 209; new in 0.1.4)
+- 0430: Charging a PPC capacitor or bombast laser replaces firing that weapon. Charging must start by the end of
+  the Ranged Attack Phase (pp. 185, 188; new in 0.1.4)
+- 0431: A pilot cannot switch equipment or heat sinks while unconscious or in the End Phase of waking up
+  (p. 117; new in 0.1.4)
+- 0434: HarJel II and III split repairs as evenly as possible between a torso's front and rear when both are damaged
+  (p. 208; new in 0.1.4)
+- 0435: An Advanced Point Defense System can engage two flights a turn. Its cluster modifier varies with distance
+  and adds to the anti-missile system's modifier (p. 206; new in 0.1.4)
+- 0437: A turret turns when torso twists are declared. A critical hit locks it in place. Its weapons can still fire
+  (pp. 61, 205; new in 0.1.4)
+- 0457: The lobby and automatic loadouts offer special ammunition that matches the weapon's tech base unless both
+  tech bases are allowed (pp. 190-193, errata v0.2; new in 0.1.4)
+- 0458: An autocannon cannot switch between caseless ammunition and any other ammunition (p. 192; new in 0.1.4)
+- 0461: During shutdown a conscious pilot can change the number of active heat sinks but no other equipment settings
+  (pp. 103-104, 117; new in 0.1.4)
+- 0463: HarJel II and III can repair a bare torso facing if the other still has armor. Armor lost to CASE or CASE II
+  counts too (pp. 96-97, 208; new in 0.1.4)
+- 0466: Declaring a charge or death from above cancels orders to charge PPC capacitors and bombast lasers. They keep
+  charges already held (pp. 61, 78-79, 185, 188; new in 0.1.4)
+- 0574: A submerged anti-missile system or Advanced Point Defense System cannot fire. A laser anti-missile system
+  can still shoot at torpedoes (pp. 127, 206; new in 0.1.4)
+- 0576: While a charge or death from above is pending, the attacker cannot start charging a PPC capacitor or bombast
+  laser (pp. 61, 78-79, 185, 188; new in 0.1.4)
 
 ### Turns and the server
 
@@ -281,7 +420,22 @@ and `make-patched.sh` do this.
   system (new in 0.1.2)
 - 0241: A bot that joins in the End Phase, or has an error there, no longer stops the game, under every rules system (new
   in 0.1.2)
+- 0405: A Mek that is shut down or whose pilot is unconscious no longer gets an empty turn to fire TAG
+  (pp. 104, 200; new in 0.1.4)
+- 0462: An attached iNarc pod no longer gives a Mek a turn just to try to brush it off (pp. 188, 193; new in 0.1.4)
+- 0469: A player rejoining during movement gets pending charges and deaths from above in declaration order, under
+  every rules system (pp. 61, 78-80; new in 0.1.4)
+- 0577: Joining or loading a game replaces old charges, pushes and deaths from above with those still pending, under
+  every rules system (pp. 61, 78-80, 195-196; new in 0.1.4)
 
 ## Known limits
 
 Buildings keep MegaMek's rules.
+
+MegaMek can still show an ECM range while a Null-Signature or Void-Signature System is on (0403).
+
+The questions about sight lines and displacement after a death from above are off by default (0440-0442).
+Even when enabled, the sight line question is skipped with simultaneous fire, double-blind play or the Tactical
+Operations sight and cover options.
+
+The lobby checks special ammunition when choosing a loadout. A Mek loaded from a file keeps its ammunition (0457).

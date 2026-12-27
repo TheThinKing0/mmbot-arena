@@ -5,6 +5,9 @@ Council v0.1.3. PrincessFixed against the original Princess is in [PRINCESS_FIXE
 
 Note: All results are from release 0.1.3.
 
+0.1.4: We did not run another full round robin. In 400 simulator games Queen v0.1.4 scored 56% against Queen v0.1.3
+(approximately 40 Elo) but takes significantly longer to think.
+
 Each cell is the score of the bot in that row against the bot in that column. A draw counts as half a win.
 Undecided games do not count.
 

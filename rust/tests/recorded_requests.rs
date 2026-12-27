@@ -30,6 +30,50 @@ fn ask(request: &str, log: Option<&std::path::Path>) -> (String, String) {
     (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
 }
 
+// Two Meks cannot see each other across the ridge. A round number alone
+// cannot tell us whether their side has been looking for contact.
+#[test]
+fn only_the_request_can_supply_quiet_rounds() {
+    let mut board = String::new();
+    for y in 0..17 {
+        for x in 0..16 {
+            let level = if y == 5 && (4..=10).contains(&x) { 3 } else { 0 };
+            board.push_str(&format!("HEX\t{x}\t{y}\t{level}\t0\t0\t0\t0\t0\n"));
+        }
+    }
+    let request = |round, quiet: &str| format!(
+        "\nBOT2\tMOVE\tqueen\t{round}\t201\t16\t17\n{board}\
+        UNIT\t101\t1\tStrider SR1-OB\t7\t3\t1\t2\t5\t0\t0\t0\t0\t0\t0\t0\t0\t0\t9,5,14,14,12,12,0,0,6,5,5\t3,12,10,10,6,6,4,9\t6\t9\t0\t0,0,0,0,0,0,0,0\t2:0:0,3:0:0\t1036\t-\t120\n\
+        CHECK\t101\t6\t9\t0\t5\t10\nSHOULDER\t101\t1\t1\n\
+        UNIT\t201\t0\tCataphract CTF-1X\t7\t7\t0\t5\t4\t0\t0\t0\t0\t0\t0\t0\t0\t0\t9,25,6,3,5,10,19,0,9,6,6\t3,22,15,15,11,11,15,14\t4\t6\t0\t0,0,0,0,0,0,0,0\t3:8:0\t1071\t-\t176\n\
+        CHECK\t201\t4\t6\t0\t4\t16\nSHOULDER\t201\t1\t1\n\
+        FOCUS\t101\t-1\nSLOTS\t1\nMOVECTX\t1\t1\n{quiet}SEED\t7638899553980879892\nEND\n"
+    );
+    let late = request(17, "");
+    let fresh = answer(&late);
+    assert!(fresh.starts_with("MOVE\t201\t"), "{fresh}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bot-turn"))
+        .arg(std::env::var("BOT_TEST_MEKS").unwrap()).arg("--serve")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for body in [request(1, ""), late.clone(), request(17, "QUIET\t16\n"), late,
+                 request(17, "QUIET\t17\n"), request(17, "QUIET\t1\nQUIET\t2\n")] {
+        writeln!(input, "{}", body.len()).unwrap();
+        input.write_all(body.as_bytes()).unwrap();
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<_> = text.lines().skip(1).step_by(2).collect();
+    assert_eq!(replies.len(), 6);
+    assert_eq!(replies[1], fresh.trim_end());
+    assert!(replies[2].starts_with("MOVE\t201\t"));
+    assert_ne!(replies[2], replies[1]);
+    assert_eq!(replies[3], replies[1]);
+    assert!(replies[4..].iter().all(|r| r.starts_with("UNSUPPORTED\t")));
+}
+
 // The side's focus target, unit 202, was destroyed earlier in the round.
 #[test]
 fn a_destroyed_focus_target_does_not_stop_the_move() {
@@ -447,4 +491,15 @@ fn rough_terrain_and_rubble_in_one_hex_are_read() {
         answer(&request.replacen(hex, &f.join("\t"), 1).replacen("WAIT\t1", "RUBBLE\t8\t8\nWAIT\t1", 1))
     };
     assert!(with("1").starts_with("MOVE\t") && with("2").starts_with("MOVE\t") && with("3").starts_with("UNSUPPORTED"));
+}
+
+#[test]
+fn overlap_requires_an_airborne_dfa_order() {
+    let rows = "UNIT|101|0|Quickdraw QKD-4G|20|15|0|2|6|3|0|0|0|1|1|3|2|2|4,3,7,9,0,0,15,15,8,7,7|3,20,14,14,2,9,14,14|5|8|5|0,0,0,0,16,2,0,0|2:4:6,3:4:20|1162|48|128
+UNIT|201|1|Blackjack BJ-1|20|14|1|2|3|4|0|0|0|0|1|2|2|6|9,18,10,13,8,5,17,13,7,6,0|3,14,11,7,7,7,11,11|4|6|4|0,0,0,0,0,0,0,0|1:10:35|1430|-|136
+UNIT|102|0|Blackjack BJ-1|20|15|1|2|3|4|0|0|0|0|1|2|2|6|9,18,10,13,8,5,17,13,7,6,0|3,14,11,7,7,7,11,11|4|6|4|0,0,0,0,0,0,0,0|1:10:35|1430|-|136
+";
+    let ask = |extra: &str| answer(&flat("", "FOCUS", 7, 101, &format!("{rows}{extra}")));
+    assert!(ask("").starts_with("UNSUPPORTED\tambiguous roster or overlap"));
+    assert_eq!(ask("CDORDER|1|101|201|1|2|20|14").trim(), "FOCUS\t201\t-1");
 }

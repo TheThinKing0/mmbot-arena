@@ -72,7 +72,7 @@ impl FireTurn<'_> {
     }
     /// Why the rules refuse a declaration.
     pub fn check(&self, shot: &WeaponDeclaration) -> Result<(), &'static str> {
-        check_shot(self.units, self.ready, shot)
+        check_shot(self.board, self.units, self.ready, shot)
     }
 }
 
@@ -90,12 +90,15 @@ pub struct PhysicalTurn<'a> {
 impl PhysicalTurn<'_> {
     pub fn hold(&self, unit: usize) -> PhysicalDeclaration {
         let physical_twist = self.units[unit].torso_twist;
-        PhysicalDeclaration { attacker_idx: unit, target_idx: unit, kind: PhysicalKind::None, physical_twist, table: bot_sim::combat::PhysTable::Full }
+        PhysicalDeclaration { attacker_idx: unit, target_idx: unit, kind: PhysicalKind::None, physical_twist, table: bot_sim::combat::PhysTable::Full, x6: Default::default() }
     }
     /// Every legal attack of a unit and the number to roll with two dice; for two punches, the higher of the two.
     pub fn attacks(&self, unit: usize) -> Vec<(PhysicalDeclaration, i32)> {
         let (a, mut out) = (&self.units[unit], vec![]);
         for (target_idx, t) in self.units.iter().enumerate().filter(|(_, t)| t.alive && t.team != self.side) {
+            // Core pp.81, 196. Keep the old menu order (also the starter's tie breaker),
+            // expanding each attack in place into the same choices the bots use.
+            let options = bot_sim::melee6::options(self.board, a, t, unit, target_idx);
             for physical_twist in [-1i8, 0, 1] {
                 let punch = |arm| combat::punch_to_hit_with_twist(self.board, a, t, arm, physical_twist);
                 let facing = physical_twist == a.torso_twist;
@@ -103,7 +106,7 @@ impl PhysicalTurn<'_> {
                 let built_in = [PhysicalKind::MeleeLeft, PhysicalKind::MeleeRight].into_iter().flat_map(|kind| [Full, Punch, Kick].map(|table|
                     (kind, table, combat::melee_to_hit_on(self.board, a, t, kind.weapon().unwrap(), physical_twist, table))));
                 let others = [
-                    (PhysicalKind::Kick, if facing { combat::kick_to_hit(self.board, a, t) } else { None }),
+                    (bot_sim::quad6::kick_kind(a, t), if facing { combat::kick_to_hit(self.board, a, t) } else { None }),
                     (PhysicalKind::PunchLeft, punch(0)),
                     (PhysicalKind::PunchRight, punch(1)),
                     (PhysicalKind::PunchBoth, punch(0).zip(punch(1)).map(|(l, r)| l.max(r))),
@@ -112,10 +115,15 @@ impl PhysicalTurn<'_> {
                     (PhysicalKind::Club, phase_history::found_club_tn(self.board, a, t, physical_twist)),
                 ].map(|(kind, number)| (kind, Full, number));
                 for (kind, table, number) in others.into_iter().chain(built_in) {
-                    let attack = PhysicalDeclaration { attacker_idx: unit, target_idx, kind, physical_twist, table };
+                    let attack = PhysicalDeclaration { attacker_idx: unit, target_idx, kind, physical_twist, table, x6: Default::default() };
                     if let Some(number) = number.filter(|&n| n <= 12) {
-                        if self.check(&attack).is_ok() {
-                            out.push((attack, number));
+                        let choices = options.iter().copied().filter(|d|
+                            d.kind == kind && d.physical_twist == physical_twist && d.table == table);
+                        // Push depends on prior orders and is not in the pair's melee options.
+                        for d in choices.chain((kind == PhysicalKind::Push).then_some(attack)) {
+                            if self.check(&d).is_ok() && !out.contains(&(d, number)) {
+                                out.push((d, number));
+                            }
                         }
                     }
                 }
@@ -128,7 +136,7 @@ impl PhysicalTurn<'_> {
     }
 }
 
-fn check_shot(units: &[Mech], ready: &[usize], d: &WeaponDeclaration) -> Result<(), &'static str> {
+fn check_shot(board: &Board, units: &[Mech], ready: &[usize], d: &WeaponDeclaration) -> Result<(), &'static str> {
     if !ready.contains(&d.attacker_idx) {
         return Err("this unit has no firing turn now");
     }
@@ -142,7 +150,8 @@ fn check_shot(units: &[Mech], ready: &[usize], d: &WeaponDeclaration) -> Result<
         None if d.secondary_weapon_mask != 0 => return Err("shots at a second target without a second target"),
         _ => {}
     }
-    phase_history::check_volley(&units[d.attacker_idx], d, &[])
+    // A rate, a level or a munition left open is named as the host names it.
+    phase_history::check_volley(&units[d.attacker_idx], &phase_history::settled(board, units, *d), &[])
 }
 
 fn check_attack(turn: &PhysicalTurn, d: &PhysicalDeclaration) -> Result<(), &'static str> {
@@ -155,4 +164,9 @@ fn check_attack(turn: &PhysicalTurn, d: &PhysicalDeclaration) -> Result<(), &'st
         twists.push(d.attacker_idx);
     }
     phase_history::project_physical_with_postures(turn.board, turn.units, turn.side, turn.before.initiative_loser(), &orders, &twists).map(|_| ())
+}
+
+#[cfg(test)]
+mod equipment_checks {
+    include!("equipment_checks.rs");
 }

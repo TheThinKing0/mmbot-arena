@@ -361,7 +361,7 @@ fn arm(name: &'static str, slots: usize) -> Mech {
 }
 
 fn swing(kind: PhysicalKind, table: PhysTable) -> PhysicalDeclaration {
-    PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind, physical_twist: 0, table }
+    PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind, physical_twist: 0, table, x6: Default::default() }
 }
 
 /// Adjacent units, unit 1 on the hex ahead of unit 0, `up` levels higher.

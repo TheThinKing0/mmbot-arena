@@ -21,7 +21,7 @@ final class DeployWire {
     private DeployWire() { }
 
     private static boolean there(Game game, Entity unit) {
-        return unit instanceof BipedMek && !unit.isDeployed() && !unit.isOffBoard() && !unit.isTransported()
+        return Wire6.mek(unit) && !unit.isDeployed() && !unit.isOffBoard() && !unit.isTransported()
               && !unit.isDestroyed() && !unit.isDoomed() && !unit.getCrew().isDead()
               && !game.getOutOfGameEntitiesVector().contains(unit);
     }
@@ -79,10 +79,12 @@ final class DeployWire {
     }
 
     private static List<Entity> pool(UnifiedNativeBot bot) {
-        var game = bot.getGame();
+        return pool(bot.getGame(), bot.getLocalPlayer().getId());
+    }
+    static List<Entity> pool(Game game, int owner) {
         var turn = game.getTurn();
         return game.getEntitiesVector().stream().filter(unit -> placing(game, unit) && turn.isValidEntity(unit, game)
-              && unit.getOwnerId() == bot.getLocalPlayer().getId()).sorted(Comparator.comparingInt(Entity::getId)).toList();
+              && unit.getOwnerId() == owner).sorted(Comparator.comparingInt(Entity::getId)).toList();
     }
 
     private static String request(UnifiedNativeBot bot, List<Entity> pool) {

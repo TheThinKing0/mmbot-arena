@@ -1,0 +1,63 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -265,10 +265,14 @@ public class TWGameManager extends AbstractGameManager {
+     private final Set<TeamChangeRequest> playersChangingTeam = new HashSet<>();
+ 
+     public Vector<Report> resolveCrewConsciousness() {
++        return resolveCrewConsciousness(game.inGameTWEntities());
++    }
++
++    private Vector<Report> resolveCrewConsciousness(List<Entity> units) {
+         Vector<Report> vPhaseReport = new Vector<>();
+         boolean toughness = game.getOptions().booleanOption(OptionsConstants.RPG_TOUGHNESS);
+ 
+-        for (Entity entity : game.inGameTWEntities()) {
++        for (Entity entity : units) {
+             if (entity.getCrew().hasPendingConRolls()) {
+                 Vector<Report> tempReport = Game.rulesManager.getRulesPilot().rollConRolls(entity, toughness);
+                 if (tempReport != null) {
+@@ -18658,6 +18662,8 @@ public class TWGameManager extends AbstractGameManager {
+                 // the deferred fall, from where it stands (0 levels, p.114)
+                 addReport(doEntityFall(attacker, attacker.getBasePilotingRoll()));
+             }
++            // An unconscious pilot cannot attack in the phase that follows (Core pp.80, 117).
++            addReport(resolveCrewConsciousness(List.of(attacker)));
+             entityUpdate(attacker.getId());
+         }
+     }
+--- a/megamek/unittests/megamek/server/totalWarfare/DfaWithGoneTargetLandsBeforePhysicalPhaseTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/DfaWithGoneTargetLandsBeforePhysicalPhaseTest.java
+@@ -259,6 +259,33 @@ class DfaWithGoneTargetLandsBeforePhysicalPhaseTest {
+         assertEquals(2, dice.drawn, "p.111: landing from a jump with a gyro hit needs a roll (made)");
+     }
+ 
++    @Test
++    void aLandingDoesNotResolveAnotherCrewsPendingRoll() {
++        OfflineGameManager manager = prepare(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", false, false, 6);
++        var tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        assertNotNull(tank);
++        tank.setId(4);
++        tank.setOwner(attacker.getOwner());
++        manager.getGame().addEntity(tank);
++        tank.setPosition(FROM);
++        tank.setDeployed(true);
++        tank.getCrew().setHits(1, 0);
++        tank.getCrew().setPendingConRolls(true, 0);
++        manager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
++        assertEquals(TARGET_HEX, attacker.getPosition());
++        assertTrue(tank.getCrew().hasPendingConRolls());
++    }
++
++    /** Every die is a 1: the landing, the seat belt and the consciousness roll all fail. */
++    @Test
++    void coreAPilotHurtOnLandingRollsBeforeThePhase() {
++        enterPhysicalPhase(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", false, true, 1);
++        assertTrue(attacker.isProne(), "Control: the landing roll failed");
++        assertEquals(1, attacker.getCrew().getHits(), "Control: the pilot was hurt");
++        assertTrue(attacker.getCrew().isUnconscious());
++        assertFalse(attacker.isActive(), "It takes no action in the phase");
++    }
++
+     private int structurePoints() {
+         int points = 0;
+         for (int location = 0; location < attacker.locations(); location++) {

@@ -3,9 +3,9 @@
 //! facing. None has an effect on line of sight or attacks. An ultra sublevel (`Hex::pit`; p.231, MapPack: Alien Worlds) destroys
 //! whatever enters it: no menu offers it, and a displacement into it counts as one off the map.
 use crate::hex::{Board, Coord, Hex};
-use crate::combat::{apply_damage, roll_hit_location, roll_kick_location, roll_psr, roll_psr_at};
+use crate::combat::{apply_damage, roll_on, roll_psr, roll_psr_at};
 use crate::los::Arc;
-use crate::mech::{Mech, MoveMode, LOC_CT, LOC_LL, LOC_LT, LOC_RL, LOC_RT};
+use crate::mech::{Mech, MoveMode, LOC_CT, LOC_LT, LOC_RT};
 use crate::movement::MoveCandidate;
 use crate::rng::Rng;
 
@@ -55,7 +55,7 @@ pub fn snow_cooling(h: Hex, m: &Mech) -> u8 {
     } else if m.prone {
         4
     } else {
-        u8::from(m.internal[LOC_LL] > 0) + u8::from(m.internal[LOC_RL] > 0)
+        crate::quad6::legs(m).iter().map(|&l| u8::from(m.internal[l] > 0)).sum()
     }
 }
 
@@ -90,9 +90,10 @@ pub fn muddy(h: Hex) -> bool {
     h.mud
 }
 
-/// Changes of facing in mud that need a roll, `m` being the unit before the move: only when it runs (Core p.124).
+/// Changes of facing in mud that need a roll, `m` being the unit before the move: only when it runs (Core p.124), and never for a
+/// quad (p.239).
 pub fn mud_turns(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
-    if mv.mode != MoveMode::Run || m.prone && !mv.attempt_stand {
+    if mv.mode != MoveMode::Run || m.prone && !mv.attempt_stand || m.is_quad() {
         return 0;
     }
     mv.run_path.turns(m.pos, m.facing, mv.attempt_stand).filter(|t| board.in_bounds(t.0) && muddy(board.get(t.0))).count() as u8
@@ -154,7 +155,7 @@ pub fn magma(board: &Board, m: &Mech, c: Coord) -> u8 {
 fn burn(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
     if crate::fall_risk::watching() { return; }
     for loc in 0..8 {
-        if m.prone || loc == LOC_LL || loc == LOC_RL {
+        if m.prone || m.is_leg(loc) {
             for rear in [false, true] {
                 if !rear || matches!(loc, LOC_CT | LOC_LT | LOC_RT) {
                     let points = u32::from(rng.roll_2d6());
@@ -179,7 +180,7 @@ fn corrode(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
     while points > 0 {
         let group = points.min(5);
         points -= group;
-        let (loc, rear, tac) = if legs { (roll_kick_location(arc, rng), false, false) } else { roll_hit_location(arc, rng) };
+        let (loc, rear, tac) = if legs { (crate::quad6::kick_location(m, arc, rng), false, false) } else { roll_on(m, arc, rng) };
         apply_damage(board, m, loc, rear, group, tac, false, immediate, rng);
     }
 }

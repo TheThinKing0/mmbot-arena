@@ -117,9 +117,9 @@ fn struck(level: i8) -> (bool, bool) {
         ms[0].melee_weapon = [W::None, W::None, W::Club];
         board.get_mut(ms[1].pos).elevation = level;
         let before = ms[1].armor;
-        let d = Phys { attacker_idx: 0, target_idx: 1, kind: Kind::Club, physical_twist: 0, table: crate::combat::PhysTable::Full };
+        let d = Phys { attacker_idx: 0, target_idx: 1, kind: Kind::Club, physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default() };
         let schedule = physical_turns(&board, &ms, 0, 1);
-        let acts: Vec<Phys> = schedule.iter().map(|&t| if t == 0 { d } else { Phys { attacker_idx: 1, target_idx: 1, kind: Kind::None, physical_twist: 0, table: crate::combat::PhysTable::Full } }).collect();
+        let acts: Vec<Phys> = schedule.iter().map(|&t| if t == 0 { d } else { Phys { attacker_idx: 1, target_idx: 1, kind: Kind::None, physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default() } }).collect();
         resolve_physical_accepted(&board, &mut ms, 0, &acts, &mut Rng::new(seed)).unwrap();
         if ms[1].prone { continue; } // a fall adds hits of its own
         legs |= before[6] != ms[1].armor[6] || before[7] != ms[1].armor[7];
@@ -146,7 +146,7 @@ fn a_twist_and_a_swing_are_one_turn() {
     ms[0].pos = Coord::new(4, 7);
     ms[1].pos = ms[0].pos.neighbor(5);
     ms[0].melee_weapon = [W::None, W::None, W::TreeClub];
-    let swing = |twist: i8| Phys { attacker_idx: 0, target_idx: 1, kind: Kind::Club, physical_twist: twist, table: crate::combat::PhysTable::Full };
+    let swing = |twist: i8| Phys { attacker_idx: 0, target_idx: 1, kind: Kind::Club, physical_twist: twist, table: crate::combat::PhysTable::Full, x6: Default::default() };
     let read = |d: Phys, postures: &[usize]| project_physical_with_postures(&board, &ms, 1, 0, &[d], postures).map(|_| ());
     assert_eq!(read(swing(0), &[]), Err("illegal physical declaration"));
     read(swing(-1), &[0]).unwrap();

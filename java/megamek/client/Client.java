@@ -67,6 +67,7 @@ import megamek.common.InfantryActionDeclaration;
 import megamek.common.Player;
 import megamek.common.Report;
 import megamek.common.SpecialHexDisplay;
+import megamek.common.SplitSightLine;
 import megamek.common.TagInfo;
 import megamek.common.Team;
 import megamek.common.TemporaryECMField;
@@ -133,6 +134,22 @@ import megamek.server.SmokeCloud;
  * instantiated on the local server.
  */
 public class Client extends AbstractClient {
+    @Override
+    protected boolean handleGameIndependentPacket(Packet packet) {
+        if (packet.command() == PacketCommand.SENDING_GAME_SETTINGS && !Boolean.FALSE.equals(packet.getObject(1))) {
+            megamek.client.bot.princess.GameLogEvents.beforeLoad(getGame());
+        } else if (packet.command() == PacketCommand.PHASE_CHANGE) {
+            megamek.client.bot.princess.GameLogEvents.phase(getGame(), packet.getObject(1));
+        } else if (packet.command() == PacketCommand.SENDING_ENTITIES
+              && this instanceof megamek.client.bot.princess.UnifiedNativeBot bot) {
+            bot.restoredOrders(packet.getObject(3));
+        } else if (packet.command() == PacketCommand.TURN
+              && this instanceof megamek.client.bot.princess.PrincessFixed bot) {
+            bot.turnState(packet.getObject(2), Boolean.TRUE.equals(packet.getObject(3)));
+        }
+        return super.handleGameIndependentPacket(packet);
+    }
+
     private final static MMLogger LOGGER = MMLogger.create(Client.class);
 
     /**
@@ -142,6 +159,7 @@ public class Client extends AbstractClient {
     protected final Game game = new Game();
 
     private Set<BoardDimensions> availableSizes = new TreeSet<>();
+    private final Set<String> checkedSightLines = new HashSet<>();
     private AbstractSkillGenerator skillGenerator;
 
     // FIXME: Should ideally be located elsewhere; the client should handle data, not gfx or UI-related stuff:
@@ -646,7 +664,8 @@ public class Client extends AbstractClient {
             game.setForces(forces);
         }
 
-        game.setEntitiesVector(newEntities);
+        game.setEntitiesVector(newEntities,
+              packet.getObject(3) == null ? null : packet.getEntityActionList(3));
 
         // CRITICAL FIX: Reconstruct C3 networks from UUIDs (matches server-side handling)
         // This is necessary for lobby-configured networks (Naval C3, Nova CEWS, C3i)
@@ -1455,6 +1474,10 @@ public class Client extends AbstractClient {
                 case ENTITY_NOVA_NETWORK_CHANGE:
                     receiveEntityNovaNetworkModeChange(packet);
                     break;
+                case SIGHT_LINE_CHOSEN:
+                    SplitSightLine.applyChosen(game, packet);
+                    game.processGameEvent(new GameCFREvent(this, PacketCommand.SIGHT_LINE_CHOSEN));
+                    break;
                 case CLIENT_FEEDBACK_REQUEST:
                     final PacketCommand cfrType = packet.getPacketCommand(0);
                     if (cfrType != null) {
@@ -1485,6 +1508,22 @@ public class Client extends AbstractClient {
                             case CFR_TAG_TARGET:
                                 cfrEvt.setTAGTargets(packet.getIntList(1));
                                 cfrEvt.setTAGTargetTypes(packet.getIntList(2));
+                                break;
+                            case CFR_DISPLACEMENT:
+                                cfrEvt.setEntityId(packet.getIntValue(1));
+                                cfrEvt.setDisplacementHexes(((List<?>) packet.getObject(2)).stream()
+                                      .map(Coords.class::cast).toList());
+                                cfrEvt.setAnswerMillis(packet.getIntValue(3));
+                                break;
+                            case CFR_SIGHT_LINE:
+                                cfrEvt.setSightLine(SplitSightLine.open(game, packet.getIntValue(2),
+                                      packet.getIntValue(3)));
+                                cfrEvt.setAnswerMillis(packet.getIntValue(4));
+                                if (cfrEvt.getSightLine() == null) {
+                                    sendSightLineCFRResponse(packet.getIntValue(1), packet.getIntValue(2),
+                                          packet.getIntValue(3), List.of());
+                                    return true;
+                                }
                                 break;
                             default:
                                 break;
@@ -1641,6 +1680,35 @@ public class Client extends AbstractClient {
 
     public void sendTAGTargetCFRResponse(int index) {
         send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_TAG_TARGET, index));
+    }
+
+    /** Core p.80: the hex that a unit of this player is displaced into by a death from above */
+    public void sendDisplacementCFRResponse(int entityId, Coords hex) {
+        send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_DISPLACEMENT, entityId, hex));
+        flushConn();
+    }
+
+    /** @param hexes one hex for each border of the line, or an empty list for the automatic side */
+    public void sendSightLineCFRResponse(SplitSightLine sightLine, List<Coords> hexes) {
+        sendSightLineCFRResponse(sightLine.round(), sightLine.attackerId(), sightLine.targetId(), hexes);
+    }
+
+    private void sendSightLineCFRResponse(int round, int attackerId, int targetId, List<Coords> hexes) {
+        send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_SIGHT_LINE, round, attackerId,
+              targetId, new ArrayList<>(hexes)));
+        flushConn();
+    }
+
+    /**
+     * Core p.56: before an attack is declared, asks for the side of a line of sight along a hex border. Does nothing if
+     * there is no open choice, or if it was asked for this turn.
+     */
+    public void checkSightLine(int attackerId, int targetId) {
+        SplitSightLine open = SplitSightLine.open(game, attackerId, targetId);
+        if ((open != null) && checkedSightLines.add(open.round() + "/" + attackerId + "/" + targetId)) {
+            send(new Packet(PacketCommand.SIGHT_LINE_CHECK, attackerId, targetId));
+            flushConn();
+        }
     }
 
     public Set<BoardDimensions> getAvailableMapSizes() {
@@ -1903,7 +1971,7 @@ public class Client extends AbstractClient {
      * Send movement data for the given entity to the server.
      */
     public void moveEntity(int id, MovePath md) {
-        megamek.client.bot.princess.GameLogEvents.moveSent(id, md);
+        megamek.client.bot.princess.GameLogEvents.moveSent(getGame(), id, md);
         send(new Packet(PacketCommand.ENTITY_MOVE, id, md));
     }
 

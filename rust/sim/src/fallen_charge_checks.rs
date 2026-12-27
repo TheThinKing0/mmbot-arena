@@ -47,6 +47,66 @@ fn a_fallen_chargers_charge_is_accepted_and_its_target_cannot_be_pushed() {
     choose_physical_after(&board, &ms, &project_physical(&board, &ms, 0, 0, &[]).unwrap(), 1).unwrap();
 }
 
+// Core pp.76, 78-80. Run the actual ranged checks and settlement. A failed
+// gyro makes the charger fall, or forces an airborne attacker to miss.
+#[test]
+fn ranged_settlement_keeps_the_target_of_an_automatic_miss() {
+    for (dfa, unconscious) in [(false, false), (false, true), (true, false)] {
+        let (board, mut ms) = setup();
+        crate::charge_dfa::live_charge_order(&mut ms, 0, 2, dfa, 6);
+        ms[0].charge.as_mut().unwrap().seq = 1;
+        if dfa { ms[0].move_mode = MoveMode::Jump; }
+        ms[0].add_weapon(crate::mech::WeaponType::MediumLaser, crate::mech::LOC_CT, false).unwrap();
+        if unconscious { ms[0].pilot_unconscious = true; } else { ms[0].gyro_hits = 2; }
+        combat::resolve_weapon_phase(&board, &mut ms, &[], &mut Rng::new(5));
+        assert!(ms[0].alive && ms[0].prone == (!dfa && !unconscious));
+        let p = project_physical(&board, &ms, 0, 0, &[]).unwrap();
+        assert_eq!(push_to_hit_after(&board, &ms, &p, 1, 2), None, "dfa={dfa}, unconscious={unconscious}");
+        let push = Phys { attacker_idx: 1, target_idx: 2, kind: Kind::Push, physical_twist: 0,
+            table: combat::PhysTable::Full, x6: Default::default() };
+        assert_eq!(check_action(&board, &ms, &[], push, false), Err("illegal physical declaration"));
+        let o = ms[0].charge.unwrap();
+        assert!(o.forced_miss && !o.cancelled && !o.resolved);
+        assert_eq!(public_cd(&board, &ms).unwrap().len(), 1);
+        assert!(!physical_turn_eligible(&board, &ms, 0) && physical_turn_eligible(&board, &ms, 2));
+        let view = attack_view(&ms).unwrap();
+        assert!(!allows_push(&view, 1, 2));
+        if !dfa {
+            // Even the direct resolver must not apply an illegal push.
+            let mut direct = ms.clone();
+            let mut die = (0..).map(Rng::new).find(|r| r.clone().roll_2d6() == 12).unwrap();
+            combat::resolve_physical_phase(&board, &mut direct, &[push], &mut die);
+            assert_eq!(direct[2].pos, ms[2].pos);
+            let before = ms[2].armor;
+            let mut rng = (0..).map(Rng::new).find(|r| r.clone().roll_2d6() == 12).unwrap();
+            let mut expected = rng;
+            if !unconscious { expected.roll_2d6(); }
+            combat::resolve_physical_committed(&board, &mut ms, &[], &mut rng);
+            assert_eq!((ms[2].pos, ms[2].armor), (Coord::new(6, 6), before));
+            assert_eq!(rng.next_u64(), expected.next_u64(), "preparation dice");
+            assert!(ms[0].charge.unwrap().resolved && allows_push(&ms, 1, 2));
+        }
+    }
+}
+
+// C163. A displaced target cancels even when the charger is also down.
+#[test]
+fn a_moved_target_is_free_even_if_the_charger_fell() {
+    let (board, mut ms) = setup();
+    order(&mut ms, false);
+    ms[0].prone = true;
+    ms[2].pos = Coord::new(5, 6);
+    ms[1].pos = Coord::new(5, 5);
+    combat::resolve_weapon_phase(&board, &mut ms, &[], &mut Rng::new(5));
+    let o = ms[0].charge.unwrap();
+    assert!(o.cancelled && !o.forced_miss);
+    assert!(crate::charge_dfa::live_attack(&board, &ms, 0).is_none());
+    assert!(!crate::charge_dfa::targeted(&ms, 2));
+    let p = project_physical(&board, &ms, 0, 0, &[]).unwrap();
+    assert!(push_to_hit_after(&board, &ms, &p, 1, 2).is_some());
+    assert!(public_cd(&board, &ms).unwrap().is_empty());
+}
+
 #[test]
 fn only_an_attacker_that_is_down_misses() {
     let (board, mut ms) = setup();

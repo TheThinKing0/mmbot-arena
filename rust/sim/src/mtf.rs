@@ -698,6 +698,9 @@ pub fn screen_mtf_str(content: &str) -> Vec<String> {
     if let Err(e) = parse_mtf_checked(content, 0, 0, &mut refused) {
         refused.insert(0, e.message);
     }
+    if !refused.is_empty() && !crate::unit_file::ADMITTED.is_empty() {
+        return crate::unit_file::parse(content, 0, 0).err().unwrap_or_default();
+    }
     refused
 }
 
@@ -738,7 +741,7 @@ pub(crate) fn weapon_of_line(line: &str, default_clan: bool) -> Option<(WeaponTy
 
 const LOC_NAMES: [&str; 8] = ["HD", "CT", "LT", "RT", "LA", "RA", "LL", "RL"];
 
-fn location_header(line: &str) -> Option<usize> {
+pub(crate) fn location_header(line: &str) -> Option<usize> {
     match line.trim() {
         "Left Arm:" => Some(LOC_LA),
         "Right Arm:" => Some(LOC_RA),
@@ -767,11 +770,23 @@ fn fit_probe(m: &mut Mech, range: u8, refused: &mut Vec<String>) {
 /// unmodelled item, naming it.
 pub fn parse_mtf_str(content: &str, id: u8, team: u8) -> Result<Mech, MtfParseError> {
     let mut refused = Vec::new();
-    let mech = parse_mtf_checked(content, id, team, &mut refused)?;
+    let read = parse_mtf_checked(content, id, team, &mut refused);
+    if (read.is_err() || !refused.is_empty()) && !crate::unit_file::ADMITTED.is_empty() {
+        return crate::unit_file::parse(content, id, team)
+            .map_err(|why| MtfParseError { message: format!("equipment the bot does not know: {}", why.join("; ")) });
+    }
+    let mech = read?;
     if !refused.is_empty() && !crate::game_rules::all_off() {
         return Err(MtfParseError { message: format!("equipment the bot does not know: {}", refused.join("; ")) });
     }
     Ok(mech)
+}
+
+/// What this reader alone makes of a design, whatever `unit_file` admits.
+#[cfg(test)]
+pub(crate) fn own_reading(content: &str) -> Option<Mech> {
+    let mut refused = Vec::new();
+    parse_mtf_checked(content, 0, 0, &mut refused).ok().filter(|_| refused.is_empty())
 }
 
 /// As above, but adds each unmodelled item to `refused`.
@@ -1239,7 +1254,10 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                         loc: loc as u8,
                         shots: if half { (shots / 2).max(1) } else { shots },
                         destroyed: false,
-                        munition: munition_of(&tok),
+                        munition: match munition_of(&tok) {
+                            Munition::Standard if tok.replace('-', "").ends_with("narccapable") => crate::unit_file::narc_capable(wtype),
+                            m => m,
+                        },
                     };
                     mech.num_ammo += 1;
                     record(&mut mech, CritSlot::Ammo(idx));
@@ -1300,6 +1318,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
     }
 
     crate::split_weapons::join(&mut mech);
+    crate::unit_file::normalize_narc_bins(content, &mut mech);
     crate::guidance::link(&mut mech, refused);
     mech.settle_loads();
 

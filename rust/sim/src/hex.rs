@@ -293,21 +293,24 @@ fn kept_line(from: Coord, to: Coord) -> Option<&'static [LineStep]> {
         let origin = Coord::new(64 + odd as i16, 64);
         let end = Coord::new(origin.x + dx as i16, origin.y + dy as i16);
         let mut steps = [InterveningStep { primary: origin, alt: None }; 64];
-        let n = intervening_hexes_direct(origin, end, &mut steps);
+        let steps = intervening_hexes_direct(origin, end, &mut steps);
         let rel = |c: Coord| ((c.x - origin.x) as i8, (c.y - origin.y) as i8);
-        steps[..n].iter().map(|s| LineStep { primary: rel(s.primary), alt: s.alt.map(rel), near: near(origin, end, s.primary, s.alt) }).collect()
+        steps.iter().map(|s| LineStep { primary: rel(s.primary), alt: s.alt.map(rel), near: near(origin, end, s.primary, s.alt) }).collect()
     }))
 }
 
 /// Hexes strictly between `from` and `to`, as MegaMek's `Coords.intervening`.
 #[inline]
-pub fn intervening_hexes(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> usize {
+pub fn intervening_hexes(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> std::borrow::Cow<'_, [InterveningStep]> {
     let Some(line) = kept_line(from, to) else { return intervening_hexes_direct(from, to, out) };
     let at = |d: (i8, i8)| Coord::new(from.x + i16::from(d.0), from.y + i16::from(d.1));
+    if line.len() > out.len() {
+        return line.iter().map(|s| InterveningStep { primary: at(s.primary), alt: s.alt.map(at) }).collect::<Vec<_>>().into();
+    }
     for (o, s) in out.iter_mut().zip(line.iter()) {
         *o = InterveningStep { primary: at(s.primary), alt: s.alt.map(at) };
     }
-    line.len()
+    (&out[..line.len()]).into()
 }
 
 /// The steps of `intervening_hexes`, one after another, each with its `near` marks, until `each` answers false.
@@ -323,8 +326,8 @@ pub fn sight_line(from: Coord, to: Coord, mut each: impl FnMut(SightStep) -> boo
         }
     } else {
         let mut steps = [InterveningStep { primary: from, alt: None }; 64];
-        let n = intervening_hexes_direct(from, to, &mut steps);
-        for s in &steps[..n] {
+        let steps = intervening_hexes_direct(from, to, &mut steps);
+        for s in steps.iter() {
             if !each(SightStep { primary: s.primary, alt: s.alt, near: near(from, to, s.primary, s.alt) }) {
                 return;
             }
@@ -332,10 +335,9 @@ pub fn sight_line(from: Coord, to: Coord, mut each: impl FnMut(SightStep) -> boo
     }
 }
 
-fn intervening_hexes_direct(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> usize {
-    let dist = from.distance(to);
-    if dist <= 1 {
-        return 0;
+fn intervening_hexes_direct(from: Coord, to: Coord, out: &mut [InterveningStep; 64]) -> std::borrow::Cow<'_, [InterveningStep]> {
+    if from.distance(to) <= 1 {
+        return (&out[..0]).into();
     }
 
     let (x0, y0) = ideal_hex_center(from);
@@ -356,68 +358,36 @@ fn intervening_hexes_direct(from: Coord, to: Coord, out: &mut [InterveningStep; 
         center_dir,
     ];
 
-    let mut raw = [Coord::new(0, 0); 96];
-    let mut n_raw = 0usize;
+    // All three directions advance towards the destination. Stream the crossed hexes, pairing
+    // [left, right, centre] on divided lines. Only a line that outgrows the scratch array allocates.
     let mut cur = from;
-    let mut guard = 0usize;
-    while cur != to && guard < 95 {
-        guard += 1;
-        let mut next = to;
-        for &d in &dirs {
-            let cand = cur.neighbor(d);
-            if ideal_hex_intersected(cand, x0, y0, x1, y1) {
-                next = cand;
-                break;
-            }
-        }
-        if next == to {
-            break;
-        }
-        if n_raw < raw.len() {
-            raw[n_raw] = next;
-            n_raw += 1;
-        }
+    let mut crossed = std::iter::from_fn(|| {
+        let next = dirs.iter().map(|&d| cur.neighbor(d))
+            .find(|&c| ideal_hex_intersected(c, x0, y0, x1, y1))?;
+        if next == to { return None; }
         cur = next;
-    }
-
-    if !is_divided {
-        let n = n_raw.min(64);
-        for i in 0..n {
-            out[i] = InterveningStep {
-                primary: raw[i],
-                alt: None,
-            };
-        }
-        return n;
-    }
-
-    // Along a hexside: [L, R, centre, L, R, centre, ...], as LosEffects.losDivided
-    let mut n_out = 0usize;
-    let mut idx = 0usize;
-    while idx < n_raw && n_out < 64 {
-        if idx + 1 < n_raw {
-            out[n_out] = InterveningStep {
-                primary: raw[idx],
-                alt: Some(raw[idx + 1]),
-            };
-            n_out += 1;
-            idx += 2;
+        Some(next)
+    });
+    let mut n = 0;
+    let mut long = Vec::new();
+    while let Some(primary) = crossed.next() {
+        let alt = if is_divided && n % 2 == 0 {
+            let Some(right) = crossed.next() else { break };
+            Some(right)
+        } else { None };
+        let step = InterveningStep { primary, alt };
+        if n < out.len() {
+            out[n] = step;
         } else {
-            break;
+            if n == out.len() { long.extend_from_slice(out); }
+            long.push(step);
         }
-        if idx < n_raw && n_out < 64 {
-            out[n_out] = InterveningStep {
-                primary: raw[idx],
-                alt: None,
-            };
-            n_out += 1;
-            idx += 1;
-        }
+        n += 1;
     }
-    n_out
+    if long.is_empty() { (&out[..n]).into() } else { long.into() }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Hex {
     /// Ground or water surface level; the water's floor is `elevation - water`.
     pub elevation: i8,
@@ -512,11 +482,25 @@ impl Hex {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Board {
     pub width: i16,
     pub height: i16,
     pub hexes: Vec<Hex>,
+    /// The same for the whole game: see equipment_switches.rs.
+    pub switches: crate::equipment_switches::EquipmentSwitches,
+}
+/// Prints no switches while none is on.
+impl std::fmt::Debug for Board {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { width, height, hexes, switches } = self;
+        let mut d = f.debug_struct("Board");
+        d.field("width", width).field("height", height).field("hexes", hexes);
+        if *switches != Default::default() {
+            d.field("switches", switches);
+        }
+        d.finish()
+    }
 }
 
 impl Board {
@@ -525,6 +509,7 @@ impl Board {
             width,
             height,
             hexes: vec![Hex::default(); (width as usize) * (height as usize)],
+            switches: crate::equipment_switches::EquipmentSwitches::of_program(),
         }
     }
 
@@ -788,8 +773,9 @@ mod table_checks {
         for fx in -2..66i16 { for fy in -2..66i16 { for tx in -2..66i16 { for ty in -2..66i16 {
             let (from, to) = (Coord::new(fx, fy), Coord::new(tx, ty));
             let (mut kept, mut made) = ([blank; 64], [blank; 64]);
-            let (n, m) = (intervening_hexes(from, to, &mut kept), intervening_hexes_direct(from, to, &mut made));
-            assert!(n == m && kept[..n] == made[..m], "{from:?} {to:?}");
+            let (kept, made) = (intervening_hexes(from, to, &mut kept), intervening_hexes_direct(from, to, &mut made));
+            assert_eq!(kept, made, "{from:?} {to:?}");
+            let m = made.len();
             let mut k = 0;
             sight_line(from, to, |s| {
                 assert!(s.primary == made[k].primary && s.alt == made[k].alt && s.near == near(from, to, s.primary, s.alt), "{from:?} {to:?} step {k}");

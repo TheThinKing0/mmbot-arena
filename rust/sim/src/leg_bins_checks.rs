@@ -162,7 +162,7 @@ fn a_leg_flamer_fired_at_a_hex_bars_that_leg_from_a_kick() {
         let mut ms = start;
         let kick = |ms: &[Mech; 2], leg| crate::combat::kick_to_hit_with_leg(&board, &ms[0], &ms[1], leg).is_some();
         assert!(kick(&ms, 0) && kick(&ms, 1));
-        let shot = crate::fire_smoke::HexAttack { attacker: 0, w_idx: 0, hex: Coord::new(5, 3), secondary: false, twist: 0 };
+        let shot = crate::fire_smoke::HexAttack { attacker: 0, w_idx: 0, hex: Coord::new(5, 3), secondary: false, twist: 0, x6: Default::default() };
         crate::fire_smoke::resolve(&board, &start, &mut ms, &[shot], &mut crate::rng::Rng::new(1));
         assert!(ms[0].weapon_heat_this_turn > 0, "it fired");
         assert_eq!([kick(&ms, 0), kick(&ms, 1)], [side != 0, side != 1]);

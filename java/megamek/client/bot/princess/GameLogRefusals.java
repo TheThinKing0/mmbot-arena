@@ -21,6 +21,7 @@ final class GameLogRefusals {
     private static final String FILE = "not-recorded.txt";
     private static final int KEEP = 5000;
     private static Set<String> refused;
+    private static final Set<String> unsaved = new LinkedHashSet<>();
     /** Matches seen from the lobby on, with no part saved or sent yet. */
     private static final Set<String> WHOLE = new java.util.HashSet<>();
 
@@ -38,39 +39,48 @@ final class GameLogRefusals {
         return GameLogCapture.localOutput().resolve(FILE);
     }
 
-    private static Set<String> refused() {
-        if (refused == null) {
-            refused = new LinkedHashSet<>();
-            try {
-                if (Files.isRegularFile(file())) refused.addAll(Files.readAllLines(file()));
-            } catch (IOException | RuntimeException unreadable) {
-                refused = new LinkedHashSet<>();
-            }
+    /** Check again before starting a recording or changing the list. */
+    static synchronized boolean refresh() {
+        try {
+            Path path = file();
+            refused = Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ? new LinkedHashSet<>() : new LinkedHashSet<>(Files.readAllLines(path));
+            refused.addAll(unsaved);
+            return true;
+        } catch (IOException | RuntimeException unreadable) {
+            refused = null;
+            return false;
         }
-        return refused;
     }
 
     private static void save() throws IOException {
         var ids = new ArrayList<>(refused);
         Files.createDirectories(file().getParent());
         Files.write(file(), ids.subList(Math.max(0, ids.size() - KEEP), ids.size()), StandardCharsets.UTF_8);
+        unsaved.clear();
     }
 
     /** Holds in this session even if the file cannot be written. */
     static synchronized void add(Game game) throws IOException {
-        if (refused().addAll(units(game))) save();
+        unsaved.addAll(units(game));
+        if (!refresh()) throw new IOException(FILE);
+        save();
     }
 
     static synchronized boolean covers(Game game) {
-        return units(game).stream().anyMatch(refused()::contains);
+        return (refused == null && !refresh()) || units(game).stream().anyMatch(refused::contains);
     }
 
-    /** A match that begins from the lobby is a new one, even with units saved from a refused match. */
+    /** /load replaces the report list before the phase packet, even for an EXCHANGE save with no reports. */
     static void watch(Game game) {
         game.addGameListener(new GameListenerAdapter() {
+            private Object lobbyReports = game.getAllReports();
             @Override
             public void gamePhaseChange(GamePhaseChangeEvent event) {
-                if (event.getOldPhase() != null && event.getOldPhase().isLounge()) begins(game);
+                if (event.getNewPhase().isLounge()) lobbyReports = game.getAllReports();
+                if (event.getOldPhase() != null && event.getOldPhase().isLounge()
+                        && event.getNewPhase().isExchange() && game.getCurrentRound() == -1
+                        && game.getAllReports() == lobbyReports) begins(game);
             }
         });
     }
@@ -87,11 +97,12 @@ final class GameLogRefusals {
 
     private static synchronized void begins(Game game) {
         WHOLE.add(game.getUUIDString());
-        if (refused().removeAll(units(game))) {
+        if (refresh() && refused.removeAll(units(game))) {
+            unsaved.removeAll(units(game));
             try {
                 save();
             } catch (IOException | RuntimeException unwritable) {
-                // It is forgotten for this session.
+                // Automatic recording will check the list on disk again.
             }
         }
     }

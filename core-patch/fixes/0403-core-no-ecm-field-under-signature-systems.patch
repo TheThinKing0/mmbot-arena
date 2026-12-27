@@ -1,0 +1,169 @@
+--- a/megamek/src/megamek/common/compute/ComputeECM.java
++++ b/megamek/src/megamek/common/compute/ComputeECM.java
+@@ -647,6 +647,10 @@ public class ComputeECM {
+               || entity.isStealthOn() || entity.isTransported()) {
+             return null;
+         }
++        if ((entity instanceof Mek) && (entity.isNullSigOn() || entity.isVoidSigOn())
++              && Game.rulesManager.getRulesTarget().isECMOffUnderEveryStealthSystem()) {
++            return null;
++        }
+ 
+         // E(C)CM operates differently in space (SO pg 110)
+         if (entity.isSpaceborne()) {
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -198,6 +198,11 @@ public abstract class RulesTarget {
+         return false;
+     }
+ 
++    /** Whether an active Null-Signature or Void-Signature System switches off the Mek's own ECM field (Core p.209). */
++    public boolean isECMOffUnderEveryStealthSystem() {
++        return false;
++    }
++
+     /**
+      * Compute whether this specific target will get an immobile mod, and applies the mod if necessary
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -174,6 +174,12 @@ public class CoreRulesTarget extends RulesTarget {
+         return true;
+     }
+ 
++    /** Core p.209 */
++    @Override
++    public boolean isECMOffUnderEveryStealthSystem() {
++        return true;
++    }
++
+     /** {@inheritDoc} */
+     @Override
+     public boolean adjustsComputerAimByTarget() {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/OwnEcmUnderStealthTest.java
+@@ -0,0 +1,124 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.ComputeECM;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/**
++ * Core p.209: a Mek with an active stealth system "cannot create a hostile ECM field that affects other units", unless
++ * the system says otherwise, as the Chameleon LPS does.
++ */
++class OwnEcmUnderStealthTest {
++
++    private static final String NONE = "none";
++
++    private RulesManager previousRules;
++    private Game game;
++    private Mek stealthy;
++    private Mek enemy;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Mek place(String name, int id, int row) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Mek unit = (Mek) MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(4, row));
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private static Mounted<?> mount(Entity unit, String equipment) throws Exception {
++        assertNotNull(EquipmentType.get(equipment), equipment);
++        Mounted<?> mounted = unit.addEquipment(EquipmentType.get(equipment), Entity.LOC_NONE);
++        mounted.setLocation(Mek.LOC_CENTER_TORSO);
++        return mounted;
++    }
++
++    /** The first Mek carries a Guardian ECM suite and the stealth system; the enemy stands 3 hexes away. */
++    private void prepare(String rules, String system, String mode) throws Exception {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(12, 12));
++        stealthy = place("Archer ARC-2R", 1, 8);
++        enemy = place("Atlas AS7-D", 2, 5);
++        mount(stealthy, "ISGuardianECMSuite");
++        if (!system.equals(NONE)) {
++            mount(stealthy, system).setModeImmediately(mode);
++        }
++        game.setupTeams();
++    }
++
++    @ParameterizedTest(name = "{0} {1} under {2}: field {3}")
++    @CsvSource({ "none, Off, CORE, true",
++                 "Mek Null Signature System, Off, CORE, true", "Mek Null Signature System, On, CORE, false",
++                 "Mek Void Signature System, Off, CORE, true", "Mek Void Signature System, On, CORE, false",
++                 "IS Stealth, Off, CORE, true", "IS Stealth, On, CORE, false",
++                 "Chameleon Light Polarization Shield, On, CORE, true",
++                 "Mek Null Signature System, On, TW, true", "Mek Void Signature System, On, TW, true",
++                 "IS Stealth, On, TW, false" })
++    void anActiveSystemSwitchesTheFieldOff(String system, String mode, String rules, boolean field) throws Exception {
++        prepare(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE, system, mode);
++        assertEquals(field, ComputeECM.isAffectedByECM(enemy, enemy.getPosition(), enemy.getPosition()));
++    }
++}

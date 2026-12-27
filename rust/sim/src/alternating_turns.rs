@@ -192,18 +192,23 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
             if target != Some(unit) || mask == 0 {
                 continue;
             }
+            let sec = if t.x6_empty() { sec } else { crate::stealth6::role(mechs, d, unit, sec) };
             let mut dmg = 0.0;
             for w in 0..usize::from(a.num_weapons) {
                 if mask & (1 << w) == 0 {
                     continue;
                 }
                 out.shots += 1;
-                let Some((tn, _)) = weapon_to_hit(board, a, t, w, d.torso_twist, sec) else { continue };
+                // A declared bin tells the munition of the shot.
+                let units = crate::fire6::firing(mechs, d.attacker_idx, w, d.bin[w]);
+                let a = &units[d.attacker_idx];
+                let Some((tn, _)) = weapon_to_hit(board, a, t, w, d.posture(), sec) else { continue };
                 let p = p2d6(tn);
                 let wt = a.weapons[w].wtype;
-                dmg += p * wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, false))
-                    + heats.add(wt, p);
-                out.heat += p * wt.mean_heat();
+                dmg += p * crate::fire6::expected(board, &units, a, t, w, d.x6().shots[w], false) + heats.add(wt, p);
+                if !crate::armour6::fireproof(t) {
+                    out.heat += p * wt.mean_heat();
+                }
             }
             out.damage += dmg;
             let arc = crate::los::combat_arc(board, a, t);
@@ -238,7 +243,7 @@ pub fn view(board: &Board, mechs: &[Mech], declared: &[WeaponDeclaration], team:
         return (v, sig);
     }
     let plasma_waits = mechs.iter().enumerate().any(|(i, m)| m.alive && m.team == team && !declared.iter().any(|d| d.attacker_idx == i)
-        && (0..m.num_weapons as usize).any(|w| m.weapons[w].wtype.is_plasma() && m.weapon_ready(w)));
+        && (0..m.num_weapons as usize).any(|w| m.weapons[w].wtype.rolls_heat() && m.weapon_ready(w)));
     for (i, m) in mechs.iter().enumerate() {
         if !m.alive {
             continue;
@@ -333,13 +338,14 @@ pub fn key(d: &WeaponDeclaration) -> String {
             k.push_str(&format!("+{}", d.other_load.two));
         }
     }
+    k.push_str(&d.x6().key());
     k
 }
 
 /// A physical declaration in the trace.
 pub fn physical_key(d: &PhysicalDeclaration) -> String {
     let table = if d.table == crate::combat::PhysTable::Full { String::new() } else { format!(" {:?}", d.table) };
-    format!("{:?} t{} w{}{table}", d.kind, d.target_idx, d.physical_twist)
+    format!("{:?} t{} w{}{table}{}", d.kind, d.target_idx, d.physical_twist, d.x6().key())
 }
 
 thread_local! {
@@ -364,7 +370,7 @@ pub fn spot_orders() -> Vec<(usize, usize)> {
 pub fn extras_key(i: usize) -> String {
     let mut out = String::new();
     for a in hex_attacks().iter().filter(|a| a.attacker == i) {
-        out.push_str(&format!(" h{}:{},{}", a.w_idx, a.hex.x, a.hex.y));
+        out.push_str(&format!(" h{}:{},{}{}", a.w_idx, a.hex.x, a.hex.y, a.x6().key()));
     }
     if club_finders().contains(&i) {
         out.push_str(" club");
@@ -384,7 +390,7 @@ pub fn commit_extras(board: &Board, mechs: &mut [Mech], d: &mut WeaponDeclaratio
         return;
     }
     if crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) && !mechs[i].prone && (0..mechs[i].num_weapons as usize)
-        .any(|w| mechs[i].weapons[w].wtype.spec().is_flamer && mechs[i].weapon_ready(w))
+        .any(|w| crate::special6::igniter(board.switches, mechs[i].weapons[w].wtype) && mechs[i].weapon_ready(w))
     {
         let mut open = vec![*d];
         for next in plan {
@@ -409,9 +415,21 @@ pub fn commit_extras(board: &Board, mechs: &mut [Mech], d: &mut WeaponDeclaratio
             }
         }
     }
+    // An ally names the unit as its spotter: +1 to its own shots (Core p.70).
+    let spots = made.iter().chain(plan).any(|x| crate::spotter_plan::named(x) == Some(i));
+    if let Some((rest, mine)) = crate::munition6::choose_hex(board, mechs, d, &hex_attacks(), spots) {
+        *d = rest;
+        HEX.with(|c| c.borrow_mut().extend(mine));
+        return;
+    }
     if crate::equipment_rules::find_clubs_for(board, mechs, &[*d], Some(i)).is_some() {
         *d = WeaponDeclaration::hold(i); // An empty declaration still uses the unit's turn.
         CLUBS.with(|c| c.borrow_mut().push(i));
+        return;
+    }
+    let shots = crate::heat6::choose(board, mechs, d, spots);
+    if !shots.is_empty() {
+        HEX.with(|c| c.borrow_mut().extend(shots));
     }
 }
 

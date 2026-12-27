@@ -99,7 +99,7 @@ fn cooling(b: &Board, m: &Mech) -> i16 {
     let bonus = if water >= 2 || (water == 1 && m.prone) {
         m.active_heat_sinks.min(6)
     } else if water == 1 {
-        m.leg_heat_sinks.min(6)
+        bot_sim::direct::leg_sinks_in_water(m)
     } else {
         bot_sim::ground::snow_cooling(b.get(m.pos), m)
     };

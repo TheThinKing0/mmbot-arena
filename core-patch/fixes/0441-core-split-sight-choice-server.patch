@@ -1,0 +1,541 @@
+--- /dev/null
++++ b/megamek/src/megamek/server/totalWarfare/SightLineChoices.java
+@@ -0,0 +1,184 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Player;
++import megamek.common.SplitSightLine;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.InvalidPacketDataException;
++import megamek.common.net.packets.Packet;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.server.Server;
++
++/** Core p.56: the controller of a target chooses the side of a line of sight along a hex border, once a turn */
++final class SightLineChoices {
++    /** The time to answer. 0, the default: nobody is asked, and the automatic side stands */
++    int answerMillis = 0;
++
++    private final TWGameManager gameManager;
++    private SplitSightLine asked;
++    private List<Coords> answer;
++
++    SightLineChoices(TWGameManager gameManager) {
++        this.gameManager = gameManager;
++    }
++
++    /** The player whose turn it is checks sight before declaring an attack */
++    void check(Packet packet, int connectionId) throws InvalidPacketDataException {
++        if (answerMillis <= 0) {
++            return;
++        }
++        Game game = gameManager.getGame();
++        Entity attacker = game.getEntity(packet.getIntValue(0));
++        int targetId = packet.getIntValue(1);
++        GameTurn turn = game.getTurn();
++        if ((attacker == null) || (turn == null) || !turn.isValid(connectionId, attacker, game)) {
++            return;
++        }
++        SplitSightLine open = SplitSightLine.open(game, attacker.getId(), targetId);
++        if (open != null) {
++            choose(open);
++        } else {
++            announce(attacker.getId(), targetId);
++        }
++    }
++
++    /** A direct attack on a unit whose sight was not checked before */
++    void declare(Entity attacker, WeaponAttackAction attack) {
++        if (answerMillis <= 0) {
++            return;
++        }
++        Mounted<?> weapon = attacker.getEquipment(attack.getWeaponId());
++        if ((attack.getTargetType() != Targetable.TYPE_ENTITY) || attack.isStrafing() || (weapon == null)
++              || (weapon.hasModes() && weapon.curMode().isIndirect())) {
++            return;
++        }
++        SplitSightLine open = SplitSightLine.open(gameManager.getGame(), attacker.getId(), attack.getTargetId());
++        if (open != null) {
++            choose(open);
++        }
++    }
++
++    private void choose(SplitSightLine open) {
++        gameManager.getGame().chooseSightLine(open, ask(open));
++        announce(open.attackerId(), open.targetId());
++    }
++
++    /** Core p.56. Resend this round's decisions before replaying attacks, without asking either player. */
++    void replay(int connectionId, Packet snapshot) {
++        Game game = gameManager.getGame();
++        if (!(snapshot.getObject(0) instanceof List<?> visible)) {
++            return;
++        }
++        for (Object a : visible) {
++            if (!(a instanceof megamek.common.units.Mek first)) {
++                continue;
++            }
++            for (Object b : visible) {
++                if (!(b instanceof megamek.common.units.Mek second) || first.getId() >= second.getId()) {
++                    continue;
++                }
++                List<Coords> chosen = game.getSightLine(first.getId(), second.getId());
++                if (!chosen.isEmpty()) {
++                    gameManager.send(connectionId, new Packet(PacketCommand.SIGHT_LINE_CHOSEN, game.getRoundCount(),
++                          first.getId(), second.getId(), new ArrayList<>(chosen)));
++                }
++            }
++        }
++    }
++
++    private void announce(int attackerId, int targetId) {
++        List<Coords> hexes = gameManager.getGame().getSightLine(attackerId, targetId);
++        if (!hexes.isEmpty()) {
++            gameManager.send(new Packet(PacketCommand.SIGHT_LINE_CHOSEN, gameManager.getGame().getRoundCount(),
++                  attackerId, targetId, new ArrayList<>(hexes)));
++        }
++    }
++
++    private List<Coords> ask(SplitSightLine open) {
++        Player controller = gameManager.getGame().getPlayer(open.controllerId());
++        if ((controller == null) || controller.isGhost() || controller.isObserver()) {
++            return open.automatic();
++        }
++        synchronized (this) {
++            asked = open;
++            answer = null;
++        }
++        gameManager.send(open.controllerId(), new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST,
++              PacketCommand.CFR_SIGHT_LINE, open.round(), open.attackerId(), open.targetId(), answerMillis));
++        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(answerMillis);
++        synchronized (this) {
++            try {
++                for (long left = answerMillis; (answer == null) && (left > 0);
++                      left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())) {
++                    wait(left);
++                }
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++            }
++            asked = null;
++            return (answer == null) ? open.automatic() : answer;
++        }
++    }
++
++    /**
++     * Called on the thread of the connection, while the game waits in {@link #ask}.
++     *
++     * @return whether the packet answers a question about a line of sight, valid or not
++     */
++    synchronized boolean receive(Server.ReceivedPacket received) {
++        Packet packet = received.getPacket();
++        if (packet.getObject(0) != PacketCommand.CFR_SIGHT_LINE) {
++            return false;
++        }
++        if ((asked != null) && (answer == null) && (received.getConnectionId() == asked.controllerId())
++              && Integer.valueOf(asked.round()).equals(packet.getObject(1))
++              && Integer.valueOf(asked.attackerId()).equals(packet.getObject(2))
++              && Integer.valueOf(asked.targetId()).equals(packet.getObject(3))
++              && (packet.getObject(4) instanceof List<?> hexes) && (hexes.isEmpty() || asked.accepts(hexes))) {
++            answer = hexes.isEmpty() ? asked.automatic() : hexes.stream().map(Coords.class::cast).toList();
++            notifyAll();
++        }
++        return true;
++    }
++}
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -315,6 +315,7 @@ public class TWGameManager extends AbstractGameManager {
+     private final PlanetaryConditionsHandler conditionsHandler = new PlanetaryConditionsHandler(this);
+     private final DeploymentProcessor deploymentProcessor = new DeploymentProcessor(this);
+     final HeatResolver heatResolver = new HeatResolver(this);
++    final SightLineChoices sightLineChoices = new SightLineChoices(this);
+     private final MinefieldManager minefieldManager = new MinefieldManager(this);
+ 
+     /**
+@@ -1073,17 +1074,15 @@ public class TWGameManager extends AbstractGameManager {
+                 send(connectionId, packetHelper.createBoardsPacket());
+                 send(connectionId, createAllReportsPacket(player));
+ 
+-                // Send entities *before* other phase changes.
+-                if (doBlind()) {
+-                    send(connectionId, createFilteredFullEntitiesPacket(player, null));
+-                } else {
+-                    send(connectionId, createFullEntitiesPacket());
+-                }
++                // Replay only pairs visible in this recipient's actual entity snapshot.
++                Packet snapshot = doBlind() ? createFilteredFullEntitiesPacket(player, null) : createFullEntitiesPacket();
++                send(connectionId, snapshot);
+ 
+                 setPlayerDone(player, getGame().getEntitiesOwnedBy(player) <= 0);
+                 // Before the phase: the report display enables its Done button only for a player who is not done
+                 send(new Packet(PacketCommand.PLAYER_READY, connectionId, player.isDone()));
+                 send(connectionId, packetHelper.createPhaseChangePacket());
++                sightLineChoices.replay(connectionId, snapshot);
+             }
+ 
+             // LOUNGE triggers a Game.reset() on the client, which wipes out
+@@ -1150,8 +1149,21 @@ public class TWGameManager extends AbstractGameManager {
+         }
+     }
+ 
++    /**
++     * Core p.56: lets the controller of a target choose the side of a line of sight along a hex border. Off unless the
++     * host calls this; without it the automatic side stands.
++     *
++     * @param timeoutMillis the time to answer; 0 switches the question off
++     */
++    public void enableCoreSightFeedback(int timeoutMillis) {
++        sightLineChoices.answerMillis = timeoutMillis;
++    }
++
+     @Override
+     public void handleCfrPacket(Server.ReceivedPacket receivedPacket) {
++        if (sightLineChoices.receive(receivedPacket)) {
++            return;
++        }
+         synchronized (cfrPacketQueue) {
+             cfrPacketQueue.add(receivedPacket);
+             cfrPacketQueue.notifyAll();
+@@ -1222,6 +1234,9 @@ public class TWGameManager extends AbstractGameManager {
+                 case ENTITY_ATTACK:
+                     receiveAttack(packet, connectionId);
+                     break;
++                case SIGHT_LINE_CHECK:
++                    sightLineChoices.check(packet, connectionId);
++                    break;
+                 case ENTITY_PREPHASE:
+                     receivePrephase(packet, connectionId);
+                     break;
+@@ -11064,6 +11079,9 @@ public class TWGameManager extends AbstractGameManager {
+             if (spotterNamed && (ea instanceof SpotAction ownSpot) && !acceptOwnSpotOrder(entity, ownSpot)) {
+                 continue;
+             }
++            if (ea instanceof WeaponAttackAction shot) {
++                sightLineChoices.declare(attacker, shot);
++            }
+             accepted.add(ea);
+             datasetLogger.append(game, ea, withHeader);
+             withHeader = false;
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SightLineChoicesTest.java
+@@ -0,0 +1,277 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.LosEffects;
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.server.Server;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core p.56: the server asks the controller of the target, player 2, for the side of a line along two hex borders */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class SightLineChoicesTest {
++    private final RulesManager previous = Game.rulesManager;
++    private final Manager manager = new Manager();
++    private final Game game = manager.getGame();
++
++    private static final class Manager extends TWGameManager {
++        private final List<Packet> questions = new ArrayList<>();
++        private final List<Packet> chosen = new ArrayList<>();
++        private final List<Server.ReceivedPacket> answers = new ArrayList<>();
++
++        @Override
++        public void send(Packet packet) {
++            if (packet.command() == PacketCommand.SIGHT_LINE_CHOSEN) {
++                chosen.add(packet);
++            }
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++            if (packet.command() == PacketCommand.SIGHT_LINE_CHOSEN) {
++                assertEquals(7, connectionId);
++                chosen.add(packet);
++                return;
++            }
++            assertEquals(2, connectionId, "only the controller of the target is asked");
++            questions.add(packet);
++            new Thread(() -> answers.forEach(this::handleCfrPacket)).start();
++        }
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    private void game(Game game, String rules, int phaseRound) {
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(16, 17));
++        game.setCurrentRound(phaseRound);
++        for (int id = 1; id <= 2; id++) {
++            Player player = new Player(id, "Player " + id);
++            player.setTeam(id);
++            game.addPlayer(id, player);
++        }
++        unit(game, 1, new Coords(11, 6), 3);
++        unit(game, 2, new Coords(7, 6), 0);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private static Entity unit(Game game, int id, Coords position, int facing) {
++        Entity entity = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        assertNotNull(entity);
++        entity.setId(id);
++        entity.setOwner(game.getPlayer(id));
++        game.addEntity(entity);
++        entity.setPosition(position);
++        entity.setFacing(facing);
++        entity.setSecondaryFacing(facing);
++        entity.setDeployed(true);
++        entity.setGameOptions();
++        return entity;
++    }
++
++    private void setUp(String rules) {
++        game(game, rules, 1);
++        game.setTurnVector(List.of(new GameTurn(1)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Coords hill = line().get(5);
++        game.getBoard().setHex(hill, new Hex(1, "", null, hill));
++        manager.enableCoreSightFeedback(10_000);
++    }
++
++    private List<Coords> line() {
++        return Coords.intervening(new Coords(11, 6), new Coords(7, 6), true);
++    }
++
++    private List<Coords> left() {
++        return List.of(line().get(1), line().get(4));
++    }
++
++    private List<Coords> automatic() {
++        return List.of(line().get(2), line().get(5));
++    }
++
++    private void answer(int connectionId, int round, List<Coords> hexes) {
++        manager.answers.add(new Server.ReceivedPacket(connectionId, new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST,
++              PacketCommand.CFR_SIGHT_LINE, round, 1, 2, new ArrayList<>(hexes))));
++    }
++
++    private void check(int connectionId) throws Exception {
++        manager.sightLineChoices.check(new Packet(PacketCommand.SIGHT_LINE_CHECK, 1, 2), connectionId);
++    }
++
++    private void declare() {
++        Entity attacker = game.getEntity(1);
++        attacker.getWeaponList().forEach(weapon -> manager.sightLineChoices.declare(attacker,
++              new WeaponAttackAction(1, 2, attacker.getEquipmentNum(weapon))));
++    }
++
++    private boolean covered() {
++        return LosEffects.calculateLOS(game, game.getEntity(1), game.getEntity(2)).isTargetCover();
++    }
++
++    @Test
++    void withoutACallOfTheHostNobodyIsAsked() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        manager.sightLineChoices.answerMillis = new SightLineChoices(manager).answerMillis;
++        check(1);
++        declare();
++        assertEquals(0, manager.questions.size());
++        assertEquals(0, manager.chosen.size());
++        assertTrue(game.getSightLine(1, 2).isEmpty());
++        assertEquals(automatic(), LosEffects.calculateLOS(game, game.getEntity(1), game.getEntity(2))
++              .getSelectedSplitHexes());
++    }
++
++    @Test
++    void reconnectReplaysVisiblePairsOnlyOnceAndOnlyThisRound() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        answer(2, 1, left());
++        check(1);
++        manager.chosen.clear();
++        manager.sightLineChoices.replay(7, new Packet(PacketCommand.SENDING_ENTITIES, List.of(game.getEntity(1))));
++        assertTrue(manager.chosen.isEmpty());
++        manager.sightLineChoices.replay(7, manager.createFullEntitiesPacket());
++        assertEquals(1, manager.chosen.size());
++        assertEquals(1, manager.questions.size());
++        Game recipient = new Game();
++        game(recipient, OptionsConstants.RULES_CORE, 1);
++        megamek.common.SplitSightLine.applyChosen(recipient, manager.chosen.getFirst());
++        assertEquals(left(), recipient.getSightLine(1, 2));
++        game.setCurrentRound(2);
++        manager.sightLineChoices.replay(7, manager.createFullEntitiesPacket());
++        assertEquals(1, manager.chosen.size());
++    }
++
++    @Test
++    void theAnswerIsAppliedAndSentToAll() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        assertTrue(covered());
++        answer(2, 1, left());
++        check(1);
++        assertFalse(covered());
++        assertEquals(left(), manager.chosen.getFirst().getObject(3));
++        declare();
++        assertEquals(1, manager.questions.size(), "asked once a turn");
++    }
++
++    @Test
++    void anUncheckedAttackAsksOnceForAllItsWeapons() {
++        setUp(OptionsConstants.RULES_CORE);
++        answer(2, 1, left());
++        declare();
++        assertEquals(1, manager.questions.size());
++        assertEquals(1, manager.chosen.size());
++        assertEquals(left(), game.getSightLine(1, 2));
++    }
++
++    @Test
++    void wrongAnswersAreIgnored() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        answer(1, 1, left());
++        answer(2, 0, left());
++        answer(2, 1, List.of(new Coords(1, 1), line().get(4)));
++        answer(2, 1, left());
++        check(1);
++        assertEquals(left(), game.getSightLine(1, 2));
++    }
++
++    @Test
++    void anEmptyAnswerOrNoneTakesTheAutomaticSide() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        answer(2, 1, List.of());
++        check(1);
++        assertEquals(automatic(), game.getSightLine(1, 2));
++        game.setCurrentRound(2);
++        manager.answers.clear();
++        manager.sightLineChoices.answerMillis = 100;
++        check(1);
++        assertEquals(2, manager.questions.size());
++        assertEquals(automatic(), game.getSightLine(1, 2));
++        assertTrue(covered());
++    }
++
++    @Test
++    void aPlayerWhoLeftIsNotAsked() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        game.getPlayer(2).setGhost(true);
++        check(1);
++        assertEquals(0, manager.questions.size());
++        assertEquals(automatic(), game.getSightLine(1, 2));
++    }
++
++    @Test
++    void onlyThePlayerWhoseTurnItIsMayCheck() throws Exception {
++        setUp(OptionsConstants.RULES_CORE);
++        check(2);
++        assertEquals(0, manager.questions.size());
++        assertTrue(game.getSightLine(1, 2).isEmpty());
++    }
++
++    @Test
++    void totalWarfareNeverAsks() throws Exception {
++        setUp(OptionsConstants.RULES_TW);
++        check(1);
++        declare();
++        assertEquals(0, manager.questions.size());
++        assertEquals(0, manager.chosen.size());
++    }
++}

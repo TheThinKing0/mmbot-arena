@@ -71,15 +71,13 @@ list=$(sed -n 's/^ *"\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manif
 [ -n "$list" ] || fail "manifest.json lists no files."
 (cd "$kit" && printf '%s\n' "$list" | sha256_check) || fail "The download is damaged or incomplete. Extract or download it again."
 
-is_game_data() {
-    [ -f "$1/images/hexes/defaulthexset.txt" ] && [ -d "$1/universe/factions" ] &&
-        [ -n "$(find -L "$1/mekfiles/meks" -name '*.mtf' -type f 2>/dev/null | head -n 1)" ]
-}
-
 if [ -L "$install_dir/data" ]; then
     fail "$install_dir/data is a link. Remove the link and run this again."
 fi
+replace_data=0
 if [ -e "$install_dir/data" ] && ! is_game_data "$install_dir/data"; then
+    replace_data=1
+    [ -n "$game_data" ] ||
     fail "$install_dir/data is not a complete data folder. Move it away and run this again."
 fi
 if [ -n "$game_data" ]; then
@@ -109,7 +107,7 @@ if [ $check_only = 1 ]; then
 fi
 
 work=
-trap '[ -z "$work" ] || rm -rf "$work"' EXIT
+# Leave interrupted data copies intact, including any previous-data backup.
 trap 'exit 1' INT TERM
 
 get_game_data() {
@@ -159,37 +157,22 @@ fi
 
 echo "Installing into $install_dir ..."
 mkdir -p "$install_dir/bots" "$install_dir/lib" "$install_dir/licenses" "$install_dir/home"
-for name in "$file_name-Bots.jar" play.sh common.sh README.txt LICENSE-GPLv3.txt THIRD-PARTY-NOTICES.txt LIBRARIES.md BOT_SUPPORT.md; do
-    cp "$kit/$name" "$install_dir/$name"
-done
-cp "$kit"/lib/*.jar "$install_dir/lib/"
-# Remove the libraries that the version installed here before had listed in installed.sha256 and this one does not have.
-# A file that is not in that list, or was changed since, stays. Names are compared without case, as macOS does.
-if [ -f "$install_dir/installed.sha256" ] && [ ! -L "$install_dir/lib" ]; then
-    sed -n 's#^\([0-9a-f]\{64\}\)  lib/\([^/]*\.jar\)$#\1 \2#p' "$install_dir/installed.sha256" |
-        while read -r sha name; do
-            file=$install_dir/lib/$name
-            if printf '%s\n' "$list" | grep -iqF "  lib/$name" || [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
-            if (cd "$install_dir" && printf '%s  lib/%s\n' "$sha" "$name" | sha256_check 2>/dev/null); then rm -f "$file"; fi
-        done
-fi
 cp "$kit"/licenses/* "$install_dir/licenses/"
-for bot in queen council; do
-    # A new file, not a new content: macOS remembers the signature of a program that has run.
-    rm -f "$install_dir/bots/$bot"
-    cp "$kit/bots/$platform/$bot" "$install_dir/bots/$bot"
-done
-chmod 755 "$install_dir/play.sh" "$install_dir"/bots/queen "$install_dir"/bots/council
 [ -d "$install_dir/mmconf" ] || cp -R "$kit/Runtime/mmconf" "$install_dir/mmconf"
 if [ "$game_data" != "$install_dir/data" ]; then
-    if [ -e "$install_dir/data" ]; then
+    if [ -e "$install_dir/data" ] && [ "$replace_data" = 0 ]; then
         echo "Keeping the game data already in $install_dir/data."
     else
         echo "Copying the game data ..."
         work=$(mktemp -d "$install_dir/get-XXXXXX")
         cp -RL "$game_data" "$work/data"
-        mv "$work/data" "$install_dir/data"
-        rm -rf "$work"
+        is_game_data "$work/data" || fail "The game data is incomplete."
+        if [ "$replace_data" = 1 ]; then mv "$install_dir/data" "$work/previous-data"; fi
+        if ! mv "$work/data" "$install_dir/data"; then
+            if [ "$replace_data" = 1 ]; then mv "$work/previous-data" "$install_dir/data"; fi
+            exit 1
+        fi
+        if [ "$replace_data" = 0 ]; then rmdir "$work"; fi
         work=
     fi
 fi
@@ -198,14 +181,73 @@ fi
 # One that came with --game-data goes too: it names the files of the folder it was made in, and every unit would be there twice.
 cache=$install_dir/data/mekfiles/units.cache
 if [ -f "$cache" ] && [ ! -L "$cache" ] && [ ! -L "$install_dir/data/mekfiles" ]; then rm -f "$cache"; fi
+# Stage on the installation volume. Hard links keep the previous inodes until the new launcher passes.
+stage=$(mktemp -d "$install_dir/.update-XXXXXX")
+mkdir -p "$stage/lib" "$stage/bots" "$stage/old/lib" "$stage/old/bots"
+for name in "$file_name-Bots.jar" play.sh common.sh README.txt LICENSE-GPLv3.txt THIRD-PARTY-NOTICES.txt LIBRARIES.md BOT_SUPPORT.md; do
+    cp "$kit/$name" "$stage/$name"
+done
+cp "$kit"/lib/*.jar "$stage/lib/"
+for bot in queen council; do
+    # A new file, not a new content: macOS remembers the signature of a program that has run.
+
+    cp "$kit/bots/$platform/$bot" "$stage/bots/$bot"
+done
+chmod 755 "$stage/play.sh" "$stage"/bots/queen "$stage"/bots/council
 printf '%s\n' "$list" | grep -E "  ($file_name-Bots\.jar|lib/.*|bots/$platform/.*)\$" |
-    sed "s#  bots/$platform/#  bots/#" > "$install_dir/installed.sha256"
+    sed "s#  bots/$platform/#  bots/#" > "$stage/installed.sha256"
 # For later versions: every file of this version. Those of mmconf are the defaults it came with; an mmconf that was
 # already here is kept as it was.
 printf '%s\n' "$list" | grep -v '  install\.sh$' |
-    sed -e "s#  bots/$platform/#  bots/#" -e '/  bots\/.*\//d' -e 's#  Runtime/#  #' > "$install_dir/installed-files.sha256"
-printf '%s\n' "$java" > "$install_dir/java.txt"
+    sed -e "s#  bots/$platform/#  bots/#" -e '/  bots\/.*\//d' -e 's#  Runtime/#  #' > "$stage/installed-files.sha256"
+printf '%s\n' "$java" > "$stage/java.txt"
 
+(cd "$stage" && sha256_check < installed.sha256) || fail "The download is damaged or incomplete. Extract or download it again."
+files=()
+rollback() {
+    result=$?
+    trap - EXIT INT TERM
+    # Bash 3.2 treats an empty array as unset under set -u.
+    for file in ${files[@]+"${files[@]}"}; do
+        if [ -f "$stage/old/$file" ]; then
+            mv -f "$stage/old/$file" "$install_dir/$file"
+        elif [ ! -f "$stage/$file" ]; then
+            rm -f "$install_dir/$file"
+        fi
+    done
+    exit "$result"
+}
+trap rollback EXIT
+for path in "$stage"/*.jar "$stage"/lib/*.jar "$stage"/bots/* "$stage"/*.sh "$stage"/*.txt "$stage"/*.md "$stage"/installed-files.sha256 "$stage"/installed.sha256; do
+    file=${path#"$stage"/}
+    live=$install_dir/$file
+    if [ -L "$live" ] || [ -d "$live" ]; then exit 1; fi
+    if [ -f "$live" ]; then
+        ln "$live" "$stage/old/$file" 2>/dev/null || cp -p "$live" "$stage/old/$file"
+    fi
+    files+=("$file")
+    mv -f "$path" "$live"
+done
+bash "$install_dir/play.sh" --check-only
+trap - EXIT
+if [ -f "$stage/old/installed.sha256" ]; then
+    previous=$stage/old/installed.sha256
+else
+    previous=/dev/null
+fi
+
+# Remove the libraries that the version installed here before had listed in installed.sha256 and this one does not have.
+# A file that is not in that list, or was changed since, stays. Names are compared without case, as macOS does.
+if [ -f "$previous" ] && [ ! -L "$install_dir/lib" ]; then
+    sed -n 's#^\([0-9a-f]\{64\}\)  lib/\([^/]*\.jar\)$#\1 \2#p' "$previous" |
+        while read -r sha name; do
+            file=$install_dir/lib/$name
+            if printf '%s\n' "$list" | grep -iqF "  lib/$name" || [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
+            if (cd "$install_dir" && printf '%s  lib/%s\n' "$sha" "$name" | sha256_check 2>/dev/null); then rm -f "$file"; fi
+        done
+fi
+for file in ${files[@]+"${files[@]}"}; do rm -f "$stage/old/$file"; done
+rmdir "$stage/old/lib" "$stage/old/bots" "$stage/old" "$stage/lib" "$stage/bots" "$stage"
 if [ $shortcut = 1 ]; then
     case $platform in
         macos-*)
@@ -221,7 +263,6 @@ if [ $shortcut = 1 ]; then
     echo "Created $target"
 fi
 
-bash "$install_dir/play.sh" --check-only
 echo
 echo "Installed. To play:"
 echo "  \"$install_dir/play.sh\""

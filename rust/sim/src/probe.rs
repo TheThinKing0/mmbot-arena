@@ -1,10 +1,9 @@
 //! Active probes (Core pp.124, 196-197, 201). In play they do one thing: the attacker's probe takes the target number
 //! modifiers of smoke in hexes within its range away. Line of sight stays as it is.
 
-use crate::combat::is_under_enemy_ecm;
 use crate::hex::{Board, Hex};
 use crate::los::LosResult;
-use crate::mech::{CritSlot, Mech, LOC_LL, LOC_RL};
+use crate::mech::{CritSlot, Mech, LOC_LA, LOC_RL};
 
 /// Range of a Bloodhound, which only an Angel ECM suite jams (Core p.197).
 pub const BLOODHOUND: u8 = 8;
@@ -12,19 +11,19 @@ pub const BLOODHOUND: u8 = 8;
 /// Notes for every unit with a probe whether hostile ECM jams it where it stands. Called with `combat::refresh_pods`.
 pub(crate) fn refresh(board: &Board, mechs: &mut [Mech]) {
     for i in 0..mechs.len() {
-        if mechs[i].probe_range != 0 && mechs[i].probe_range != BLOODHOUND {
-            mechs[i].probe_jammed = is_under_enemy_ecm(board, mechs, mechs[i].team, mechs[i].pos);
+        if mechs[i].probe_range != 0 {
+            mechs[i].probe_jammed = crate::ecm6::jams_probe(board, mechs, &mechs[i]);
         }
     }
 }
 
 /// Range of the working probe of `m`, 0 without one.
 pub fn range(m: &Mech) -> i32 {
-    if m.probe_range == 0 || !m.has_bap || m.probe_jammed || m.shutdown {
+    if m.probe_range == 0 || !m.has_bap || m.probe_jammed || m.shutdown || crate::ecm6::switched_off(m, crate::mech::SYS_PROBE) {
         return 0;
     }
     let slot = if m.probe_in_suite { CritSlot::ECM } else { CritSlot::BAP };
-    if [LOC_LL, LOC_RL].into_iter().any(|l| m.leg_flooded(l) && m.crits[l].contains(&slot)) {
+    if (LOC_LA..=LOC_RL).any(|l| m.is_leg(l) && m.leg_flooded(l) && m.crits[l].contains(&slot)) {
         return 0;
     }
     i32::from(m.probe_range)
@@ -63,13 +62,24 @@ pub(crate) fn relief(board: &Board, a: &Mech, t: &Mech, los: &LosResult, indirec
     if range == 0 {
         return 0;
     }
-    let hex = if a.pos.distance(t.pos) <= range && !crate::charge_dfa::airborne(t) { smoke_at(board, t) } else { 0 };
     if indirect {
-        return hex;
+        return hex_relief(board, a, t, range);
     }
     let between = i32::from(los.intervening_light) + 2 * i32::from(los.intervening_heavy);
     let line = if between == 0 { 0 } else { crate::los::smoke_on_line(board, a, t, a.pos, range).min(between) };
-    hex.min(i32::from(los.target_woods)) + line
+    target_relief(board, a, t, los) + line
+}
+
+fn hex_relief(board: &Board, a: &Mech, t: &Mech, range: i32) -> i32 {
+    if a.pos.distance(t.pos) <= range && !crate::charge_dfa::airborne(t) { smoke_at(board, t) } else { 0 }
+}
+
+/// The part of `relief` that comes off the points of the target's hex in direct fire.
+pub(crate) fn target_relief(board: &Board, a: &Mech, t: &Mech, los: &LosResult) -> i32 {
+    match range(a) {
+        0 => 0,
+        r => hex_relief(board, a, t, r).min(i32::from(los.target_woods)),
+    }
 }
 
 /// The same for the line from the spotter `s` to the target `t` of an indirect attack by `a`: the probe and its range are

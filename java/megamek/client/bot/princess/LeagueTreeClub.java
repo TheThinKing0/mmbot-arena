@@ -48,7 +48,7 @@ final class LeagueTreeClub {
             case ToHitData.HIT_KICK -> call ? "Kick" : "";
             default -> "";
         };
-        return (mount.getLocation() == Mek.LOC_LEFT_ARM ? "WeaponLeft" : "WeaponRight") + table;
+        return (mount.getLocation() == Mek.LOC_LEFT_ARM ? "WeaponLeft" : "WeaponRight") + table + Wire6.activeSuffix(action);
     }
 
     private static int level(Game game, Entity unit) {
@@ -57,12 +57,15 @@ final class LeagueTreeClub {
 
     static ClubAttackAction swing(Game game, int actorId, int targetId, String kind) {
         var actor = game.getEntity(actorId);
+        boolean active = kind.endsWith("On");
+        if (active) kind = kind.substring(0, kind.length() - 2);
         int arm = kind.startsWith("WeaponLeft") ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
         int table = kind.endsWith("Punch") ? ToHitData.HIT_PUNCH : kind.endsWith("Kick") ? ToHitData.HIT_KICK : ToHitData.HIT_NORMAL;
         var mount = actor.getClubs().stream().filter(club -> !found(club) && club.getLocation() == arm && !club.isInoperable())
                 .findFirst().orElse(null);
         require(mount != null, "no physical weapon in this arm");
         var action = new ClubAttackAction(actorId, Targetable.TYPE_ENTITY, targetId, mount, table, false);
+        Wire6.setActive(action, active);
         var roll = action.toHit(game);
         require(roll.getValue() != TargetRoll.CHECK_FALSE && roll.getValue() <= 12, "the physical weapon is unusable: " + roll.getDesc());
         return action;

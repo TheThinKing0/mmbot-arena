@@ -1,4 +1,4 @@
-MMBot Arena 0.1.3 for Windows
+MMBot Arena 0.1.4 for Windows
 =============================
 
 This is an unofficial build. Report problems to nubattlevalue@gmail.com,
@@ -6,8 +6,8 @@ not to the MegaMek team.
 
 MegaMek, with our patches applied to more closely implement Core Rulebook
 changes, and two new computer opponents:
-  Queen v0.1.3       decides faster than Council
-  Council v0.1.3     searches more and takes longer to decide
+  Queen v0.1.4       decides faster than Council
+  Council v0.1.4     searches more and takes longer to decide
 
 Queen and Council use up to 8 processor cores and leave 2 free. To limit them,
 set the environment variable MEGAMEK_BOT_THREADS to a number from 1 to 8.
@@ -65,7 +65,7 @@ Install
 -------
 Compare the download with SHA256SUMS.txt:
 
-  Get-FileHash .\MMBot-Arena-0.1.3-Windows.zip
+  Get-FileHash .\MMBot-Arena-0.1.4-Windows.zip
 
 Extract it, open PowerShell in the extracted folder and run:
 
@@ -131,6 +131,6 @@ To run without the Game Log: Play-MMBot-Arena.cmd -NoGameLog
 Licenses and source
 -------------------
 The licenses are in LICENSE-GPLv3.txt, THIRD-PARTY-NOTICES.txt, LIBRARIES.md and
-the licenses folder. The source code is in MMBot-Arena-0.1.3-Source.zip, offered
+the licenses folder. The source code is in MMBot-Arena-0.1.4-Source.zip, offered
 beside this download. It also holds the bots' results (RESULTS.md) and the single
 changes that make Princess Fixed (princess-fixes).

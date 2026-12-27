@@ -1,0 +1,146 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2759,7 +2759,7 @@ public class MoveStep implements Serializable {
+         }
+ 
+         // Core p.114: a dodge spends no MP
+-        if (noCost && (game.getPhase().isPhysical() || game.getPhase().isMovement()) && entity instanceof BipedMek
++        if (noCost && (game.getPhase().isPhysical() || game.getPhase().isMovement()) && entity instanceof Mek
+               && Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
+               && (stepType == MoveStepType.FORWARDS || stepType == MoveStepType.BACKWARDS)
+               && !entity.isProne() && !entity.isImmobile() && !entity.isStuck()
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10275,7 +10275,7 @@ public class TWGameManager extends AbstractGameManager {
+         int fallElevation = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + bldgElev);
+         // Core pp.51, 114, 115: only the levels are compared here; the resolver computes the fall damage
+         if (Game.rulesManager.getRulesMovement().isDisplacementFallCountedToWaterBottom()
+-              && entity instanceof BipedMek && entity.getElevation() == 0
++              && entity instanceof Mek && entity.getElevation() == 0
+               && srcHex.depth(false) == 0 && srcHex.getLevel() >= destHex.getLevel()
+               && destHex.terrainLevel(Terrains.WATER) > 0
+               && !srcHex.containsTerrain(Terrains.ICE) && !destHex.containsTerrain(Terrains.ICE)
+@@ -10464,7 +10464,7 @@ public class TWGameManager extends AbstractGameManager {
+                   stepForward, stepBackwards, violation) && !violation.isProne() && !violation.isImmobile();
+             boolean coreDomino = Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
+                   && (game.getPhase().isPhysical() || game.getPhase().isMovement())
+-                  && violation instanceof BipedMek && entity instanceof BipedMek
++                  && violation instanceof Mek && entity instanceof Mek
+                   && !violation.isProne() && !violation.isImmobile();
+             if (canDodge || coreDomino) {
+                 // First, the unit already in the hex makes a PSR to see if it can step out
+@@ -10571,7 +10571,7 @@ public class TWGameManager extends AbstractGameManager {
+                 // Core pp.113, 114: a resident that cannot dodge is displaced; with no legal hex it is destroyed
+                 if (Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
+                       && (game.getPhase().isPhysical() || game.getPhase().isMovement())
+-                      && (violation instanceof BipedMek) && (entity instanceof BipedMek)
++                      && (violation instanceof Mek) && (entity instanceof Mek)
+                       && game.getBoard(violation).contains(next) && !coreOccupiedLevel(violation, dest, next)
+                       && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
+                     displacementReport.addAll(destroyEntity(violation, "no legal domino displacement"));
+@@ -10595,10 +10595,10 @@ public class TWGameManager extends AbstractGameManager {
+     // Core pp.113-116: an occupied hex at most two levels up is legal whatever lies beyond it
+     private boolean coreOccupiedLevel(Entity displaced, Coords src, Coords dest) {
+         return Game.rulesManager.getRulesMovement().isDisplacementIntoOccupiedHexLegal()
+-              && displaced instanceof BipedMek && game.getBoard(displaced).contains(dest)
++              && displaced instanceof Mek && game.getBoard(displaced).contains(dest)
+               && game.getBoard(displaced).getHex(dest).floor() - game.getBoard(displaced).getHex(src).floor() <= 2
+               && !displaced.isLocationProhibited(dest)
+-              && Compute.stackingViolation(game, displaced.getId(), dest, false) instanceof BipedMek;
++              && Compute.stackingViolation(game, displaced.getId(), dest, false) instanceof Mek;
+     }
+ 
+     // Core pp.80, 81: straight on unless that hex is prohibited, then the hex nearest that hexside; the target's
+@@ -10606,7 +10606,7 @@ public class TWGameManager extends AbstractGameManager {
+     private Coords coreDisplacementNearest(Entity attacker, Entity displaced, Coords src, int direction,
+           Set<Coords> without) {
+         if (!Game.rulesManager.getRulesMovement().isDisplacementIntoOccupiedHexLegal()
+-              || !(attacker instanceof BipedMek) || !(displaced instanceof BipedMek)) {
++              || !(attacker instanceof Mek) || !(displaced instanceof Mek)) {
+             return null;
+         }
+         for (int[] equallyNear : new int[][] { { 0 }, { 1, 5 }, { 2, 4 }, { 3 } }) {
+@@ -10642,7 +10642,7 @@ public class TWGameManager extends AbstractGameManager {
+         Coords preferred = Compute.getPreferredDisplacement(game, displaced.getId(), src, direction);
+         boolean chooses = displacementChoices.isAsking()
+               && Game.rulesManager.getRulesMovement().isDisplacementIntoOccupiedHexLegal()
+-              && (attacker instanceof BipedMek) && (displaced instanceof BipedMek);
++              && (attacker instanceof Mek) && (displaced instanceof Mek);
+         if (!chooses && without.isEmpty()) {
+             return preferred;
+         }
+@@ -15929,7 +15929,7 @@ public class TWGameManager extends AbstractGameManager {
+             if (te.canFall()) {
+                 game.addPSR(pushPRD);
+             }
+-        } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
++        } else if ((ae instanceof Mek && coreOccupiedLevel(te, src, dest))
+               || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+             r = new Report(4170);
+             r.subject = ae.getId();
+@@ -17525,7 +17525,7 @@ public class TWGameManager extends AbstractGameManager {
+             } else if (attackerAdvances && (chargePSR != null)) {
+                 game.addPSR(chargePSR);
+             }
+-        } else if ((ae instanceof BipedMek && coreOccupiedLevel(te, src, dest))
++        } else if ((ae instanceof Mek && coreOccupiedLevel(te, src, dest))
+               || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+             addNewLines();
+             // a Mek charger advances into src
+--- a/megamek/unittests/megamek/server/totalWarfare/DisplacementChoicesTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/DisplacementChoicesTest.java
+@@ -124,6 +124,10 @@ class DisplacementChoicesTest {
+     }
+ 
+     private void setUp(String rules) {
++        setUp(rules, "Atlas AS7-D");
++    }
++
++    private void setUp(String rules, String unit) {
+         game.initializeRulesManager(rules);
+         game.setBoard(Board.createEmptyBoard(9, 9));
+         game.getOptions().getOption(OptionsConstants.BASE_PUSH_OFF_BOARD).setValue(false);
+@@ -132,7 +136,7 @@ class DisplacementChoicesTest {
+             player.setTeam(id);
+             game.addPlayer(id, player);
+         }
+-        target = unit("Atlas AS7-D", 2, TARGET_HEX);
++        target = unit(unit, 2, TARGET_HEX);
+         target.setDone(true);
+         manager.enableCoreDisplacementFeedback(10_000);
+     }
+@@ -251,6 +255,34 @@ class DisplacementChoicesTest {
+         assertEquals(beside(5), target.getPosition());
+     }
+ 
++    @Test
++    void aQuadChoosesToo() {
++        setUp(OptionsConstants.RULES_CORE, "Great Turtle GTR-1");
++        manager.answer = beside(4);
++        deathFromAbove(1);
++        assertEquals(1, manager.offers.size());
++        assertEquals(beside(4), target.getPosition());
++    }
++
++    /** Behind the prone quad the ground rises three levels: the last unit of the chain has no legal hex (p.114) */
++    @Test
++    void aQuadInTheWayTakesPartInTheDominoEffect() {
++        setUp(OptionsConstants.RULES_CORE, "Great Turtle GTR-1");
++        Coords behind = beside(NORTH).translated(NORTH);
++        game.getBoard().setHex(behind, new Hex(3, "", null, behind));
++        Entity resident = MMTestUtilities.getEntityForUnitTesting("Great Turtle GTR-1", false);
++        assertNotNull(resident);
++        resident.setId(3);
++        resident.setOwner(game.getPlayer(2));
++        game.addEntity(resident);
++        resident.setPosition(beside(NORTH));
++        resident.setDeployed(true);
++        resident.setProne(true);
++        deathFromAbove(6);
++        assertEquals(beside(NORTH), target.getPosition(), "p.80: an occupied hex is not prohibited");
++        assertTrue(resident.isDestroyed() || resident.isDoomed() || (game.getEntity(3) == null));
++    }
++
+     @Test
+     void totalWarfareDoesNotAsk() {
+         setUp(OptionsConstants.RULES_TW);

@@ -1,6 +1,6 @@
 //! Aimed shots with a targeting computer (Core pp.70, 200-201).
 use crate::bot::AimPlan;
-use crate::combat::{aimed_shot, is_rapid_fire, leg_hit_frac, prob_2d6, rapid_fire_shots, weapon_to_hit_full, AimedShot, NO_AIM};
+use crate::combat::{aimed_shot, is_rapid_fire, prob_2d6, rapid_fire_shots, weapon_to_hit_full, AimedShot, NO_AIM};
 use crate::hex::Board;
 use crate::los::Arc;
 use crate::mech::{
@@ -41,7 +41,7 @@ pub fn score_delta(a: &Mech, p: &AimPlan) -> f32 {
     if a.has_targeting_computer && at_mobile_targets() { p.edmg_delta.max(0.0) } else { p.edmg_delta }
 }
 
-/// Chance of each location on the hit table (Core p.74), in 36ths.
+/// Chance of each location on the hit table (Core p.74), in 36ths. A quad's front legs have the places of the arms.
 pub(crate) fn shares(arc: Arc) -> [f32; 8] {
     let mut s = [0.0; 8];
     let set: [(usize, u8); 8] = match arc {
@@ -74,7 +74,7 @@ const LEG_WORTH: f32 = 0.5;
 
 /// What losing `loc` costs `t`, as a share of a kill.
 fn worth(t: &Mech, loc: usize) -> f32 {
-    if matches!(loc, LOC_LL | LOC_RL) { LEG_WORTH } else { part(t, loc) }
+    if t.is_leg(loc) { LEG_WORTH } else { part(t, loc) }
 }
 
 /// The share of its fire that `t` loses with `loc`.
@@ -109,7 +109,7 @@ pub fn plan_aim(
     }
     let dist = a.pos.distance(t.pos);
     let arc = crate::los::combat_arc(board, a, t);
-    let (share, legs) = (shares(arc), leg_hit_frac(arc));
+    let (share, legs) = (shares(arc), crate::quad6::leg_hit_frac(t, arc));
 
     struct Shot {
         w: usize,
@@ -126,14 +126,14 @@ pub fn plan_aim(
         let wt = a.weapons[w].wtype;
         let spec = wt.spec();
         let double = is_rapid_fire(&spec) && single_mask & (1u32 << w) == 0 && a.ammo_for(wt) >= 2;
-        let full = wt.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, t), crate::guidance::cluster_mod(board, mechs, a, w, t, indirect))
+        let full = crate::fire6::expected(board, mechs, a, t, w, 0, indirect)
             + heats.add(wt, prob_2d6(tn)) / prob_2d6(tn).max(1e-6);
-        let one = if is_rapid_fire(&spec) { f32::from(wt.damage_at_range(dist)) } else { full };
+        let one = if is_rapid_fire(&spec) { f32::from(wt.damage_at_range(dist)) * crate::armour6::weapon_worth(t, wt, dist) } else { full };
         let e = prob_2d6(tn) * if double { full } else { one };
         let mut choices = vec![Choice {
             aim: None,
             total: e * if cover { 1.0 - legs } else { 1.0 },
-            on: std::array::from_fn(|l| if cover && matches!(l, LOC_LL | LOC_RL) { 0.0 } else { e * share[l] }),
+            on: std::array::from_fn(|l| if cover && t.is_leg(l) { 0.0 } else { e * share[l] }),
         }];
         // Core p.70: only a single shot can be aimed; an Ultra AC may give up its second one.
         let single = is_rapid_fire(&spec) || rapid_fire_shots(a, w, single_mask & (1u32 << w) != 0) == 1;
@@ -145,7 +145,7 @@ pub fn plan_aim(
                 total: e,
                 on: std::array::from_fn(|l| {
                     let table = match (cover, l) {
-                        (true, LOC_LL | LOC_RL) => 0.0,
+                        (true, l) if t.is_leg(l) => 0.0,
                         (true, _) => share[l] / (1.0 - legs),
                         _ => share[l],
                     };
@@ -167,7 +167,7 @@ pub fn plan_aim(
             LOC_RT => rear(LOC_RT, ARMOR_RTR),
             _ => l,
         };
-        f32::from(t.armor[panel]) + f32::from(t.internal[l])
+        f32::from(t.armor[panel]) + crate::struct6::structure_points(t, l)
     });
     let st = t.engine_type.side_torso_engine_hits();
     let side = st > 0 && t.engine_hits.saturating_add(st) >= 3;

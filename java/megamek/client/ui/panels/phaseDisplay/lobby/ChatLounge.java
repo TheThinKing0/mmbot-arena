@@ -2497,7 +2497,7 @@ public class ChatLounge extends AbstractPhaseDisplay
         botClient.setClientGUI(clientgui);
         botClient.getGame().addGameListener(new BotGUI(getClientGUI().getFrame(), botClient));
         try {
-            botClient.connect();
+            if (!botClient.connect()) throw new java.io.IOException();
             clientgui.getLocalBots().put(bcd.getBotName(), botClient);
         } catch (Exception e) {
             clientgui.doAlertDialog(Messages.getString("ChatLounge.AlertBot.title"),

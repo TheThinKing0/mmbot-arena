@@ -70,6 +70,13 @@ if (!$MegaMekHome) {
     $MegaMekHome = if (Test-Path -LiteralPath $runtimeCandidate -PathType Container) { $runtimeCandidate } else { $bundle }
 }
 if (!$GameData)      { $GameData      = Join-Path $MegaMekHome 'data' }
+if (!$JavaHome -and $manifest.PSObject.Properties['java_exe']) {
+    $saved = [string]$manifest.java_exe
+    if ($saved -and (Test-Path -LiteralPath $saved -PathType Leaf)) {
+        $candidate = Split-Path -Parent (Split-Path -Parent $saved)
+        if (Is-Java21 $candidate) { $JavaHome = $candidate }
+    }
+}
 if (!$JavaHome)      { $JavaHome      = Find-SystemJava21 }
 if (!$JavaLibraries) { $JavaLibraries = Join-Path $bundle 'lib' }
 if (!$PrivateHome)   { $PrivateHome   = Join-Path $MegaMekHome 'home' }

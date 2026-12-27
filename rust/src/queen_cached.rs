@@ -13,7 +13,7 @@ use bot_sim::bot::{
     LosCache,
 };
 use bot_sim::combat::{
-    find_indirect_spotter_mod, is_under_enemy_ecm, kick_to_hit, leg_hit_frac, melee_to_hit,
+    find_indirect_spotter_mod, kick_to_hit, leg_hit_frac, melee_to_hit,
     prob_2d6, torso_hit_fracs, weapon_to_hit_precomputed, WeaponDeclaration,
 };
 use bot_sim::hex::{Board, Coord};
@@ -263,7 +263,7 @@ fn stationary(m: &Mech) -> MoveCandidate {
         end_prone: m.prone,
         entered_water: false,
         run_path: Default::default(),
-        boost: 0,
+        boost: 0, x6: Default::default(),
     }
 }
 
@@ -281,10 +281,10 @@ fn evaluate_move(
     out_spotters: &[Option<i32>; bot_sim::mech::MOST_UNITS],
     share: Option<&ShareCtx>,
 ) -> f32 {
+    let fields = bot_sim::ecm6::movement(board, mechs);
     let w = &cfg.w;
     let pref_r = preferred_range(hyp);
     let dest_hex = board.get(hyp.pos);
-    let my_under_ecm = is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos);
 
     let mut best_out_score = 0.0f32;
     let mut best_out_phys = 0.0f32;
@@ -295,6 +295,9 @@ fn evaluate_move(
     let mut rear_exposed = false;
     let mut any_los = false;
     let mut rear_shot_bonus = 0.0f32;
+    // `bot_sim::direct`: the damage that may add up to 20 points on this unit, and the chance that an enemy volley kills it.
+    let mut twenty = bot_sim::direct::Twenty::taken();
+    let mut kill_taken = 0.0f32;
 
     let mut alive_enemies = 0u8;
     for (e_idx, base_enemy) in mechs.iter().enumerate() {
@@ -361,8 +364,8 @@ fn evaluate_move(
         } else {
             None
         };
-        let e_under_ecm = my_under_ecm || is_under_enemy_ecm(board, mechs, hyp.team, enemy.pos);
-        let (edmg, _, _, _) =
+        let e_under_ecm = fields(hyp, enemy);
+        let (edmg, out_mask, _, out_twist) =
             memoized(cfg,board, hyp, enemy, cap, los_out, spot_out, e_under_ecm);
         if edmg > 0.0 {
             any_los = true;
@@ -370,7 +373,11 @@ fn evaluate_move(
                 + (1.0 - enemy.health_frac()) * w[W_HEALTH];
             let tgt_arc = hit_arc(enemy.pos, enemy.facing, hyp.pos);
             let arc_off_mult = arc_vulnerability_mult(enemy, tgt_arc);
-            let kill_bonus = expected_kill_bonus(enemy, tgt_arc, edmg) * w[W_KILL];
+            let mut kill_bonus = bot_sim::direct::kill_given(board, mechs, mech_idx, hyp, e_idx, enemy, out_mask, out_twist)
+                .unwrap_or_else(|| expected_kill_bonus(enemy, tgt_arc, edmg)) * w[W_KILL];
+            if twenty.is_some() {
+                kill_bonus += bot_sim::direct::knock_down(board, mechs, hyp, enemy, out_mask, out_twist, los_out, spot_out, e_under_ecm);
+            }
             let o_score = edmg * focus_mult * ((1.0 - w[W_ARC]) + w[W_ARC] * arc_off_mult) + kill_bonus;
             if o_score > best_out_score {
                 best_out_score = o_score;
@@ -403,10 +410,13 @@ fn evaluate_move(
         } else {
             None
         };
-        let att_under_ecm =
-            is_under_enemy_ecm(board, mechs, enemy.team, hyp.pos) || is_under_enemy_ecm(board, mechs, enemy.team, enemy.pos);
-        let (idmg, _, _, _) =
+        let att_under_ecm = fields(enemy, hyp);
+        let (idmg, in_mask, _, in_twist) =
             memoized(cfg,board, enemy, hyp, 13, los_in, spot_in, att_under_ecm);
+        if let Some(sum) = twenty.as_mut() {
+            sum.volley(board, enemy, hyp, in_mask, 0, in_twist, los_in, spot_in, att_under_ecm);
+        }
+        kill_taken = bot_sim::direct::kill_taken(kill_taken, board, mechs, e_idx, enemy, mech_idx, hyp, in_mask, in_twist);
         let our_arc = hit_arc(hyp.pos, hyp.facing, enemy.pos);
         if our_arc == Arc::Rear && dist <= 12 && los_in.has_los {
             rear_exposed = true;
@@ -431,7 +441,9 @@ fn evaluate_move(
         }
     }
 
-    let psr_20_penalty = if !hyp.prone && total_in_dmg_raw >= 15.0 {
+    let psr_20_penalty = if let Some(sum) = &twenty {
+        bot_sim::direct::fall_from_twenty(board, mechs, hyp, sum) * w[W_PSR20]
+    } else if !hyp.prone && total_in_dmg_raw >= 15.0 {
         let p_20 = ((total_in_dmg_raw - 14.0) / 10.0).clamp(0.0, 1.0);
         let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + bot_sim::combat::psr_forecast_at(board, mechs, hyp) + 1);
         p_20 * p_fail * ((hyp.fall_damage() as f32) + 6.0) * w[W_PSR20]
@@ -518,6 +530,9 @@ fn evaluate_move(
     if bot_sim::move_rules::on(bot_sim::move_rules::PUSH_DANGER) {
         score -= w[W_IN] * bot_sim::displace::remaining_points(hyp) * bot_sim::displace::push_off_danger(board, mechs, mech_idx, hyp);
     }
+    if kill_taken > 0.0 {
+        score -= w[W_IN] * bot_sim::displace::remaining_points(hyp) * kill_taken;
+    }
     score
 }
 
@@ -549,7 +564,7 @@ fn compute_share_ctx(board: &Board, mechs: &[Mech], mech_idx: usize) -> ShareCtx
             if !los.has_los {
                 continue;
             }
-            let ecm = is_under_enemy_ecm(board, mechs, e.team, a.pos) || is_under_enemy_ecm(board, mechs, e.team, e.pos);
+            let ecm = bot_sim::ecm6::pair(board, mechs, &e, a);
             let (d, _, _, _) = best_salvo_vs_target_precomputed(board, &e, a, 13, los, None, ecm);
             tot += d;
         }
@@ -789,6 +804,21 @@ pub fn choose_planned_move(
         scratch.plain = scratch.scored.iter().filter(|x| bot_sim::boosters::after_failure(me, &scratch.self_cands[x.1]))
             .max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1);
     }
+    if bot_sim::direct::on(bot_sim::direct::KILL24) {
+        // The best 24 once more, with the calculated chance of a kill each way in place of the bonus for a likely one.
+        let mut best: Vec<usize> = (0..scratch.scored.len()).collect();
+        best.sort_by(|&a, &b| scratch.scored[b].0.total_cmp(&scratch.scored[a].0));
+        for &k in best.iter().take(24) {
+            let c = scratch.self_cands[scratch.scored[k].1];
+            set_hyp(&mut hyp, &c);
+            let plain = evaluate_move(cfg, board, emechs, mech_idx, &hyp, &c, focus_target, &[], &mut scratch.los_cache, &out_spotters, share);
+            let exact = {
+                let _now = bot_sim::direct::kills_now();
+                evaluate_move(cfg, board, emechs, mech_idx, &hyp, &c, focus_target, &[], &mut scratch.los_cache, &out_spotters, share)
+            };
+            scratch.scored[k].0 += exact - plain;
+        }
+    }
     scratch
         .scored
         .sort_unstable_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -871,8 +901,7 @@ pub fn choose_planned_move(
             let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let spot_e = if !los_e_to_me.has_los && mech_idx < bot_sim::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
-            let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
-                || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
+            let ecm_e = bot_sim::ecm6::pair(board, mechs, &e_hyp, me);
             let (ed, _, _, _) = memoized(cfg,board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e);
             let (in_me, _, _, _) = memoized(cfg,
                 board,
@@ -881,7 +910,7 @@ pub fn choose_planned_move(
                 13,
                 los_me_to_e,
                 None,
-                is_under_enemy_ecm(board, mechs, me.team, ec.dest) || is_under_enemy_ecm(board, mechs, me.team, me.pos),
+                bot_sim::ecm6::pair(board, mechs, me, &e_hyp),
             );
             let e_arc_to_me = hit_arc(e_hyp.pos, e_hyp.facing, me.pos);
             let mut es = ed * 1.30 - in_me * arc_vulnerability_mult(&e_hyp, e_arc_to_me) * 0.90
@@ -932,7 +961,7 @@ pub fn choose_planned_move(
                     13,
                     los_a_to_e,
                     None,
-                    is_under_enemy_ecm(board, mechs, ally.team, ec.dest) || is_under_enemy_ecm(board, mechs, ally.team, ally.pos),
+                    bot_sim::ecm6::pair(board, mechs, ally, &e_hyp),
                 );
                 let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
                 other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
@@ -944,7 +973,7 @@ pub fn choose_planned_move(
                     13,
                     los_e_to_a,
                     spot_ea,
-                    is_under_enemy_ecm(board, mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(board, mechs, e_hyp.team, ally.pos),
+                    bot_sim::ecm6::pair(board, mechs, &e_hyp, ally),
                 );
                 if e_to_a > other_out {
                     other_out = e_to_a;
@@ -982,9 +1011,9 @@ pub fn choose_planned_move(
                 let los_e_us = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
                 let los_us_e = compute_los(board, hyp.pos, hyp.prone, e_hyp.pos, e_hyp.prone);
                 let ecm_flag =
-                    is_under_enemy_ecm(board, mechs, e_hyp.team, e_hyp.pos) || is_under_enemy_ecm(board, mechs, e_hyp.team, hyp.pos);
+                    bot_sim::ecm6::pair(board, mechs, &e_hyp, &hyp);
                 let ecm_us =
-                    is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos) || is_under_enemy_ecm(board, mechs, hyp.team, e_hyp.pos);
+                    bot_sim::ecm6::pair(board, mechs, &hyp, &e_hyp);
                 let (e_to_us, _, _, _) =
                     memoized(cfg,board, &e_hyp, &hyp, 13, los_e_us, None, ecm_flag);
                 let (us_to_e, _, _, _) =
@@ -1375,36 +1404,12 @@ fn mp_pen_at(h: i32) -> f32 {
     (h / 5).clamp(0, 5) as f32
 }
 #[inline]
-fn p_lt(tn: i32) -> f32 {
-    1.0 - prob_2d6(tn)
-}
-#[inline]
 fn p_shutdown_at(h: i32) -> f32 {
-    if h >= 30 {
-        1.0
-    } else if h >= 26 {
-        p_lt(10)
-    } else if h >= 22 {
-        p_lt(8)
-    } else if h >= 18 {
-        p_lt(6)
-    } else if h >= 14 {
-        p_lt(4)
-    } else {
-        0.0
-    }
+    bot_sim::heat_worth::shutdown_chance(h)
 }
 #[inline]
 fn p_ammo_at(h: i32) -> f32 {
-    if h >= 28 {
-        p_lt(8)
-    } else if h >= 23 {
-        p_lt(6)
-    } else if h >= 19 {
-        p_lt(4)
-    } else {
-        0.0
-    }
+    bot_sim::heat_worth::explosion_chance(h)
 }
 
 fn heat_cost(w: &[f32; NW], end_heat: i32, has_ammo: bool) -> f32 {
@@ -1417,18 +1422,7 @@ fn heat_cost(w: &[f32; NW], end_heat: i32, has_ammo: bool) -> f32 {
 
 /// (base heat this turn excluding weapons, cooling)
 fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
-    let hex = board.get(a.pos);
-    let water_bonus = if hex.water >= 2 || (a.prone && hex.water >= 1) {
-        a.active_heat_sinks.min(6)
-    } else if hex.water == 1 {
-        a.leg_heat_sinks.min(6)
-    } else {
-        bot_sim::ground::snow_cooling(hex, a)
-    };
-    let cooling = (a.base_cooling() as i32) + (water_bonus as i32);
-    let stealth = if a.stealth_active { 10 } else { 0 };
-    let base = (a.heat as i32) + (a.movement_heat as i32) + (a.engine_hits as i32) * 5 + stealth;
-    (base, cooling)
+    bot_sim::queen_planner::heat_base_and_cooling(board, a)
 }
 
 fn salvo_full(
@@ -1452,7 +1446,7 @@ fn salvo_full(
     } else {
         None
     };
-    let ecm = is_under_enemy_ecm(board, mechs, attacker.team, target.pos) || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
+    let ecm = bot_sim::ecm6::pair(board, mechs, attacker, target);
     memoized(cfg,board, attacker, target, cap, los, spot, ecm)
 }
 
@@ -1697,12 +1691,12 @@ pub fn choose_planned_weapons(
             aim: bot_sim::combat::NO_AIM,
             single_mask: 0,
             bin: bot_sim::combat::NO_BIN,
-            other_load: bot_sim::loads::Reload::NONE,
+            other_load: bot_sim::loads::Reload::NONE, x6: Default::default(),
         };
         if let Some(k) = choice[u] {
             let o = opts[u][k];
             d.target_idx = o.t_idx;
-            d.torso_twist = o.twist;
+            d.set_posture(o.twist);
             d.weapon_mask = o.mask;
             let (sec, smask) =
                 select_secondary_split_fire(board, mechs, i, o.t_idx, o.twist, o.mask, o.heat, o.cap, focus);
@@ -1797,8 +1791,10 @@ impl Pose {
 #[derive(PartialEq,Eq,Clone,Copy)]
 struct Query{
     attack:Pose, target:Pose, cap:i32, direct:bool, cover:bool, modifier:i32,
-    light:u8,heavy:u8,woods:u8, spot:Option<i32>, ecm:bool,
-    /// Heat of the target, which counts for a shooter with a plasma weapon.
+    light:u8,heavy:u8,woods:u8, spot:Option<i32>, ecm:bot_sim::ecm6::EcmFlags,
+    // Core p.209. A turn in place has the same TMM as standing still.
+    void_mod: i32,
+    /// Target heat changes the value of plasma and Inferno hits (Core pp.189, 192).
     heat:Option<(u8,u8)>,
 }
 type Salvo=(f32,u32,u8,i8);
@@ -1818,17 +1814,22 @@ impl Memo {
 
 #[inline]
 fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResult,
-        spot:Option<i32>,ecm:bool)->Salvo{
+        spot:Option<i32>,ecm:impl Into<bot_sim::ecm6::EcmFlags>)->Salvo{
+    let ecm=ecm.into();
     let mut c=cfg.memo.borrow_mut();
     let calc=||best_salvo_vs_target_precomputed(board,a,t,cap,los,spot,ecm);
-    if c.slots.is_empty(){return calc()}
+    if c.slots.is_empty()||bot_sim::direct::outside_counts(board,a){return calc()}
     if !los.has_los && spot.is_none(){return calc()}
     // A weapon with a choice of loads chooses by the side it hits; other shots need the side only with partial cover.
-    let side=los.partial_cover||a.weapons[..a.num_weapons as usize].iter().any(|w|!w.wtype.loads().is_empty());
+    let side=los.partial_cover||a.weapons[..a.num_weapons as usize].iter().any(|w|!w.wtype.loads().is_empty())||bot_sim::direct::ams_faces(t);
+    let target_heat = bot_sim::heat_worth::uses_target_heat(a);
+    // The target may just have finished its move on fire or magma.
+    if target_heat && bot_sim::direct::outside_counts(board, t) { return calc(); }
     let q=Query{attack:Pose::of(a,true,false),target:Pose::of(t,false,side),cap,direct:los.has_los,
          cover:los.partial_cover,modifier:los.modifier,light:los.intervening_light,
          heavy:los.intervening_heavy,woods:los.target_woods,spot,ecm,
-         heat:a.weapons[..a.num_weapons as usize].iter().any(|w|w.wtype.is_plasma()).then_some((t.movement_heat,t.outside_heat))};
+         void_mod:bot_sim::stealth6::target_mod(t, 0),
+         heat:target_heat.then_some((t.movement_heat, t.outside_heat))};
     let bits=q.attack.hash()^q.target.hash().rotate_left(23);
     let key=(bits^(bits>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let key=(key^(key>>27)).wrapping_mul(0x94d049bb133111eb);
@@ -1836,11 +1837,16 @@ fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResul
     if let Some((entry,answer))=c.slots[i]{
         if q==entry{
             c.hit+=1;
-            #[cfg(feature="check_hits")]
+            #[cfg(any(feature="check_hits", all(test, feature="play")))]
             {let v=calc();assert_eq!((v.0.to_bits(),v.1,v.2,v.3),(answer.0.to_bits(),answer.1,answer.2,answer.3));}
             return answer;
         }
     }
     c.miss+=1;
     let answer=calc();c.slots[i]=Some((q,answer));answer
+}
+
+#[cfg(test)]
+mod admit5_inferno_cache {
+    include!("queen_cache_heat_checks.rs");
 }

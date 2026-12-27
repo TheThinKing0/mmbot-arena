@@ -1,0 +1,65 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -8624,6 +8624,7 @@
+                         int cur_damage = Math.min(5, damage);
+                         damage = damage - cur_damage;
+                         HitData hit = victim.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
++                        hit.makeMineDamage();
+                         vClearReport.addAll(damageEntity(victim, hit, cur_damage));
+                     }
+                 }
+@@ -9077,6 +9078,7 @@
+                 int cur_damage = Math.min(5, damage);
+                 damage = damage - cur_damage;
+                 HitData hit = entity.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
++                hit.makeMineDamage();
+                 vBoomReport.addAll(damageEntity(entity, hit, cur_damage));
+             }
+             Report.addNewline(vBoomReport);
+--- a/megamek/unittests/megamek/server/totalWarfare/ShieldAndSpikesExceptionsTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/ShieldAndSpikesExceptionsTest.java
+@@ -38,6 +38,7 @@
+ import java.lang.reflect.Method;
+ import java.util.ArrayDeque;
+ import java.util.Deque;
++import java.util.Vector;
+ 
+ import megamek.common.HitData;
+ import megamek.common.MMRandom;
+@@ -50,6 +51,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ILocationExposureStatus;
+@@ -240,4 +242,28 @@
+         assertEquals(toTarget, targetBefore - points(target));
+         assertEquals(toAttacker, attackerBefore - points(attacker));
+     }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, true, 10", "CORE, false, 10", "TW, true, 0", "TW, false, 0" })
++    void mineDetonations(String rules, boolean vibrabomb, int damage) throws Exception {
++        setUp(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        MiscMounted guard = shield();
++        guard.setMode("Active");
++        int before = points(target);
++        int type = vibrabomb ? Minefield.TYPE_VIBRABOMB : Minefield.TYPE_CONVENTIONAL;
++        Minefield mine = Minefield.createMinefield(target.getPosition(), attacker.getOwnerId(), type, 10);
++        // Every die shows four, so both groups strike the left leg.
++        if (vibrabomb) {
++            Method explode = TWGameManager.class.getDeclaredMethod("explodeVibrabomb", Minefield.class,
++                  Vector.class, Integer.class);
++            explode.setAccessible(true);
++            explode.invoke(gameManager, mine, new Vector<>(), null);
++        } else {
++            // Only infantry get this order in the client. Exercise the same damage path with a shield.
++            target.setClearingMinefield(true);
++            gameManager.clearMinefield(mine, target, 13, 12, new Vector<>());
++        }
++        assertEquals(damage, before - points(target));
++        assertEquals(rules.equals("CORE") ? 0 : 2, guard.getDamageTaken());
++    }
+ }

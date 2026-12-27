@@ -120,7 +120,13 @@ pub fn fatal_head(target: usize) -> bool {
 /// The units that the last volley could have killed through the head, each with that chance.
 pub fn take_fatal_heads() -> Vec<(usize, f64)> { HEADS.with(|h| h.take()).into_iter().map(|(i, lives)| (i, 1.0 - lives)).collect() }
 
-pub fn begin_volley() { if mode().is_some_and(|m| m.expect) { OWED.with(|o| o.borrow_mut().clear()); } }
+pub fn begin_volley() {
+    if let Some(m) = mode() {
+        if m.expect { OWED.with(|o| o.borrow_mut().clear()); }
+        // A discarded or aborted volley must not change the next sample.
+        if m.heads { HEADS.with(|h| h.borrow_mut().clear()); }
+    }
+}
 /// Of a unit's shots at one target as many hit as expected, give or take one, each with its own chance: a roll that hits or misses.
 #[inline]
 pub fn expected_hit(shooter: usize, target: usize, tn: i32) -> Option<i32> {
@@ -198,6 +204,14 @@ mod tests {
         }
     }
     #[test]
+    fn discarded_luck_volleys_do_not_add_head_kills_to_the_next_ending() {
+        let _on = Keyed::enter(Some(Mode { heads: true, ..keyed(5) }));
+        for _ in 0..8 { begin_volley(); assert!(fatal_head(0)); }
+        begin_volley();
+        assert!(fatal_head(1));
+        assert_eq!(take_fatal_heads(), vec![(1, 1.0 - 35.0 / 36.0)]);
+    }
+    #[test]
     fn expected_hits_keep_every_chance() {
         let mut hits = [0u32; 6];
         for key in 0..6000 {
@@ -212,4 +226,15 @@ mod tests {
         let sum: u32 = (0..20000).map(|_| u32::from(expected_cluster(20, 0, false, &mut r).unwrap())).sum();
         assert!((f64::from(sum) / 20000.0 - f64::from(crate::mech::expected_cluster_hits(20, 0))).abs() < 0.02);
     }
+}
+
+// SplitMix64 derives common random streams per repetition and phase; the seed holds no actor, destination or turn.
+pub fn evaluation_stream(seed: u64, rep: usize, phase: usize) -> Rng {
+    // Preserve the existing streams for phases 0..15. Put extra blocks of 16 in the high
+    // bits, leaving the repetition field independent of the approach unit (up to 48 Meks).
+    let index = ((phase as u64 >> 4) << 60) | ((rep as u64) << 4) | (phase as u64 & 15);
+    let mut x = seed.wrapping_add((index + 1).wrapping_mul(0x9e3779b97f4a7c15));
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    Rng::new(x ^ (x >> 31))
 }

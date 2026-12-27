@@ -1,0 +1,312 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -542,4 +542,14 @@ public abstract class RulesPhysical {
+     public HitData physicalHit(Entity target, HitData hit) {
+         return hit;
+     }
++
++    /** Armor remaining for physical damage comparisons, including partial pips under Core. */
++    public int remainingPhysicalArmor(Entity target, HitData hit) {
++        return target.getArmor(hit);
++    }
++
++    /** Structure remaining for physical damage comparisons, including partial pips under Core. */
++    public int remainingPhysicalStructure(Entity target, HitData hit) {
++        return target.getInternal(hit);
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -285,6 +285,15 @@ public class CoreRulesPhysical extends RulesPhysical {
+             for (Mounted<?> m : entity.getMisc()) {
+                 if (m.getType().hasFlag(MiscType.F_SPIKES) && (m.getLocation() == loc)) {
+                     m.setHit(true);
++                    if (entity instanceof Mek mek) {
++                        // Record the critical now. applyDamage destroys both mount and slot at phase end.
++                        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(loc); slot++) {
++                            CriticalSlot critical = mek.getCritical(loc, slot);
++                            if ((critical != null) && ((critical.getMount() == m) || (critical.getMount2() == m))) {
++                                critical.setHit(true);
++                            }
++                        }
++                    }
+                 }
+             }
+         }
+@@ -646,4 +655,22 @@ public class CoreRulesPhysical extends RulesPhysical {
+         }
+         return hit;
+     }
++
++    /** {@inheritDoc} */
++    @Override
++    public int remainingPhysicalArmor(Entity target, HitData hit) {
++        if (target instanceof Mek mek) {
++            return Math.max(0, 2 * mek.getArmor(hit) - (mek.isHardenedArmorDamaged(hit) ? 1 : 0));
++        }
++        return super.remainingPhysicalArmor(target, hit);
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public int remainingPhysicalStructure(Entity target, HitData hit) {
++        if ((target instanceof Mek mek) && mek.hasReinforcedStructure(hit.getLocation())) {
++            return mek.getReinforcedStructureCapacity(hit.getLocation());
++        }
++        return super.remainingPhysicalStructure(target, hit);
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -3292,8 +3292,8 @@ public class TWDamageManager implements IDamageManager {
+         if ((hit.getEffect() & HitData.EFFECT_VEHICLE_MOVE_DAMAGED) == HitData.EFFECT_VEHICLE_MOVE_DAMAGED) {
+             reportVec.addAll(manager.vehicleMotiveDamage((Tank) entity, hit.getMotiveMod()));
+         }
+-        // Damage from any source can break spikes
+-        if (ChargeAttackAction.hasSpikes(entity, hit.getLocation()) && manager.canSpikesBreak(entity)) {
++        // Core limits break checks to the charger using spikes.
++        if (ChargeAttackAction.hasSpikes(entity, hit.getLocation()) && manager.canSpikesBreak(entity, hit)) {
+             reportVec.add(manager.checkBreakSpikes(entity, hit.getLocation()));
+         }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -329,6 +329,7 @@ public class TWGameManager extends AbstractGameManager {
+ 
+     private int strikesWithSpikes = Entity.NONE;
+     private int pointsBeforeSpikes;
++    private HitData spikeHit;
+ 
+     public TWGameManager() {
+         EquipmentType.initializeTypes();
+@@ -15701,11 +15702,12 @@ public class TWGameManager extends AbstractGameManager {
+ 
+                 DamageType damageType = DamageType.NONE;
+                 final boolean shielded = isBehindShield(te, hit);
+-                final int armorBefore = te.getArmor(hit);
+-                final int structureBefore = te.getInternal(hit);
++                var physical = Game.rulesManager.getRulesPhysical();
++                final int armorBefore = physical.remainingPhysicalArmor(te, hit);
++                final int structureBefore = physical.remainingPhysicalStructure(te, hit);
+                 addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
+-                damagedOnlyArmor = !shielded && (te.getArmor(hit) < armorBefore)
+-                      && (te.getInternal(hit) == structureBefore);
++                damagedOnlyArmor = !shielded && (physical.remainingPhysicalArmor(te, hit) < armorBefore)
++                      && (physical.remainingPhysicalStructure(te, hit) == structureBefore);
+                 if (target instanceof VTOL) {
+                     // destroy rotor
+                     addReport(applyCriticalHit(te,
+@@ -17432,10 +17434,15 @@ public class TWGameManager extends AbstractGameManager {
+             }
+             if (ChargeAttackAction.SPIKES.equals(weapon)) {
+                 strikesWithSpikes = ae.getId();
+-                pointsBeforeSpikes = ae.getTotalArmor() + ae.getTotalInternal();
++                spikeHit = hit;
++                pointsBeforeSpikes = pointsAtSpikes(ae, hit);
++            }
++            try {
++                addReport(damageEntity(ae, hit, cluster, false, DamageType.NONE, false, false, throughFront));
++            } finally {
++                strikesWithSpikes = Entity.NONE;
++                spikeHit = null;
+             }
+-            addReport(damageEntity(ae, hit, cluster, false, DamageType.NONE, false, false, throughFront));
+-            strikesWithSpikes = Entity.NONE;
+         }
+ 
+         // Damage to target
+@@ -34491,6 +34498,28 @@ public class TWGameManager extends AbstractGameManager {
+         addReport(r);
+     }
+ 
++    private static int pointsAtSpikes(Entity entity, HitData hit) {
++        var physical = Game.rulesManager.getRulesPhysical();
++        if ((entity instanceof Mek) && physical.areSpikesUsedByChoice()) {
++            return physical.remainingPhysicalArmor(entity, hit) + physical.remainingPhysicalStructure(entity, hit);
++        }
++        return entity.getTotalArmor() + entity.getTotalInternal();
++    }
++
++    /** Core p.196: only the charger's own group can break its spikes, once, where it landed. */
++    boolean canSpikesBreak(Entity entity, HitData hit) {
++        if (!Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice()) {
++            return true;
++        }
++        if ((strikesWithSpikes != entity.getId()) || (entity instanceof Mek && spikeHit != hit)
++              || (pointsAtSpikes(entity, hit) >= pointsBeforeSpikes)) {
++            return false;
++        }
++        return !(entity instanceof Mek) || entity.getMiscEquipment(MiscType.F_SPIKES).stream()
++              .anyMatch(m -> (m.getLocation() == hit.getLocation()) && !m.isHit()
++                    && !m.isDestroyed() && !m.isMissing());
++    }
++
+     /**
+      * Check if spikes get broken in the given location
+      *
+@@ -34499,12 +34528,6 @@ public class TWGameManager extends AbstractGameManager {
+      *
+      * @return A report showing the results of the roll
+      */
+-    /** Whether damage may break the spikes of this unit now; Core p.196: only if they are used in its charge */
+-    boolean canSpikesBreak(Entity entity) {
+-        return !Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice() || ((strikesWithSpikes == entity.getId())
+-              && (entity.getTotalArmor() + entity.getTotalInternal() < pointsBeforeSpikes));
+-    }
+-
+     Report checkBreakSpikes(Entity e, int loc) {
+         return Game.rulesManager.getRulesPhysical().checkBreakSpikes(e, loc);
+     }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SpikesAndHalfMarksTest.java
+@@ -0,0 +1,150 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertSame;
++
++import megamek.common.CriticalSlot;
++import megamek.common.HitData;
++import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.Mounted;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.90, 194, 196, 201-202. Five points against spikes become one. */
++class SpikesAndHalfMarksTest {
++    private static final int LT = Mek.LOC_LEFT_TORSO;
++    private CoreMeleeHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules) {
++        h = new CoreMeleeHarness(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE,
++              "Wolverine WVR-6R", "Archer ARC-2R");
++        h.attacker.setWeight(25);
++        h.target.setWeight(50);
++    }
++
++    private void charge(int face) {
++        h.attacker.delta_distance = 1;
++        ToHitData toHit = new ToHitData(2, "charge");
++        toHit.setSideTable(ToHitData.SIDE_FRONT);
++        h.dice.next(4, 4, face, 6, 1, 3, 4);
++        h.manager.resolveChargeDamage(h.attacker, h.target, toHit, 0, ChargeAttackAction.SPIKES);
++    }
++
++    private long reports(int id) {
++        return h.manager.getMainPhaseReport().stream().filter(r -> r.messageId == id).count();
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, 1, true", "CORE, 2, false", "TW, 6, false" })
++    void lastCluster(String rules, int face, boolean brokenSlot) throws Exception {
++        place(rules);
++        Mounted<?> spikes = CoreMeleeHarness.mountInSlot(h.attacker, "Spikes", LT);
++        CriticalSlot slot = h.attacker.getCritical(LT, h.attacker.getNumberOfCriticalSlots(LT) - 1);
++        assertSame(spikes, slot.getMount());
++        charge(face);
++        assertEquals(brokenSlot, slot.isHit());
++        assertEquals(!brokenSlot, slot.isHittable());
++        // TW breaks the mount on 2D6 = 12 and leaves the slot alone.
++        assertEquals(brokenSlot || rules.equals("TW"), spikes.isHit());
++        if (rules.equals("CORE")) {
++            assertEquals(1, reports(4335));
++        }
++        h.attacker.applyDamage();
++        assertEquals(brokenSlot, slot.isDestroyed());
++        if (rules.equals("CORE")) {
++            assertEquals(brokenSlot, spikes.isDestroyed());
++            assertEquals(brokenSlot ? 0 : 1, ChargeAttackAction.spikeClusters(h.attacker));
++        }
++    }
++
++    @Test
++    void aSecondGroupCannotBreakTheSameClusterTwice() throws Exception {
++        place("CORE");
++        h.target.setWeight(100);
++        CoreMeleeHarness.mountInSlot(h.attacker, "Spikes", LT);
++        h.attacker.delta_distance = 1;
++        ToHitData toHit = new ToHitData(2, "charge");
++        toHit.setSideTable(ToHitData.SIDE_FRONT);
++        h.dice.next(4, 4, 1, 4, 4, 3, 4, 3, 4);
++        h.manager.resolveChargeDamage(h.attacker, h.target, toHit, 0, ChargeAttackAction.SPIKES);
++        assertEquals(1, reports(4440));
++        assertEquals(0, reports(4445));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "true, 1", "false, 0" })
++    void selfGroup(boolean hardened, int rolls) throws Exception {
++        place("CORE");
++        CoreMeleeHarness.mountInSlot(h.attacker, "Spikes", LT);
++        h.attacker.setArmorType(hardened ? EquipmentType.T_ARMOR_HARDENED : EquipmentType.T_ARMOR_FERRO_LAMELLOR, LT);
++        int before = h.attacker.getArmor(LT);
++        charge(1);
++        assertEquals(before, h.attacker.getArmor(LT));
++        assertEquals(hardened, h.attacker.isHardenedArmorDamaged(new HitData(LT)));
++        assertEquals(rolls, reports(4440));
++        assertEquals(0, reports(4445));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "true, 1", "false, 0" })
++    void lanceSwing(boolean hardened, int checks) throws Exception {
++        place("CORE");
++        CoreMeleeHarness.mount(h.attacker, "IS Lance", Mek.LOC_RIGHT_ARM);
++        CoreMeleeHarness.mountInSlot(h.target, "Spikes", LT);
++        h.target.setArmorType(hardened ? EquipmentType.T_ARMOR_HARDENED : EquipmentType.T_ARMOR_FERRO_LAMELLOR, LT);
++        int before = h.target.getArmor(LT);
++        h.dice.next(6, 6, 4, 4, 4, 5, 1, 1);
++        h.resolve(new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, (MiscMounted) h.attacker.getClubs().getFirst(),
++              ToHitData.HIT_NORMAL, false));
++        assertEquals(before, h.target.getArmor(LT));
++        assertEquals(hardened, h.target.isHardenedArmorDamaged(new HitData(LT)));
++        assertEquals(checks, reports(4021));
++        assertEquals(checks, h.target.getOInternal(LT) - h.target.getInternal(LT));
++    }
++}

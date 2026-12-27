@@ -3,7 +3,7 @@
 //! critical hit check of the failure is made at the end of its movement.
 use crate::combat::prob_2d6;
 use crate::hex::Board;
-use crate::mech::{escalating_failure_tn, CritSlot, Mech, LOC_CT, LOC_LL, LOC_RL};
+use crate::mech::{escalating_failure_tn, CritSlot, Mech, LOC_CT, LOC_LA, LOC_LL, LOC_RA, LOC_RL};
 use crate::movement::MoveCandidate;
 use crate::rng::Rng;
 
@@ -49,9 +49,9 @@ fn on() -> bool {
     crate::game_rules::on(crate::game_rules::COCKPITS_AND_BOOSTERS)
 }
 
-/// The devices the unit can activate now, as bits.
-pub fn ready(m: &Mech) -> u8 {
-    if !on() || m.moved_this_turn || m.mid_move() || m.walk_on != 0 || m.boosters.iter().any(|b| b.used) {
+/// The devices the unit can activate now, as bits. `on_entry`: also as it walks onto the map (`BOOSTED_WALK_ON`; Core pp.204, 224).
+pub fn ready(m: &Mech, on_entry: bool) -> u8 {
+    if !on() || m.moved_this_turn || m.mid_move() || m.walk_on != 0 && !on_entry || m.boosters.iter().any(|b| b.used) {
         return 0;
     }
     (0..2).filter(|&k| m.boosters[k].works).map(|k| 1 << k).sum()
@@ -62,8 +62,8 @@ pub fn run_mp(m: &Mech, n: u32) -> u8 {
     let walk = m.effective_walk_mp();
     match n {
         0 => m.effective_run_mp(),
-        1 => walk.saturating_mul(2),
-        _ => walk.saturating_mul(2).saturating_add(walk.div_ceil(2)),
+        1 => walk.saturating_mul(2).saturating_sub(crate::armour6::run_penalty(m)),
+        _ => walk.saturating_mul(2).saturating_add(walk.div_ceil(2)).saturating_sub(crate::armour6::run_penalty(m)),
     }
 }
 
@@ -74,7 +74,12 @@ pub fn run_limit(m: &Mech) -> u8 {
 
 /// How many devices a move needs beyond the plain run, with their Running MP: one, then both.
 pub(crate) fn tiers(m: &Mech) -> impl Iterator<Item = (u8, u8)> + use<> {
-    let have = ready(m).count_ones();
+    tiers_with(m, ready(m, false))
+}
+
+/// The same for the devices `have`, as `ready` gives them.
+pub(crate) fn tiers_with(m: &Mech, have: u8) -> impl Iterator<Item = (u8, u8)> + use<> {
+    let have = have.count_ones();
     let plain = m.effective_run_mp();
     let limits = [(MASC, run_mp(m, 1)), (BOTH, run_mp(m, 2))];
     let mut below = plain;
@@ -88,7 +93,10 @@ pub(crate) fn tiers(m: &Mech) -> impl Iterator<Item = (u8, u8)> + use<> {
 /// The menu so far marks a move that needs one device with `MASC`. Name the device: if the unit has both, either one or,
 /// against a failure, both.
 pub(crate) fn name_devices(m: &Mech, out: &mut Vec<MoveCandidate>) {
-    let have = ready(m);
+    name_devices_of(ready(m, false), out);
+}
+
+pub(crate) fn name_devices_of(have: u8, out: &mut Vec<MoveCandidate>) {
     if have == SUPERCHARGER {
         out.iter_mut().filter(|c| c.boost != 0).for_each(|c| c.boost = SUPERCHARGER);
     } else if have == BOTH {
@@ -168,7 +176,11 @@ pub(crate) fn settle(board: &Board, m: &mut Mech, rng: &mut Rng) {
             continue;
         }
         // Core pp.81, 204: the leg by the front column of the Kick Location Table, 1-3 right, 4-6 left (Core patch 0263)
-        let leg = if 1 << k == MASC { crate::combat::roll_kick_location(crate::los::Arc::Front, rng) } else { LOC_CT };
+        let mut leg = if 1 << k == MASC { crate::combat::roll_kick_location(crate::los::Arc::Front, rng) } else { LOC_CT };
+        // One of a quad's four legs (Core p.204, "one random leg"; reading Q-R3): the side, then front or rear.
+        if m.is_quad() && 1 << k == MASC && rng.d6() <= 3 {
+            leg = if leg == LOC_LL { LOC_LA } else { LOC_RA };
+        }
         for _ in 0..hits {
             if 1 << k == MASC {
                 crate::combat::apply_random_crit_in_loc(board, m, leg, true, rng);
@@ -215,7 +227,13 @@ fn leg_loss(m: &Mech, leg: usize, slots: &[usize], worth: f32) -> f32 {
     let mut hit = *m;
     let (side, mut roll, mut blast) = (usize::from(leg == LOC_RL), false, 0.0);
     for &s in slots {
-        match m.crits[leg][s] {
+        let slot = m.crits[leg][s];
+        if matches!(leg, LOC_LA | LOC_RA) && matches!(slot, CritSlot::Hip | CritSlot::UpperLeg | CritSlot::LowerLeg | CritSlot::Foot) {
+            crate::quad6::hit_front_leg(&mut hit, leg, slot);
+            roll |= slot != CritSlot::Foot;
+            continue;
+        }
+        match slot {
             CritSlot::Hip => (hit.leg_hip_hit[side], roll) = (true, true),
             CritSlot::UpperLeg | CritSlot::LowerLeg => {
                 hit.leg_upper_lower_hits[side] += 1;
@@ -249,7 +267,8 @@ pub fn failure_cost(m: &Mech, k: usize) -> f32 {
         }).sum::<f32>() + worth * HITS[0] * device;
     }
     let mut loss = 0.0;
-    for leg in [LOC_LL, LOC_RL] {
+    let legs = crate::quad6::legs(m);
+    for &leg in legs {
         let open: Vec<usize> = (0..m.crit_counts[leg] as usize).filter(|&s| !m.crit_hit[leg][s] && m.crits[leg][s] != CritSlot::Empty).collect();
         if m.leg_unusable(leg) || open.is_empty() {
             continue;
@@ -264,7 +283,7 @@ pub fn failure_cost(m: &Mech, k: usize) -> f32 {
                 sums[n].1 += 1.0;
             }
         }
-        loss += 0.5 * (1..4).map(|n| { let (sum, sets) = sums[n.min(open.len())]; HITS[n] * sum / sets }).sum::<f32>();
+        loss += 1.0 / legs.len() as f32 * (1..4).map(|n| { let (sum, sets) = sums[n.min(open.len())]; HITS[n] * sum / sets }).sum::<f32>();
     }
     loss.min(worth)
 }

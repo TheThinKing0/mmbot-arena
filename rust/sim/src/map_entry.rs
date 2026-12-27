@@ -59,7 +59,18 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
         let restricted = m.has_hip_or_leg_level_restriction();
         let edge = edge_hexes(board, m.walk_on - 1);
         let n_hexes = board.width as usize * board.height as usize;
-        for (mode, limit, heat) in [(MoveMode::Walk, walk, 1u8), (MoveMode::Run, m.effective_run_mp(), 2)] {
+        // After a failed booster the unit chooses again, a run and nothing else (Core pp.44, 204).
+        let again = chooses_again(board, m);
+        let mut ways = if again {
+            vec![(MoveMode::Run, crate::boosters::run_limit(m), 2, 0)]
+        } else {
+            vec![(MoveMode::Walk, walk, 1u8, 0u8), (MoveMode::Run, m.effective_run_mp(), 2, 0)]
+        };
+        let devices = crate::boosters::ready(m, board.switches.on(crate::equipment_switches::BOOSTED_WALK_ON));
+        ways.extend(crate::boosters::tiers_with(m, devices).map(|(boost, mp)| (MoveMode::Run, mp, 2, boost)));
+        // The MP that a cheaper way has: walking, a plain run, a run with one device.
+        let mut below = if again { 0 } else { walk };
+        for (mode, limit, heat, boost) in ways {
             let limit = limit.min(RunPath::MAX_MP);
             let starts: Vec<(usize, u8, bool)> = edge
                 .iter()
@@ -82,16 +93,20 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
                 for facing in 0..6u8 {
                     let (mp, hexes, water, path) = scratch.ground_paths.best(h * 6 + facing as usize);
                     // running within the walking MP is dominated (more heat, same modifiers)
-                    if mp == u8::MAX || (mode == MoveMode::Run && mp <= walk) {
+                    if mp == u8::MAX || (mode == MoveMode::Run && mp <= below) {
                         continue;
                     }
                     out.push(MoveCandidate {
                         dest, facing, mode, hexes_moved: hexes, mp_spent: mp, heat, attempt_stand: false,
-                        end_prone: false, entered_water: water, run_path: path, boost: 0,
+                        end_prone: false, entered_water: water, run_path: path, boost, x6: Default::default(),
                     });
                 }
             }
+            if mode == MoveMode::Run {
+                below = limit;
+            }
         }
+        crate::boosters::name_devices_of(devices, out);
     }
     if enters {
         minimum_entries(board, mechs, idx, scratch, out);
@@ -100,7 +115,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
     if out.is_empty() {
         out.push(MoveCandidate {
             dest: m.pos, facing: m.facing, mode: MoveMode::Stationary, hexes_moved: 0, mp_spent: 0, heat: 0,
-            attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath::default(), boost: 0,
+            attempt_stand: false, end_prone: false, entered_water: false, run_path: RunPath::default(), boost: 0, x6: Default::default(),
         });
     }
 }
@@ -109,7 +124,8 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
 /// not have the MP normally required". It is a run, and the only thing the unit does; it stands there with any facing.
 fn minimum_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
     let m = &mechs[idx];
-    let run = m.effective_run_mp().min(RunPath::MAX_MP);
+    let full = if chooses_again(board, m) { crate::boosters::run_limit(m) } else { m.effective_run_mp() };
+    let run = full.min(RunPath::MAX_MP);
     if m.is_immobile() || run == 0 || m.prone {
         return;
     }
@@ -119,7 +135,7 @@ fn minimum_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
         for facing in 0..6u8 {
             out.push(MoveCandidate {
                 dest: e, facing, mode: MoveMode::Run, hexes_moved: 1, mp_spent: cost, heat: 2, attempt_stand: false,
-                end_prone: false, entered_water: board.get(e).water > 0, run_path: RunPath::default(), boost: 0,
+                end_prone: false, entered_water: board.get(e).water > 0, run_path: RunPath::default(), boost: 0, x6: Default::default(),
             });
         }
     }
@@ -168,7 +184,7 @@ fn jump_on_hexes(d: u8) -> u8 {
 fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
     let m = &mechs[idx];
     let mp = m.effective_jump_mp().min(RunPath::MAX_MP);
-    if m.is_immobile() || mp == 0 || m.prone {
+    if m.is_immobile() || mp == 0 || m.prone || chooses_again(board, m) {
         return;
     }
     prepare_occupancy(board, mechs, idx, scratch);
@@ -187,7 +203,7 @@ fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScr
         }
     }
     let band = |h: u8| MoveCandidate::tmm_for(MoveMode::Jump, h);
-    let heat = |h: u8| m.jump_heat(h);
+    let heat = |h: u8| crate::build6::movement_heat(m, MoveMode::Jump, h);
     for (h, &bits) in reach.iter().enumerate() {
         if bits == 0 || scratch.occupied_any[h] || board.hexes[h].pit {
             continue;
@@ -206,7 +222,7 @@ fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScr
             for facing in 0..6u8 {
                 out.push(MoveCandidate {
                     dest, facing, mode: MoveMode::Jump, hexes_moved: k, mp_spent: k, heat: heat(k), attempt_stand: false,
-                    end_prone: false, entered_water: board.get(dest).water > 0, run_path: RunPath::default(), boost: 0,
+                    end_prone: false, entered_water: board.get(dest).water > 0, run_path: RunPath::default(), boost: 0, x6: Default::default(),
                 });
             }
         }
@@ -251,7 +267,7 @@ fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -
     if m.walk_on != 0 && mv.mode == MoveMode::Jump && mv.hexes_moved > 0 {
         let d = mv.hexes_moved - 1;
         return edge_hexes(board, m.walk_on - 1).into_iter().map(|e| (e, jump_mp_from(board, m, e)))
-            .find(|&(e, mp)| e.distance(mv.dest) == i32::from(d) && d < mp && !others.iter().any(|o| o.alive && o.walk_on == 0 && o.pos == e) && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
+            .find(|&(e, mp)| e.distance(mv.dest) == i32::from(d) && d < mp && !others.iter().any(|o| o.pos == e && crate::displace::occupies_ground(o)) && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
             .map(|(e, _)| (e, mv.facing));
     }
     if m.walk_on == 0 || !matches!(mv.mode, MoveMode::Walk | MoveMode::Run) {
@@ -284,9 +300,18 @@ pub fn at_origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[M
     Some((u, e))
 }
 
+/// A booster failed as the unit walked onto the map: it chooses its entry again. Only `BOOSTED_WALK_ON` lets it use one there.
+#[inline]
+pub(crate) fn chooses_again(board: &Board, m: &Mech) -> bool {
+    m.run_only && m.walk_on != 0 && board.switches.on(crate::equipment_switches::BOOSTED_WALK_ON)
+}
+
 /// Execute a walk-on move: enter (a run into water and any step into rubble roll there, Core pp.45, 113, 122), then continue as in an open window.
 /// A unit with no entry is destroyed (p.37).
 pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, rng: &mut Rng, paid: &mut u8) {
+    if chooses_again(board, &mechs[idx]) {
+        mechs[idx].run_only = false; // the new choice is made
+    }
     let Some((e, f)) = origin_beside(board, &mechs[idx], &mv, mechs) else {
         let m = &mut mechs[idx];
         m.walk_on = 0;
@@ -316,8 +341,7 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
         m.moved_this_turn = true;
     }
     let h = board.get(e);
-    let legs = |m: &Mech| [crate::mech::LOC_LL, crate::mech::LOC_RL].map(|l| m.leg_unusable(l));
-    let before = legs(&mechs[idx]);
+    let before = crate::quad6::legs_lost(&mechs[idx]);
     if h.rubble && !crate::combat::roll_psr_at(board, &mechs[idx], e, 0, rng)
         || mv.mode == MoveMode::Run && h.water > 0 && !crate::ground::roll_into_water(board, &mechs[idx], e, rng)
         || crate::combat::walk_on_floods(board, &mut mechs[idx])
@@ -327,7 +351,7 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
         crate::combat::apply_fall(board, &mut mechs[idx], 0, true, rng);
         let m = &mechs[idx];
         // As in `move_window::apply`: a leg lost on the way ends the move
-        if m.alive && legs(m) == before && !m.is_immobile() && cost < crate::move_window::mode_limit(m) {
+        if m.alive && crate::quad6::legs_lost(m) == before && !m.is_immobile() && cost < crate::move_window::mode_limit(m) {
             mechs[idx].mwin = Some(MoveWindow { paid: cost, backward: false, entered: NO_DIR });
             crate::move_rules::count(crate::move_rules::C_WINDOW);
         } else {

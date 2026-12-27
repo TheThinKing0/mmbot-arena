@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs MMBot Arena 0.1.3, or with -CheckOnly checks that everything needed is present.
+    Installs MMBot Arena 0.1.4, or with -CheckOnly checks that everything needed is present.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 # Under -File, Windows PowerShell leaves $PSScriptRoot empty in parameter defaults.
 if (!$PackageDir) { $PackageDir = $PSScriptRoot }
 
-$ReleaseVersion = '0.1.3'
+$ReleaseVersion = '0.1.4'
 $RequiredBots = @('bots/queen.exe', 'bots/council.exe')
 
 function Get-Sha256Hex([string]$Path) {
@@ -68,7 +68,7 @@ function Find-SystemJava21 {
 
 $manifestPath = Join-Path $PackageDir 'manifest.json'
 if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.1.3 folder."
+    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.1.4 folder."
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([string]$manifest.version -cne $ReleaseVersion) {
@@ -83,9 +83,30 @@ $dataMark = Join-Path $InstallDir 'game-data-complete.txt'
 function Test-Link([string]$Path) {
     (Test-Path -LiteralPath $Path) -and [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
+function Assert-GameData([string]$Folder) {
+    foreach ($asset in @('images/hexes/defaulthexset.txt', 'images/hexes/atmospheric.tileset', 'universe/eras.xml', 'sounds/call.wav')) {
+        if (!(Test-Path -LiteralPath (Join-Path $Folder $asset) -PathType Leaf)) {
+            throw "Not an unpacked MegaMek data folder: $Folder"
+        }
+    }
+    $factions = Join-Path $Folder 'universe/factions'
+    if (!(Test-Path -LiteralPath (Join-Path $Folder 'boards') -PathType Container) -or
+        !(Test-Path -LiteralPath $factions -PathType Container) -or
+        !(Get-ChildItem -LiteralPath $factions -File -Recurse | Select-Object -First 1)) {
+        throw "Not an unpacked MegaMek data folder: $Folder"
+    }
+    if (!(Get-ChildItem -LiteralPath (Join-Path $Folder 'mekfiles/meks') -File -Filter '*.mtf' -Recurse | Select-Object -First 1)) {
+        throw "Game data at $Folder does not contain unpacked .mtf files under mekfiles\meks."
+    }
+}
 $haveData = !(Test-Link $dstData) -and (Test-Path -LiteralPath $dstData)
 if ($haveData -and !(Test-Path -LiteralPath $dataMark -PathType Leaf)) {
     throw "$dstData is not a complete copy made by this installer. Rename or delete it, or choose another -InstallDir."
+}
+$replaceData = $false
+if ($haveData -and $GameData) {
+    try { Assert-GameData $dstData }
+    catch { $haveData = $false; $replaceData = $true }
 }
 if ($haveData) {
     if ($GameData -and !$CheckOnly) { Write-Host "Keeping the game data that is already in $dstData." }
@@ -131,14 +152,6 @@ foreach ($botRel in $RequiredBots) {
     Assert-Sha256 (Join-Path $PackageDir $botRel) ([string]$prop.Value) "bot executable $botRel"
 }
 
-function Assert-GameData([string]$Folder) {
-    if (!(Test-Path -LiteralPath (Join-Path $Folder 'images/hexes/defaulthexset.txt') -PathType Leaf)) {
-        throw "Not an unpacked MegaMek data folder: $Folder"
-    }
-    if (!(Get-ChildItem -LiteralPath (Join-Path $Folder 'mekfiles/meks') -File -Filter '*.mtf' -Recurse | Select-Object -First 1)) {
-        throw "Game data at $Folder does not contain unpacked .mtf files under mekfiles\meks."
-    }
-}
 if ($GameData) { Assert-GameData $GameData }
 
 if (!$JavaLibraries -or !(Test-Path -LiteralPath $JavaLibraries -PathType Container)) {
@@ -147,6 +160,18 @@ if (!$JavaLibraries -or !(Test-Path -LiteralPath $JavaLibraries -PathType Contai
 foreach ($dep in $manifest.dependencies) {
     $depName = [string]$dep.name
     Assert-Sha256 (Join-Path $JavaLibraries $depName) ([string]$dep.sha256) "library $depName"
+}
+
+$requiredLaunchers = @('Launch-Unified.ps1', 'Play-MMBot-Arena.cmd')
+foreach ($launcher in $requiredLaunchers) {
+    $path = Join-Path $PackageDir $launcher
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path" }
+}
+$settings = Join-Path $InstallDir 'mmconf'
+if (!(Test-Path -LiteralPath $settings)) { $settings = Join-Path $PackageDir 'Runtime/mmconf' }
+foreach ($item in @('skins/defaultSkin.xml', 'milestoneReleases.yml')) {
+    $path = Join-Path $settings $item
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing configuration asset: $path" }
 }
 
 $data = $manifest.game_data
@@ -271,15 +296,6 @@ foreach ($d in @($InstallDir, $dstBots, $dstLib, $dstHome)) {
     [void][IO.Directory]::CreateDirectory($d)
 }
 
-Copy-Item -LiteralPath $srcJar -Destination (Join-Path $InstallDir $jarName) -Force
-foreach ($botRel in $RequiredBots) {
-    Copy-Item -LiteralPath (Join-Path $PackageDir $botRel) -Destination (Join-Path $InstallDir $botRel) -Force
-}
-foreach ($dep in $manifest.dependencies) {
-    $depName = [string]$dep.name
-    Copy-Item -LiteralPath (Join-Path $JavaLibraries $depName) -Destination (Join-Path $dstLib $depName) -Force
-}
-
 # Remove the libraries that the version installed here before had listed in its manifest.json and this one does not have.
 # A file that is not in that list, or was changed since, stays. One that is in use stays too: the launcher ignores it.
 $dstManifest = Join-Path $InstallDir 'manifest.json'
@@ -293,25 +309,26 @@ if ((Test-Path -LiteralPath $dstManifest -PathType Leaf) -and !(Test-Link $dstLi
     }
 }
 $newNames = @($manifest.dependencies | ForEach-Object { [string]$_.name })
-foreach ($dep in $oldLibraries) {
-    $oldFile = Join-Path $dstLib $dep.name
-    if ($newNames -notcontains $dep.name -and (Test-Path -LiteralPath $oldFile -PathType Leaf) -and
-        !(Test-Link $oldFile) -and (Get-Sha256Hex $oldFile) -ceq $dep.sha256) {
-        Remove-Item -LiteralPath $oldFile -Force -ErrorAction SilentlyContinue
-    }
-}
-
 $srcRuntime = Join-Path $PackageDir 'Runtime'
 $dstMmConf = Join-Path $InstallDir 'mmconf'
 if ((Test-Path -LiteralPath (Join-Path $srcRuntime 'mmconf') -PathType Container) -and !(Test-Path -LiteralPath $dstMmConf)) {
     Copy-Item -LiteralPath (Join-Path $srcRuntime 'mmconf') -Destination $dstMmConf -Recurse
 }
-if ((Test-Link $dstData) -or !(Test-Path -LiteralPath $dstData)) {
+if ($replaceData -or (Test-Link $dstData) -or !(Test-Path -LiteralPath $dstData)) {
     Write-Host 'Copying the game data ...'
     $work = New-WorkFolder
     try {
         Copy-Item -LiteralPath $GameData -Destination (Join-Path $work 'data') -Recurse
-        Complete-GameData (Join-Path $work 'data') "copied from $GameData"
+        Assert-GameData (Join-Path $work 'data')
+        if ($replaceData) {
+            $previous = Join-Path $InstallDir ('data-' + [Guid]::NewGuid().ToString('N'))
+            [IO.Directory]::Move($dstData, $previous)
+        }
+        try { Complete-GameData (Join-Path $work 'data') "copied from $GameData" }
+        catch {
+            if ($replaceData -and !(Test-Path -LiteralPath $dstData)) { [IO.Directory]::Move($previous, $dstData) }
+            throw
+        }
     } finally {
         Remove-WorkFolder $work
     }
@@ -328,20 +345,70 @@ if ((Test-Path -LiteralPath $unitCache -PathType Leaf) -and !(Test-Link $unitCac
 $installedManifest = [ordered]@{
     version      = $ReleaseVersion
     jar          = $jarName
+    java_exe     = (Get-Item -LiteralPath (Join-Path $JavaHome 'bin/java.exe')).FullName
     jar_sha256   = [string]$manifest.jar_sha256
     bots         = $manifest.bots
     dependencies = $manifest.dependencies
 }
-[IO.File]::WriteAllText(
-    $dstManifest,
-    ($installedManifest | ConvertTo-Json -Depth 6),
-    (New-Object Text.UTF8Encoding($false))
-)
-$launchers = @('Launch-Unified.ps1', 'Play-MMBot-Arena.cmd', 'README.txt', 'LICENSE-GPLv3.txt', 'THIRD-PARTY-NOTICES.txt', 'LIBRARIES.md', 'BOT_SUPPORT.md')
+# Only program files are replaced. Stage every file on this volume and verify the staged bytes.
+$stage = Join-Path $InstallDir ('.update-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($stage)
+$files = New-Object Collections.ArrayList
+function Stage-Program([string]$source, [string]$relative, [string]$pin) {
+    $path = Join-Path $stage ([string]$files.Count)
+    [IO.File]::Copy($source, $path)
+    Assert-Sha256 $path $pin $relative
+    [void]$files.Add(@{ new=$path; live=(Join-Path $InstallDir $relative); backup="$path.old" })
+}
+Stage-Program $srcJar $jarName $manifest.jar_sha256
+foreach ($bot in $RequiredBots) {
+    Stage-Program (Join-Path $PackageDir $bot) $bot $manifest.bots.PSObject.Properties[$bot].Value
+}
+foreach ($dep in $manifest.dependencies) {
+    Stage-Program (Join-Path $JavaLibraries $dep.name) "lib/$($dep.name)" $dep.sha256
+}
+$launchers = $requiredLaunchers + @('README.txt', 'LICENSE-GPLv3.txt', 'THIRD-PARTY-NOTICES.txt', 'LIBRARIES.md', 'BOT_SUPPORT.md')
 foreach ($launcher in $launchers) {
-    $srcLauncher = Join-Path $PackageDir $launcher
-    if (Test-Path -LiteralPath $srcLauncher -PathType Leaf) {
-        Copy-Item -LiteralPath $srcLauncher -Destination (Join-Path $InstallDir $launcher) -Force
+    $source = Join-Path $PackageDir $launcher
+    if ($requiredLaunchers -contains $launcher -or (Test-Path -LiteralPath $source -PathType Leaf)) { Stage-Program $source $launcher (Get-Sha256Hex $source) }
+}
+$next = Join-Path $stage 'manifest.json'
+[IO.File]::WriteAllText($next, ($installedManifest | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+[void]$files.Add(@{ new=$next; live=$dstManifest; backup="$next.old" })
+$complete = $false
+$installed = 0
+try {
+    foreach ($file in $files) {
+        if ([IO.File]::Exists($file.live)) {
+            [IO.File]::Replace($file.new, $file.live, $file.backup)
+        } else {
+            [IO.File]::Move($file.new, $file.live)
+        }
+        $installed++
+    }
+    $result = & (Join-Path $InstallDir 'Launch-Unified.ps1') -CheckOnly
+    if ($LASTEXITCODE -ne 0 -or !($result -match '^CHECKONLY-OK ')) { throw 'CheckOnly failed' }
+    $complete = $true
+} finally {
+    if (!$complete) {
+        for ($i=$installed-1; $i -ge 0; $i--) {
+            $file = $files[$i]
+            if ([IO.File]::Exists($file.backup)) {
+                [IO.File]::Copy($file.backup, $file.live, $true)
+            } else {
+                [IO.File]::Delete($file.live)
+            }
+        }
+    }
+}
+foreach ($file in $files) { [IO.File]::Delete($file.backup) }
+[IO.Directory]::Delete($stage, $false)
+
+foreach ($dep in $oldLibraries) {
+    $oldFile = Join-Path $dstLib $dep.name
+    if ($newNames -notcontains $dep.name -and (Test-Path -LiteralPath $oldFile -PathType Leaf) -and
+        !(Test-Link $oldFile) -and (Get-Sha256Hex $oldFile) -ceq $dep.sha256) {
+        Remove-Item -LiteralPath $oldFile -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -421,7 +488,7 @@ if ($shortcut) {
     $sc = $shell.CreateShortcut($shortcutPath)
     $sc.TargetPath = Join-Path $InstallDir 'Play-MMBot-Arena.cmd'
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = 'MMBot Arena 0.1.3 with two new bots'
+    $sc.Description = 'MMBot Arena 0.1.4 with two new bots'
     try {
         $iconPath = Join-Path $InstallDir 'MMBot-Arena.ico'
         New-ShortcutIcon $iconPath
@@ -433,7 +500,7 @@ if ($shortcut) {
 }
 
 Write-Output ''
-Write-Output "MMBot Arena 0.1.3 is installed in $InstallDir"
+Write-Output "MMBot Arena 0.1.4 is installed in $InstallDir"
 if ($shortcut) {
     Write-Output 'Start it with the "MMBot Arena" shortcut on your Desktop, or with Play-MMBot-Arena.cmd in that folder.'
 } else {

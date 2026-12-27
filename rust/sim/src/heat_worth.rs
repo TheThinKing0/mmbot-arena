@@ -19,21 +19,30 @@ const PER_MP: f32 = 0.06;
 const FREE: i32 = 4;
 
 impl WeaponType {
-    /// Heat that a hit inflicts, with its chances in 36ths: 1D6 of a plasma rifle, 2D6 of a plasma cannon.
+    /// Heat that a hit inflicts, with its chances in 36ths: 1D6 of a plasma rifle (1D3 light, 2D6 heavy), 2D6 of a
+    /// plasma cannon.
     fn heat_dealt(self) -> &'static [(u8, u8)] {
         match self {
             WeaponType::PlasmaRifle => &[(1, 6), (2, 6), (3, 6), (4, 6), (5, 6), (6, 6)],
-            WeaponType::ClanPlasmaCannon => &[(2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (7, 6), (8, 5), (9, 4), (10, 3), (11, 2), (12, 1)],
+            WeaponType::LightPlasmaRifle => &[(1, 12), (2, 12), (3, 12)],
+            WeaponType::ClanPlasmaCannon | WeaponType::HeavyPlasmaRifle => &[(2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (7, 6), (8, 5), (9, 4), (10, 3), (11, 2), (12, 1)],
             _ => &[],
         }
+    }
+
+    /// Its hits roll dice for heat (Core p.189).
+    #[inline]
+    pub fn rolls_heat(self) -> bool {
+        self.is_plasma() || matches!(self, WeaponType::LightPlasmaRifle | WeaponType::HeavyPlasmaRifle)
     }
 
     /// The mean heat of a hit, flamers included.
     pub fn mean_heat(self) -> f32 {
         match self {
             WeaponType::PlasmaRifle => 3.5,
-            WeaponType::ClanPlasmaCannon => 7.0,
-            _ if self.spec().is_flamer => 2.0,
+            WeaponType::ClanPlasmaCannon | WeaponType::HeavyPlasmaRifle => 7.0,
+            WeaponType::LightPlasmaRifle => 2.0,
+            _ if self.spec().is_flamer => f32::from(self.spec().target_heat),
             _ => 0.0,
         }
     }
@@ -65,7 +74,8 @@ impl Target<'_> {
             fire += HITS * kind.expected_damage_on_hit();
             guns += i32::from(kind.spec().heat) * i32::from(kind.spec().max_shots.max(1));
         }
-        let idle = base - cooling;
+        // State tracks capped outside heat separately, including any shots already taken.
+        let idle = base - crate::direct::outside_heat(board, t) - cooling;
         // It fires all it can without ending above 4.
         let own = if t.shutdown || t.pilot_unconscious { idle } else { (idle + guns).min(FREE).max(idle) };
         let left = t.total_armor() + t.internal.iter().map(|&x| u32::from(x)).sum::<u32>();
@@ -79,15 +89,61 @@ impl Target<'_> {
         let over = (heat + 1 + self.guns - self.cooling - FREE).clamp(0, self.guns);
         let silent = if self.guns > 0 { over as f32 / self.guns as f32 } else { 0.0 };
         let mut out = self.fire * ((1.0 - silent) * PER_MODIFIER * step(&[8, 13, 17, 24]) + silent + PER_MP * step(&[5, 10, 15, 20, 25]));
-        let down = match heat { 30.. => 1.0, 26.. => fails(10), 22.. => fails(8), 18.. => fails(6), 14.. => fails(4), _ => 0.0 };
         if !self.unit.shutdown {
-            out += down * SHUTDOWN * self.whole;
+            out += shutdown_chance(heat) * SHUTDOWN * self.whole;
         }
         if self.unit.has_live_ammo() {
-            let bang = match heat { 28.. => fails(8), 23.. => fails(6), 19.. => fails(4), _ => 0.0 };
-            out += bang * self.whole;
+            out += explosion_chance(heat) * self.whole;
         }
         out
+    }
+}
+
+/// Chance that a unit that ends the Heat Phase at `heat` shuts down (Core p.104).
+pub fn shutdown_chance(heat: i32) -> f32 {
+    match heat { 30.. => 1.0, 26.. => fails(10), 22.. => fails(8), 18.. => fails(6), 14.. => fails(4), _ => 0.0 }
+}
+
+/// Chance that ammunition of a unit that ends the Heat Phase at `heat` explodes, if it has any that can (Core p.107).
+pub fn explosion_chance(heat: i32) -> f32 {
+    match heat { 28.. => fails(8), 23.. => fails(6), 19.. => fails(4), _ => 0.0 }
+}
+
+/// What the heat that it ends the turn with costs the unit that made it, one turn ahead (`direct::HEAT_SCALE`). Not the price
+/// of heat put on an enemy: that one takes the enemy to cool down at once. Here the heat carried is next turn's budget.
+pub struct Own<'a> {
+    unit: Target<'a>,
+    /// What an ammunition explosion from heat would cost: the points of the bin that explodes as they reach the structure, or all
+    /// the unit has left if that destroys it.
+    blast: f32,
+}
+
+impl<'a> Own<'a> {
+    pub fn of(board: &Board, m: &'a Mech) -> Own<'a> {
+        let left = crate::displace::remaining_points(m);
+        let blast = crate::combat::heat_explosion_bin(m).map_or(0.0, |b| {
+            let bin = m.ammo[b];
+            let (loc, points) = (bin.loc as usize, crate::fire6::explosion_per_shot(&bin) * u32::from(bin.shots));
+            if crate::struct6::counts_pips(m) { return crate::struct6::blast_cost(m, loc, points); }
+            if crate::aim_plan::blast_kills(m, loc, points) { left } else { (crate::aim_plan::blast(m, loc, points) as f32).min(left) }
+        });
+        Own { unit: Target::new(board, m), blast }
+    }
+
+    /// The cost of ending the turn at `heat`, in the caller's points. `next`: what the unit can fire in the next turn with that
+    /// heat carried; `fire`: what all its weapons are worth in a turn. From the chances of the heat scale:
+    /// - the fire of the next turn, less 0.15 of it for each +1 to hit, and none of it if the unit shuts down; times
+    ///   `direct::heat_next`, what a shot that may not be there next turn counts for beside one that is there now;
+    /// - 0.06 of its fire for each MP lost;
+    /// - a turn shut down, immobile as a target: the share of the unit that the enemy's price of a shutdown uses;
+    /// - the ammunition explosion.
+    /// Only the difference between two heats means anything.
+    pub fn cost(&self, heat: i32, next: f32, fire: f32) -> f32 {
+        let h = heat.max(0);
+        let step = |at: &[i32]| at.iter().filter(|&&x| h >= x).count() as f32;
+        let next = crate::direct::heat_next() * next * (1.0 - PER_MODIFIER * step(&[8, 13, 17, 24])).max(0.0);
+        let down = shutdown_chance(h);
+        -(1.0 - down) * next + fire * PER_MP * step(&[5, 10, 15, 20, 25]) + down * SHUTDOWN * self.unit.whole + explosion_chance(h) * self.blast
     }
 }
 
@@ -113,8 +169,14 @@ impl State {
     fn new(board: &Board, t: &Mech) -> State {
         let target = Target::new(board, t);
         let mut chance = [0.0; MOST + 1];
-        chance[usize::from(t.outside_heat).min(MOST)] = 1.0;
-        State { cost: std::array::from_fn(|h| target.cost((target.own + h as i32).max(0))), chance }
+        let (outside, magma) = if crate::direct::outside_heat(board, t) != 0 {
+            let (capped, magma, _) = crate::fire_smoke::outside_parts(board, t);
+            (capped, magma)
+        } else { (t.outside_heat, 0) };
+        chance[usize::from(outside).min(MOST)] = 1.0;
+        // Heat-dissipating armour keeps all of it out (Core p.202).
+        let felt = |h: usize| if crate::armour6::fireproof(t) { 0 } else { h as i32 };
+        State { cost: std::array::from_fn(|h| target.cost((target.own + i32::from(magma) + felt(h)).max(0))), chance }
     }
 
     fn after(&self, w: WeaponType, hit: f32) -> State {
@@ -145,7 +207,7 @@ impl<'a> Heats<'a> {
 
     /// What one more shot with `w` adds in points of damage, `hit` being its chance to hit; 0 for a weapon without plasma.
     pub fn next(&mut self, w: WeaponType, hit: f32) -> f32 {
-        if !w.is_plasma() {
+        if !w.rolls_heat() {
             return 0.0;
         }
         let now = self.now.get_or_insert_with(|| State::new(self.board, self.unit));
@@ -155,7 +217,7 @@ impl<'a> Heats<'a> {
     /// The same, and the shot is fired.
     pub fn add(&mut self, w: WeaponType, hit: f32) -> f32 {
         let more = self.next(w, hit);
-        if let Some(now) = self.now.as_mut().filter(|_| w.is_plasma()) {
+        if let Some(now) = self.now.as_mut().filter(|_| w.rolls_heat()) {
             *now = now.after(w, hit);
         }
         more
@@ -167,10 +229,19 @@ pub fn of(board: &Board, w: WeaponType, t: &Mech) -> f32 {
     Heats::on(board, t).next(w, 1.0)
 }
 
+/// The same target at the same TMM can have a different movement or outside
+/// heat total. Both plasma and Inferno use it when valuing a hit (pp.189, 192).
+#[inline]
+pub fn uses_target_heat(shooter: &Mech) -> bool {
+    shooter.weapons[..shooter.num_weapons as usize].iter().any(|w| w.wtype.rolls_heat())
+        || crate::munition6::has_inferno_shot(shooter)
+}
+
 /// Tells apart targets on which heat has another worth, for the caches of the planners.
 pub fn key(board: &Board, t: &Mech) -> u64 {
-    let state = State::new(board, t);
-    state.cost.iter().chain(&state.chance).fold(0xcbf2_9ce4_8422_2325, |h, x| (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3))
+    // Every field is named: a new one does not compile until it is part of the key.
+    let State { cost, chance } = State::new(board, t);
+    cost.iter().chain(&chance).fold(0xcbf2_9ce4_8422_2325, |h, x| (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// An item of the salvo searches: weapon, points, heat, points per heat.
@@ -195,7 +266,8 @@ pub(crate) fn reprice(items: &mut [Item], i: usize, plasma: &[Option<(f32, f32)>
 pub(crate) fn roll(w: WeaponType, rng: &mut crate::rng::Rng) -> u8 {
     match w {
         WeaponType::PlasmaRifle => rng.d6(),
-        WeaponType::ClanPlasmaCannon => rng.roll_2d6(),
+        WeaponType::LightPlasmaRifle => rng.d6().div_ceil(2),
+        WeaponType::ClanPlasmaCannon | WeaponType::HeavyPlasmaRifle => rng.roll_2d6(),
         _ => 0,
     }
 }

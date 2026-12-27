@@ -29,10 +29,14 @@ pub fn weapon_bits(mask: u32) -> u32 {
 }
 
 /// May unit `s` spot `target` for `attacker` (Core p.62): a friendly, active unit with line of sight that is not
-/// making a charge or DFA.
+/// making a charge or DFA. Under `TAG_STEP` a unit that hit with TAG spots that target and no other (p.70);
+/// without the switch a tagged target still binds its spotter in `plan_with_hex`. A unit with a haywire pod spots for nobody (p.193):
+/// no switch, since no unit of 0.1.3 can carry a pod.
 pub fn eligible(board: &Board, mechs: &[Mech], attacker: usize, s: usize, target: usize) -> bool {
     let (a, m) = (&mechs[attacker], &mechs[s]);
     s != attacker && m.alive && m.team == a.team && (!m.ally || a.ally) && !m.shutdown && !m.pilot_unconscious && m.charge.is_none()
+        && (!board.switches.on(crate::equipment_switches::TAG_STEP) || crate::tag6::may_spot(m, target))
+        && !crate::narc6::carries(m, crate::narc6::HAYWIRE)
         && crate::los::combat_los(board, m, &mechs[target]).has_los
 }
 
@@ -50,10 +54,19 @@ pub fn indirect_volleys(board: &Board, mechs: &[Mech], d: &WeaponDeclaration) ->
             continue;
         }
         let lrm: u32 = (0..a.num_weapons as usize)
-            .filter(|&w| mask & (1 << w) != 0 && a.weapons[w].wtype.spec().is_lrm)
+            .filter(|&w| mask & (1 << w) != 0 && crate::fire6::may_fire_indirectly(a, w))
             .fold(0, |m, w| m | 1 << w);
         if lrm != 0 && !crate::los::combat_los(board, a, &mechs[t]).has_los {
-            out.push((t, lrm));
+            let lrm = if crate::narc6::carries(&mechs[t], crate::narc6::HOMING) {
+                let ecm = crate::ecm6::pair(board, mechs, a, &mechs[t]);
+                (0..a.num_weapons as usize).filter(|&w| crate::narc6::weapon_needs_no_spotter(a, &mechs[t], w, d.bin[w], ecm))
+                    .fold(lrm, |m, w| m & !(1 << w))
+            } else {
+                lrm
+            };
+            if lrm != 0 {
+                out.push((t, lrm));
+            }
         }
     }
     out
@@ -148,12 +161,13 @@ fn volley_values(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, p: &SpotP
             } else {
                 continue;
             };
-            if !mechs[t].alive {
+            if !mechs[t].alive || crate::stealth6::split_refused(mechs, d, t) {
                 continue;
             }
-            let sec_non_front = is_sec && crate::los::firing_arc(a.pos, a.facing, if d.torso_twist == crate::combat::ARMS_REVERSED { 0 } else { d.torso_twist }, mechs[t].pos) != crate::los::Arc::Front;
-            let Some((tn, _, indirect)) = weapon_to_hit_planned(board, mechs, d.attacker_idx, t, w, d.torso_twist, sec_non_front, p) else { continue };
-            out.push(Shot(prob_2d6(tn) * a.weapons[w].wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, a, w, &mechs[t]), crate::guidance::cluster_mod(board, mechs, a, w, &mechs[t], indirect)),
+            let sec_non_front = is_sec && !crate::quad6::in_forward_arc(a, d.posture(), mechs[t].pos);
+            let units = crate::fire6::firing(mechs, d.attacker_idx, w, d.bin[w]);
+            let Some((tn, _, indirect)) = weapon_to_hit_planned(board, &units, d.attacker_idx, t, w, d.posture(), sec_non_front, p) else { continue };
+            out.push(Shot(prob_2d6(tn) * crate::fire6::expected(board, &units, &units[d.attacker_idx], &mechs[t], w, d.x6().shots[w], indirect),
                 t, a.weapons[w].wtype, prob_2d6(tn)));
         }
     }
@@ -244,7 +258,7 @@ impl<'a> Values<'a> {
                 self.worth[k].len() - 1
             });
             for &Shot(damage, t, w, hit) in &self.worth[k][known].1 {
-                if !w.is_plasma() {
+                if !w.rolls_heat() {
                     v += damage;
                     continue;
                 }
@@ -423,7 +437,10 @@ pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponD
     d.weapon_mask &= !remove;
     d.secondary_weapon_mask &= !remove;
     if d.weapon_mask | d.secondary_weapon_mask == 0 {
-        return WeaponDeclaration::hold(d.attacker_idx);
+        let kept = d.x6().without_shots();
+        d = WeaponDeclaration::hold(d.attacker_idx);
+        *d.x6_mut() = kept;
+        return d;
     }
     if remove != 0 && d.weapon_mask == 0 {
         // A surviving secondary target becomes the primary, or it would cost a split-fire penalty.
@@ -442,6 +459,10 @@ pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponD
             d.aim[w] = crate::combat::AIM_NONE;
             d.bin[w] = crate::combat::BIN_AUTO;
         }
+    }
+    if !d.x6_empty() {
+        let mut x = d.x6_mut();
+        (0..MAX_WEAPONS).filter(|w| remove >> w & 1 == 1).for_each(|w| x.clear(w));
     }
     d
 }

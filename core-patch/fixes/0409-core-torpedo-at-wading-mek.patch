@@ -1,0 +1,168 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -275,7 +275,9 @@ public class ComputeTerrainMods {
+                       && targetInWaterPartialCover && !entityTarget.isProne() && entityTarget.getElevation() == -1
+                       && targetHex.terrainLevel(Terrains.WATER) == 1
+                       && Game.rulesManager.getRulesUnderwater().isUnderwaterFireAtWadingMekLegOnly()) {
+-                    toHit.setHitTable(ToHitData.HIT_KICK);
++                    boolean isTorpedo = (weaponType != null) && weaponType.getAmmoType().isTorpedo();
++                    toHit.setHitTable(isTorpedo && Game.rulesManager.getRulesUnderwater().isTorpedoLocationRerolled()
++                          ? ToHitData.HIT_NORMAL : ToHitData.HIT_KICK);
+                     toHit.setCover(LosEffects.COVER_NONE);
+                     // no partial cover from the ground beside the target either
+                     toHit.removeModifier("^" + Pattern.quote(
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -120,6 +120,11 @@ public abstract class RulesUnderwater {
+         return false;
+     }
+ 
++    /** Whether a torpedo that hits a location above the water rolls its location again (Core p.187). */
++    public boolean isTorpedoLocationRerolled() {
++        return false;
++    }
++
+     /** Whether an ECM suite and a unit in its radius are on different sides of the water surface (Core p.196). */
+     public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -163,6 +163,12 @@ public class CoreRulesUnderwater extends RulesUnderwater {
+         return true;
+     }
+ 
++    /** Core p.187 */
++    @Override
++    public boolean isTorpedoLocationRerolled() {
++        return true;
++    }
++
+     /** Core p.196. A Mek standing in Depth 1 is on both sides of the surface. */
+     @Override
+     public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/compute/TorpedoAtWadingMekTableTest.java
+@@ -0,0 +1,123 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions.compute;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Hex;
++import megamek.common.LosEffects;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.187: a torpedo at a Mek in Depth 1 rolls on the standard table, other submerged fire strikes the legs. */
++class TorpedoAtWadingMekTableTest {
++
++    private RulesManager previousRules;
++    private Game game;
++
++    @BeforeEach
++    void remember() {
++        previousRules = Game.rulesManager;
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(String name, int id, int row, int depth) {
++        Player owner = new Player(id, name);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(4, row));
++        unit.setElevation(-depth);
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        for (int location = 0; location < unit.locations(); location++) {
++            unit.setLocationStatus(location, (depth > 1) || unit.locationIsLeg(location)
++                  ? ILocationExposureStatus.WET : ILocationExposureStatus.NORMAL);
++        }
++        return unit;
++    }
++
++    @ParameterizedTest(name = "{0}: table {2}")
++    @CsvSource({ "ISSRT6, ISSRT6 Ammo, 0", "ISLRT5, ISLRT5 Ammo, 0",
++                 "ISMediumLaser, none, 2" })
++    void theWeaponDecidesTheTable(String weapon, String ammo, int table) throws Exception {
++        game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(Board.createEmptyBoard(12, 12));
++        for (int row = 0; row < 12; row++) {
++            Coords coords = new Coords(4, row);
++            game.getBoard().setHex(coords, new Hex(0, "water:" + ((row == 3) ? 1 : 2), null, coords));
++        }
++        Entity attacker = place("Archer ARC-2R", 1, 6, 2);
++        Entity target = place("Atlas AS7-D", 2, 3, 1);
++        Mounted<?> mounted = attacker.addEquipment(EquipmentType.get(weapon), Mek.LOC_RIGHT_ARM);
++        if (!ammo.equals("none")) {
++            assertNotNull(EquipmentType.get(ammo), ammo);
++            mounted.setLinked(attacker.addEquipment(EquipmentType.get(ammo), Mek.LOC_LEFT_LEG));
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        ToHitData toHit = WeaponAttackAction.toHit(game, 1, target, attacker.getEquipmentNum(mounted), false);
++        assertTrue(toHit.getValue() <= 12, toHit.getDesc());
++        assertEquals(table, toHit.getHitTable());
++        assertEquals(LosEffects.COVER_NONE, toHit.getCover());
++    }
++}

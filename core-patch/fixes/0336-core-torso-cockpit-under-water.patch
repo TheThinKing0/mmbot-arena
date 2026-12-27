@@ -1,0 +1,146 @@
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -50,4 +50,9 @@
+     public boolean isGravityOnlyForFallsAndJumps() {
+         return false;
+     }
++
++    /** Does a submerged Mek lose its air supply with a life support slot in a side torso? */
++    public boolean isTorsoLifeSupportCheckedUnderWater() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -54,4 +54,10 @@
+     public boolean isGravityOnlyForFallsAndJumps() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.98, 127, 203 */
++    @Override
++    public boolean isTorsoLifeSupportCheckedUnderWater() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -19506,8 +19506,16 @@
+             boolean underWater = (entity.getElevation() < 0) && inWater;
+             boolean cannotBreathe = underWater ||
+                   game.getPlanetaryConditions().getAtmosphere().isLighterThan(Atmosphere.THIN);
+-            if (cannotBreathe &&
+-                  (entity.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_LIFE_SUPPORT, Mek.LOC_HEAD) > 0)) {
++            if (!cannotBreathe) {
++                continue;
++            }
++            int system = Mek.SYSTEM_LIFE_SUPPORT;
++            boolean lostTorsoAir = underWater && (entity instanceof Mek mek)
++                  && (mek.getCockpitType() == Mek.COCKPIT_TORSO_MOUNTED)
++                  && Game.rulesManager.getRulesEnvironment().isTorsoLifeSupportCheckedUnderWater()
++                  && ((mek.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, system, Mek.LOC_LEFT_TORSO) > 0)
++                  || (mek.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, system, Mek.LOC_RIGHT_TORSO) > 0));
++            if (lostTorsoAir || (entity.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, system, Mek.LOC_HEAD) > 0)) {
+                 addReport(new Report(6020).with(entity));
+                 addReport(damageCrew(entity, 1));
+             }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/TorsoCockpitUnderWaterTest.java
+@@ -0,0 +1,97 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++class TorsoCockpitUnderWaterTest {
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, left, 2, false, 1", "CORE, breached, 2, false, 1", "CORE, missing, 2, false, 1",
++                 "CORE, both, 2, false, 1", "CORE, intact, 2, false, 0", "CORE, left, 1, false, 0",
++                 "CORE, left, 1, true, 1", "CORE, head, 2, false, 1", "TW, left, 2, false, 0",
++                 "TW, head, 2, false, 1" })
++    void lostAir(String rules, String damage, int depth, boolean prone, int hits) {
++        TWGameManager manager = new TWGameManager();
++        Game game = manager.getGame();
++        game.initializeRulesManager(rules.equals("CORE") ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        game.setBoard(BoardLoader.initializeBoard("size 1 1\nhex 0101 0 \"water:" + depth + "\" \"\"\nend"));
++        Player player = new Player(1, "Player");
++        game.addPlayer(1, player);
++        Mek mek = new BipedMek();
++        if (damage.equals("head")) {
++            mek.addCockpit();
++        } else {
++            mek.addTorsoMountedCockpit(false);
++        }
++        mek.setId(1);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        mek.setElevation(-depth);
++        mek.setProne(prone);
++        switch (damage) {
++            case "left" -> mek.getCritical(Mek.LOC_LEFT_TORSO, 0).setHit(true);
++            case "breached" -> mek.getCritical(Mek.LOC_RIGHT_TORSO, 0).setBreached(true);
++            case "missing" -> mek.getCritical(Mek.LOC_RIGHT_TORSO, 0).setMissing(true);
++            case "both" -> {
++                mek.getCritical(Mek.LOC_LEFT_TORSO, 0).setHit(true);
++                mek.getCritical(Mek.LOC_RIGHT_TORSO, 0).setHit(true);
++            }
++            case "head" -> mek.getCritical(Mek.LOC_HEAD, 0).setHit(true);
++            case "intact" -> { }
++            default -> throw new IllegalArgumentException(damage);
++        }
++        manager.checkForSuffocation();
++        assertEquals(hits, mek.getCrew().getHits());
++    }
++}

@@ -1,0 +1,405 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -422,6 +422,7 @@
+ 3168=\ Edge used to reroll damaging RISC malfunction! (Edge remaining: <data>)
+ 3169=\ RISC reroll is <data>.
+ 3170=<span class='warning'>THE RAC JAMS</span>;
++3171=<span class='warning'>THE CASELESS AMMO FEED BREAKS DOWN. THE WEAPON IS USELESS</span>;
+ 3172=<span class='warning'>THE INSULATOR OVERHEATS THE LASER</span>;
+ 3173=<span class='warning'>Ammo feed problem, possible jam, rolls <data>: </span>
+ 3175=Fired PPC without field inhibitor, checking for damage:
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -186,4 +186,9 @@ public abstract class RulesWeapons {
+     public boolean isRifleReducedByArmorOnly() {
+         return false;
+     }
++
++    /** Does a Mek's caseless weapon break for good on an attack roll of 2 and then make a critical hit check? */
++    public boolean isCaselessFailureCheckedForCriticals() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -241,4 +241,13 @@ public class CoreRulesWeapons extends RulesWeapons {
+     public boolean isRifleReducedByArmorOnly() {
+         return true;
+     }
++
++    /**
++     * {@inheritDoc}
++     * "The weapon is useless for the rest of the mission", and a critical hit check follows (Core p.191)
++     */
++    @Override
++    public boolean isCaselessFailureCheckedForCriticals() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
+@@ -44,6 +44,7 @@ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+@@ -167,6 +168,54 @@ public class AmmoWeaponHandler extends WeaponHandler {
+         return doAmmoFeedProblemCheck(vPhaseReport);
+     }
+ 
++    /**
++     * Resolves the failure of caseless ammunition on an attack roll of 2: the shot misses, the weapon is useless and a
++     * critical hit check strikes the weapon's own slots from the top (Core pp.191-192).
++     *
++     * @return true if the weapon failed
++     */
++    protected boolean failsCaselessFeed(Vector<Report> vPhaseReport) {
++        if ((roll.getIntValue() > 2) || !(weaponEntity instanceof Mek mek) || (ammoType == null)
++              || !ammoType.getMunitionType().contains(AmmoType.Munitions.M_CASELESS)
++              || !Game.rulesManager.getRulesWeapons().isCaselessFailureCheckedForCriticals()) {
++            return false;
++        }
++        bMissed = true;
++        Report report = new Report(3171);
++        report.subject = subjectId;
++        vPhaseReport.addElement(report);
++
++        int location = weapon.getLocation();
++        int check = Compute.d6(2) - (mek.hasReinforcedStructure(location) ? 1 : 0);
++        int hits = (check >= 12) ? 3 : (check >= 10) ? 2 : (check >= 8) ? 1 : 0;
++        report = new Report(6305);
++        report.subject = subjectId;
++        report.indent(3);
++        report.add(mek.getLocationAbbr(location));
++        report.newlines = 0;
++        vPhaseReport.addElement(report);
++        report = new Report(6310);
++        report.subject = subjectId;
++        report.add(check);
++        report.newlines = 0;
++        vPhaseReport.addElement(report);
++        report = new Report((hits == 0) ? 6005 : 6310 + 5 * hits);
++        report.subject = subjectId;
++        vPhaseReport.addElement(report);
++
++        for (int struck : weapon.allLocations()) {
++            for (int slot = 0; slot < mek.getNumberOfCriticalSlots(struck); slot++) {
++                CriticalSlot critical = mek.getCritical(struck, slot);
++                if ((hits > 0) && (critical != null) && (critical.getMount() == weapon) && critical.isHittable()) {
++                    vPhaseReport.addAll(gameManager.applyCriticalHit(mek, struck, critical, true, 0, false));
++                    hits--;
++                }
++            }
++        }
++        weapon.setDestroyed(true);
++        return true;
++    }
++
+     /**
+      * Carry out an 'ammo feed problems' check on the weapon. Return true if it blew up.
+      */
+--- a/megamek/src/megamek/common/weapons/handlers/RACHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/RACHandler.java
+@@ -76,6 +76,8 @@ public class RACHandler extends UltraWeaponHandler {
+             return true;
+         } else if (attackingEntity.isConventionalInfantry()) {
+             return false;
++        } else if (failsCaselessFeed(vPhaseReport)) {
++            return false;
+         }
+         boolean jams = false;
+         int jamThreshold = racJamThreshold(howManyShots);
+--- a/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
+@@ -179,6 +179,9 @@ public class UltraWeaponHandler extends AmmoWeaponHandler {
+         if (super.doChecks(vPhaseReport)) {
+             return true;
+         }
++        if (failsCaselessFeed(vPhaseReport)) {
++            return false;
++        }
+ 
+         if ((roll.getIntValue() == 2)
+               && (howManyShots == 2)
+--- a/megamek/src/megamek/common/weapons/handlers/ac/ACCaselessHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/ac/ACCaselessHandler.java
+@@ -62,6 +62,9 @@ public class ACCaselessHandler extends ACWeaponHandler {
+         if (doAmmoFeedProblemCheck(vPhaseReport)) {
+             return true;
+         }
++        if (failsCaselessFeed(vPhaseReport)) {
++            return false;
++        }
+ 
+         if ((roll.getIntValue() <= 2) && !attackingEntity.isConventionalInfantry()) {
+             Roll diceRoll = Compute.rollD6(2);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CaselessFailureTest.java
+@@ -0,0 +1,264 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Deque;
++import java.util.List;
++import java.util.Vector;
++
++import megamek.common.CriticalSlot;
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.weapons.Weapon;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.191-192: caseless ammunition on an attack roll of 2 */
++class CaselessFailureTest {
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int draws;
++
++        @Override
++        public int randomInt(int maxValue) {
++            draws++;
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final ScriptedDice dice = new ScriptedDice();
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(int id) {
++        Player owner = new Player(id, "P" + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 2 - id));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void prepare(String rules) {
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = place(1);
++        target = place(2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    /** Resolves one attack; dice after the scripted ones show 4. */
++    private void fire(WeaponMounted weapon, ToHitData toHit, int... faces) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(weapon));
++        for (int face : faces) {
++            dice.faces.add(face);
++        }
++        Compute.setRNG(dice);
++        ((Weapon) weapon.getType()).getCorrectHandler(toHit, attack, game, manager)
++              .handle(GamePhase.FIRING, new Vector<>());
++    }
++
++    /** An AC/10 in the left arm fills slots 5 to 11, a rotary AC/5 slots 5 to 10. */
++    private WeaponMounted mount(String rules, String gun) throws Exception {
++        prepare(rules);
++        WeaponMounted weapon = (WeaponMounted) attacker.addEquipment(EquipmentType.get(gun), Mek.LOC_LEFT_ARM);
++        AmmoType plain = (AmmoType) EquipmentType.get(gun + " Ammo");
++        AmmoType caseless = AmmoType.getMunitionsFor(plain.getAmmoType()).stream()
++              .filter(a -> (a.getBaseAmmo() == plain)
++                    && a.getMunitionType().contains(AmmoType.Munitions.M_CASELESS))
++              .findFirst().orElseThrow();
++        weapon.setLinked(attacker.addEquipment(caseless, Mek.LOC_RIGHT_LEG));
++        return weapon;
++    }
++
++    private List<Integer> slotsLost() {
++        List<Integer> slots = new ArrayList<>();
++        for (int slot = 0; slot < attacker.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); slot++) {
++            CriticalSlot critical = attacker.getCritical(Mek.LOC_LEFT_ARM, slot);
++            if ((critical != null) && (critical.isHit() || critical.isDestroyed())) {
++                slots.add(slot);
++            }
++        }
++        return slots;
++    }
++
++    private void failure(WeaponMounted weapon, List<Integer> slots, int... faces) {
++        int armor = target.getTotalArmor();
++        int structure = attacker.getTotalInternal();
++        fire(weapon, new ToHitData(2, "hit"), faces);
++        assertEquals(armor, target.getTotalArmor(), "p.191: the shot automatically misses");
++        assertTrue(weapon.isDestroyed(), "p.191: useless for the rest of the mission");
++        assertEquals(slots, slotsLost());
++        assertEquals(structure, attacker.getTotalInternal(), "p.192: not an ammunition explosion");
++        assertEquals(0, attacker.getCrew().getHits(), "p.192: no MechWarrior hit");
++        assertEquals(4, dice.draws, "Attack roll and critical hit check");
++    }
++
++    @Test
++    void coreCheckOfSeven() throws Exception {
++        failure(mount(OptionsConstants.RULES_CORE, "ISAC10"), List.of(), 1, 1, 3, 4);
++    }
++
++    @Test
++    void coreCheckOfEight() throws Exception {
++        failure(mount(OptionsConstants.RULES_CORE, "ISAC10"), List.of(5), 1, 1, 4, 4);
++    }
++
++    @Test
++    void coreCheckOfTen() throws Exception {
++        failure(mount(OptionsConstants.RULES_CORE, "ISAC10"), List.of(5, 6), 1, 1, 5, 5);
++    }
++
++    @Test
++    void coreCheckOfTwelveInAnArm() throws Exception {
++        failure(mount(OptionsConstants.RULES_CORE, "ISAC10"), List.of(5, 6, 7), 1, 1, 6, 6);
++        assertFalse(attacker.isLocationBad(Mek.LOC_LEFT_ARM), "Only the autocannon is hit");
++    }
++
++    @Test
++    void coreASlotAlreadyLostIsPassedOver() throws Exception {
++        WeaponMounted weapon = mount(OptionsConstants.RULES_CORE, "ISAC10");
++        attacker.getCritical(Mek.LOC_LEFT_ARM, 5).setDestroyed(true);
++        failure(weapon, List.of(5, 6), 1, 1, 4, 4);
++    }
++
++    @Test
++    void coreComponentArmorDoesNotHelp() throws Exception {
++        WeaponMounted weapon = mount(OptionsConstants.RULES_CORE, "ISAC10");
++        attacker.getCritical(Mek.LOC_LEFT_ARM, 5).setArmored(true);
++        failure(weapon, List.of(5), 1, 1, 4, 4);
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "6-shot", "2-shot", "Single" })
++    void coreRotaryMissesAndIsLost(String mode) throws Exception {
++        WeaponMounted weapon = mount(OptionsConstants.RULES_CORE, "ISRotaryAC5");
++        assertTrue(weapon.setModeImmediately(mode) >= 0);
++        failure(weapon, List.of(5), 1, 1, 4, 4);
++        assertFalse(weapon.jammedThisPhase(), "Lost, not jammed");
++    }
++
++    @Test
++    void coreRotaryRollOfThreeOnlyJams() throws Exception {
++        WeaponMounted weapon = mount(OptionsConstants.RULES_CORE, "ISRotaryAC5");
++        assertTrue(weapon.setModeImmediately("6-shot") >= 0);
++        int armor = target.getTotalArmor();
++        fire(weapon, new ToHitData(2, "hit"), 1, 2);
++        assertTrue(target.getTotalArmor() < armor);
++        assertTrue(weapon.jammedThisPhase());
++        assertFalse(weapon.isDestroyed());
++    }
++
++    @Test
++    void coreAttackRollOfThreeHits() throws Exception {
++        WeaponMounted weapon = mount(OptionsConstants.RULES_CORE, "ISAC10");
++        int armor = target.getTotalArmor();
++        fire(weapon, new ToHitData(2, "hit"), 1, 2);
++        assertEquals(10, armor - target.getTotalArmor());
++        assertFalse(weapon.isDestroyed());
++    }
++
++    @Test
++    void totalWarfareJamsOrDestroysWithoutCriticalHits() throws Exception {
++        WeaponMounted weapon = mount(OptionsConstants.RULES_TW, "ISAC10");
++        fire(weapon, new ToHitData(2, "hit"), 1, 1, 3, 4);
++        assertTrue(weapon.jammedThisPhase());
++        assertFalse(weapon.isDestroyed());
++        fire(weapon, new ToHitData(2, "hit"), 1, 1, 4, 4);
++        assertTrue(weapon.isDestroyed());
++        assertEquals(List.of(), slotsLost());
++    }
++}

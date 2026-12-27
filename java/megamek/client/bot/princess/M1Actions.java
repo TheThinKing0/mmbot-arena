@@ -82,6 +82,8 @@ final class M1Actions {
             if (action instanceof FindClubAction) {
                 check(!unitShots && !a.isSpotting(), "conflicting club order");
                 rows.append("XFIND\t").append(a.getId()).append('\t').append(source(g, a)).append('\n');
+            } else if (Wire6.atHex(action)) {
+                rows.append(Wire6.hexRow(g, a, action, twist));
             } else if (action instanceof WeaponAttackAction w && w.getTargetType() == Targetable.TYPE_HEX_IGNITE) {
                 var target = (HexTarget) w.getTarget(g);
                 var mount = a.getEquipment(w.getWeaponId());

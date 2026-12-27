@@ -12,7 +12,7 @@ use crate::bot::{
     LosCache,
 };
 use crate::combat::{
-    find_indirect_spotter_mod, is_under_enemy_ecm, kick_to_hit, melee_to_hit,
+    find_indirect_spotter_mod, kick_to_hit, melee_to_hit,
     prob_2d6, torso_hit_fracs, WeaponDeclaration,
 };
 use crate::hex::{Board, Coord};
@@ -251,7 +251,7 @@ fn stationary(m: &Mech) -> MoveCandidate {
         end_prone: m.prone,
         entered_water: false,
         run_path: Default::default(),
-        boost: 0,
+        boost: 0, x6: Default::default(),
     }
 }
 
@@ -272,7 +272,6 @@ fn evaluate_move(
     let w = &cfg.w;
     let pref_r = preferred_range(hyp);
     let dest_hex = board.get(hyp.pos);
-    let my_under_ecm = is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos);
 
     let mut best_out_score = 0.0f32;
     let mut best_out_phys = 0.0f32;
@@ -291,6 +290,7 @@ fn evaluate_move(
         }
     }
 
+    let fields = crate::ecm6::movement(board, mechs);
     for (e_idx, base_enemy) in mechs.iter().enumerate() {
         if e_idx == mech_idx || !base_enemy.alive || base_enemy.team == hyp.team {
             continue;
@@ -349,7 +349,7 @@ fn evaluate_move(
         } else {
             None
         };
-        let e_under_ecm = my_under_ecm || is_under_enemy_ecm(board, mechs, hyp.team, enemy.pos);
+        let e_under_ecm = fields(hyp, enemy);
         let (edmg, _, _, _) =
             best_salvo_vs_target_precomputed(board, hyp, enemy, cap, los_out, spot_out, e_under_ecm);
         if edmg > 0.0 {
@@ -368,9 +368,9 @@ fn evaluate_move(
             }
         }
 
-        if dist == 1 && !hyp.prone {
+        if dist == 1 && !hyp.prone && !crate::melee6::outgoing(board, hyp, enemy, &mut best_out_phys) {
             if let Some(ktn) = kick_to_hit(board, hyp, enemy) {
-                let kv = prob_2d6(ktn) * (hyp.kick_damage() as f32 + if !enemy.prone { 3.0 } else { 0.0 });
+                let kv = prob_2d6(ktn) * (crate::armour6::physical(enemy, crate::quad6::kick_damage(hyp, enemy) as f32) + if !enemy.prone { 3.0 } else { 0.0 });
                 if kv > best_out_phys {
                     best_out_phys = kv;
                 }
@@ -378,7 +378,7 @@ fn evaluate_move(
             for arm in 0..3 {
                 if let Some(mtn) = melee_to_hit(board, hyp, enemy, arm, 0) {
                     let falls = arm == crate::mech::HELD && !enemy.prone;
-                    let mv = prob_2d6(mtn) * (hyp.melee_damage(arm) as f32 + if falls { 3.0 } else { 0.0 });
+                    let mv = prob_2d6(mtn) * (crate::armour6::physical(enemy, hyp.melee_damage(arm) as f32) + if falls { 3.0 } else { 0.0 });
                     if mv > best_out_phys {
                         best_out_phys = mv;
                     }
@@ -391,8 +391,7 @@ fn evaluate_move(
         } else {
             None
         };
-        let att_under_ecm =
-            is_under_enemy_ecm(board, mechs, enemy.team, hyp.pos) || is_under_enemy_ecm(board, mechs, enemy.team, enemy.pos);
+        let att_under_ecm = fields(enemy, hyp);
         let (idmg, _, _, _) =
             best_salvo_vs_target_precomputed(board, enemy, hyp, 13, los_in, spot_in, att_under_ecm);
         let our_arc = hit_arc(hyp.pos, hyp.facing, enemy.pos);
@@ -411,8 +410,9 @@ fn evaluate_move(
         total_in_dmg_weighted += idmg * vuln * share_mult;
 
         if dist == 1 && !enemy.prone {
-            if let Some(ktn) = kick_to_hit(board, enemy, hyp) {
-                let kd = prob_2d6(ktn) * (enemy.kick_damage() as f32 + 2.0);
+            let kick = kick_to_hit(board, enemy, hyp)
+                .map(|ktn| prob_2d6(ktn) * (crate::armour6::physical(hyp, crate::quad6::kick_damage(enemy, hyp) as f32) + 2.0));
+            if let Some(kd) = crate::melee6::threat(board, enemy, hyp, kick) {
                 total_in_dmg_raw += kd;
                 total_in_dmg_weighted += kd * 1.1;
             }
@@ -422,7 +422,7 @@ fn evaluate_move(
     let psr_20_penalty = if !hyp.prone && total_in_dmg_raw >= 15.0 {
         let p_20 = ((total_in_dmg_raw - 14.0) / 10.0).clamp(0.0, 1.0);
         let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + crate::combat::psr_forecast_at(board, mechs, hyp) + 1);
-        p_20 * p_fail * ((hyp.fall_damage() as f32) + 6.0) * w[W_PSR20]
+        p_20 * p_fail * (crate::armour6::fall(hyp, hyp.fall_damage() as f32) + 6.0) * w[W_PSR20]
     } else {
         0.0
     };
@@ -495,13 +495,19 @@ fn evaluate_move(
     } else if cand.mode == MoveMode::Run && cand.entered_water {
         score -= w[W_RUN_WATER];
     }
-    if fall_risk.is_none() && cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
+    if fall_risk.is_none() && cand.mode == MoveMode::Run && (hyp.gyro_forces_running_psr() || hyp.legs_forcing_running_psr() > 0) {
         score -= w[W_RISKY];
     }
     if fall_risk.is_none() && cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
         score -= w[W_RISKY];
     }
     score -= (cand.heat as f32) * w[W_MHEAT];
+    if cand.x6().unjam {
+        score += crate::ac6::unjam_value(hyp, cand);
+    }
+    if hyp.has_ecm && !hyp.x6_empty() {
+        score += crate::ecm6::cover_value(board, mechs, mech_idx, hyp);
+    }
     // Core pp.83, 114: chance of being pushed off the map times the unit's worth.
     if crate::move_rules::on(crate::move_rules::PUSH_DANGER) {
         score -= w[W_IN] * crate::displace::remaining_points(hyp) * crate::displace::push_off_danger(board, mechs, mech_idx, hyp);
@@ -537,7 +543,7 @@ fn compute_share_ctx(board: &Board, mechs: &[Mech], mech_idx: usize) -> ShareCtx
             if !los.has_los {
                 continue;
             }
-            let ecm = is_under_enemy_ecm(board, mechs, e.team, a.pos) || is_under_enemy_ecm(board, mechs, e.team, e.pos);
+            let ecm = crate::ecm6::pair(board, mechs, &e, a);
             let (d, _, _, _) = best_salvo_vs_target_precomputed(board, &e, a, 13, los, None, ecm);
             tot += d;
         }
@@ -812,8 +818,7 @@ pub fn choose_planned_move(
             let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
             let spot_e = if !los_e_to_me.has_los && mech_idx < crate::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
-            let ecm_e = is_under_enemy_ecm(board, mechs, enemy_orig.team, ec.dest)
-                || is_under_enemy_ecm(board, mechs, enemy_orig.team, me.pos);
+            let ecm_e = crate::ecm6::pair(board, mechs, &e_hyp, me);
             let (ed, _, _, _) = best_salvo_vs_target_precomputed(board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e);
             let (in_me, _, _, _) = best_salvo_vs_target_precomputed(
                 board,
@@ -822,7 +827,7 @@ pub fn choose_planned_move(
                 13,
                 los_me_to_e,
                 None,
-                is_under_enemy_ecm(board, mechs, me.team, ec.dest) || is_under_enemy_ecm(board, mechs, me.team, me.pos),
+                crate::ecm6::pair(board, mechs, me, &e_hyp),
             );
             let e_arc_to_me = hit_arc(e_hyp.pos, e_hyp.facing, me.pos);
             let mut es = ed * 1.30 - in_me * arc_vulnerability_mult(&e_hyp, e_arc_to_me) * 0.90
@@ -866,7 +871,7 @@ pub fn choose_planned_move(
                     13,
                     los_a_to_e,
                     None,
-                    is_under_enemy_ecm(board, mechs, ally.team, ec.dest) || is_under_enemy_ecm(board, mechs, ally.team, ally.pos),
+                    crate::ecm6::pair(board, mechs, ally, &e_hyp),
                 );
                 let e_arc = hit_arc(e_hyp.pos, e_hyp.facing, ally.pos);
                 other_in += a_to_e * arc_vulnerability_mult(&e_hyp, e_arc);
@@ -878,7 +883,7 @@ pub fn choose_planned_move(
                     13,
                     los_e_to_a,
                     spot_ea,
-                    is_under_enemy_ecm(board, mechs, e_hyp.team, ec.dest) || is_under_enemy_ecm(board, mechs, e_hyp.team, ally.pos),
+                    crate::ecm6::pair(board, mechs, &e_hyp, ally),
                 );
                 if e_to_a > other_out {
                     other_out = e_to_a;
@@ -913,10 +918,8 @@ pub fn choose_planned_move(
                 set_hyp(&mut e_hyp, ec);
                 let los_e_us = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
                 let los_us_e = compute_los(board, hyp.pos, hyp.prone, e_hyp.pos, e_hyp.prone);
-                let ecm_flag =
-                    is_under_enemy_ecm(board, mechs, e_hyp.team, e_hyp.pos) || is_under_enemy_ecm(board, mechs, e_hyp.team, hyp.pos);
-                let ecm_us =
-                    is_under_enemy_ecm(board, mechs, hyp.team, hyp.pos) || is_under_enemy_ecm(board, mechs, hyp.team, e_hyp.pos);
+                let ecm_flag = crate::ecm6::pair(board, mechs, &e_hyp, &hyp);
+                let ecm_us = crate::ecm6::pair(board, mechs, &hyp, &e_hyp);
                 let (e_to_us, _, _, _) =
                     best_salvo_vs_target_precomputed(board, &e_hyp, &hyp, 13, los_e_us, None, ecm_flag);
                 let (us_to_e, _, _, _) =
@@ -929,8 +932,10 @@ pub fn choose_planned_move(
                     e_val += e_to_us * 0.25;
                 }
                 if e_hyp.pos.distance(hyp.pos) == 1 && !e_hyp.prone {
-                    if let Some(ktn) = kick_to_hit(board, &e_hyp, &hyp) {
-                        e_val += prob_2d6(ktn) * (e_hyp.kick_damage() as f32 + 2.0);
+                    let kick = kick_to_hit(board, &e_hyp, &hyp)
+                        .map(|ktn| prob_2d6(ktn) * (crate::armour6::physical(&hyp, crate::quad6::kick_damage(&e_hyp, &hyp) as f32) + 2.0));
+                    if let Some(kd) = crate::melee6::threat(board, &e_hyp, &hyp, kick) {
+                        e_val += kd;
                     }
                 }
                 if e_val > best_resp {
@@ -1279,45 +1284,21 @@ fn mp_pen_at(h: i32) -> f32 {
     (h / 5).clamp(0, 5) as f32
 }
 #[inline]
-fn p_lt(tn: i32) -> f32 {
-    // P(2d6 < tn)
-    1.0 - prob_2d6(tn)
-}
-#[inline]
 fn p_shutdown_at(h: i32) -> f32 {
-    if h >= 30 {
-        1.0
-    } else if h >= 26 {
-        p_lt(10)
-    } else if h >= 22 {
-        p_lt(8)
-    } else if h >= 18 {
-        p_lt(6)
-    } else if h >= 14 {
-        p_lt(4)
-    } else {
-        0.0
-    }
+    crate::heat_worth::shutdown_chance(h)
 }
 #[inline]
 fn p_ammo_at(h: i32) -> f32 {
-    if h >= 28 {
-        p_lt(8)
-    } else if h >= 23 {
-        p_lt(6)
-    } else if h >= 19 {
-        p_lt(4)
-    } else {
-        0.0
-    }
+    crate::heat_worth::explosion_chance(h)
 }
 
-fn heat_cost(w: &[f32; NW], end_heat: i32, has_ammo: bool) -> f32 {
+/// `ammo`: what an explosion costs beside one in standard structure, 0 without live ammunition.
+pub(crate) fn heat_cost(w: &[f32; NW], end_heat: i32, ammo: f32) -> f32 {
     let h = end_heat.max(0);
     w[W_HC_HIT] * fire_mod_at(h)
         + w[W_HC_MP] * mp_pen_at(h)
         + w[W_HC_SHUT] * p_shutdown_at(h)
-        + if has_ammo { w[W_HC_AMMO] * p_ammo_at(h) } else { 0.0 }
+        + if ammo > 0.0 { ammo * (w[W_HC_AMMO] * p_ammo_at(h)) } else { 0.0 }
 }
 
 /// Price of ending the round at `heat`: weights per +1 to hit, per MP lost, for a shutdown and for an ammunition
@@ -1329,18 +1310,19 @@ pub(crate) fn heat_price(heat: i32, m: &Mech, [to_hit, mp, shutdown, explosion]:
 }
 
 /// (base heat this turn excluding weapons, cooling)
-pub(crate) fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
+pub fn heat_base_and_cooling(board: &Board, a: &Mech) -> (i32, i32) {
     let hex = board.get(a.pos);
     let water_bonus = if hex.water >= 2 || (a.prone && hex.water >= 1) {
         a.active_heat_sinks.min(6)
     } else if hex.water == 1 {
-        a.leg_heat_sinks.min(6)
+        crate::direct::leg_sinks_in_water(a)
     } else {
         crate::ground::snow_cooling(hex, a)
     };
+    let water_bonus = crate::bot::water_cooling(board, a, hex.water, water_bonus);
     let cooling = (a.base_cooling() as i32) + (water_bonus as i32);
     let stealth = if a.stealth_active { 10 } else { 0 };
-    let base = (a.heat as i32) + (a.movement_heat as i32) + (a.engine_hits as i32) * 5 + stealth;
+    let base = (a.heat as i32) + (a.movement_heat as i32) + (a.engine_hits as i32) * 5 + stealth + crate::bot::system_heat(a) + crate::direct::outside_heat(board, a);
     (base, cooling)
 }
 
@@ -1364,7 +1346,7 @@ fn salvo_full(
     } else {
         None
     };
-    let ecm = is_under_enemy_ecm(board, mechs, attacker.team, target.pos) || is_under_enemy_ecm(board, mechs, attacker.team, attacker.pos);
+    let ecm = crate::ecm6::pair(board, mechs, attacker, target);
     best_salvo_vs_target_precomputed(board, attacker, target, cap, los, spot, ecm)
 }
 
@@ -1376,7 +1358,7 @@ fn p_kill(enemy: &Mech, arc: Arc, d: f32) -> f32 {
     let (ct_frac, lt_frac, rt_frac) = torso_hit_fracs(arc);
     let rem = |armor_front: usize, armor_rear: usize, loc: usize| -> f32 {
         let a = if arc == Arc::Rear { enemy.armor[armor_rear] } else { enemy.armor[armor_front] };
-        (a as f32) + (enemy.internal[loc] as f32)
+        (a as f32) + crate::struct6::structure_points(enemy, loc)
     };
     let mut r = d * ct_frac / rem(LOC_CT, ARMOR_CTR, LOC_CT).max(1.0);
     let st_hits = enemy.engine_type.side_torso_engine_hits();
@@ -1440,12 +1422,16 @@ fn group_value(t: &Mech, group: impl Iterator<Item = FireOpt>, w: &[f32; NW]) ->
         exchange += o.edmg * arc_vulnerability_mult(t, o.arc);
         cost += o.hcost;
     }
-    let mut ratio = raw / (t.total_armor() + t.total_internal()).max(1) as f32;
+    let mut ratio = if t.x6_empty() {
+        raw / (t.total_armor() + t.total_internal()).max(1) as f32
+    } else {
+        raw / (t.total_armor() as f32 + crate::struct6::total_structure_points(t)).max(1.0)
+    };
     let side_hits = t.engine_type.side_torso_engine_hits();
     let side_lethal = side_hits > 0 && t.engine_hits.saturating_add(side_hits) >= 3;
     for (k, (loc, back)) in [(LOC_CT, ARMOR_CTR), (LOC_LT, ARMOR_LTR), (LOC_RT, ARMOR_RTR)].into_iter().enumerate() {
         if k == 0 || (side_lethal && t.internal[loc] > 0) {
-            ratio = ratio.max(pressure(damage[0][k], damage[1][k], t.armor[loc], t.armor[back], t.internal[loc]));
+            ratio = ratio.max(pressure(damage[0][k], damage[1][k], t.armor[loc], t.armor[back], crate::struct6::structure_points(t, loc) as u8));
         }
     }
     // Integrates the survival share over the volley. Beyond 1.4 times lethal damage, more has no value.
@@ -1532,7 +1518,7 @@ fn team_fire_options(
         let mut ov = Vec::new();
         if !a.shutdown && !a.pilot_unconscious {
             let (base, cooling) = heat_base_and_cooling(board, a);
-            let has_ammo = a.has_live_ammo();
+            let ammo = if a.has_live_ammo() { crate::struct6::heat_blast_share(a) } else { 0.0 };
             for (t_idx, t) in mechs.iter().enumerate() {
                 if !t.alive || t.team == team {
                     continue;
@@ -1552,10 +1538,11 @@ fn team_fire_options(
                     }
                     let dscore = edmg * focus_mult * arc_mix;
                     let hcost = if cfg.heat_plan {
-                        heat_cost(w, base + heat as i32 - cooling, has_ammo) - heat_cost(w, base - cooling, has_ammo)
+                        heat_cost(w, base + heat as i32 - cooling, ammo) - heat_cost(w, base - cooling, ammo)
                     } else {
                         0.0
                     };
+                    let hcost = if a.has_tsm { hcost - crate::build6::myomer_gain(a, base - cooling, heat as i32, a.pos.distance(t.pos)) } else { hcost };
                     let u = dscore + expected_kill_bonus(t, arc, edmg) * w[W_KILL] - hcost;
                     if u > best_u {
                         best_u = u;
@@ -1609,12 +1596,12 @@ pub fn choose_planned_weapons(
             aim: crate::combat::NO_AIM,
             single_mask: 0,
             bin: crate::combat::NO_BIN,
-            other_load: crate::loads::Reload::NONE,
+            other_load: crate::loads::Reload::NONE, x6: Default::default(),
         };
         if let Some(k) = choice[u] {
             let o = opts[u][k];
             d.target_idx = o.t_idx;
-            d.torso_twist = o.twist;
+            d.set_posture(o.twist);
             d.weapon_mask = o.mask;
             let (sec, smask) =
                 select_secondary_split_fire(board, mechs, i, o.t_idx, o.twist, o.mask, o.heat, o.cap, focus);

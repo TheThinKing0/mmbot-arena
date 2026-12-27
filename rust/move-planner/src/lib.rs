@@ -20,6 +20,19 @@ pub struct PublicState {
 }
 
 impl PublicState {
+    /// This position after the last move with the TAG step and the start of the Ranged Attack Phase played, for an evaluator
+    /// that plans the volleys from it. `None` where no unit has anything to decide, as in every game of release 0.1.3. The
+    /// loser of the Initiative is not known here: the seed picks one, the same for both sides.
+    pub fn before_fire(&self, seed: u64) -> Option<Self> {
+        use bot_sim::{rng::Rng, steps6};
+        if steps6::idle(&self.board, &self.mechs) {
+            return None;
+        }
+        let mut s = self.clone();
+        steps6::before_fire(&s.board, &mut s.mechs, (seed & 1) as u8, &mut steps6::Shared, &mut Rng::new(seed ^ 0x7461_6753_7465_7036));
+        Some(s)
+    }
+
     pub fn target(&self, team: u8) -> Option<usize> {
         self.focus.get(team as usize).copied().flatten()
             .filter(|&i| self.mechs.get(i).is_some_and(|m| m.alive && m.team != team))

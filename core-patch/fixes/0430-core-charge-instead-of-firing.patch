@@ -1,0 +1,295 @@
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -196,4 +196,9 @@ public abstract class RulesWeapons {
+     public boolean isBreachedCapacitorInert(Entity entity) {
+         return false;
+     }
++
++    /** Whether the unit charges a weapon instead of firing it, in the same declaration. */
++    public boolean isChargingDeclaredInsteadOfFiring(Entity entity) {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -256,4 +256,10 @@ public class CoreRulesWeapons extends RulesWeapons {
+     public boolean isBreachedCapacitorInert(Entity entity) {
+         return entity instanceof Mek;
+     }
++
++    /** {@inheritDoc} Core pp.185, 188 */
++    @Override
++    public boolean isChargingDeclaredInsteadOfFiring(Entity entity) {
++        return entity instanceof Mek;
++    }
+ }
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -47,6 +47,7 @@ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.EquipmentActivation;
+@@ -511,6 +512,38 @@ public class ServerHelper {
+         return false;
+     }
+ 
++    /** Whether the rules refuse to start charging this weapon now: it has fired, or its time to fire has passed. */
++    public static boolean isChargingRefused(Game game, Entity entity, Mounted<?> weapon) {
++        if ((weapon == null) || !Game.rulesManager.getRulesWeapons().isChargingDeclaredInsteadOfFiring(entity)) {
++            return false;
++        }
++        GamePhase phase = game.getPhase();
++        if (phase.isDuringOrAfter(GamePhase.FIRING_REPORT) && phase.isBefore(GamePhase.VICTORY)) {
++            return true;
++        }
++        return isFiredThisTurn(game, entity, weapon);
++    }
++
++    private static boolean isFiredThisTurn(Game game, Entity entity, Mounted<?> weapon) {
++        return weapon.isUsedThisRound() || game.getActionsVector().stream()
++              .anyMatch(action -> (action instanceof WeaponAttackAction attack)
++                    && (attack.getEntityId() == entity.getId())
++                    && (attack.getWeaponId() == entity.getEquipmentNum(weapon)));
++    }
++
++    /** Whether a mode change would start to charge a PPC capacitor that may not be charged now. */
++    public static boolean isCapacitorChargingRefused(Game game, Entity entity, Mounted<?> mounted, int newMode) {
++        if (!(mounted.getType() instanceof MiscType miscType) || !miscType.hasFlag(MiscType.F_PPC_CAPACITOR)
++              || (newMode < 0) || (newMode >= miscType.getModesCount())
++              || !miscType.getMode(newMode).equals(Mounted.MODE_CAPACITOR_CHARGE)) {
++            return false;
++        }
++        Mounted<?> ppc = mounted.getLinked();
++        boolean keepsHeldCharge = mounted.curMode().equals(Mounted.MODE_CAPACITOR_CHARGE)
++              && (ppc != null) && !isFiredThisTurn(game, entity, ppc);
++        return !keepsHeldCharge && isChargingRefused(game, entity, ppc);
++    }
++
+     /**
+      * Loop through the game and clear 'blood stalker' flag for any entities that have the given unit as the blood
+      * stalker target.
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -28589,6 +28589,11 @@ public class TWGameManager extends AbstractGameManager {
+             return;
+         }
+ 
++        if (ServerHelper.isCapacitorChargingRefused(game, entity, mounted, mode)) {
++            refuseSwitch(entity, mounted, connectionId);
++            return;
++        }
++
+         try {
+             if ((equipmentType instanceof MiscType miscType) && miscType.isBoobyTrap() && mode != 0
+                   && entity.hasBoobyTrap()) {
+@@ -28651,6 +28656,11 @@ public class TWGameManager extends AbstractGameManager {
+         }
+     }
+ 
++    private void refuseSwitch(Entity entity, Mounted<?> mounted, int connectionId) {
++        sendServerChat(connectionId, entity.getShortName() + ": " + mounted.getName() + " cannot be switched now");
++        entityUpdate(entity.getId());
++    }
++
+     /**
+      * receive and process an entity charge change packet
+      *
+@@ -28686,6 +28696,10 @@ public class TWGameManager extends AbstractGameManager {
+         }
+ 
+         if (chargeInt == 1) {
++            if (ServerHelper.isChargingRefused(game, entity, mounted)) {
++                refuseSwitch(entity, mounted, connectionId);
++                return;
++            }
+             mounted.setChargeState(ChargeLevel.CHARGING);
+         } else if (chargeInt == 0) {
+             mounted.setChargeState(ChargeLevel.CHARGE_NONE);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ChargeInsteadOfFiringTest.java
+@@ -0,0 +1,181 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.doNothing;
++import static org.mockito.Mockito.spy;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.ChargeLevel;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.185, 188 */
++class ChargeInsteadOfFiringTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = spy(new TWGameManager());
++    private final Game game = manager.getGame();
++    private Mek mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private void place(String rules) {
++        EquipmentType.initializeTypes();
++        doNothing().when(manager).send(any(Packet.class));
++        doNothing().when(manager).send(anyInt(), any(Packet.class));
++        doNothing().when(manager).entityUpdate(anyInt());
++        doNothing().when(manager).sendServerChat(anyInt(), anyString());
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        mek = new BipedMek();
++        mek.setWeight(50);
++        mek.setId(1);
++        mek.setOwner(owner);
++        mek.setAutoEject(false);
++        for (int location = 0; location < mek.locations(); location++) {
++            mek.initializeInternal(20, location);
++            mek.initializeArmor(10, location);
++            if (mek.hasRearArmor(location)) {
++                mek.initializeRearArmor(10, location);
++            }
++        }
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++    }
++
++    private Mounted<?> ppc;
++    private Mounted<?> capacitor;
++    private Mounted<?> bombast;
++
++    private void arm(String rules, GamePhase phase) throws Exception {
++        place(rules);
++        ppc = mek.addEquipment(EquipmentType.get("ISPPC"), Mek.LOC_RIGHT_TORSO);
++        capacitor = mek.addEquipment(EquipmentType.get("ISPPCCapacitor"), Mek.LOC_RIGHT_TORSO);
++        capacitor.setLinked(ppc);
++        bombast = mek.addEquipment(EquipmentType.get("ISBombastLaser"), Mek.LOC_LEFT_TORSO);
++        game.setPhase(phase);
++    }
++
++    private boolean chargePPC() {
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_MODE_CHANGE, 1, mek.getEquipmentNum(capacitor), 1));
++        return capacitor.pendingMode().equals(Mounted.MODE_CAPACITOR_CHARGE);
++    }
++
++    private boolean chargeBombast() {
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_CHARGE_CHANGE, 1, mek.getEquipmentNum(bombast), 1));
++        return bombast.getChargeState() == ChargeLevel.CHARGING;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "DEPLOYMENT, true", "MOVEMENT, true", "FIRING, true", "FIRING_REPORT, false", "PHYSICAL, false",
++                 "END, false", "END_REPORT, false" })
++    void coreChargingIsDeclaredBeforeTheAttacksAreResolved(GamePhase phase, boolean accepted) throws Exception {
++        arm(OptionsConstants.RULES_CORE, phase);
++        assertEquals(accepted, chargePPC());
++        assertEquals(accepted, chargeBombast());
++    }
++
++    @Test
++    void coreAWeaponThatFiredCannotCharge() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        ppc.setUsedThisRound(true);
++        bombast.setUsedThisRound(true);
++        assertEquals(false, chargePPC());
++        assertEquals(false, chargeBombast());
++    }
++
++    @Test
++    void coreADeclaredAttackCounts() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        game.addAction(new WeaponAttackAction(1, 2, mek.getEquipmentNum(ppc)));
++        assertEquals(false, chargePPC());
++        assertEquals(true, chargeBombast(), "Control: only the PPC was declared");
++    }
++
++    @Test
++    void coreAFiredChargeIsNotKept() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        capacitor.setModeImmediately(Mounted.MODE_CAPACITOR_CHARGE);
++        ppc.setUsedThisRound(true);
++        capacitor.setMode("Off");
++        chargePPC();
++        capacitor.newRound(2);
++        assertEquals("Off", capacitor.curMode().getName());
++    }
++
++    @Test
++    void coreAHeldChargeMayBeDroppedAndTakenBackInTheEndPhase() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.END_REPORT);
++        capacitor.setModeImmediately(Mounted.MODE_CAPACITOR_CHARGE);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_MODE_CHANGE, 1, mek.getEquipmentNum(capacitor), 0));
++        assertEquals("Off", capacitor.pendingMode().getName());
++        chargePPC();
++        capacitor.newRound(2);
++        assertEquals(Mounted.MODE_CAPACITOR_CHARGE, capacitor.curMode().getName());
++    }
++
++    @Test
++    void totalWarfare() throws Exception {
++        arm(OptionsConstants.RULES_TW, GamePhase.END_REPORT);
++        assertEquals(true, chargePPC());
++        assertEquals(true, chargeBombast());
++    }
++}

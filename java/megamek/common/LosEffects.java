@@ -1483,6 +1483,8 @@ public class LosEffects {
             return los;
         }
 
+        final int depthBesideBorders = ai.minimumWaterDepth;
+        boolean oneRoute = false;
         // go through divided line segments
         LosEffects totalLeftLos = new LosEffects();
         LosEffects totalRightLos = new LosEffects();
@@ -1622,13 +1624,22 @@ public class LosEffects {
         int lVal = totalLeftLos.losModifiers(game).getValue();
         int rVal = totalRightLos.losModifiers(game).getValue();
         boolean useLeftPath = (lVal > rVal) || ((lVal == rVal) && totalLeftLos.isAttackerCover());
-        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude && !ai.underWaterCombat) {
+        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude) {
             Entity shooter = game.getEntity(ai.attackerId);
             Entity defender = game.getEntity(ai.targetId);
             if ((shooter != null) && (defender != null)
                   && Game.rulesManager.getRulesTarget().usesConsistentSplitLine(shooter, defender)
                   && ai.attackPos.equals(shooter.getPosition()) && ai.targetPos.equals(defender.getPosition())
                   && (ai.boardId == shooter.getBoardId()) && (ai.boardId == defender.getBoardId())) {
+                List<Coords> chosen = game.getSightLine(ai.attackerId, ai.targetId);
+                if (isOnBorders(in, chosen)) {
+                    ai.minimumWaterDepth = depthBesideBorders;
+                    for (Coords coords : chosen) {
+                        los.add(losForCoords(game, ai, coords, los.getThruBldg(), diagramLoS, partialCover));
+                    }
+                    los.selectedSplitHexes = chosen;
+                    return los;
+                }
                 // left and right swap when the direction of fire reverses
                 long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
                 long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
@@ -1640,6 +1651,7 @@ public class LosEffects {
                         useLeftPath = true;
                     }
                 }
+                oneRoute = true;
             }
         }
         if (useLeftPath) {
@@ -1652,7 +1664,39 @@ public class LosEffects {
             selectedSplitHexes.add(in.get(useLeftPath ? i : i + 1));
         }
         los.selectedSplitHexes = List.copyOf(selectedSplitHexes);
+        if (oneRoute) {
+            ai.minimumWaterDepth = depthBesideBorders;
+            for (Coords coords : selectedSplitHexes) {
+                lowerMinimumWaterDepth(ai, game.getBoard(ai.boardId).getHex(coords));
+            }
+        }
         return los;
+    }
+
+    /** Handles the minimum water depth of the line. Applies to Torpedoes. */
+    private static void lowerMinimumWaterDepth(AttackInfo ai, @Nullable Hex hex) {
+        if (hex == null) {
+            return;
+        }
+        if (!(hex.containsTerrain(Terrains.WATER))) {
+            ai.minimumWaterDepth = 0;
+        } else if ((hex.terrainLevel(Terrains.WATER) >= 0) &&
+              ((ai.minimumWaterDepth == -1) || (hex.terrainLevel(Terrains.WATER) < ai.minimumWaterDepth))) {
+            ai.minimumWaterDepth = hex.terrainLevel(Terrains.WATER);
+        }
+    }
+
+    /** Core p.56: do these hexes name one side for each border of the line? */
+    private static boolean isOnBorders(List<Coords> in, List<Coords> hexes) {
+        if (hexes.isEmpty() || (in.size() != 3 * hexes.size() + 1)) {
+            return false;
+        }
+        for (int i = 0; i < hexes.size(); i++) {
+            if (!hexes.get(i).equals(in.get(3 * i + 1)) && !hexes.get(i).equals(in.get(3 * i + 2))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1730,14 +1774,7 @@ public class LosEffects {
         Hex hex = game.getBoard(ai.boardId).getHex(coords);
         int hexEl = ai.underWaterCombat ? hex.floor() : hex.getLevel();
 
-        // Handle minimum water depth.
-        // Applies to Torpedoes.
-        if (!(hex.containsTerrain(Terrains.WATER))) {
-            ai.minimumWaterDepth = 0;
-        } else if ((hex.terrainLevel(Terrains.WATER) >= 0) &&
-              ((ai.minimumWaterDepth == -1) || (hex.terrainLevel(Terrains.WATER) < ai.minimumWaterDepth))) {
-            ai.minimumWaterDepth = hex.terrainLevel(Terrains.WATER);
-        }
+        lowerMinimumWaterDepth(ai, hex);
 
         // Handle building elevation.
         // Attacks through a building are not blocked by that building.

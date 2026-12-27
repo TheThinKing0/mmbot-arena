@@ -3465,6 +3465,7 @@ public class ClientGUI extends AbstractClientGUI
         Player localPlayer = client.getLocalPlayer();
         for (Entity entity : client.getGame().getEntitiesVector()) {
             if (!entity.getOwner().equals(localPlayer)
+                  || megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)
                   || entity.hasCustomSensorChoice()
                   || entity.isDeployed()) {
                 continue;
@@ -4098,6 +4099,23 @@ public class ClientGUI extends AbstractClientGUI
                         // indefinitely.
                         logger.debug("CFR_TAG_TARGET: dialog cancelled, defaulting to first target");
                         client.sendTAGTargetCFRResponse(0);
+                    }
+                    break;
+                case CFR_DISPLACEMENT:
+                    Entity displaced = client.getGame().getEntity(gameCFREvent.getEntityId());
+                    if (!(client instanceof BotClient) && (displaced != null)) {
+                        bingForDecision(gameCFREvent.getCFRType());
+                        client.sendDisplacementCFRResponse(displaced.getId(),
+                              DisplacementDialog.choose(frame, displaced, gameCFREvent.getDisplacementHexes(),
+                                    gameCFREvent.getAnswerMillis()));
+                    }
+                    break;
+                case CFR_SIGHT_LINE:
+                    if (!(client instanceof BotClient)) {
+                        bingForDecision(gameCFREvent.getCFRType());
+                        client.sendSightLineCFRResponse(gameCFREvent.getSightLine(),
+                              SightLineDialog.choose(frame, client.getGame(), gameCFREvent.getSightLine(),
+                                    gameCFREvent.getAnswerMillis()));
                     }
                     break;
                 default:

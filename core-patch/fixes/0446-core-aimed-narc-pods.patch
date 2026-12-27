@@ -1,0 +1,179 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -7672,8 +7672,6 @@ public class Compute {
+                          SRM_IMP,
+                          SRM_TORPEDO,
+                          MRM,
+-                         NARC,
+-                         INARC,
+                          AMS,
+                          ARROW_IV,
+                          LONG_TOM,
+@@ -7692,7 +7690,8 @@ public class Compute {
+                          ROCKET_LAUNCHER -> {
+                         return false;
+                     }
+-                    case TBOLT_5, TBOLT_10, TBOLT_15, TBOLT_20 -> {
++                    // Core pp.187, 188: types M and S
++                    case TBOLT_5, TBOLT_10, TBOLT_15, TBOLT_20, NARC, INARC -> {
+                         if (!aimBarredByType) {
+                             return false;
+                         }
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/AimedNarcPodTest.java
+@@ -0,0 +1,155 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.weapons.handlers;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.AimingMode;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Tank;
++import megamek.common.weapons.Weapon;
++import megamek.server.totalWarfare.TWGameManager;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.70, 188 */
++class AimedNarcPodTest {
++    private static final String ARCHER = "Archer ARC-2R";
++
++    private final RulesManager previous = Game.rulesManager;
++    private final TWGameManager manager = new TWGameManager();
++    private final Game game = manager.getGame();
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previous;
++    }
++
++    private Entity place(String name, int id, int row, int facing) {
++        Player owner = new Player(id, "Player " + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting(name, name.endsWith("Tank"));
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, row));
++        unit.setFacing(facing);
++        unit.setSecondaryFacing(facing);
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private WeaponMounted arm(String rules, String unit, String beacon) throws Exception {
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(1, 17));
++        Entity attacker = place(unit, 1, 10, 0);
++        assertNotNull(EquipmentType.get(beacon), beacon);
++        WeaponMounted weapon = (WeaponMounted) attacker.addEquipment(EquipmentType.get(beacon), Entity.LOC_NONE);
++        weapon.setLocation((attacker instanceof Mek) ? Mek.LOC_CENTER_TORSO : Tank.LOC_TURRET);
++        AmmoType pods = AmmoType.getMunitionsFor(weapon.getType().getAmmoType()).stream()
++              .filter(ammo -> ammo.getMunitionType().contains(AmmoType.Munitions.M_STANDARD))
++              .findFirst().orElseThrow();
++        weapon.setLinked(attacker.addEquipment(pods, Entity.LOC_NONE));
++        attacker.setGameOptions();
++        return weapon;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "ISNarcBeacon", "ISImprovedNarc" })
++    void aBeaconMayBeAimedAtAnImmobileTarget(String beacon) throws Exception {
++        WeaponMounted weapon = arm(OptionsConstants.RULES_CORE, ARCHER, beacon);
++        assertTrue(Compute.allowAimedShotWith(weapon, AimingMode.IMMOBILE));
++        assertFalse(Compute.allowAimedShotWith(weapon, AimingMode.TARGETING_COMPUTER), "p.200");
++    }
++
++    /** With sixes only, a pod that was not aimed would strike the head. */
++    @Test
++    void thePodSitsWhereItWasAimed() throws Exception {
++        WeaponMounted weapon = arm(OptionsConstants.RULES_CORE, ARCHER, "ISImprovedNarc");
++        Entity target = place("Atlas AS7-D", 2, 6, 3);
++        target.setShutDown(true);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        assertTrue(target.isImmobile());
++        Compute.setRNG(new MMRandom() {
++            @Override
++            public int randomInt(int maxValue) {
++                return maxValue - 1;
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        });
++        WeaponAttackAction attack = new WeaponAttackAction(1, 2, weapon.getEntity().getEquipmentNum(weapon));
++        attack.setAimingMode(AimingMode.IMMOBILE);
++        attack.setAimedLocation(Mek.LOC_LEFT_ARM);
++        ((Weapon) weapon.getType()).fire(attack, game, manager).handle(GamePhase.FIRING, new Vector<>());
++        target.newRound(2);
++        assertEquals(Mek.LOC_LEFT_ARM, target.getINarcPodsAttached().next().location());
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "RULES_TW, Archer ARC-2R", "RULES_CORE, Vedette Medium Tank" })
++    void otherRulesAndUnitsKeepTheirBehaviour(String rules, String unit) throws Exception {
++        WeaponMounted weapon = arm(rules.equals("RULES_TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE,
++              unit, "ISNarcBeacon");
++        assertFalse(Compute.allowAimedShotWith(weapon, AimingMode.IMMOBILE));
++    }
++}

@@ -81,7 +81,7 @@ public enum AIType {
     public static final java.util.List<AIType> OFFERED = java.util.List.of(QUEEN, COUNCIL);
 
     /** Shown after the names Queen and Council. */
-    public static final String BOT_VERSION = "v0.1.3";
+    public static final String BOT_VERSION = "v0.1.4";
 
     private final String displayName;
     private final String radioLabel;
@@ -136,6 +136,7 @@ public enum AIType {
         String normalized = trimmed.replace('-', '_');
         for (AIType aiType : values()) {
             if (aiType.name().equalsIgnoreCase(trimmed)
+                  || aiType.defaultBotName.equalsIgnoreCase(trimmed)
                   || aiType.name().equalsIgnoreCase(normalized)
                   || aiType.displayName.equalsIgnoreCase(trimmed)
                   || ((aiType.nativeRole != null) && aiType.nativeRole.equalsIgnoreCase(trimmed))) {

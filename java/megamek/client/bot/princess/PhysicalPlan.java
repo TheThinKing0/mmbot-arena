@@ -26,14 +26,14 @@ public final class PhysicalPlan {
             int twist=offset(u);
             require(Math.abs(twist)<=1 && (twist==0 || u.getAlreadyTwisted()),"inconsistent orientation");
             b.append("PHYSICAL\t").append(u.getId()).append('\t').append(twist).append('\t')
-             .append(u.getAlreadyTwisted()?1:0).append('\t').append(u.weaponFiredFrom(Mek.LOC_LEFT_ARM)?1:0)
-             .append('\t').append(u.weaponFiredFrom(Mek.LOC_RIGHT_ARM)?1:0).append('\n');
+             .append(u.getAlreadyTwisted()?1:0).append('\t').append(Wire6.armBarred(u, Mek.LOC_LEFT_ARM)?1:0)
+             .append('\t').append(Wire6.armBarred(u, Mek.LOC_RIGHT_ARM)?1:0).append('\n');
         }
         return b.append("END\n").toString();
     }
     private static void legal(int n) { require(n>=0 && n<=12,"illegal physical TN "+n); }
     private static void punch(Game g,Entity a,Entity t,int arm) {
-        require(!a.weaponFiredFrom(arm==PunchAttackAction.LEFT?Mek.LOC_LEFT_ARM:Mek.LOC_RIGHT_ARM),"spent arm");
+        require(!Wire6.armBarred(a, arm==PunchAttackAction.LEFT?Mek.LOC_LEFT_ARM:Mek.LOC_RIGHT_ARM),"spent arm");
         legal(PunchAttackAction.toHit(g,a.getId(),t,arm,false).getValue());
     }
     /** A PASS is an empty vector. After an exception Princess Fixed plays the turn. */

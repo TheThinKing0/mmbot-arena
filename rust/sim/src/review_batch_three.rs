@@ -8,7 +8,7 @@ use crate::rng::Rng;
 use WeaponType::*;
 
 fn swing(kind: PhysicalKind, table: PhysTable) -> PhysicalDeclaration {
-    PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind, physical_twist: 0, table }
+    PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind, physical_twist: 0, table, x6: Default::default() }
 }
 
 fn armed(put: &[(usize, &'static str, usize)]) -> Mech {

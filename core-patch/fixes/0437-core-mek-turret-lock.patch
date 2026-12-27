@@ -1,0 +1,222 @@
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -280,4 +280,9 @@ public abstract class RulesEquipment {
+     public boolean isAPDSSeparateFromAMS(Entity carrier) {
+         return false;
+     }
++
++    /** Whether a Mek's turret locks after a critical hit and turns only when torso twists are declared. */
++    public boolean isMekTurretLockedByCritical() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -306,4 +306,10 @@ public class CoreRulesEquipment extends RulesEquipment {
+     public boolean isAPDSSeparateFromAMS(Entity carrier) {
+         return carrier instanceof Mek;
+     }
++
++    /** {@inheritDoc} Core pp.61, 205 */
++    @Override
++    public boolean isMekTurretLockedByCritical() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -47,6 +47,7 @@ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.compute.TurretFacing;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.AmmoType;
+@@ -512,6 +513,19 @@ public class ServerHelper {
+         return false;
+     }
+ 
++    /** Whether the Mek turret that carries this weapon may not turn now. */
++    public static boolean isTurretTurnRefused(Game game, Entity entity, Mounted<?> weapon) {
++        if (!(entity instanceof Mek) || !weapon.isMekTurretMounted()
++              || !Game.rulesManager.getRulesEquipment().isMekTurretLockedByCritical()) {
++            return false;
++        }
++        GamePhase phase = game.getPhase();
++        boolean inPlay = phase.isDuringOrAfter(GamePhase.INITIATIVE) && phase.isBefore(GamePhase.VICTORY);
++        return (inPlay && !phase.isFiring() && !phase.isOffboard())
++              || entity.getMisc().stream().anyMatch(turret -> TurretFacing.isMekTurretItem(turret)
++                    && (turret.getLocation() == weapon.getLocation()) && (turret.isHit() || turret.isInoperable()));
++    }
++
+     /** Whether the rules refuse to start charging this weapon now: it has fired, or its time to fire has passed. */
+     public static boolean isChargingRefused(Game game, Entity entity, Mounted<?> weapon) {
+         if ((weapon == null) || !Game.rulesManager.getRulesWeapons().isChargingDeclaredInsteadOfFiring(entity)) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -28989,6 +28989,10 @@ public class TWGameManager extends AbstractGameManager {
+         if (m == null) {
+             return;
+         }
++        if (ServerHelper.isTurretTurnRefused(game, e, m)) {
++            refuseSwitch(e, m, connectionId);
++            return;
++        }
+         // A Directional Torso Mount (BMM p.83) stores its facing separately and validates legal facings by mount type.
+         if (m.hasDirectionalTorsoMount() && (e instanceof Mek directionalMek)) {
+             DirectionalTorsoMountRules.applyMountFacing(directionalMek, equipId, facing);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MekTurretLockTest.java
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.doNothing;
++import static org.mockito.Mockito.spy;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.61, 205 */
++class MekTurretLockTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final TWGameManager manager = spy(new TWGameManager());
++    private final Game game = manager.getGame();
++    private Mek mek;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private void place(String rules) {
++        EquipmentType.initializeTypes();
++        doNothing().when(manager).send(any(Packet.class));
++        doNothing().when(manager).send(anyInt(), any(Packet.class));
++        doNothing().when(manager).entityUpdate(anyInt());
++        doNothing().when(manager).sendServerChat(anyInt(), anyString());
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Player owner = new Player(0, "Player");
++        game.addPlayer(0, owner);
++        mek = new BipedMek();
++        mek.setWeight(50);
++        mek.setId(1);
++        mek.setOwner(owner);
++        mek.setAutoEject(false);
++        for (int location = 0; location < mek.locations(); location++) {
++            mek.initializeInternal(20, location);
++            mek.initializeArmor(10, location);
++            if (mek.hasRearArmor(location)) {
++                mek.initializeRearArmor(10, location);
++            }
++        }
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++    }
++
++    private Mounted<?> turret;
++    private Mounted<?> weapon;
++
++    private void arm(String rules, GamePhase phase) throws Exception {
++        place(rules);
++        turret = mek.addEquipment(EquipmentType.get("ISQuadTurret"), Mek.LOC_LEFT_TORSO);
++        weapon = mek.addEquipment(EquipmentType.get("ISMediumLaser"), Mek.LOC_LEFT_TORSO);
++        weapon.setMekTurretMounted(true);
++        game.setPhase(phase);
++    }
++
++    private boolean turns(int facing) {
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_MOUNTED_FACING_CHANGE, 1,
++              mek.getEquipmentNum(weapon), facing));
++        return weapon.getFacing() == facing;
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "FIRING, true", "OFFBOARD, true", "EXCHANGE, true", "MOVEMENT, false", "PHYSICAL, false",
++                 "END_REPORT, false" })
++    void coreTurnsWithTheTorsoTwists(GamePhase phase, boolean accepted) throws Exception {
++        arm(OptionsConstants.RULES_CORE, phase);
++        assertEquals(accepted, turns(2));
++    }
++
++    @Test
++    void coreACriticalHitLocksTheFacing() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        turns(2);
++        turret.setHit(true);
++        assertEquals(false, turns(4));
++        mek.applyDamage();
++        assertEquals(false, turns(4));
++        assertEquals(2, weapon.getFacing());
++    }
++
++    @Test
++    void coreAnotherTurretDoesNotMatter() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        mek.addEquipment(EquipmentType.get("ISQuadTurret"), Mek.LOC_RIGHT_TORSO).setDestroyed(true);
++        assertEquals(true, turns(4));
++    }
++
++    @Test
++    void totalWarfare() throws Exception {
++        arm(OptionsConstants.RULES_TW, GamePhase.MOVEMENT);
++        turret.setDestroyed(true);
++        assertEquals(true, turns(4));
++    }
++}

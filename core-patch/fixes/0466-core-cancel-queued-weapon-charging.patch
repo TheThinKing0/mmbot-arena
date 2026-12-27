@@ -1,0 +1,154 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -746,6 +746,7 @@
+ 4245=Death from above deals no damage as the target has been destroyed.
+ 4246=Attempting death from above on <data>
+ 4247=Raised shield takes charge damage
++4248=<data> (<data>) cancels charging its <data> because it declared a charge or death from above.
+ 4250=\ but the attacker is prone or incapacitated :
+ 4255=\ but the attack is impossible (<data>) :
+ 4260=, the DFA is an automatic hit (<data>),
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3442,7 +3442,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                                                                         target.getPosition());
+                         caa.setWeapon(md.getChargeWeapon());
+                         entity.setDisplacementAttack(caa);
+-                        getGame().addDisplacementAttack(caa);
++                        gameManager.declareChargeOrDfa(entity, caa);
+                         charge = caa;
+                     } else {
+                         String message = "Illegal charge!! "
+@@ -3531,7 +3531,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                                                                           targetID,
+                                                                           step,
+                                                                           curPos));
+-                    getGame().addDisplacementAttack(daa);
++                    gameManager.declareChargeOrDfa(entity, daa);
+                     charge = daa;
+ 
+                 } else {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -28927,6 +28927,33 @@ public class TWGameManager extends AbstractGameManager {
+         }
+     }
+ 
++    /** Register the attack before applying the same restriction as a later weapon charging packet. */
++    void declareChargeOrDfa(Entity entity, DisplacementAttackAction attack) {
++        game.addDisplacementAttack(attack);
++        if (!Game.rulesManager.getRulesWeapons().isWeaponChargingBlockedByDisplacement(game, entity)) {
++            return;
++        }
++
++        for (Mounted<?> mount : entity.getEquipment()) {
++            EquipmentType type = mount.getType();
++            if ((type instanceof MiscType) && type.hasFlag(MiscType.F_PPC_CAPACITOR)
++                  && mount.pendingMode().equals(Mounted.MODE_CAPACITOR_CHARGE)
++                  && !mount.curMode().equals(Mounted.MODE_CAPACITOR_CHARGE)) {
++                mount.setMode(Mounted.MODE_OFF);
++            } else if ((type instanceof WeaponType) && type.hasFlag(WeaponType.F_BOMBAST_LASER)
++                  && (mount.getChargeState() == ChargeLevel.CHARGING)) {
++                mount.setChargeState(ChargeLevel.CHARGE_NONE);
++            } else {
++                continue;
++            }
++            Report report = new Report(4248);
++            report.subject = entity.getId();
++            report.addDesc(entity);
++            report.add(mount.getName());
++            addReport(report);
++        }
++    }
++
+     private void refuseSwitch(Entity entity, Mounted<?> mounted, int connectionId) {
+         sendServerChat(connectionId, entity.getShortName() + ": " + mounted.getName() + " cannot be switched now");
+         entityUpdate(entity.getId());
+@@ -28973,6 +29000,11 @@ public class TWGameManager extends AbstractGameManager {
+         }
+ 
+         if (chargeInt == 1) {
++            // A repeated order must not turn a held charge into a cancellable one.
++            if ((mounted.getChargeState() == ChargeLevel.CHARGED)
++                  && Game.rulesManager.getRulesWeapons().isChargingDeclaredInsteadOfFiring(entity)) {
++                return;
++            }
+             mounted.setChargeState(ChargeLevel.CHARGING);
+         } else if (chargeInt == 0) {
+             mounted.setChargeState(ChargeLevel.CHARGE_NONE);
+--- a/megamek/unittests/megamek/server/totalWarfare/WeaponChargingDuringChargeTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/WeaponChargingDuringChargeTest.java
+@@ -125,7 +125,7 @@ class WeaponChargingDuringChargeTest {
+         };
+         if (action != null) {
+             // Only the pending list carries the declaration across the phase change.
+-            game.addDisplacementAttack(action);
++            manager.declareChargeOrDfa(mek, action);
+         }
+         game.setPhase(GamePhase.FIRING);
+         return action;
+@@ -173,9 +173,11 @@ class WeaponChargingDuringChargeTest {
+     void canCancelChargingAndChangeBombastDamage(Attack attack) throws Exception {
+         arm(OptionsConstants.RULES_CORE);
+         checkStart(true);
++        capacitor.newRound(2);
++        bombast.newRound(2);
+         declare(attack);
+         switchBoth(0);
+-        assertEquals(Mounted.MODE_NONE, capacitor.pendingMode().getName());
++        assertEquals(Mounted.MODE_OFF, capacitor.modeNextRound().getName());
+         assertEquals(ChargeLevel.CHARGE_NONE, bombast.getChargeState());
+         manager.handlePacket(0, new Packet(PacketCommand.ENTITY_MODE_CHANGE, 1, mek.getEquipmentNum(bombast), 1));
+         assertEquals("Damage 12", bombast.curMode().getName());
+@@ -189,4 +191,51 @@ class WeaponChargingDuringChargeTest {
+         game.setPhase(GamePhase.FIRING);
+         checkStart(true);
+     }
++
++    private long cancellations() {
++        return manager.getMainPhaseReport().stream().filter(r -> r.messageId == 4248).count();
++    }
++
++    @ParameterizedTest
++    @EnumSource(value = Attack.class, names = { "CHARGE", "DFA" })
++    void movementOrdersAreDroppedAndCanBeReissuedAfterCancellation(Attack attack) throws Exception {
++        arm(OptionsConstants.RULES_CORE);
++        checkStart(true);
++        DisplacementAttackAction action = declare(attack);
++        assertEquals(Mounted.MODE_NONE, capacitor.pendingMode().getName());
++        assertEquals(ChargeLevel.CHARGE_NONE, bombast.getChargeState());
++        assertEquals(2, cancellations());
++        assertEquals(0, capacitor.getLinked().hasChargedOrChargingCapacitor());
++        mek.setDisplacementAttack(action);
++        game.removeDisplacementAttack(action);
++        assertEquals(Mounted.MODE_NONE, capacitor.pendingMode().getName());
++        assertEquals(ChargeLevel.CHARGE_NONE, bombast.getChargeState());
++        checkStart(true);
++    }
++
++    @ParameterizedTest
++    @EnumSource(value = Attack.class, names = { "CHARGE", "DFA" })
++    void heldChargesSurvive(Attack attack) throws Exception {
++        arm(OptionsConstants.RULES_CORE);
++        checkStart(true);
++        capacitor.newRound(2);
++        bombast.newRound(2);
++        switchBoth(1);
++        declare(attack);
++        assertEquals(1, capacitor.getLinked().hasChargedOrChargingCapacitor());
++        assertEquals(Mounted.MODE_CAPACITOR_CHARGE, capacitor.curMode().getName());
++        assertEquals(ChargeLevel.CHARGED, bombast.getChargeState());
++        assertEquals(0, cancellations());
++    }
++
++    @ParameterizedTest
++    @EnumSource(Attack.class)
++    void totalWarfareKeepsEarlierOrders(Attack attack) throws Exception {
++        arm(OptionsConstants.RULES_TW);
++        checkStart(true);
++        declare(attack);
++        assertEquals(Mounted.MODE_CAPACITOR_CHARGE, capacitor.pendingMode().getName());
++        assertEquals(ChargeLevel.CHARGING, bombast.getChargeState());
++        assertEquals(0, cancellations());
++    }
+ }

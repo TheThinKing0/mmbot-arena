@@ -58,6 +58,11 @@ import oshi.SystemInfo;
  * not support.
  */
 public class UnifiedNativeBot extends PrincessFixed {
+    /** Which controller owns the overlapping switches for this Mek. */
+    public boolean ownsEquipmentSwitches(Entity unit) {
+        return Wire6.on() && Wire6.mek(unit) && programPlays() && !noEnemyLeft();
+    }
+
     private static final MMLogger LOGGER = MMLogger.create(UnifiedNativeBot.class);
     private static final long DEFAULT_PLANNING_SEED = 6119013L;
     /** The most threads council.exe accepts. Queen decides on one. */
@@ -84,10 +89,46 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     private final Object workerLock = new Object();
     private NativeSeatWorker worker;
+    private volatile boolean tagStep;
+    private volatile boolean incompatibleWire;
     private Path workerRootDir;
     private final AtomicInteger workerAttempt = new AtomicInteger();
 
     private volatile boolean closed;
+    private final Object clockLock = new Object();
+    private Object turnReports;
+    private GamePhase turnPhase;
+    private int turnRound, turnIndex, turnPlayer;
+    private long expires;
+
+    // A handed-back turn and BotClient's calculation retries share the same allowance.
+    long requestDeadline() {
+        Game game = getGame();
+        long now = System.nanoTime();
+        if (game == null || game.getTurnIndex() < 0 || !isMyTurn()) return now + Duration.ofSeconds(60).toNanos();
+        synchronized (clockLock) {
+            if (turnReports != game.getAllReports() || turnPhase != game.getPhase()
+                  || turnRound != game.getCurrentRound() || turnIndex != game.getTurnIndex()
+                  || turnPlayer != localPlayerNumber) {
+                turnReports = game.getAllReports();
+                turnPhase = game.getPhase();
+                turnRound = game.getCurrentRound();
+                turnIndex = game.getTurnIndex();
+                turnPlayer = localPlayerNumber;
+                expires = now + Duration.ofSeconds(60).toNanos();
+            }
+            return expires;
+        }
+    }
+    private boolean fixedMove;
+    private volatile Runnable focus;
+    private boolean restoredMovement;
+
+    /** Core installs the ordered queue on the entity snapshot before announcing the saved phase. */
+    public void restoredOrders(Object orders) {
+        restoredMovement = orders instanceof List<?>;
+    }
+
     private volatile LeaguePhysical physical = new LeaguePhysical();
     private volatile int physicalRound = -1;
     private volatile int physicalFailedRound = -1;
@@ -264,13 +305,16 @@ public class UnifiedNativeBot extends PrincessFixed {
         if (closed) {
             throw new IOException(aiType.displayName() + " worker bot is closed.");
         }
+        if (LobbyCompatibility.unsupportedIds(getGame())) throw new LeagueSeat.Refusal("unrepresentable entity ID");
+        long deadline = requestDeadline();
+        if (deadline - System.nanoTime() <= 0) throw new IOException("worker request reached its hard timeout");
         Path verified = verifiedExecutable();
         if (!Path.of(exe).toRealPath().equals(verified)) {
             throw new IOException(aiType.displayName() + " worker executable path differs from verified executable.");
         }
         try {
             NativeSeatWorker active = ensureWorker(verified);
-            String reply = active.request(state, extra);
+            String reply = active.requestUntil(deadline, state, extra);
             if (reply.startsWith("UNSUPPORTED\t")) {
                 closeWorker();
                 throw new IOException(aiType.displayName() + " worker refused request: " + reply.stripTrailing());
@@ -320,6 +364,8 @@ public class UnifiedNativeBot extends PrincessFixed {
             if (closed) {
                 throw new IOException(aiType.displayName() + " worker bot is closed.");
             }
+            if (requestDeadline() - System.nanoTime() <= 0) throw new IOException("worker request reached its hard timeout");
+            if (incompatibleWire) throw new IOException("This bot program does not support WIRE6 version 2");
             if (worker == null) {
                 Path mtfs = resolveMefsDirectory();
                 if (workerRootDir == null) {
@@ -330,7 +376,22 @@ public class UnifiedNativeBot extends PrincessFixed {
                 Path stderrLog = attemptDir.resolve("worker-error.log");
                 worker = NativeSeatWorker.start(verified, mtfs, attemptDir.toRealPath(), stderrLog,
                       Duration.ofSeconds(60), programThreads());
+                // WIRE6 capability check precedes the first snapshot and repeats on worker restart.
+                if (Wire6.on()) {
+                    try {
+                        String answer = worker.requestUntil(requestDeadline(), "WIRE6?\n").stripTrailing();
+                        tagStep = answer.equals("WIRE6\t2\tTAG");
+                        if (!tagStep && !answer.equals("WIRE6\t2")) {
+                            incompatibleWire = true;
+                            throw new IOException("This bot program does not support WIRE6 version 2");
+                        }
+                    } catch (IOException failure) {
+                        closeWorker();
+                        if (!incompatibleWire) throw failure;
+                    }
+                }
             }
+            if (incompatibleWire) throw new IOException("This bot program does not support WIRE6 version 2");
             return worker;
         }
     }
@@ -390,7 +451,7 @@ public class UnifiedNativeBot extends PrincessFixed {
         String phaseLabel = humanPhaseLabel(phaseKey);
         String humanReason = humanFallbackReason(reason, detail);
         int round = (getGame() != null) ? getGame().getCurrentRound() : -1;
-        BotDecisionLog.record(round, phaseLabel, activeTurnEntityId(), aiType.displayName(), true, humanReason, "");
+        BotDecisionLog.record(getGame(), round, phaseLabel, activeTurnEntityId(), aiType.displayName(), true, humanReason, "");
         LOGGER.warn("{}: [{}] native {} fallback to Princess Fixed: {}", getName(), role, phaseKey, detail);
         // Once per round for each reason.
         if (notices.add(getGameId() + ":" + round + ":" + humanReason)) {
@@ -400,7 +461,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     private String getGameId() {
         Game currentGame = getGame();
-        return (currentGame == null) ? "" : currentGame.getUUIDString();
+        return (currentGame == null) ? "" : GameLogEvents.key(currentGame).toString();
     }
 
     /** The only way this bot writes to the game's chat. */
@@ -489,7 +550,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     private void recordDecision(String phase, int entityId, String summary) {
         try {
             int round = (getGame() != null) ? getGame().getCurrentRound() : -1;
-            BotDecisionLog.record(round, phase, entityId, aiType.displayName(), false, "", summary);
+            BotDecisionLog.record(getGame(), round, phase, entityId, aiType.displayName(), false, "", summary);
         } catch (Throwable ignored) {
             // Recording must never disturb play.
         }
@@ -551,7 +612,7 @@ public class UnifiedNativeBot extends PrincessFixed {
             return null;
         }
         // Once found, a reason holds to the end of the game.
-        String id = currentGame.getUUIDString();
+        String id = GameLogEvents.key(currentGame).toString();
         if (!id.equals(reasonGame)) {
             gameReason = null;
             checkedBoard = null;
@@ -569,6 +630,8 @@ public class UnifiedNativeBot extends PrincessFixed {
                 gameReason = "the board has " + terrain;
             } else if (meks > 0) {
                 gameReason = "it has " + meks + " Meks, and the new bots play games with up to " + LobbyCompatibility.MOST_MEKS;
+            } else if (LobbyCompatibility.unsupportedIds(currentGame) || LobbyCompatibility.ambiguousDesigns(currentGame)) {
+                gameReason = "a unit or rule it does not support";
             } else if (whole != null) {
                 gameReason = whole.substring(0, 1).toLowerCase(Locale.ROOT) + whole.substring(1);
             }
@@ -583,12 +646,26 @@ public class UnifiedNativeBot extends PrincessFixed {
         }
         String reason = wholeGameReason();
         if (reason == null) {
-            return ensureExecutableVerified();
+            if (!ensureExecutableVerified()) return false;
+            if (Wire6.on()) {
+                try {
+                    ensureWorker(verifiedExe);
+                } catch (IOException failure) {
+                    if (!incompatibleWire) return true; // ordinary transport error: retry on demand
+                    if (notices.add(getGameId() + ":wire6")) {
+                        String message = "This bot program does not support WIRE6 version 2. Use a matching kit. Princess Fixed will play this game.";
+                        LOGGER.warn("{}: {}", getName(), message);
+                        say(message);
+                    }
+                    return false;
+                }
+            }
+            return true;
         }
         Game currentGame = getGame();
         if (notices.add(getGameId())) {
             LOGGER.warn("{}: Princess Fixed plays this whole game: {}", getName(), reason);
-            BotDecisionLog.record(currentGame.getCurrentRound(), "GAME", -1, aiType.displayName(), true, reason, "");
+            BotDecisionLog.record(getGame(), currentGame.getCurrentRound(), "GAME", -1, aiType.displayName(), true, reason, "");
             say("Princess Fixed plays this whole game for " + aiType.displayName() + ": " + reason + ".");
         }
         return false;
@@ -628,12 +705,17 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected void initMovement() {
+        focus = null;
         super.initMovement();
-        if (!programPlays() || noEnemyLeft() || !hasUnit()) {
+        if (closed || wholeGameReason() != null || !hasLiveEnemy() || !hasUnit()) {
             return;
         }
         try (var ignored = LeagueSeat.bind(this)) {
-            BotWire.roundStart(this);
+            if (!restoredMovement) LeaguePhysical.forgetCharges(getGame(), true);
+            restoredMovement = false;
+            // Freeze the phase-start position now, before any other client can move. Only the
+            // calculation thread runs the exchange, before building its first request.
+            focus = BotWire.prepareFocus(this);
         } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
             if (failure instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
@@ -650,22 +732,78 @@ public class UnifiedNativeBot extends PrincessFixed {
     private void switchOffAutomaticEjection() {
         for (Entity unit : getGame().getPlayerEntities(getLocalPlayer(), false)) {
             if (unit instanceof Mek mek && mek.isAutoEject()) {
-                mek.setAutoEject(false);
-                sendUpdateEntity(mek);
+                sendEjectionSettingChange(mek.getId(), false);
             }
         }
     }
 
     @Override
     public void changePhase(GamePhase phase) {
-        if (phase != null && phase.isInitiativeReport() && !closed) {
+        if (phase != GamePhase.MOVEMENT) restoredMovement = false;
+        if (phase != null && phase.isInitiativeReport() && programPlays()) {
             switchOffAutomaticEjection();
         }
         if (phase != null && phase.isPhysical()) {
             int round = (getGame() != null) ? getGame().getCurrentRound() : -1;
             resetPhysicalForRound(round);
         }
+        // As for automatic ejection, update the starting configuration
+        // before the client acknowledges the first Initiative report.
+        if (phase == GamePhase.INITIATIVE_REPORT && getGame().getCurrentRound() == 1) step("Start");
+        // Reports with just a header are skipped. Give a provisional order
+        // from movement heat, then replace it at each later opportunity.
+        if (phase == GamePhase.MOVEMENT_REPORT || phase == GamePhase.FIRING_REPORT
+              || phase == GamePhase.PHYSICAL_REPORT || phase == GamePhase.FIRING || phase == GamePhase.PHYSICAL) step("Heat");
         super.changePhase(phase);
+        String name = Wire6.stepOf(phase);
+        if (name != null) step(name);
+    }
+
+    @FunctionalInterface
+    private interface Part<T> {
+        T get() throws Exception;
+    }
+
+    /** One decision that only the v6 wire has. After a refusal everything stays as it stands. */
+    private <T> T six(String phaseKey, Part<T> part, T otherwise) {
+        if (!Wire6.on() || !programPlays() || noEnemyLeft()) {
+            return otherwise;
+        }
+        try (var ignored = LeagueSeat.bind(this)) {
+            return part.get();
+        } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
+            if (failure instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            notifyFallback(phaseKey, failure);
+            return otherwise;
+        }
+    }
+
+    private void step(String name) {
+        six("switches-" + name, () -> {
+            Wire6.step(this, name);
+            return null;
+        }, null);
+    }
+
+    /** Core p.180. The native seat owns its switches through the entire End Phase. */
+    @Override
+    public void endOfTurnProcessing() {
+        step("End");
+        super.endOfTurnProcessing();
+    }
+
+    @Override
+    protected void calculateTargetingOffBoardTurn() {
+        Wire6.Order order = !Wire6.on() || !getGame().getPhase().isOffboard() || !programPlays() || !tagStep ? null : six("tag", () -> Wire6.tag(this), null);
+        if (order == null) {
+            super.calculateTargetingOffBoardTurn();
+            return;
+        }
+        // Not through withoutTurning: here the program itself has chosen the twist.
+        super.sendAttackData(order.actor(), order.actions());
+        sendDone(true);
     }
 
     @Override
@@ -727,6 +865,20 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     public void sendAttackData(int entityId, Vector<EntityAction> attacks) {
+        // The native program can reject a reduced pool. Even Princess Fixed's last-resort
+        // first-entity lookup can then return the refused unit. Do not repeat that order.
+        if (getGame() != null && (getGame().getPhase().isFiring() || getGame().getPhase().isPhysical())
+              && (entityId == Entity.NONE || isRefusedThisPhase(getGame().getEntity(entityId)))) {
+            pendingNativePhysical = false;
+            pendingPhysicalActor = Entity.NONE;
+            passForEligible(getGame(), getMyTurn());
+            return;
+        }
+        if (!pendingNativePhysical && getGame() != null && getGame().getPhase().isPhysical() && !attacks.isEmpty()
+              && attacks.stream().anyMatch(action -> action.getEntityId() != entityId)) {
+            sendFallbackPhysical(getGame(), attacks);
+            return;
+        }
         if (pendingNativePhysical && entityId == pendingPhysicalActor) {
             boolean ok = false;
             try (var ignored = LeagueSeat.bind(this)) {
@@ -742,13 +894,45 @@ public class UnifiedNativeBot extends PrincessFixed {
             }
             if (!ok) {
                 // The order no longer fits the game state, so Princess Fixed plays this turn.
-                PhysicalOption fallback = super.calculatePhysicalTurn();
+                Game current = getGame();
+                PhysicalOption fallback = fallbackPhysical();
                 Vector<EntityAction> fallbackActions = (fallback != null) ? fallback.getVector() : new Vector<>(0);
-                super.sendAttackData(entityId, fallbackActions);
+                sendFallbackPhysical(current, fallbackActions);
                 return;
             }
         }
         super.sendAttackData(entityId, withoutTurning(entityId, attacks));
+    }
+
+    PhysicalOption fallbackPhysical() {
+        return super.calculatePhysicalTurn();
+    }
+
+    void sendFallbackPhysical(Game current, Vector<EntityAction> actions) {
+        if (current == null || current != getGame() || !current.getPhase().isPhysical()) return;
+        GameTurn turn = getMyTurn();
+        if (turn == null) return;
+        Entity actor = actions.isEmpty() ? null : current.getEntity(actions.firstElement().getEntityId());
+        if (actor != null && actor.getOwnerId() == localPlayerNumber && !isRefusedThisPhase(actor)
+              && turn.isValid(localPlayerNumber, actor, current)
+              && actions.stream().allMatch(a -> a.getEntityId() == actor.getId())) {
+            super.sendAttackData(actor.getId(), actions);
+        } else {
+            passForEligible(current, turn);
+        }
+    }
+
+    private void passForEligible(Game game, GameTurn turn) {
+        if (turn == null) return;
+        Entity actor = null;
+        for (Entity unit : game.inGameTWEntities()) {
+            if (!turn.isValid(localPlayerNumber, unit, game)) continue;
+            if (actor == null) actor = unit;
+            if (!isRefusedThisPhase(unit)) { actor = unit; break; }
+        }
+        // If there is no local actor left, ask the server which turn we still owe.
+        if (actor != null) super.sendAttackData(actor.getId(), new Vector<>());
+        else requestFreshTurn();
     }
 
     @Override
@@ -764,7 +948,7 @@ public class UnifiedNativeBot extends PrincessFixed {
             Game currentGame = getGame();
             GameTurn turn = currentGame.getTurnForPlayer(localPlayerNumber);
             Entity unit = getEntityToDeploy(turn);
-            if (unit instanceof BipedMek && programPlays()) {
+            if (Wire6.mek(unit) && programPlays()) {
                 NativeDeployment.Placement order = programPlacement();
                 if (order == null) {
                     order = NativeDeployment.choose(currentGame, unit);
@@ -798,7 +982,7 @@ public class UnifiedNativeBot extends PrincessFixed {
             LOGGER.warn("{}: [{}] the bot program placed no unit: {}", getName(), role, failure.toString());
             reason = humanFallbackReason(failure, failure.getMessage());
         }
-        BotDecisionLog.record(getGame().getCurrentRound(), "deployment", activeTurnEntityId(), aiType.displayName(), true, reason, "");
+        BotDecisionLog.record(getGame(), getGame().getCurrentRound(), "deployment", activeTurnEntityId(), aiType.displayName(), true, reason, "");
         return null;
     }
 
@@ -808,9 +992,9 @@ public class UnifiedNativeBot extends PrincessFixed {
             return false;
         }
         Game currentGame = getGame();
-        GameTurn turn = currentGame.getTurnForPlayer(localPlayerNumber);
+        GameTurn turn = getMyTurn();
         Entity unit = getEntityToDeploy(turn);
-        if (!(unit instanceof BipedMek)) {
+        if (!Wire6.mek(unit)) {
             return false;
         }
         var board = currentGame.getBoard(unit);
@@ -835,32 +1019,62 @@ public class UnifiedNativeBot extends PrincessFixed {
                   JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
             if (choice == JOptionPane.OK_OPTION) {
                 Coords site = new Coords((Integer) x.getValue() - 1, (Integer) y.getValue() - 1);
-                if (NativeDeployment.legal(currentGame, unit, site, unit.getBoardId())) {
-                    chosen.set(new NativeDeployment.Placement(unit.getId(), site, unit.getBoardId(),
-                          Math.max(0, facing.getSelectedIndex()), 0));
-                }
+                chosen.set(new NativeDeployment.Placement(unit.getId(), site, unit.getBoardId(),
+                      Math.max(0, facing.getSelectedIndex()), 0));
             }
         };
-        try {
-            if (SwingUtilities.isEventDispatchThread()) {
-                prompt.run();
-            } else {
-                SwingUtilities.invokeAndWait(prompt);
-            }
-        } catch (Exception failure) {
-            notifyFallback("manual-deployment", failure);
-            return false;
-        }
-        NativeDeployment.Placement order = chosen.get();
-        if (order == null) {
-            return false;
-        }
-        deploy(order.actor(), order.hex(), order.board(), order.facing(), order.elevation(), List.of(), false);
+        // BotClient holds its monitor during calculation. Never wait for Swing under that monitor.
+        int player = localPlayerNumber, round = currentGame.getCurrentRound(), actor = unit.getId();
+        Object reports = currentGame.getAllReports();
+        promptLater(() -> deploymentCurrent(currentGame, reports, round, player, actor), prompt, () -> {
+            NativeDeployment.Placement order = chosen.get();
+            Entity now = currentGame.getEntity(actor);
+            if (order == null || now.getBoardId() != order.board()
+                  || !NativeDeployment.legal(currentGame, now, order.hex(), order.board())) super.calculateDeployment();
+            else deploy(actor, order.hex(), order.board(), order.facing(), order.elevation(), List.of(), false);
+            flushConn();
+        });
         return true;
+    }
+
+    boolean deploymentCurrent(Game game, Object reports, int round, int player, int actor) {
+        if (closed || !isConnected() || getGame() != game || game.getAllReports() != reports
+              || !game.getPhase().isDeployment() || game.getCurrentRound() != round
+              || player != localPlayerNumber || !isMyTurn()) return false;
+        GameTurn current = getMyTurn();
+        Entity unit = game.getEntity(actor);
+        return unit != null && unit.getOwnerId() == player && !unit.isDeployed()
+              && unit.shouldDeploy(game.getRoundCount()) && current != null && current.isValid(player, unit, game);
+    }
+
+    private volatile long promptNumber;
+
+    void promptLater(java.util.function.BooleanSupplier current, Runnable prompt, Runnable submit) {
+        long number = ++promptNumber;
+        SwingUtilities.invokeLater(() -> {
+            try {
+                if (number == promptNumber && current.getAsBoolean()) prompt.run();
+            } catch (RuntimeException failure) { notifyFallback("manual-deployment", failure); }
+            Thread.startVirtualThread(() -> {
+                synchronized (this) {
+                    if (number != promptNumber) return;
+                    try {
+                        if (current.getAsBoolean()) {
+                            submit.run();
+                            return;
+                        }
+                    } catch (RuntimeException failure) {
+                        notifyFallback("manual-deployment", failure);
+                    }
+                    if (!closed && isConnected() && getGame().getPhase().isDeployment() && isMyTurn()) retryDeployment();
+                }
+            });
+        });
     }
 
     @Override
     Entity getEntityToMove() {
+        if (fixedMove) return super.getEntityToMove();
         Game currentGame = getGame();
         if (currentGame != null && currentGame.getPhase().isMovement() && noEnemyLeft()) {
             Entity first = currentGame.getFirstEntity(getMyTurn());
@@ -882,8 +1096,28 @@ public class UnifiedNativeBot extends PrincessFixed {
         return super.getEntityToMove();
     }
 
+    private void askFocus() {
+        Runnable request = focus;
+        focus = null;
+        if (request == null || closed || !programPlays()) return;
+        try (var ignored = LeagueSeat.bind(this)) {
+            request.run();
+        } catch (RuntimeException | LeagueSeat.Refusal | LinkageError failure) {
+            notifyFallback("movement-init", failure);
+        }
+    }
+
     @Override
     protected MovePath calculateMoveTurn() {
+        try {
+            askFocus();
+            return chooseMove();
+        } finally {
+            fixedMove = false;
+        }
+    }
+
+    private MovePath chooseMove() {
         Game currentGame = getGame();
         if (noEnemyLeft()) {
             Entity entity = getEntityToMove();
@@ -910,11 +1144,18 @@ public class UnifiedNativeBot extends PrincessFixed {
                 notifyFallback("movement", failure);
             }
         }
+        fixedMove = true; // Princess calls both getEntityToMove and continueMovementFor virtually.
         return super.calculateMoveTurn();
     }
 
     @Override
     protected MovePath continueMovementFor(final Entity entity) {
+        if (fixedMove) return super.continueMovementFor(entity);
+        askFocus();
+        return continueMove(entity);
+    }
+
+    private MovePath continueMove(final Entity entity) {
         Objects.requireNonNull(entity, "Entity is null.");
         Game currentGame = getGame();
         if (noEnemyLeft()) {
@@ -942,6 +1183,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected void calculateFiringTurn() {
+        askFocus();
         Game currentGame = getGame();
         if (noEnemyLeft()) {
             Entity emptyActor = getEntityToFire(getFireControlState());
@@ -949,7 +1191,8 @@ public class UnifiedNativeBot extends PrincessFixed {
                 emptyActor = currentGame.getFirstEntity(getMyTurn());
             }
             if (emptyActor != null) {
-                sendAttackData(emptyActor.getId(), new Vector<>());
+                if (isRefusedThisPhase(emptyActor)) passForEligible(currentGame, getMyTurn());
+                else sendAttackData(emptyActor.getId(), new Vector<>());
                 return;
             }
         }
@@ -977,6 +1220,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected PhysicalOption calculatePhysicalTurn() {
+        askFocus();
         Game currentGame = getGame();
         if (noEnemyLeft()) {
             return null;
@@ -1026,6 +1270,8 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     private void retireNativeResources() {
         closed = true;
+        focus = null;
+        BotWire.release(getGame());
         pendingNativePhysical = false;
         pendingPhysicalActor = Entity.NONE;
         closeWorker();

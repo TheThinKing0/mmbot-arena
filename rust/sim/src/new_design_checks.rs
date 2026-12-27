@@ -293,6 +293,7 @@ mod inert {
             (vec![ENDO], over_torsos("IS Endo-Composite", 7)),
             (vec![ENGINE], vec![]),
             (vec![GYRO], vec![]),
+            (vec![("gyro", "Heavy Duty Gyro")], vec![]),
             (vec![("armor", "Primitive(Inner Sphere)")], vec![]),
             (vec![("cockpit", "Primitive Cockpit")], vec![]),
             (vec![("ejection", "Full Head Ejection System")], vec![]),
@@ -302,7 +303,7 @@ mod inert {
         for head in [
             ("structure", "IS Industrial"), ("Config", "LAM"), ("Config", "Tripod"), ("Config", "QuadVee"), ("heat sinks", "10 Laser"),
             ("cockpit", "Interface Cockpit"), ("cockpit", "Primitive Industrial Cockpit"), ("engine", "275 I.C.E. Engine"),
-            ("mass", "105"), ("armor", "Patchwork"), ("gyro", "Heavy Duty Gyro"),
+            ("mass", "105"), ("armor", "Patchwork"),
         ] {
             assert!(read(&[head], &[]).is_err(), "{head:?}");
         }
@@ -310,10 +311,14 @@ mod inert {
             ("ISArrowIV", 12), ("Mek Taser", 3), ("NovaCEWS", 1), ("ISDoubleHeatSinkPrototype", 3), ("ISRISCLaserPulseModule", 1),
             ("Chainsaw", 5), ("CLImprovedLargeLaser", 1), ("CLMekMortar8", 3), ("ISVehicleFlamer", 1), ("ISLightBlazer", 2),
             ("CLWERPPC", 3), ("ISElectronicWarfareEquipment", 4), ("ISHVAC10", 6), ("CLiATM12", 5), ("Zz Unknown Device", 1),
-            ("Primitive Prototype PPC", 3), ("BeagleActiveProbePrototype", 3), ("BeagleActiveProbe (ARMORED)", 2),
+            ("Primitive Prototype PPC", 3), ("BeagleActiveProbePrototype", 3), ("ISAMSAmmo (ARMORED)", 1),
         ] {
             assert!(read(&[], &[(LOC_RT, name, n)]).is_err(), "{name}");
         }
+        // Core p.207. The two probe slots each carry their own protection.
+        let probe = read(&[], &[(LOC_RT, "BeagleActiveProbe (ARMORED)", 2)]).unwrap();
+        assert!(probe.has_bap);
+        assert_eq!(probe.x6().slot_armored[LOC_RT], 3);
     }
 
     // Core p.94: a hit on such a slot is rolled again.
@@ -566,7 +571,8 @@ mod ecm {
 
     #[test]
     fn refused() {
-        for (name, n) in [("ISAngelECMSuite", 2), ("NovaCEWS", 1), (SUITE, 4), ("WatchdogECMSuite", 4)] {
+        read(&[], &[(LOC_RT, "ISAngelECMSuite", 2)]).unwrap();
+        for (name, n) in [("NovaCEWS", 1), (SUITE, 4), ("WatchdogECMSuite", 4)] {
             assert!(read(&[], &[(LOC_RT, name, n)]).is_err(), "{name}");
         }
     }
@@ -1382,8 +1388,8 @@ mod probe {
                 let mut steps = [crate::hex::InterveningStep { primary: ms[0].pos, alt: None }; 64];
                 let (at, split) = (26..32).find_map(|y| {
                     let to = Coord::new(8, y);
-                    let n = crate::hex::intervening_hexes(ms[0].pos, to, &mut steps);
-                    steps[..n].iter().find_map(|s| Some((to, [s.primary, s.alt?])))
+                    let steps = crate::hex::intervening_hexes(ms[0].pos, to, &mut steps);
+                    steps.iter().find_map(|s| Some((to, [s.primary, s.alt?])))
                 }).expect("a divided line");
                 ms[1].pos = at;
                 let at = split[side];
@@ -2148,8 +2154,11 @@ mod boosters {
         assert_eq!(most(&ms), 10);
         ms[0].boosters[0].works = false;
         assert_eq!(most(&ms), 8);
-        for name in ["ISMASC (ARMORED)", "SuperchargerPrototype", "CLMASC (ARMORED)"] {
-            assert!(read(&[], &[(LOC_LT, name, 2)]).is_err(), "{name}");
+        assert!(read(&[], &[(LOC_LT, "SuperchargerPrototype", 2)]).is_err());
+        for name in ["ISMASC (ARMORED)", "CLMASC (ARMORED)"] {
+            let mut m = read(&[], &[(LOC_LT, name, 2)]).unwrap();
+            assert!(m.boosters[0].works && crate::gear6::absorbs(&mut m, LOC_LT, 0));
+            assert_eq!(m.x6().slot_armored[LOC_LT], 2, "{name}");
         }
     }
 

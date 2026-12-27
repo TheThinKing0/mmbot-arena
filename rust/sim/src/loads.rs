@@ -7,6 +7,7 @@
 
 use crate::combat::WeaponDeclaration;
 use crate::los::Arc;
+use crate::table6::one_shot;
 use crate::mech::{Mech, Munition, WeaponClass, WeaponSpec, WeaponType};
 
 impl WeaponType {
@@ -116,10 +117,12 @@ impl Mech {
     pub fn settle_loads(&mut self) {
         for w in 0..self.num_weapons as usize {
             let all = self.weapons[w].wtype.loads();
-            if all.is_empty() {
+            // Core pp.182, 186. An OS launcher keeps its built-in load.
+            if all.is_empty() || one_shot(self, w) {
                 continue;
             }
-            let before = |load: WeaponType| self.weapons[..w].iter().filter(|x| x.wtype == load && !x.destroyed).count() as u16;
+            let before = |load: WeaponType| self.weapons[..w].iter().enumerate()
+                .filter(|&(i, x)| x.wtype == load && !x.destroyed && !one_shot(self, i)).count() as u16;
             let enough = all.iter().find(|&&x| self.ammo_for(x) > before(x));
             let some = || all.iter().rev().find(|&&x| self.ammo_for(x) > 0);
             self.weapons[w].wtype = *enough.or_else(some).unwrap_or(&all[0]);
@@ -140,12 +143,15 @@ impl Mech {
 
     fn reload(&mut self, r: Reload) {
         for w in (0..self.num_weapons as usize).filter(|w| (r.one | r.two) >> w & 1 == 1) {
-            self.weapons[w].wtype = self.weapons[w].wtype.load_after(r.steps(w));
+            if !one_shot(self, w) {
+                self.weapons[w].wtype = self.weapons[w].wtype.load_after(r.steps(w));
+            }
         }
     }
 
     /// Puts the declared load in gun `w`, by its place in `WeaponType::loads`. False if there is no such load.
     pub fn set_load(&mut self, w: usize, load: usize) -> bool {
+        if one_shot(self, w) { return false; }
         let gun = &mut self.weapons[w];
         let Some(&load) = gun.wtype.loads().get(load) else { return false };
         gun.wtype = load;
@@ -155,6 +161,7 @@ impl Mech {
     /// The longest range of weapon `w` with the rounds that are left.
     pub fn reach(&self, w: usize) -> i32 {
         let now = self.weapons[w].wtype;
+        if one_shot(self, w) { return now.spec().long_range; }
         now.loads().iter().filter(|&&x| self.ammo_for(x) > 0).map(|x| x.spec().long_range).max().unwrap_or(now.spec().long_range)
     }
 }
@@ -165,7 +172,7 @@ pub fn at_distance(a: &Mech, dist: i32) -> std::borrow::Cow<'_, Mech> {
     for w in 0..a.num_weapons as usize {
         let gun = a.weapons[w];
         let all = gun.wtype.loads();
-        if gun.wtype.spec().cluster_rack == 0 || gun.wtype.spec().is_lbx || all.is_empty() {
+        if gun.wtype.spec().cluster_rack == 0 || gun.wtype.spec().is_lbx || all.is_empty() || one_shot(a, w) {
             continue;
         }
         let worth = |x: WeaponType| x.range_modifier(dist).filter(|_| a.ammo_for(x) > 0).map_or(0.0, |r|
@@ -212,6 +219,8 @@ pub fn set_choice(c: Choice) {
     CHOICE.with(|x| x.set(c));
 }
 
+pub fn choice() -> Choice { CHOICE.with(|c| c.get()) }
+
 /// An attacker whose guns may change their load, for its shots at one target.
 pub struct Loads {
     /// The attacker with the guns of the mask turned this many loads on.
@@ -234,11 +243,11 @@ pub fn other_loads(a: &Mech, target: &Mech, arc: Arc) -> Option<Loads> {
         let mut guns = 0u32;
         for (w, gun) in a.weapons[..n].iter().enumerate() {
             let all = gun.wtype.loads();
-            if steps >= all.len() {
+            if steps >= all.len() || one_shot(a, w) {
                 continue;
             }
             let other = gun.wtype.load_after(steps);
-            let asking = a.weapons[..n].iter().enumerate().filter(|&(k, x)| k != w && !x.destroyed
+            let asking = a.weapons[..n].iter().enumerate().filter(|&(k, x)| k != w && !x.destroyed && !one_shot(a, k)
                 && (x.wtype == other || k < w && all.contains(&x.wtype))).count();
             if usize::from(a.ammo_for(other)) > asking {
                 guns |= 1 << w;

@@ -75,6 +75,91 @@ public class PrincessFixed extends Princess {
         super(name, host, port);
     }
 
+    private volatile int mustLeave = Entity.NONE;
+
+    // Only an empty order handed back by the server warrants a refresh. Ordinary turn-list
+    // broadcasts and calculation retries must never grant another attempt for the same turn.
+    private static final class Refresh {
+        final int index, round;
+        final GamePhase phase;
+        final Object reports;
+        boolean received, finished;
+
+        Refresh(Game game) {
+            index = game.getTurnIndex();
+            round = game.getCurrentRound();
+            phase = game.getPhase();
+            reports = game.getAllReports();
+        }
+
+        boolean current(Game game) {
+            return index == game.getTurnIndex() && round == game.getCurrentRound()
+                  && phase == game.getPhase() && reports == game.getAllReports();
+        }
+
+        void stop() {
+            if (finished) return;
+            finished = true;
+            megamek.logging.MMLogger.create(PrincessFixed.class).warn(
+                  "Empty order refused after state refresh, stopping retries for {} turn {}", phase, index);
+        }
+    }
+
+    private final Object refreshLock = new Object();
+    private Refresh refresh;
+
+    public void turnState(Object required, boolean reply) {
+        mustLeave = required instanceof Integer id ? id : Entity.NONE;
+        synchronized (refreshLock) {
+            if (reply && refresh != null && refresh.current(getGame()) && !refresh.received && !refresh.finished) {
+                refresh.received = true;
+                restartAfterRefresh();
+            }
+        }
+    }
+
+    @Override
+    protected void requestFreshTurn() {
+        Refresh request;
+        synchronized (refreshLock) {
+            if (refresh != null && refresh.current(getGame())) {
+                if (refresh.received) refresh.stop();
+                return;
+            }
+            request = refresh = new Refresh(getGame());
+        }
+        // An older server may not understand the request. Never resend on a timer.
+        java.util.concurrent.CompletableFuture.delayedExecutor(10, java.util.concurrent.TimeUnit.SECONDS).execute(() -> {
+            synchronized (refreshLock) {
+                if (refresh == request && !request.received && request.current(getGame()) && isMyTurn()) request.stop();
+            }
+        });
+        send(new megamek.common.net.packets.Packet(megamek.common.net.enums.PacketCommand.SENDING_TURNS, true));
+        flushConn();
+    }
+
+    @Override
+    protected boolean recoverTurn(int index, int previous, boolean simultaneous) {
+        if (!emptyReturned(index, previous)) return false;
+        requestFreshTurn();
+        return true;
+    }
+
+    boolean forcedExit(Entity actor, MovePath path) {
+        return actor.getId() == mustLeave && actor.getBoardId() == path.getFinalBoardId()
+              && java.util.Objects.equals(actor.getPosition(), path.getFinalCoords());
+    }
+
+    @Override
+    protected MovePath finalMove(MovePath path) {
+        Entity actor = path.getEntity();
+        if (forcedExit(actor, path)) {
+            MovePath exit = BotWire.leaveFallHex(getGame(), actor);
+            if (exit != null) return exit;
+        }
+        return path;
+    }
+
     @Override
     public boolean isPrincessFixed() {
         return true;

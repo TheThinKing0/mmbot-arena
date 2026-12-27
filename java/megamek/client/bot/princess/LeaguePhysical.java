@@ -36,13 +36,17 @@ import megamek.common.units.Targetable;
 final class LeaguePhysical {
     private enum Kind { None, Push, KickLeft, KickRight, PunchLeft, PunchRight, PunchBoth, FoundClub,
         // The hatchet, sword, mace or retractable blade of an arm; a called hit table (Core p. 81) in the name.
-        WeaponLeft, WeaponLeftPunch, WeaponLeftKick, WeaponRight, WeaponRightPunch, WeaponRightKick }
+        WeaponLeft, WeaponLeftPunch, WeaponLeftKick, WeaponRight, WeaponRightPunch, WeaponRightKick,
+        // The same with an active vibroblade.
+        WeaponLeftOn, WeaponLeftPunchOn, WeaponLeftKickOn, WeaponRightOn, WeaponRightPunchOn, WeaponRightKickOn,
+        // A quad's kick to the rear.
+        MuleLeft, MuleRight }
 
-    private record Pose(int twist, boolean spent, boolean left, boolean right,
+    record Pose(int twist, boolean spent, boolean left, boolean right,
                         boolean spotting, boolean flipped, boolean leftLeg, boolean rightLeg) {
         static Pose read(Entity unit) {
             return new Pose(offset(unit, unit.getSecondaryFacing()), unit.getAlreadyTwisted(),
-                  unit.weaponFiredFrom(Mek.LOC_LEFT_ARM), unit.weaponFiredFrom(Mek.LOC_RIGHT_ARM),
+                  Wire6.armBarred(unit, Mek.LOC_LEFT_ARM), Wire6.armBarred(unit, Mek.LOC_RIGHT_ARM),
                   unit.isSpotting(), unit.getArmsFlipped(),
                   unit.weaponFiredFrom(Mek.LOC_LEFT_LEG), unit.weaponFiredFrom(Mek.LOC_RIGHT_LEG));
         }
@@ -80,6 +84,7 @@ final class LeaguePhysical {
     private Frame plannedFrame;
     private KickProof plannedKick;
     private TreeProof plannedTree;
+    private String blades = "";
     private int plannedHint;
     private boolean sent;
     private boolean failed;
@@ -212,8 +217,8 @@ final class LeaguePhysical {
                         && queued.add(unit.getId()), "invalid active movement attack");
             boolean dfa = action instanceof DfaAttackAction;
             observed.put(unit.getId(), fields("CHARGE", unit.getId(), target.getId(), bit(dfa), unit.mpUsed));
-            body.append(fields("CDORDER", ++sequence, unit.getId(), target.getId(), bit(dfa), unit.mpUsed,
-                  action.getTargetPos().getX(), action.getTargetPos().getY()));
+            body.append(Wire6.chargeOrder(unit, action, fields("CDORDER", ++sequence, unit.getId(), target.getId(), bit(dfa), unit.mpUsed,
+                  action.getTargetPos().getX(), action.getTargetPos().getY())));
         }
         for (var unit : game.getEntitiesVector()) {
             var active = unit.getDisplacementAttack();
@@ -313,6 +318,8 @@ final class LeaguePhysical {
             var kind = switch (kick.getLeg()) {
                 case KickAttackAction.LEFT -> Kind.KickLeft;
                 case KickAttackAction.RIGHT -> Kind.KickRight;
+                case KickAttackAction.LEFT_MULE -> Kind.MuleLeft;
+                case KickAttackAction.RIGHT_MULE -> Kind.MuleRight;
                 default -> throw new IllegalArgumentException("unsupported kick leg");
             };
             return new Row(id, target.getId(), kind, twist, marked);
@@ -521,8 +528,8 @@ final class LeaguePhysical {
         return number <= 12 && number != TargetRoll.CHECK_FALSE;
     }
 
-    private static void checkPunch(Game game, Entity unit, Entity target, int arm, int loc) {
-        require(!unit.weaponFiredFrom(loc) && legal(PunchAttackAction.toHit(game, unit.getId(), target, arm, false)
+    static void checkPunch(Game game, Entity unit, Entity target, int arm, int loc) {
+        require(!Wire6.armBarred(unit, loc) && legal(PunchAttackAction.toHit(game, unit.getId(), target, arm, false)
                     .getValue()), "requested punch arm unavailable");
     }
 
@@ -567,21 +574,23 @@ final class LeaguePhysical {
                 switch (row.kind()) {
                     case Push -> {
                         var push = new PushAttackAction(row.actor(), row.target(), target.getPosition());
-                        require(!row.marked() && !unit.weaponFiredFrom(Mek.LOC_LEFT_ARM)
-                              && !unit.weaponFiredFrom(Mek.LOC_RIGHT_ARM) && legal(push.toHit(game).getValue()),
+                        require(!row.marked() && !Wire6.armBarred(unit, Mek.LOC_LEFT_ARM)
+                              && !Wire6.armBarred(unit, Mek.LOC_RIGHT_ARM) && legal(push.toHit(game).getValue()),
                               "requested push unavailable");
                         actions.add(push);
                     }
                     case KickLeft, KickRight -> {
                         boolean left = row.kind() == Kind.KickLeft;
                         int leg = left ? KickAttackAction.LEFT : KickAttackAction.RIGHT;
-                        require(!unit.weaponFiredFrom(left ? Mek.LOC_LEFT_LEG : Mek.LOC_RIGHT_LEG)
+                        require(!unit.weaponFiredFrom(Wire6.kickFrom(unit, left))
                               && legal(KickAttackAction.toHit(game, row.actor(), target, leg).getValue()),
                               "requested kick leg unavailable");
                         actions.add(new KickAttackAction(row.actor(), row.target(), leg));
                     }
+                    case MuleLeft, MuleRight -> actions.add(Wire6.muleKick(game, unit, target, row.kind() == Kind.MuleLeft));
                     case FoundClub -> actions.add(LeagueTreeClub.order(game, row.actor(), row.target(), club.tn(), club.damage()));
-                    case WeaponLeft, WeaponLeftPunch, WeaponLeftKick, WeaponRight, WeaponRightPunch, WeaponRightKick ->
+                    case WeaponLeft, WeaponLeftPunch, WeaponLeftKick, WeaponRight, WeaponRightPunch, WeaponRightKick,
+                         WeaponLeftOn, WeaponLeftPunchOn, WeaponLeftKickOn, WeaponRightOn, WeaponRightPunchOn, WeaponRightKickOn ->
                           actions.add(LeagueTreeClub.swing(game, row.actor(), row.target(), row.kind().name()));
                     case PunchLeft, PunchRight, PunchBoth -> {
                         if (row.kind() != Kind.PunchRight) {
@@ -595,7 +604,7 @@ final class LeaguePhysical {
                             case PunchRight -> PunchAttackAction.RIGHT;
                             default -> PunchAttackAction.BOTH;
                         };
-                        actions.add(new PunchAttackAction(row.actor(), row.target(), arm));
+                        actions.add(Wire6.punch(row.actor(), row.target(), arm, blades));
                     }
                     default -> throw new IllegalArgumentException("unsupported physical order");
                 }
@@ -622,7 +631,9 @@ final class LeaguePhysical {
                   "--phase", binding.context());
             synchronized (this) {
                 require(before.equals(frame(bot, hint, policy)), "physical frame changed before submission");
-                String[] fields = reply.split("\t", -1);
+                var six = Wire6.answer(reply);
+                blades = six.blades();
+                String[] fields = six.fields();
                 require(fields.length >= 2 && !fields[0].equals("UNSUPPORTED"), "native PHYS refused: " + reply);
                 int id = Integer.parseInt(fields[1]);
                 require(before.pool().contains(id), "native physical actor is outside the local pool");

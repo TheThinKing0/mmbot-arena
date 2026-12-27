@@ -26,8 +26,9 @@ impl MountedWeapon {
     }
 }
 
-/// Joins the halves of split weapons, which the slot reader has mounted as two weapons.
-pub(crate) fn join(m: &mut Mech) {
+/// Joins the halves of split weapons, which the slot reader has mounted as two weapons. Returns the places that fell out, in order.
+pub(crate) fn join(m: &mut Mech) -> Vec<usize> {
+    let mut gone = vec![];
     let mut a = 0;
     while a < m.num_weapons as usize {
         if let Some(b) = (a + 1..m.num_weapons as usize).find(|&b| halves(m, a, b)) {
@@ -45,9 +46,11 @@ pub(crate) fn join(m: &mut Mech) {
             m.weapons[b..=last].rotate_left(1);
             m.weapons[last].destroyed = true;
             m.num_weapons -= 1;
+            gone.push(b);
         }
         a += 1;
     }
+    gone
 }
 
 fn slots(m: &Mech, w: usize) -> usize {

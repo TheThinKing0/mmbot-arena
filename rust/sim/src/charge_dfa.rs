@@ -14,17 +14,32 @@ fn floor(board: &Board, c: Coord) -> i32 {
     i32::from(board.get(c).floor_elevation())
 }
 
+/// Core pp.76, 78-80. An automatic miss still occupies the declaration
+/// and its target until resolution. A genuine cancellation frees both.
+#[inline]
+pub(crate) fn pending(m: &Mech) -> Option<ChargeOrder> {
+    m.charge.filter(|o| m.alive && !o.resolved_or_cancelled_live())
+}
+
+pub(crate) fn targeted(mechs: &[Mech], target: usize) -> bool {
+    mechs.iter().any(|m| pending(m).is_some_and(|o| o.target_idx == target))
+}
+
+pub(crate) fn down(m: &Mech) -> bool {
+    m.prone || m.shutdown || m.pilot_unconscious
+}
+
 /// Core pp.78-79: the target must be an enemy 'Mech that has finished its movement or is immobile, makes no charge or
 /// DFA itself, and is not already the target of one.
 pub fn target_ok(mechs: &[Mech], attacker: usize, target: usize) -> bool {
     let (a, t) = (&mechs[attacker], &mechs[target]);
-    if target == attacker || !t.alive || t.team == a.team || t.charge.is_some() {
+    if target == attacker || !t.alive || t.team == a.team || pending(t).is_some() {
         return false;
     }
     if t.walk_on != 0 || !(t.is_immobile() || (t.moved_this_turn && t.mwin.is_none())) {
         return false;
     }
-    !mechs.iter().any(|m| m.alive && m.charge.is_some_and(|o| !o.resolved && o.target_idx == target))
+    !targeted(mechs, target)
 }
 
 /// The unit may declare a charge or DFA this move.
@@ -46,7 +61,8 @@ pub fn charge_tn(board: &Board, attacker: &Mech, mode: MoveMode, target: &Mech) 
         _ => 0,
     };
     let wet = i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && !crate::game_rules::on(crate::game_rules::PLAYER_CHOICES) && board.get(target.pos).water == 1);
-    let tn = pilot + (pilot - tgt_p) + amm + attacker.sensor_physical_mod() + target.tmm() + crate::probe::target_cover(board, attacker, target) + wet;
+    let tn = pilot + (pilot - tgt_p) + amm + attacker.sensor_physical_mod() + target.tmm() + crate::probe::target_cover(board, attacker, target) + wet
+        + crate::gear6::legs_mod(attacker);
     (tn <= 12).then_some(tn)
 }
 
@@ -198,6 +214,7 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
                 boost,
                 ..c
             });
+            crate::melee6::charge_entries(m, out);
         }
     }
 }
@@ -242,8 +259,8 @@ pub fn dfa_origins(board: &Board, mechs: &[Mech], idx: usize, target: usize) -> 
     }
     for &a in &reach {
         if a.distance(t.pos) == 1 && m.pos.distance(a) == d - 1 {
-            let empty = a == m.pos || !mechs.iter().enumerate().any(|(j, o)| j != idx && o.alive && o.pos == a);
-            if empty && !out.contains(&a) {
+            // Core p.79: the approach is airborne. Only the eventual landing needs a ground hex.
+            if !out.contains(&a) {
                 out.push(a);
             }
         }
@@ -270,7 +287,7 @@ fn append_dfas(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], out
                 end_prone: false,
                 entered_water: false,
                 run_path: RunPath::default().with_attack(DFA, t),
-                boost: 0,
+                boost: 0, x6: Default::default(),
             });
         }
     }
@@ -305,7 +322,7 @@ pub fn declare(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate,
             crate::combat::apply_move_segment(board, mechs, idx, approach, rng, paid);
         }
         let m = &mut mechs[idx];
-        if !m.alive || m.prone || m.pos != from || m.mwin.is_some() {
+        if m.is_immobile() || m.prone || m.pos != from || m.mwin.is_some() {
             crate::attack_rules::count(crate::attack_rules::C_CD_CANCELLED);
             return;
         }
@@ -345,6 +362,9 @@ pub fn declare(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate,
             0
         },
     });
+    if mechs[idx].x6().charge_weapon != mv.x6().charge_weapon {
+        mechs[idx].x6_mut().charge_weapon = mv.x6().charge_weapon;
+    }
 }
 
 /// MP of the charge's entry into the target's hex.
@@ -358,10 +378,7 @@ fn step_back(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
 /// A DFA (pp.79-80) is made unless its target was destroyed.
 pub fn live_attack(board: &Board, snapshot: &[Mech], i: usize) -> Option<PhysicalDeclaration> {
     let a = &snapshot[i];
-    let o = a.charge?;
-    if o.resolved || !a.alive {
-        return None;
-    }
+    let o = pending(a)?;
     let t = snapshot.get(o.target_idx)?;
     // cancelled if the attacker or the target left its declared hex
     if crate::attack_rules::on(crate::attack_rules::CANCEL_IF_MOVED) && (a.pos != o.from || t.pos != o.target_pos) {
@@ -371,16 +388,16 @@ pub fn live_attack(board: &Board, snapshot: &[Mech], i: usize) -> Option<Physica
         if !t.alive || t.id != o.target_id {
             return None;
         }
-        return Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::DFA, physical_twist: 0, table: crate::combat::PhysTable::Full });
+        return Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::DFA, physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default() });
     }
-    if a.prone || a.is_immobile() || !t.alive || t.prone || t.id != o.target_id || t.pos != o.target_pos {
+    if !t.alive || t.prone || t.id != o.target_id || t.pos != o.target_pos || (!o.forced_miss && (a.prone || a.is_immobile())) {
         return None;
     }
     // above 12 the charge is a certain miss
-    if !crate::attack_rules::on(crate::attack_rules::IMPOSSIBLE_CHARGE_MISSES) {
+    if !o.forced_miss && !crate::attack_rules::on(crate::attack_rules::IMPOSSIBLE_CHARGE_MISSES) {
         charge_tn(board, a, a.move_mode, t)?;
     }
-    Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::Charge, physical_twist: 0, table: crate::combat::PhysTable::Full })
+    Some(PhysicalDeclaration { attacker_idx: i, target_idx: o.target_idx, kind: PhysicalKind::Charge, physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default() })
 }
 
 /// True if `m` is in the air for an unresolved DFA: it cannot be attacked physically, and a failed roll makes its DFA
@@ -397,17 +414,23 @@ pub fn air_level(board: &Board, m: &Mech) -> Option<i8> {
     Some(board.get(m.pos).elevation.max(board.get(o.target_pos).elevation) + if o.target_prone { 1 } else { 2 })
 }
 
-/// End of the Ranged Attack Phase (Core p.80): a DFA whose target was destroyed is cancelled. The attacker lands in
-/// the target's former hex as from a normal jump and may make another physical attack.
+/// End of the Ranged Attack Phase (Core pp.78-80). A down charger owes a miss.
+/// A cancelled DFA lands as a normal jump and restores physical eligibility.
 pub fn settle_before_physical(board: &Board, mechs: &mut [Mech], rng: &mut crate::rng::Rng) {
     for i in 0..mechs.len() {
         let Some(o) = mechs[i].charge else { continue };
-        if !o.dfa && !o.resolved && crate::attack_rules::on(crate::attack_rules::ATTACK_AFTER_CANCEL) && mechs[i].alive && live_attack(board, mechs, i).is_none() {
-            // a charge that will not be made frees the unit for another physical attack (p.78)
-            mechs[i].charge = Some(ChargeOrder { cancelled: true, ..o });
-            continue;
-        }
-        if !o.dfa || o.resolved {
+        if o.resolved_or_cancelled_live() { continue; }
+        if !o.dfa {
+            if mechs[i].alive && crate::attack_rules::on(crate::attack_rules::ATTACK_AFTER_CANCEL) {
+                // Mark an automatic miss before checking whether the charge
+                // stands. A fallen target or a displacement still cancels it.
+                if down(&mechs[i]) {
+                    mechs[i].charge = Some(ChargeOrder { forced_miss: true, ..o });
+                }
+                if live_attack(board, mechs, i).is_none() {
+                    mechs[i].charge = Some(ChargeOrder { cancelled: true, forced_miss: false, ..o });
+                }
+            }
             continue;
         }
         if !mechs[i].alive {
@@ -420,7 +443,7 @@ pub fn settle_before_physical(board: &Board, mechs: &mut [Mech], rng: &mut crate
             continue;
         }
         crate::attack_rules::count(crate::attack_rules::C_CD_CANCELLED);
-        let occupied = mechs.iter().enumerate().any(|(j, m)| j != i && m.alive && m.pos == o.target_pos);
+        let occupied = mechs.iter().enumerate().any(|(j, m)| j != i && m.pos == o.target_pos && crate::displace::occupies_ground(m));
         if crate::game_rules::on(crate::game_rules::CANCELLED_DFA_LANDS) {
             // a unit now in the landing hex is displaced by a domino effect
             mechs[i].charge = Some(ChargeOrder { resolved: true, ..o });
@@ -449,7 +472,7 @@ pub fn settle_before_physical(board: &Board, mechs: &mut [Mech], rng: &mut crate
 
 /// Expected loss of one fall in damage points: fall damage, and 2.5 for lying prone.
 fn fall_points(m: &Mech, levels: u32) -> f32 {
-    m.fall_damage() as f32 * (levels + 1) as f32 + 2.5
+    crate::armour6::fall(m, m.fall_damage() as f32) * (levels + 1) as f32 + 2.5
 }
 
 /// Forecast of a charge or DFA from the attacker's position after its move (`hyp`), in probabilities and damage
@@ -482,7 +505,7 @@ fn submerged_share(board: &Board, t: &Mech) -> f32 {
     if w >= 2 || (w == 1 && t.prone) {
         1.0
     } else if w == 1 {
-        8.0 / 36.0 // results 5 and 9 of the Hit Location Table, p.74
+        crate::quad6::leg_hit_frac(t, crate::los::Arc::Front) // Hit Location Table, p.74
     } else {
         0.0
     }
@@ -515,16 +538,17 @@ pub fn forecast(board: &Board, mechs: &[Mech], idx: usize, cand: &MoveCandidate)
         let mut hyp = *a;
         hyp.pos = cand.dest;
         f.tn = charge_tn(board, &hyp, cand.mode, t).unwrap_or(13);
-        let d = charge_damage(a.tonnage, cand.hexes_moved) as f32;
+        let d = crate::armour6::physical_groups(t, charge_damage(a.tonnage, cand.hexes_moved) as f32);
         f.dealt = d * (1.0 - 0.5 * sub);
-        f.taken_hit = charge_self_damage(t.tonnage) as f32;
+        f.taken_hit = crate::armour6::physical_groups(a, charge_self_damage(t.tonnage) as f32);
     } else {
         f.tn = dfa_tn(a, t).unwrap_or(13);
-        let d = dfa_damage(a.tonnage) as f32;
+        let d = crate::armour6::physical_groups(t, crate::melee6::dfa_damage(a) as f32);
         f.dealt = d * (1.0 - 0.5 * sub);
-        f.taken_hit = dfa_self_damage(a.tonnage) as f32;
+        f.taken_hit = crate::armour6::physical_groups(a, dfa_self_damage(a.tonnage) as f32);
         f.miss_fall_levels = 2;
     }
+    crate::melee6::forecast(board, a, t, cand, &mut f);
     f.p_hit = if f.tn > 12 { 0.0 } else { prob_2d6(f.tn) };
     let heavy = i32::from(f.dealt >= 20.0);
     f.target_fall = if t.prone || dest.is_none() {
@@ -578,7 +602,9 @@ pub fn charged_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> f
             let mode = if dist <= i32::from(en.effective_walk_mp()) { MoveMode::Walk } else { MoveMode::Run };
             if let Some(tn) = charge_tn(board, en, mode, hyp) {
                 let p = prob_2d6(tn);
-                let d = charge_damage(en.tonnage, dist as u8) as f32 * (1.0 - 0.5 * sub);
+                let points = charge_damage(en.tonnage, dist as u8);
+                let d = crate::melee6::danger(board, en, hyp, points, true)
+                    .unwrap_or_else(|| crate::armour6::physical_groups(hyp, points as f32) * (1.0 - 0.5 * sub));
                 let off = if edge { crate::displace::remaining_points(hyp) } else { 0.0 };
                 let v = p * (d + off + roll(hyp, 2 + i32::from(d >= 20.0)) * fall_points(hyp, 0));
                 worst = worst.max(v);
@@ -591,7 +617,9 @@ pub fn charged_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> f
             if floor(board, hyp.pos) + height <= floor(board, en.pos) + jump {
                 if let Some(tn) = dfa_tn(en, hyp) {
                     let p = prob_2d6(tn);
-                    let d = dfa_damage(en.tonnage) as f32 * (1.0 - 0.5 * sub);
+                    let points = crate::melee6::dfa_damage(en);
+                    let d = crate::melee6::danger(board, en, hyp, points, false)
+                        .unwrap_or_else(|| crate::armour6::physical_groups(hyp, points as f32) * (1.0 - 0.5 * sub));
                     let off = if edge { crate::displace::remaining_points(hyp) } else { 0.0 };
                     let fall = if hyp.prone { 0.0 } else { roll(hyp, 2 + i32::from(d >= 20.0)) * fall_points(hyp, 0) };
                     worst = worst.max(p * (d + off + fall));

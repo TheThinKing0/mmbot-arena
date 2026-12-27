@@ -131,6 +131,23 @@ public class ClubAttackAction extends PhysicalAttackAction {
 
     public static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry, boolean zweihandering,
           boolean isVibrobladeActive) {
+        return getDamageFor(entity, club, targetInfantry, zweihandering, isVibrobladeActive,
+              !targetInfantry && Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation());
+    }
+
+    public static int getDamageFor(Entity entity, MiscMounted club, Targetable target, boolean zweihandering) {
+        return getDamageFor(entity, club, target, zweihandering, isInActiveMode(club));
+    }
+
+    public static int getDamageFor(Entity entity, MiscMounted club, Targetable target,
+          boolean zweihandering, boolean isVibrobladeActive) {
+        return getDamageFor(entity, club, target.isConventionalInfantry(), zweihandering,
+              isVibrobladeActive,
+              Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation(target));
+    }
+
+    private static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry,
+          boolean zweihandering, boolean isVibrobladeActive, boolean byLocation) {
         MiscType mType = club.getType();
         int nDamage = (int) Math.floor(entity.getWeight() / 5.0);
         if (mType.hasFlag(MiscTypeFlag.S_SWORD)) {
@@ -223,8 +240,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
             clubLocation = Mek.LOC_RIGHT_ARM;
         }
 
-        if ((entity.getLocationStatus(clubLocation) == ILocationExposureStatus.WET)
-              && !Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()) {
+        if ((entity.getLocationStatus(clubLocation) == ILocationExposureStatus.WET) && !byLocation) {
             nDamage /= 2;
         }
 

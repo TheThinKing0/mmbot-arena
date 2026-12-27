@@ -1,6 +1,6 @@
 # MMBot Arena
 
-Welcome to MMBot Arena v0.1.3, an unofficial project for players to create, test, and play against competitive MegaMek
+Welcome to MMBot Arena v0.1.4, an unofficial project for players to create, test, and play against competitive MegaMek
 bots!
 
 This project is for players who are looking for a stronger opponent in MegaMek, and enthusiasts who want to tinker with
@@ -24,10 +24,10 @@ Get the files from the [releases page](https://github.com/TheThinKing0/mmbot-are
 
 | You want | File |
 |---|---|
-| To play on Windows | `MMBot-Arena-0.1.3-Windows.zip`, with `SHA256SUMS.txt` to check it |
-| To play on macOS or Linux | `MMBot-Arena-0.1.3-Unix.tar.gz`, with `SHA256SUMS-unix.txt` |
-| The Core rules patch on its own, as patch files for MegaMek's source | `MegaMek-Core-0.1.3-32eca550339e.zip` |
-| The source code | `MMBot-Arena-0.1.3-Source.zip`, with `SHA256SUMS-source.txt` |
+| To play on Windows | `MMBot-Arena-0.1.4-Windows.zip`, with `SHA256SUMS.txt` to check it |
+| To play on macOS or Linux | `MMBot-Arena-0.1.4-Unix.tar.gz`, with `SHA256SUMS-unix.txt` |
+| The Core rules patch on its own, as patch files for MegaMek's source | `MegaMek-Core-0.1.4-32eca550339e.zip` |
+| The source code | `MMBot-Arena-0.1.4-Source.zip`, with `SHA256SUMS-source.txt` |
 
 The MegaMek team did not make MMBot Arena and does not endorse it. Please report problems to nubattlevalue@gmail.com,
 not to the MegaMek team.
@@ -43,7 +43,7 @@ winget install EclipseAdoptium.Temurin.21.JRE
 1. Compare the output of this command with `SHA256SUMS.txt`:
 
    ```powershell
-   Get-FileHash .\MMBot-Arena-0.1.3-Windows.zip
+   Get-FileHash .\MMBot-Arena-0.1.4-Windows.zip
    ```
 
 2. Extract the ZIP, open PowerShell in the extracted folder and run:
@@ -75,8 +75,8 @@ In a terminal, in the folder with the download, run:
 
 ```sh
 shasum -a 256 -c SHA256SUMS-unix.txt
-tar -xzf MMBot-Arena-0.1.3-Unix.tar.gz
-bash MMBot-Arena-0.1.3/install.sh
+tar -xzf MMBot-Arena-0.1.4-Unix.tar.gz
+bash MMBot-Arena-0.1.4/install.sh
 ```
 
 If Linux has no `shasum`, use `sha256sum -c SHA256SUMS-unix.txt`.
@@ -87,10 +87,11 @@ installer then stops and shows the command that unblocks them. The `README.txt` 
 
 ## Current limitations on Queen/Council
 
-While future iterations of the bots are intended to play all possible games of MegaMek, the v0.1.3 release currently
+While future iterations of the bots are intended to play all possible games of MegaMek, the v0.1.4 release currently
 plays a subset of the game:
 
-- Biped Meks only, 2,692 supported designs
+- Biped and quad Meks only, 3,787 supported designs (98.6% of Core Rulebook supported Meks). See the list of supported
+  settings [here](package/BOT_SUPPORT.md).
 - Up to 48 total Meks on the field across all sides
 - Boards with most common terrain types, though Core buildings are not yet available
 - Some weather conditions, night, fog, gravity, etc.
@@ -115,9 +116,9 @@ is both stronger and faster than Princess, and it makes different moves and shou
 challenging opponent.
 
 Council uses an ensemble of different approaches to suggest and then score potential moves, followed by a one-round
-lookahead. Council is currently similar to Queen, but that ensemble + search method is significantly slower, and grows
-faster with the number of units and potential moves to consider. It could produce noticeable thinking time lag but is
-still much faster than a human opponent.
+lookahead. As of 0.1.4, Council and Queen are currently around the same strength, though Council is slower to search in
+large games. They do not play identically so each is worth trying. Council could produce noticeable thinking time lag
+but is still much faster than a human opponent.
 
 Running in our patched MegaMek arena for 60 games/pair, results for PrincessFixed, Queen, and Council as of the v0.1.3
 release are as follows:
@@ -156,7 +157,9 @@ release are as follows:
 
 The table is normalized to PrincessFixed being 1500 Elo.
 
-More details can be found in [RESULTS.md](RESULTS.md).
+These games were played with v0.1.3. In 400 simulator games Queen v0.1.4 scored 56% against Queen v0.1.3 (approximately
+40 Elo) but takes significantly longer to think. She now scores about even with Council. More details can be found in
+[RESULTS.md](RESULTS.md).
 
 ## Optional Game Log
 
@@ -185,7 +188,7 @@ regardless.
 
 ## Game patches
 
-MMBot Arena supplies a patch on top of MegaMek. The v0.1.3 patch focuses on bringing MegaMek's existing code more in line with the 2026 Core Rulebook, for the situations our bots currently play: Biped Meks with most common equipment supported, across a variety of terrain types and planetary conditions. Our upcoming patches will aim to support almost every part of Core Rulebook equipment, followed by Core buildings, and then the long tail of rarer Meks and equipment types. All of the patches are available as a separate download, with a page of rulebook citations and a new suite of tests, if anyone wants to use them separately from this project. The implementation of Core Rules does not impact Total Warfare rules, though we also patch MegaMek errors we find that may affect all rulesets.
+MMBot Arena supplies a patch on top of MegaMek. The v0.1.4 patch focuses on bringing MegaMek's existing code more in line with the 2026 Core Rulebook, for the situations our bots currently play: Biped and quad Meks with almost all Core Rulebook equipment, across a variety of terrain types and planetary conditions. Our upcoming patches will aim to support Core buildings, and then the long tail of rarer Meks and equipment types. All of the patches are available as a separate download, with a page of rulebook citations and a new suite of tests, if anyone wants to use them separately from this project. The implementation of Core Rules does not impact Total Warfare rules, though we also patch MegaMek errors we find that may affect all rulesets.
 
 PrincessFixed is the original Princess code with a suite of bug fixes and byte-identical speedups. Her settings and her logic are unchanged, this only affects calculations that were being counted incorrectly. Most of them can be applied separately without the accompanying MegaMek patch. The unchanged Princess can still be used in MMBot Arena under the name Princess Original.
 
@@ -197,7 +200,7 @@ smaller pieces of text and other documents in this repo will largely be AI-writt
 
 ## Source and license
 
-[SOURCE.md](SOURCE.md) explains how to build from source. `MMBot-Arena-0.1.3-Source.zip` on the releases page is available
+[SOURCE.md](SOURCE.md) explains how to build from source. `MMBot-Arena-0.1.4-Source.zip` on the releases page is available
 as a single file to download.
 
 The code is under the [GNU General Public License, version 3](LICENSE), like MegaMek's. MegaMek's text resources and

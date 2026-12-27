@@ -5901,8 +5901,11 @@ public class Princess extends BotClient {
                 continue;
             }
 
+            boolean nativeSwitches = this instanceof UnifiedNativeBot nativeBot && nativeBot.ownsEquipmentSwitches(curEntity);
+            if (nativeSwitches && Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(curEntity)) continue;
             List<WeaponMounted> activeAMS = curEntity.getWeaponList()
                   .stream()
+                  .filter(w -> !nativeSwitches || X6.pointDefence(w) == 0)
                   .filter(w -> w.getType().hasFlag(AmmoWeapon.F_AMS) && w.hasModes())
                   .toList();
 

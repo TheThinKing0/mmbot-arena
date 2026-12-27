@@ -19,6 +19,13 @@ sha256_check() {
     if command -v sha256sum >/dev/null; then sha256sum -c - >/dev/null; else shasum -a 256 -c - >/dev/null; fi
 }
 
+is_game_data() {
+    [ -f "$1/images/hexes/defaulthexset.txt" ] && [ -f "$1/images/hexes/atmospheric.tileset" ] &&
+        [ -f "$1/universe/eras.xml" ] && [ -f "$1/sounds/call.wav" ] &&
+        [ -d "$1/boards" ] && [ -d "$1/universe/factions" ] &&
+        [ -n "$(find -L "$1/mekfiles/meks" -name '*.mtf' -type f 2>/dev/null | head -n 1)" ]
+}
+
 # 64-bit Java 21 with a desktop.
 is_java21() {
     [ -x "$1" ] || return 1
@@ -36,7 +43,7 @@ is_java21() {
 find_java() {
     headless=
     if [ -n "$java_home" ]; then
-        java=$java_home/bin/java
+        java=$(cd "$java_home" && pwd -P)/bin/java
         is_java21 "$java" || fail "Not a 64-bit Java 21 with a desktop: $java_home"
         return
     fi
@@ -48,7 +55,7 @@ find_java() {
         /usr/lib/jvm/*21*/bin/java /opt/java/*21*/bin/java /opt/*jdk*21*/bin/java \
         "$HOME"/.sdkman/candidates/java/21*/bin/java \
         "$([ "${platform%%-*}" = macos ] || command -v java || true)"; do
-        if is_java21 "$java"; then return; fi
+        if is_java21 "$java"; then java=$(cd "$(dirname "$java")" && pwd -P)/java; return; fi
     done
     [ -z "$headless" ] || fail "The Java 21 found here has no desktop part: $headless
 Install the full one, for example: sudo apt install openjdk-21-jre"

@@ -11,10 +11,8 @@ use move_planner::{PublicState, ShotOrders};
 use bot_sim::{
     bot::choose_physical_declaration,
     combat::{
-        apply_move, find_indirect_spotter_mod, kick_to_hit, melee_to_hit_on,
-        prob_2d6, punch_to_hit_with_twist, resolve_heat_phase, resolve_physical_phase,
-        resolve_weapon_phase, weapon_to_hit_full, weapon_to_hit_precomputed, PhysicalDeclaration,
-        PhysicalKind, WeaponDeclaration, leg_hit_frac,
+        apply_move, find_indirect_spotter_mod, kick_to_hit, prob_2d6, resolve_heat_phase, resolve_physical_phase,
+        resolve_weapon_phase, weapon_to_hit_precomputed, WeaponDeclaration, leg_hit_frac,
     },
     hex::Board,
     los::{compute_los, hit_arc, Arc},
@@ -24,179 +22,17 @@ use bot_sim::{
     },
     movement::{enumerate_moves, with_scratch},
     rng::Rng,
+    steps6,
 };
 
-/// Independent direct hits, before armour, location and damage transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Ranged,
-    Physical,
-}
+use bot_sim::keyed_dice::evaluation_stream as stream;
 
-#[derive(Debug, Clone, Copy)]
-pub struct Packet {
-    pub target: usize,
-    pub phase: Phase,
-    pub arc: Arc,
-    pub damage: u8,
-    pub tn: i32,
-}
-
-/// Exact convolution for nominal damage >= 20. Bin 20 includes overflow.
-pub fn threshold(packets: &[Packet], target: usize, phase: Phase) -> f64 {
-    let mut p = [0.; 21];
-    p[0] = 1.;
-    for hit in packets
-        .iter()
-        .filter(|x| x.phase == phase && x.target == target)
-    {
-        let success = (1..=6)
-            .flat_map(|a| (1..=6).map(move |b| a + b))
-            .filter(|&s| s >= hit.tn)
-            .count() as f64
-            / 36.;
-        let old = p;
-        for v in &mut p {
-            *v *= 1. - success;
-        }
-        for (d, mass) in old.into_iter().enumerate() {
-            p[(d + hit.damage as usize).min(20)] += mass * success;
-        }
-    }
-    p[20]
-}
-
-/// Independent direct shots only; clusters, shared ammunition, multi-shot and prone limits need the resolver.
-pub fn direct_packets(state: &PublicState, orders: &ShotOrders) -> Option<Vec<Packet>> {
-    let mut packets = vec![];
-    for decl in orders.sorted() {
-        let a = &state.mechs[decl.attacker_idx];
-        if a.prone && (decl.weapon_mask | decl.secondary_weapon_mask) != 0 {
-            return None;
-        }
-        for (index, mask, second) in [
-            (Some(decl.target_idx), decl.weapon_mask, false),
-            (
-                decl.secondary_target_idx,
-                decl.secondary_weapon_mask & !decl.weapon_mask,
-                true,
-            ),
-        ] {
-            if mask == 0 {
-                continue;
-            }
-            let j = index?;
-            if second && j == decl.target_idx {
-                continue;
-            }
-            let b = &state.mechs[j];
-            for i in 0..a.num_weapons as usize {
-                if mask & (1u32 << i) == 0 {
-                    continue;
-                }
-                let Some((tn, cover, indirect)) = weapon_to_hit_full(
-                    &state.board,
-                    &state.mechs,
-                    decl.attacker_idx,
-                    j,
-                    i,
-                    decl.torso_twist,
-                    second,
-                ) else {
-                    continue;
-                };
-                let kind = a.weapons[i].wtype;
-                let spec = kind.spec();
-                if cover
-                    || indirect
-                    || spec.cluster_rack > 0
-                    || spec.max_shots > 1
-                    || spec.uses_ammo
-                    || spec.damage == 0
-                {
-                    return None;
-                }
-                packets.push(Packet {
-                    target: j,
-                    phase: Phase::Ranged,
-                    arc: zone(b.pos, b.facing, a.pos),
-                    damage: kind.damage_at_range(bot_sim::combat::damage_distance(&state.board, a, i, b)),
-                    tn,
-                });
-            }
-        }
-    }
-    Some(packets)
-}
-
-/// Given post-weapon effects and arm use. Charges, self-damage and displacement are evaluated only by the full
-/// resolver.
-pub fn physical_packets(
-    board: &Board,
-    units: &[Mech],
-    orders: &[PhysicalDeclaration],
-) -> Option<Vec<Packet>> {
-    if units.iter().any(|m| m.charge.is_some()) {
-        return None;
-    }
-    let mut out = Vec::new();
-    for d in orders {
-        if d.kind == PhysicalKind::None {
-            continue;
-        }
-        let a = &units[d.attacker_idx];
-        let b = &units[d.target_idx];
-        let arc = zone(b.pos, b.facing, a.pos);
-        let mut add = |tn: Option<i32>, damage: u8| {
-            if let Some(tn) = tn {
-                out.push(Packet {
-                    target: d.target_idx,
-                    phase: Phase::Physical,
-                    arc,
-                    damage,
-                    tn,
-                });
-            }
-        };
-        use PhysicalKind::*;
-        match d.kind {
-            Kick => add(kick_to_hit(board, a, b), a.kick_damage()),
-            PunchLeft | PunchRight | PunchBoth => {
-                for arm in 0..2 {
-                    if arm == 0 && d.kind == PunchRight || arm == 1 && d.kind == PunchLeft {
-                        continue;
-                    }
-                    add(
-                        punch_to_hit_with_twist(board, a, b, arm, d.physical_twist),
-                        a.punch_damage(arm),
-                    );
-                }
-            }
-            MeleeLeft | MeleeRight | Club => {
-                let arm = d.kind.weapon().unwrap();
-                add(
-                    melee_to_hit_on(board, a, b, arm, d.physical_twist, d.table),
-                    a.melee_damage(arm),
-                );
-            }
-            _ => return Option::None,
-        }
-    }
-    Some(out)
-}
-
-// SplitMix64 derives common random streams per repetition and phase; the seed holds no actor, destination or turn.
-fn stream(seed: u64, rep: usize, phase: usize) -> Rng {
-    let mut x =
-        seed.wrapping_add((rep as u64 * 16 + phase as u64 + 1).wrapping_mul(0x9e3779b97f4a7c15));
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-    Rng::new(x ^ (x >> 31))
-}
-
-/// Resolve joint orders, then choose physical attacks from the post-fire state.
+/// Resolve joint orders, then choose physical attacks from the post-fire state. The orders were made after the steps before the
+/// volley (`PublicState::before_fire`), whose loser of the Initiative this is too.
 fn resolve(board: &Board, mechs: &mut [Mech], orders: &[WeaponDeclaration], seed: u64, rep: usize) {
+    let loser = (seed & 1) as u8;
     resolve_weapon_phase(board, mechs, orders, &mut stream(seed, rep, 0));
+    steps6::before_physical(board, mechs, loser, &mut steps6::Shared);
     let phys: Vec<_> = mechs
         .iter()
         .enumerate()
@@ -204,6 +40,7 @@ fn resolve(board: &Board, mechs: &mut [Mech], orders: &[WeaponDeclaration], seed
         .map(|(i, _)| choose_physical_declaration(board, mechs, i))
         .collect();
     resolve_physical_phase(board, mechs, &phys, &mut stream(seed, rep, 1));
+    steps6::before_heat(board, mechs, loser, &mut steps6::Shared);
     resolve_heat_phase(board, mechs, &mut stream(seed, rep, 2));
     for m in mechs {
         m.arm_fired_this_turn = [false; 2];
@@ -243,6 +80,12 @@ fn reserve(unit: &Mech, arc: Arc) -> f64 {
 /// Next-volley estimate: one target per volley, one torso twist, finite ammunition, heat-producing output scaled by
 /// the sustainable cooling fraction.
 fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech], i: usize) -> f64 {
+    cache.volleys.resize_with(2 * mechs.len(), volley::Volley::default);
+    estimate(Some(&mut cache.volleys[2 * i + projected as usize]), board, mechs, i)
+}
+
+// The reference path computes every volley without building or probing a key.
+fn estimate(mut cache: Option<&mut volley::Volley>, board: &Board, mechs: &[Mech], i: usize) -> f64 {
     let a = &mechs[i];
     if !a.alive || a.pilot_unconscious || a.shutdown {
         return 0.;
@@ -251,7 +94,7 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
     let bonus = if water >= 2 || water == 1 && a.prone {
         a.active_heat_sinks.min(6)
     } else if water == 1 {
-        a.leg_heat_sinks.min(6)
+        bot_sim::direct::leg_sinks_in_water(a)
     } else {
         bot_sim::ground::snow_cooling(board.get(a.pos), a)
     };
@@ -265,10 +108,10 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
     let cap = cfg().heat;
     let net = if cap >= 0 { (net - (f64::from(a.heat) - cap as f64).max(0.)).max(0.) } else { net };
 
-                cache.volleys.resize_with(2 * mechs.len(), volley::Volley::default);
-                let volley = &mut cache.volleys[2*i + projected as usize];
-                volley.prepare(a, net, mechs.len());
-                let mut best = 0f64;
+    if let Some(volley) = cache.as_deref_mut() {
+        volley.prepare(a, net, mechs.len());
+    }
+    let mut best = 0f64;
     for (j, b) in mechs
         .iter()
         .enumerate()
@@ -277,7 +120,7 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
         let dist = a.pos.distance(b.pos);
         let armor = reserve(a, zone(a.pos, a.facing, b.pos));
         let kick = kick_to_hit(board, a, b)
-            .map(|tn| prob_2d6(tn) as f64 * a.kick_damage() as f64)
+            .map(|tn| prob_2d6(tn) as f64 * bot_sim::quad6::kick_damage(a, b) as f64)
             .unwrap_or(0.);
         best = best.max(armor * kick);
         let los = compute_los(board, a.pos, a.prone, b.pos, b.prone);
@@ -286,42 +129,44 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
         } else {
             find_indirect_spotter_mod(board, mechs, i, j)
         };
-        if !los.has_los && spot.is_none() {
-            continue;
-        }
         let a = if los.has_los { bot_sim::loads::at_distance(a, dist) } else { std::borrow::Cow::Borrowed(a) };
         let a = &*a;
-        let ecm = bot_sim::guidance::ecm_counts(board, mechs, a, b);
+        let ecm = bot_sim::ecm6::pair(board, mechs, a, b);
+        if !los.has_los && spot.is_none() && !bot_sim::narc6::reaches_unseen(a, b, ecm) {
+            continue;
+        }
         let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
         // Partial cover absorbs leg hits.
         let keep = if cfg().cover && los.has_los && los.partial_cover {
-            1. - leg_hit_frac(zone(b.pos, b.facing, a.pos)) as f64
+            1. - bot_sim::quad6::leg_hit_frac(b, zone(b.pos, b.facing, a.pos)) as f64
         } else {
             1.
         };
 
-                let key = volley::Target::new(board,a,b,los,spot,ecm,guided);
-                if let Some((old,power)) = volley.targets[j] {
-                    if old == key {
-                        best = best.max(armor * power * keep);
-                        continue;
-                    }
-                }
-                let mut power = 0f64;
-                for twist in -1..=1 {
+        let key = cache.as_ref().map(|_| volley::Target::new(board, a, b, los, spot, ecm, guided));
+        if let Some((old, power)) = cache.as_ref().and_then(|v| v.targets[j]) {
+            if Some(old) == key {
+                best = best.max(armor * power * keep);
+                continue;
+            }
+        }
+        let mut power = 0f64;
+        // Preserve the released biped search. Quads turn the turret, never the torso.
+        let free = if a.is_quad() { bot_sim::quad6::twists(a) } else { &[-1, 0, 1] };
+        for &twist in bot_sim::tag6::twists(a, free) {
             let (mut heat, mut free, mut hot) = (0f64, 0f64, 0f64);
             let mut heats = bot_sim::heat_worth::Heats::on(board, b);
             let mut prone_arm = None;
             let mut ammo = *a;
             for w in 0..a.num_weapons as usize {
-                let Some((tn, _, _)) =
+                let Some((tn, _, indirect)) =
                     weapon_to_hit_precomputed(board, a, b, w, twist, false, los, spot, ecm)
                 else {
                     continue;
                 };
                 let weapon = a.weapons[w];
                 let loc = weapon.limb();
-                if a.prone
+                if bot_sim::quad6::props_on_arm(a)
                     && (loc == LOC_LA || loc == LOC_RA)
                     && *prone_arm.get_or_insert(loc) != loc
                 {
@@ -330,13 +175,14 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
                 let kind = weapon.wtype;
                 let spec = kind.spec();
                 let mut rounds = spec.max_shots.max(1);
-                if spec.uses_ammo {
-                    rounds = rounds.min(ammo.ammo_for(kind).min(u8::MAX as u16) as u8);
+                if bot_sim::table6::draws_ammo(a, w) {
+                    let supply = bot_sim::table6::ammo_type(a, w);
+                    rounds = rounds.min(ammo.ammo_for(supply).min(u8::MAX as u16) as u8);
                     if rounds == 0 {
                         continue;
                     }
                     for _ in 0..rounds {
-                        assert!(ammo.consume_ammo(kind));
+                        assert!(ammo.consume_ammo(supply));
                     }
                 }
                 let damage = if spec.max_shots > 1 {
@@ -347,9 +193,14 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
                     };
                     hits * kind.damage_at_range(dist) as f32
                 } else {
-                    let hits = weapon.direct_cluster_mod(guided);
+                    let hits = if !ecm.target() && bot_sim::narc6::guides(a, w, b, indirect) {
+                        2
+                    } else {
+                        weapon.direct_cluster_mod(guided)
+                    };
                     kind.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, w, b), hits)
                 };
+                let damage = damage * bot_sim::ecm6::streak_share(&spec, ecm);
                 let success = prob_2d6(tn) as f64;
                 let value = damage as f64 * success + f64::from(heats.add(kind, success as f32));
                 if spec.heat == 0 {
@@ -363,10 +214,12 @@ fn output(cache: &mut Approaches, projected: bool, board: &Board, mechs: &[Mech]
             }
             let duty = if heat > net { net / heat } else { 1. };
 
-                power = power.max(free + hot * duty);
-            }
-            volley.targets[j] = Some((key,power));
-            best = best.max(armor * power * keep);
+            power = power.max(free + hot * duty);
+        }
+        if let (Some(volley), Some(key)) = (cache.as_deref_mut(), key) {
+            volley.targets[j] = Some((key, power));
+        }
+        best = best.max(armor * power * keep);
     }
     best
 }
@@ -447,111 +300,14 @@ fn zone(target: Coord, facing: u8, attacker: Coord) -> Arc {
     hit_arc(target, facing, attacker)
 }
 pub fn evaluate_after_moves(state: &PublicState, team: u8, seed: u64, n: usize) -> f64 {
+    let ready = state.before_fire(seed);
+    let state = ready.as_ref().unwrap_or(state);
     score_orders(state, team, &ShotOrders::queen(state), seed, n)
 }
 
 #[cfg(test)]
 fn original_output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
-    let a = &mechs[i];
-    if !a.alive || a.pilot_unconscious || a.shutdown {
-        return 0.;
-    }
-    let water = board.get(a.pos).water;
-    let bonus = if water >= 2 || water == 1 && a.prone {
-        a.active_heat_sinks.min(6)
-    } else if water == 1 {
-        a.leg_heat_sinks.min(6)
-    } else {
-        bot_sim::ground::snow_cooling(board.get(a.pos), a)
-    };
-    let net = (a.base_cooling() as f64 + bonus as f64
-        - 5. * a.engine_hits as f64
-        - if a.stealth_active { 10. } else { 0. }
-        - a.movement_heat as f64)
-        .max(0.);
-    let mut best = 0f64;
-    for (j, b) in mechs
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.alive && b.team != a.team)
-    {
-        let dist = a.pos.distance(b.pos);
-        let armor = reserve(a, zone(a.pos, a.facing, b.pos));
-        let kick = kick_to_hit(board, a, b)
-            .map(|tn| prob_2d6(tn) as f64 * a.kick_damage() as f64)
-            .unwrap_or(0.);
-        best = best.max(armor * kick);
-        let los = compute_los(board, a.pos, a.prone, b.pos, b.prone);
-        let spot = if los.has_los {
-            None
-        } else {
-            find_indirect_spotter_mod(board, mechs, i, j)
-        };
-        if !los.has_los && spot.is_none() {
-            continue;
-        }
-        let a = if los.has_los { bot_sim::loads::at_distance(a, dist) } else { std::borrow::Cow::Borrowed(a) };
-        let a = &*a;
-        let ecm = bot_sim::guidance::ecm_counts(board, mechs, a, b);
-        let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
-        for twist in -1..=1 {
-            let (mut heat, mut free, mut hot) = (0f64, 0f64, 0f64);
-            let mut heats = bot_sim::heat_worth::Heats::on(board, b);
-            let mut prone_arm = None;
-            let mut ammo = *a;
-            for w in 0..a.num_weapons as usize {
-                let Some((tn, _, _)) =
-                    weapon_to_hit_precomputed(board, a, b, w, twist, false, los, spot, ecm)
-                else {
-                    continue;
-                };
-                let weapon = a.weapons[w];
-                let loc = weapon.limb();
-                if a.prone
-                    && (loc == LOC_LA || loc == LOC_RA)
-                    && *prone_arm.get_or_insert(loc) != loc
-                {
-                    continue;
-                }
-                let kind = weapon.wtype;
-                let spec = kind.spec();
-                let mut rounds = spec.max_shots.max(1);
-                if spec.uses_ammo {
-                    rounds = rounds.min(ammo.ammo_for(kind).min(u8::MAX as u16) as u8);
-                    if rounds == 0 {
-                        continue;
-                    }
-                    for _ in 0..rounds {
-                        assert!(ammo.consume_ammo(kind));
-                    }
-                }
-                let damage = if spec.max_shots > 1 {
-                    let hits = if rounds == 1 {
-                        1.
-                    } else {
-                        expected_cluster_hits(rounds, 0)
-                    };
-                    hits * kind.damage_at_range(dist) as f32
-                } else {
-                    let hits = weapon.direct_cluster_mod(guided);
-                    kind.expected_damage_on_hit_with_mod(bot_sim::combat::damage_distance(board, a, w, b), hits)
-                };
-                let success = prob_2d6(tn) as f64;
-                let value = damage as f64 * success + f64::from(heats.add(kind, success as f32));
-                if spec.heat == 0 {
-                    free += value;
-                } else {
-                    hot += value;
-                    heat += f64::from(spec.heat)
-                        * f64::from(rounds)
-                        * if spec.is_streak { success } else { 1. };
-                }
-            }
-            let duty = if heat > net { net / heat } else { 1. };
-            best = best.max(armor * (free + hot * duty));
-        }
-    }
-    best
+    estimate(None, board, mechs, i)
 }
 
 fn launch_mp(mech: &Mech, origin: Hex) -> u8 {
@@ -587,7 +343,10 @@ struct Shooter {
     probe: i32,
     modifiers: [i32; 4],
     cooling: u64,
-    mounts: Vec<(WeaponType, u8, bool, bool, u16, bool)>,
+    // Damage samples can lock a turret at any offset or cost a prone quad its prop.
+    quad: Option<(u8, u8, usize, bool)>,
+    tag_pose: Option<i8>,
+    mounts: Vec<(WeaponType, u8, bool, bool, u16, bool, u16, bot_sim::mech::Munition)>,
     /// Rounds of every load of the launchers whose load follows the distance.
     loads: Vec<u16>,
 }
@@ -603,6 +362,8 @@ impl Shooter {
                     a.weapon_ready(i),
                     a.ammo_for(w.wtype),
                     w.guided(),
+                    a.mount(i).flags,
+                    bot_sim::fire6::munition(a, i, bot_sim::combat::BIN_AUTO),
                 )
             })
             .collect();
@@ -622,6 +383,9 @@ impl Shooter {
                 a.arm_fire_mod(LOC_RA),
             ],
             cooling: net.to_bits(),
+            quad: a.is_quad().then(|| (a.x6().turret_locked, a.x6().turret_facing,
+                bot_sim::quad6::legs_lost(a), bot_sim::quad6::prone_free(a))),
+            tag_pose: a.x6().tag_posture.then(|| bot_sim::tag6::posture(a)),
             mounts,
             loads: a.weapons[..a.num_weapons as usize].iter().flat_map(|w| w.wtype.loads()).map(|&x| a.ammo_for(x)).collect(),
         }
@@ -635,28 +399,31 @@ pub(super) struct Target {
     immobile: bool,
     tmm: i32,
     stealth: bool,
+    signature: (u16, i32),
     narc: bool,
     los: LosResult,
     spot: Option<i32>,
-    ecm: bool,
+    ecm: bot_sim::ecm6::EcmFlags,
     guided: bool,
-    /// What heat does to it, if the shooter has a plasma weapon: it follows the target's heat, guns and armour.
+    /// How much a hit's heat costs this target given its heat, guns and armour.
     heat: u64,
 }
 impl Target {
-    pub(super) fn new(board: &Board, a: &Mech, b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
+    pub(super) fn new(board: &Board, a: &Mech, b: &Mech, los: LosResult, spot: Option<i32>, ecm: bot_sim::ecm6::EcmFlags, guided: bool) -> Self {
         Self {
             pos: b.pos,
             prone: b.prone,
             immobile: b.is_immobile(),
             tmm: b.tmm(),
             stealth: b.stealth_active,
-            narc: b.narc_attached,
+            // Core p.209. Non-Void signatures scale by band, Void by actual movement.
+            signature: (bot_sim::stealth6::active(b), bot_sim::stealth6::target_mod(b, 0)),
+            narc: bot_sim::narc6::carries(b, bot_sim::narc6::HOMING),
             los,
             spot,
             ecm,
             guided,
-            heat: if a.weapons[..a.num_weapons as usize].iter().any(|w| w.wtype.is_plasma()) {
+            heat: if bot_sim::heat_worth::uses_target_heat(a) {
                 bot_sim::heat_worth::key(board, b)
             } else {
                 0
@@ -688,6 +455,8 @@ struct Mobility {
     prone: bool,
     immobile: bool,
     restricted: bool,
+    // Core p.183. An otherwise identical approach must carry the current unjam declaration.
+    jammed: bool,
     gyro: bool,
     walk: u8,
     run: u8,
@@ -700,6 +469,7 @@ impl Mobility {
             prone: m.prone,
             immobile: m.is_immobile(),
             restricted: m.has_hip_or_leg_level_restriction(),
+            jammed: bot_sim::ac6::jammed(m) != 0,
             gyro: m.has_destroyed_gyro(),
             walk: m.effective_walk_mp(),
             run: m.effective_run_mp(),
@@ -759,5 +529,129 @@ impl Approaches {
             .copied();
         self.by_actor[i] = Some((key, enemy, next));
         next
+    }
+}
+
+#[cfg(all(test, feature = "play"))]
+pub(crate) fn same_output(board: &Board, before: &[Mech], after: &[Mech]) -> bool {
+    let mut cache = Approaches::default();
+    output(&mut cache, false, board, before, 0);
+    output(&mut cache, false, board, after, 0) == original_output(board, after, 0)
+}
+
+#[cfg(all(test, feature = "play"))]
+pub(crate) fn approaches(board: &Board, before: &[Mech], after: &[Mech]) -> (Option<MoveCandidate>, Option<MoveCandidate>) {
+    let mut cache = Approaches::default();
+    cache.pick(board, before, 0, before[1].pos);
+    (cache.pick(board, after, 0, after[1].pos), Approaches::default().pick(board, after, 0, after[1].pos))
+}
+
+#[cfg(test)]
+mod fix25 {
+    use super::*;
+    use bot_sim::mech::{EngineType, Munition, WeaponType, MOUNT_QUAD_TURRET, QUAD};
+
+    fn pair() -> (Board, [Mech; 2]) {
+        let mut ms = [0, 1].map(|team| Mech::new_empty(team, team, 0, "spatial", 55, 1000, false,
+            EngineType::Standard, false, 5, 0, 20, [25; 11], [true; 2], [true; 2]));
+        ms[0].pos = Coord::new(5, 12);
+        ms[1].pos = Coord::new(5, 9);
+        ms[0].facing = 0;
+        ms[1].facing = 3;
+        ms[0].gunnery = 4;
+        (Board::new_flat(16, 24), ms)
+    }
+
+    #[test]
+    fn plasma_target_heat_cache() {
+        for gun in [WeaponType::LightPlasmaRifle, WeaponType::HeavyPlasmaRifle] {
+            let (b, mut ms) = pair();
+            ms[0].add_weapon(gun, LOC_LT, false).unwrap();
+            ms[0].add_ammo(gun, LOC_RT, 1);
+            ms[1].active_heat_sinks = 10;
+            ms[1].add_weapon(WeaponType::PPC, LOC_RT, false).unwrap();
+            let mut cache = Approaches::default();
+            let cold = output(&mut cache, false, &b, &ms, 0);
+            ms[1].movement_heat = 1;
+            ms[1].move_mode = bot_sim::mech::MoveMode::Walk;
+            ms[1].facing += 1;
+            let warm = estimate(None, &b, &ms, 0);
+            assert!(warm > cold, "{gun:?} {cold} -> {warm}");
+            assert_eq!(output(&mut cache, false, &b, &ms, 0), warm);
+        }
+    }
+
+    // Core pp.61, 205. Lock damage varies across samples of one board.
+    #[test]
+    fn turret_offsets_survive_the_cache() {
+        let (b, mut ms) = pair();
+        ms[0].x6_mut().entity_kind = QUAD;
+        ms[0].add_weapon(WeaponType::MediumLaser, LOC_RT, false).unwrap();
+        ms[0].x6_mut().mounts[0].flags = MOUNT_QUAD_TURRET;
+        ms[1].pos = Coord::new(5, 15);
+        let mut cache = Approaches::default();
+        let free = output(&mut cache, false, &b, &ms, 0);
+        ms[0].x6_mut().turret_locked = 1;
+        let forward = output(&mut cache, false, &b, &ms, 0);
+        ms[0].x6_mut().turret_facing = 3;
+        let back = output(&mut cache, false, &b, &ms, 0);
+        assert_eq!(back, original_output(&b, &ms, 0));
+        assert!(free > 0. && free == back && forward == 0., "{free} {forward} {back}");
+    }
+
+    #[test]
+    fn prone_quad_can_fire_both_front_legs() {
+        let (b, mut ms) = pair();
+        ms[0].x6_mut().entity_kind = QUAD;
+        ms[0].prone = true;
+        let mut cache = Approaches::default();
+        ms[0].add_weapon(WeaponType::MediumLaser, LOC_LA, false).unwrap();
+        let one = output(&mut cache, false, &b, &ms, 0);
+        ms[0].add_weapon(WeaponType::MediumLaser, LOC_RA, false).unwrap();
+        let both = output(&mut cache, false, &b, &ms, 0);
+        assert!(one > 0. && both == 2. * one, "{one} {both}");
+        ms[0].x6_mut().front_leg[0].hip = 1;
+        assert_eq!(output(&mut cache, false, &b, &ms, 0), 0.);
+    }
+
+    #[test]
+    fn quad_cover_uses_the_quad_table() {
+        let (mut b, mut ms) = pair();
+        ms[0].add_weapon(WeaponType::MediumLaser, LOC_RT, false).unwrap();
+        ms[1].x6_mut().entity_kind = QUAD;
+        b.get_mut(ms[1].pos).water = 1;
+        let (tn, cover, _) = bot_sim::combat::weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap();
+        assert!(cover);
+        let want = 5. * f64::from(prob_2d6(tn)) * if cfg().cover { 18. / 36. } else { 1. };
+        assert_eq!(output(&mut Approaches::default(), false, &b, &ms, 0), want);
+        assert_eq!(original_output(&b, &ms, 0), want);
+    }
+
+    #[test]
+    fn homing_over_a_ridge_needs_no_spotter() {
+        let (mut b, mut ms) = pair();
+        ms[1].pos = Coord::new(5, 4);
+        b.get_mut(Coord::new(5, 8)).elevation = 6;
+        ms[0].add_weapon(WeaponType::LRM10, LOC_RT, false).unwrap();
+        ms[0].add_ammo(WeaponType::LRM10, LOC_LT, 1);
+        ms[0].ammo[0].munition = Munition::NarcEquipped;
+        let mut cache = Approaches::default();
+        assert_eq!(output(&mut cache, false, &b, &ms, 0), 0.);
+        ms[1].x6_mut().pods[LOC_LT] = bot_sim::narc6::HOMING;
+        assert!(bot_sim::combat::weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap().2);
+        let value = output(&mut cache, false, &b, &ms, 0);
+        assert!(value > 0. && value == original_output(&b, &ms, 0));
+        ms[1].has_ecm = true;
+        assert_eq!(output(&mut cache, false, &b, &ms, 0), 0.);
+    }
+}
+
+#[test]
+fn evaluator_streams_do_not_overlap() {
+    let mut seen = std::collections::HashSet::new();
+    for rep in 0..3 {
+        for phase in 0..3 + bot_sim::mech::MOST_UNITS {
+            assert!(seen.insert(stream(42, rep, phase).next_u64()), "{rep} {phase}");
+        }
     }
 }

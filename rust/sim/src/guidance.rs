@@ -3,9 +3,9 @@
 //!
 //! The bonus needs the system's own missiles, a line of sight, and no hostile ECM at the shooter or the target.
 
-use crate::combat::is_under_enemy_ecm;
+use crate::ecm6::EcmFlags;
 use crate::hex::Board;
-use crate::mech::{CritSlot, Mech, MountedWeapon, Munition};
+use crate::mech::{CritSlot, Mech, MountedWeapon, Munition, MOUNT_FCS_OFF};
 
 /// A fire-control slot whose launcher is not known yet.
 pub(crate) const UNLINKED: u8 = u8::MAX;
@@ -41,23 +41,34 @@ impl MountedWeapon {
     }
 }
 
+/// The fire control of weapon `w` guides its missiles, or the launcher guides itself (ATM). Its pilot can switch Artemis off
+/// (Core pp.180, 197; E3-R2).
+pub fn guides(m: &Mech, w: usize) -> bool {
+    let gun = &m.weapons[w];
+    gun.guided() && m.mount(w).flags & MOUNT_FCS_OFF == 0 || gun.wtype.spec().is_atm
+}
+
 /// Hostile ECM takes the bonus from guided launchers and ATMs of `a` that fire at `t`. False if `a` has none.
 pub fn jammed(board: &Board, mechs: &[Mech], a: &Mech, t: &Mech) -> bool {
     a.weapons[..a.num_weapons as usize].iter().any(|w| w.guided() || w.wtype.spec().is_atm)
-        && (is_under_enemy_ecm(board, mechs, a.team, t.pos) || is_under_enemy_ecm(board, mechs, a.team, a.pos))
+        && crate::ecm6::pair(board, mechs, a, t).any()
 }
 
 /// Whether hostile ECM changes target numbers of `a`'s missiles at `t`: those of Artemis V, or at a target with a Narc pod.
 pub fn ecm_counts(board: &Board, mechs: &[Mech], a: &Mech, t: &Mech) -> bool {
-    t.narc_attached && is_under_enemy_ecm(board, mechs, a.team, t.pos)
+    crate::narc6::carries(t, crate::narc6::HOMING) && crate::ecm6::pair(board, mechs, a, t).target()
         || a.weapons[..a.num_weapons as usize].iter().any(|w| w.artemis_v) && jammed(board, mechs, a, t)
 }
 
 /// Cluster roll modifier of weapon `w` of `a` at `t`.
 pub fn cluster_mod(board: &Board, mechs: &[Mech], a: &Mech, w: usize, t: &Mech, indirect: bool) -> i32 {
-    let m = a.weapons[w];
-    let guides = m.guided() || m.wtype.spec().is_atm;
-    m.direct_cluster_mod(guides && !indirect && !jammed(board, mechs, a, t))
+    let ecm = if guides(a, w) && !indirect { crate::ecm6::pair(board, mechs, a, t) } else { EcmFlags::NONE };
+    cluster_mod_in(a, w, indirect, ecm)
+}
+
+/// The same where the ECM of the attack is known.
+pub fn cluster_mod_in(a: &Mech, w: usize, indirect: bool, ecm: EcmFlags) -> i32 {
+    a.weapons[w].direct_cluster_mod(guides(a, w) && !indirect && !ecm.any())
 }
 
 /// Links each system to the first free launcher of its location, as MegaMek does. Reports a design whose bins leave open
@@ -97,18 +108,44 @@ pub(crate) fn link(m: &mut Mech, refused: &mut Vec<String>) {
             k += size;
         }
     }
-    let n = m.num_ammo as usize;
     for i in 0..m.num_weapons as usize {
-        let w = m.weapons[i];
-        if !w.has_artemis_iv && !w.artemis_v {
-            continue;
-        }
-        let bins = m.ammo[..n].iter().filter(|b| b.wtype == w.wtype || w.wtype.loads().contains(&b.wtype));
-        let capable = bins.clone().filter(|b| b.munition == if w.artemis_v { Munition::ArtemisV } else { Munition::ArtemisIv }).count();
-        if capable == 0 {
-            (m.weapons[i].has_artemis_iv, m.weapons[i].artemis_v) = (false, false); // Core p.197: other missiles gain nothing
-        } else if capable != bins.count() {
-            refused.push(format!("{}: Artemis and standard missiles", w.wtype.spec().name));
+        if m.weapons[i].guided() && refresh(m, i) {
+            refused.push(format!("{}: Artemis and standard missiles", m.weapons[i].wtype.spec().name));
         }
     }
+}
+
+/// Core pp.192,197. A load changes eligibility, not the physical link left by
+/// link(). Never restore a system that has since taken a critical hit.
+/// Return whether the design mixes capable and ordinary rounds for this system.
+pub(crate) fn refresh(m: &mut Mech, w: usize) -> bool {
+    let gun = m.weapons[w];
+    let loc = gun.loc as usize;
+    if !gun.wtype.spec().is_lrm && !gun.wtype.spec().is_srm { return false; }
+    let mut iv = false;
+    let mut v = 0;
+    for k in 0..m.crit_counts[loc] as usize {
+        if m.crit_hit[loc][k] || m.hull_breached(loc) { continue; }
+        match m.crits[loc][k] {
+            CritSlot::ArtemisIV(i) if i as usize == w => iv = true,
+            CritSlot::ArtemisV(i) if i as usize == w => v += 1,
+            _ => {}
+        }
+    }
+    let kind = if iv { Munition::ArtemisIv } else { Munition::ArtemisV };
+    let (mut capable, mut other) = (false, false);
+    if crate::table6::one_shot(m, w) {
+        capable = crate::munition6::integral(m, w) == kind;
+    } else if iv || v == 2 {
+        for (i, b) in m.ammo[..m.num_ammo as usize].iter().enumerate() {
+            if (b.wtype == gun.wtype || gun.wtype.loads().contains(&b.wtype))
+                && (m.x6().torpedo_bins >> i & 1 == 1) == crate::table6::is_torpedo(m, w) {
+                capable |= b.munition == kind;
+                other |= b.munition != kind;
+            }
+        }
+    }
+    m.weapons[w].has_artemis_iv = iv && capable;
+    m.weapons[w].artemis_v = v == 2 && capable;
+    capable && other
 }

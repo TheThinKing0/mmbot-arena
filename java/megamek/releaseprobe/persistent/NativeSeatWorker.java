@@ -67,6 +67,11 @@ public final class NativeSeatWorker implements AutoCloseable {
 
     /** Returns the reply line with its line feed. The extras are empty or --phase and its value. */
     public String request(String state, String... extras) throws IOException {
+        return requestUntil(System.nanoTime() + timeoutNanos, state, extras);
+    }
+
+    public String requestUntil(long deadline, String state, String... extras) throws IOException {
+        if (deadline - System.nanoTime() <= 0) throw new IOException("worker request reached its hard timeout");
         if (closed.get()) throw new IOException("worker is closed");
         if (!busy.compareAndSet(false, true)) {
             close();
@@ -89,7 +94,7 @@ public final class NativeSeatWorker implements AutoCloseable {
                 return readReply(process.getInputStream());
             });
             Thread.startVirtualThread(task);
-            return task.get(timeoutNanos, TimeUnit.NANOSECONDS);
+            return task.get(Math.min(timeoutNanos, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (TimeoutException error) {
             close();
             throw new IOException("worker request reached its hard timeout", error);

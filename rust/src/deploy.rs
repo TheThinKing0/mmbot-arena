@@ -292,12 +292,13 @@ fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, r
     let mut s = PublicState { board: t.board, mechs: t.mechs, order: vec![], focus: [None; 2] };
     let own = model();
     let cfg = playout_cfg();
-    for _ in 0..rounds {
+    for round in 0..rounds {
         if result(&s) != "truncated" { break; }
         bot_sim::combat::begin_round(&mut s.mechs);
         s.focus = std::array::from_fn(|t| select_lance_focus_target_los(&s.board, &s.mechs, t as u8));
         let (l, w) = roll_initiative(&mut dice);
         s.order = compute_movement_order(&s.mechs, l, w);
+        steps6::before_movement(round == 0, &s.board, &mut s.mechs, l, &mut steps6::Shared);
         while !s.order.is_empty() && result(&s) == "truncated" && !overlap(&s) {
             playout_activate(&mut s, side, own, own, cfg);
             let a = s.actor();
@@ -307,14 +308,16 @@ fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, r
             drop_dead(&mut s);
         }
         if result(&s) != "truncated" || overlap(&s) { break; }
+        steps6::before_fire(&s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
         let mut shots = vec![];
         for t in 0..2u8 { shots.extend(playout_volley(&s, t, side, own, own, cfg)); }
         shots.sort_by_key(|d| d.attacker_idx);
         resolve_weapon_phase(&s.board, &mut s.mechs, &shots, &mut dice);
         bot_sim::combat::end_attack_phase(&mut s.mechs);
+        steps6::before_physical(&s.board, &mut s.mechs, l, &mut steps6::Shared);
         let attacks: Vec<_> = (0..s.mechs.len()).filter(|&i| s.mechs[i].alive).map(|i| choose_physical_declaration(&s.board, &s.mechs, i)).collect();
         resolve_physical_phase(&s.board, &mut s.mechs, &attacks, &mut dice);
-        bot_sim::combat::resolve_end_phase(&s.board, &mut s.mechs, &mut dice);
+        steps6::end_round(&s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
     }
     let v = match result(&s) { "north" => 1.0, "south" => -1.0, "draw" => 0.0, _ => return position_score::score(&s, side) };
     if side == 0 { v } else { -v }

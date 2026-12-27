@@ -11,6 +11,7 @@ import megamek.common.options.OptionsConstants;
 final class WirePhase {
     private static final Map<Game, Long> sessions = new IdentityHashMap<>();
     private static final SecureRandom nonce = new SecureRandom();
+    static synchronized void release(Game game) { sessions.remove(game); }
     private static synchronized long session(Game g) {
         return sessions.computeIfAbsent(g, unused -> nonce.nextLong(1, Long.MAX_VALUE));
     }
@@ -66,7 +67,7 @@ final class WirePhase {
             }
             if (!(ea instanceof WeaponAttackAction shot)) continue;
             Entity a = g.getEntity(shot.getEntityId());
-            if (a == null || a.isEnemyOf(actor)) continue;
+            if (!Wire6.privateBin(actor, a, shot)) continue;
             // Shots of the own side only, by weapon and bin slot.
             if (shot.getAmmoId() < 0) continue;
             require(shot.getAmmoCarrier() == a.getId(), "external ammo carrier");
@@ -87,8 +88,7 @@ final class WirePhase {
     /** The number with the modifier of a second target. Primary is the first target in the forward arc, else the first
      *  one (Core p.64). The actor already has its torso twist. */
     static int secondTarget(Entity a, Entity target, List<Entity> targets, int n) {
-        java.util.function.Predicate<Entity> front = t -> t != null && megamek.common.compute.ComputeArc.isInArc(
-              a.getPosition(), a.getSecondaryFacing(), t, a.getForwardArc());
+        java.util.function.Predicate<Entity> front = t -> t != null && megamek.common.compute.ComputeArc.isInPrimaryArc(a, t);
         if (targets.stream().distinct().count() < 2
               || target == targets.stream().filter(front).findFirst().orElse(targets.getFirst())) return n;
         var rules = Game.rulesManager.getRulesTarget();
@@ -108,10 +108,8 @@ final class WirePhase {
         }
         if (first == null) return base;
         var hex = shot.getTarget(g);
-        boolean front = megamek.common.compute.ComputeArc.isInArc(a.getPosition(), a.getSecondaryFacing(),
-              hex, a.getForwardArc());
-        require(!front || megamek.common.compute.ComputeArc.isInArc(a.getPosition(), a.getSecondaryFacing(),
-              first, a.getForwardArc()), "unsupported primary hex reversal");
+        boolean front = megamek.common.compute.ComputeArc.isInPrimaryArc(a, hex);
+        require(!front || megamek.common.compute.ComputeArc.isInPrimaryArc(a, first), "unsupported primary hex reversal");
         require(!a.getCrew().hasDedicatedGunner() && !a.hasAbility(OptionsConstants.GUNNERY_MULTI_TASKER)
               && !a.hasQuirk(OptionsConstants.QUIRK_POS_MULTI_TRAC), "unsupported secondary modifier");
         var rules = Game.rulesManager.getRulesTarget();

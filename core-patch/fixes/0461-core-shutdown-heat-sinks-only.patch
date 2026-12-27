@@ -1,0 +1,815 @@
+--- a/megamek/src/megamek/client/commands/AssignNovaNetworkCommand.java
++++ b/megamek/src/megamek/client/commands/AssignNovaNetworkCommand.java
+@@ -137,6 +137,9 @@ public class AssignNovaNetworkCommand extends ClientCommand {
+     }
+ 
+     private void setNewNetworkID(Entity ent, String net) {
++        if (megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(ent)) {
++            return;
++        }
+         ent.setNewRoundNovaNetworkString(net);
+         getClient().sendNovaChange(ent.getId(), net);
+     }
+--- a/megamek/src/megamek/client/ui/clientGUI/ClientGUI.java
++++ b/megamek/src/megamek/client/ui/clientGUI/ClientGUI.java
+@@ -3464,6 +3464,7 @@ public class ClientGUI extends AbstractClientGUI
+         Player localPlayer = client.getLocalPlayer();
+         for (Entity entity : client.getGame().getEntitiesVector()) {
+             if (!entity.getOwner().equals(localPlayer)
++                  || megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)
+                   || entity.hasCustomSensorChoice()
+                   || entity.isDeployed()) {
+                 continue;
+--- a/megamek/src/megamek/client/ui/clientGUI/MapMenu.java
++++ b/megamek/src/megamek/client/ui/clientGUI/MapMenu.java
+@@ -1766,6 +1766,9 @@ public class MapMenu extends JPopupMenu {
+     private JMenu createRotateTurretMenu() {
+         JMenu menu = new JMenu();
+         menu.setText("Turret Rotation");
++        if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(myEntity)) {
++            return menu;
++        }
+         if (myEntity instanceof Mek mek) {
+             for (Mounted<?> mount : myEntity.getMisc()) {
+                 if (TurretFacing.isMekTurretItem(mount)) {
+@@ -1831,6 +1834,9 @@ public class MapMenu extends JPopupMenu {
+ 
+     private JMenu createModeMenu() {
+         JMenu menu = new JMenu("Modes");
++        if (Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(myEntity)) {
++            return menu;
++        }
+ 
+         int weaponNum = gui.getUnitDisplay().wPan.getSelectedWeaponNum();
+         Mounted<?> mounted = myEntity.getEquipment(weaponNum);
+@@ -1865,6 +1871,9 @@ public class MapMenu extends JPopupMenu {
+                 int modePosition = Integer.parseInt(evt.getActionCommand());
+                 int weaponNum = gui.getUnitDisplay().wPan.getSelectedWeaponNum();
+                 Mounted<?> equip = myEntity.getEquipment(weaponNum);
++                if (Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(myEntity)) {
++                    return;
++                }
+                 equip.setMode(modePosition);
+                 client.sendModeChange(myEntity.getId(), weaponNum, modePosition);
+             } catch (Exception ex) {
+--- a/megamek/src/megamek/client/ui/dialogs/TurretFacingDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/TurretFacingDialog.java
+@@ -94,6 +94,7 @@ public class TurretFacingDialog extends JDialog implements ActionListener {
+         this.mek = mek;
+         this.turret = turret;
+         this.clientgui = clientgui;
++        butOkay.setEnabled(!megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(mek));
+         butOkay.addActionListener(this);
+         butCancel.addActionListener(this);
+ 
+@@ -341,6 +342,7 @@ public class TurretFacingDialog extends JDialog implements ActionListener {
+         this.turret = directionalMountWeapon;
+         this.clientgui = clientgui;
+         this.directionalMount = isDirectionalMount;
++        butOkay.setEnabled(!megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(mek));
+         butOkay.addActionListener(this);
+         butCancel.addActionListener(this);
+ 
+@@ -431,6 +433,9 @@ public class TurretFacingDialog extends JDialog implements ActionListener {
+         if (ae.getSource().equals(butCancel)) {
+             dispose();
+         } else if (ae.getSource().equals(butOkay)) {
++            if (megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(mek)) {
++                return;
++            }
+             int facing = MathUtility.parseInt(buttonGroup.getSelection().getActionCommand(), 0);
+             int locToChange;
+             if (facingConsumer != null) {
+--- a/megamek/src/megamek/client/ui/dialogs/phaseDisplay/AutomaticEjectionDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/phaseDisplay/AutomaticEjectionDialog.java
+@@ -227,6 +227,7 @@ public class AutomaticEjectionDialog extends JDialog implements ActionListener {
+             boolean willEject = AutomaticEjectionRules.willEjectAutomatically(entity, game);
+             JCheckBox ejectionBox = new JCheckBox();
+             ejectionBox.setSelected(willEject);
++            ejectionBox.setEnabled(!Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity));
+             ejectionBox.getAccessibleContext().setAccessibleName(Messages.getString(
+                   "AutomaticEjectionDialog.ejectAutomatically.accessibleName", entity.getShortName()));
+             ejectionBox.setToolTipText(Messages.getString(crewDies
+@@ -352,7 +353,7 @@ public class AutomaticEjectionDialog extends JDialog implements ActionListener {
+     private void turnOffUnprotectedCrews() {
+         for (Integer entityId : unitsWhoseCrewDies) {
+             JCheckBox ejectionBox = ejectionBoxes.get(entityId);
+-            if (ejectionBox != null) {
++            if ((ejectionBox != null) && ejectionBox.isEnabled()) {
+                 ejectionBox.setSelected(false);
+             }
+         }
+@@ -367,7 +368,7 @@ public class AutomaticEjectionDialog extends JDialog implements ActionListener {
+     private void applyEjectionChanges() {
+         for (Entity entity : unitsWithEjectionSystems) {
+             JCheckBox ejectionBox = ejectionBoxes.get(entity.getId());
+-            if (ejectionBox == null) {
++            if ((ejectionBox == null) || Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
+                 continue;
+             }
+             boolean shouldEject = ejectionBox.isSelected();
+--- a/megamek/src/megamek/client/ui/dialogs/phaseDisplay/MinesweeperActivationDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/phaseDisplay/MinesweeperActivationDialog.java
+@@ -136,7 +136,8 @@ public class MinesweeperActivationDialog extends JDialog implements ActionListen
+         playerUnits = new ArrayList<>();
+ 
+         for (Entity entity : game.getEntitiesVector()) {
+-            if ((entity.getOwnerId() == localPlayerId) && entity.hasMinesweeper()) {
++            if ((entity.getOwnerId() == localPlayerId) && entity.hasMinesweeper()
++                  && !Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)) {
+                 playerUnits.add(entity);
+             }
+         }
+@@ -326,7 +327,8 @@ public class MinesweeperActivationDialog extends JDialog implements ActionListen
+         for (Entity entity : playerUnits) {
+             JRadioButton onButton = onModeButtons.get(entity.getId());
+             MiscMounted minesweeper = getMinesweeper(entity);
+-            if ((onButton == null) || (minesweeper == null)) {
++            if ((onButton == null) || (minesweeper == null)
++                  || Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)) {
+                 continue;
+             }
+ 
+--- a/megamek/src/megamek/client/ui/dialogs/phaseDisplay/NovaNetworkDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/phaseDisplay/NovaNetworkDialog.java
+@@ -127,7 +127,7 @@ public class NovaNetworkDialog extends JDialog implements ActionListener {
+         for (Entity entity : game.getEntitiesVector()) {
+             // A Nova switched to "Off" cannot be reconfigured, so it is not offered for selection (it keeps its
+             // network membership and rejoins when switched back on)
+-            if (!entity.hasActiveNovaCEWS()) {
++            if (!entity.hasActiveNovaCEWS() || Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
+                 continue;
+             }
+ 
+@@ -647,7 +647,7 @@ public class NovaNetworkDialog extends JDialog implements ActionListener {
+             String targetNetwork = entry.getValue();
+             Entity entity = game.getEntity(entityId);
+ 
+-            if (entity != null) {
++            if ((entity != null) && !Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
+                 logger.info("Applying network change for entity {} ({}): {} -> {}",
+                       entityId, entity.getShortName(),
+                       entity.getC3NetId(), targetNetwork);
+--- a/megamek/src/megamek/client/ui/dialogs/phaseDisplay/VariableRangeTargetingDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/phaseDisplay/VariableRangeTargetingDialog.java
+@@ -126,7 +126,7 @@ public class VariableRangeTargetingDialog extends JDialog implements ActionListe
+         playerUnits = new ArrayList<>();
+ 
+         for (Entity entity : game.getEntitiesVector()) {
+-            if (!entity.hasVariableRangeTargeting()) {
++            if (!entity.hasVariableRangeTargeting() || Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
+                 continue;
+             }
+ 
+@@ -329,7 +329,7 @@ public class VariableRangeTargetingDialog extends JDialog implements ActionListe
+             int entityId = entity.getId();
+             JRadioButton longButton = longModeButtons.get(entityId);
+ 
+-            if (longButton != null) {
++            if ((longButton != null) && !Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
+                 VariableRangeTargetingMode selectedMode = longButton.isSelected()
+                       ? VariableRangeTargetingMode.LONG
+                       : VariableRangeTargetingMode.SHORT;
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/ExtraPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/ExtraPanel.java
+@@ -593,7 +593,7 @@ class ExtraPanel extends PicMap implements ActionListener, ItemListener {
+             sinksR.setText("");
+ 
+             if (en instanceof Mek m) {
+-                sinks2B.setEnabled(!dontChange);
++                updateSwitchControls(m, !dontChange, chSensors, sinks2B);
+                 sinks = m.getActiveSinksNextRound();
+                 if (m.hasDoubleHeatSinks()) {
+                     sinksR.append(Messages.getString("MekDisplay.activeSinksTextDouble",
+@@ -653,6 +653,13 @@ class ExtraPanel extends PicMap implements ActionListener, ItemListener {
+         onResize();
+     }
+ 
++    static void updateSwitchControls(Mek mek, boolean owner, JComboBox<?> sensors, JButton count) {
++        var pilot = Game.rulesManager.getRulesPilot();
++        GamePhase phase = mek.getGame() == null ? GamePhase.LOUNGE : mek.getGame().getPhase();
++        sensors.setEnabled(owner && !pilot.isEquipmentSwitchBlockedByShutdown(mek));
++        count.setEnabled(owner && !pilot.isSinkCountBlocked(mek, phase));
++    }
++
+     private void refreshSensorChoices(Entity en) {
+         chSensors.removeItemListener(this);
+         chSensors.removeAllItems();
+@@ -684,7 +691,7 @@ class ExtraPanel extends PicMap implements ActionListener, ItemListener {
+             int sensorIdx = chSensors.getSelectedIndex();
+             Entity entity = clientgui.getClient().getGame().getEntity(myMekId);
+ 
+-            if (entity != null) {
++            if ((entity != null) && !Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
+                 Sensor sensor = entity.getSensors().elementAt(sensorIdx);
+                 entity.setNextSensor(sensor);
+                 // The player picked this themselves, so their sensor preference must not override it later
+@@ -708,13 +715,15 @@ class ExtraPanel extends PicMap implements ActionListener, ItemListener {
+         if ("changeSinks".equals(ae.getActionCommand()) && !dontChange) {
+             Entity mekEntity = clientgui.getClient().getGame().getEntity(myMekId);
+ 
+-            if (mekEntity instanceof Mek mek) {
++            if ((mekEntity instanceof Mek mek)
++                  && !Game.rulesManager.getRulesPilot().isSinkCountBlocked(mek, mek.getGame().getPhase())) {
+                 prompt = new SliderDialog(clientgui.getFrame(),
+                       Messages.getString("MekDisplay.changeSinks"),
+                       Messages.getString("MekDisplay.changeSinks"), sinks,
+                       0, mek.getNumberOfSinks());
+ 
+-                if (!prompt.showDialog()) {
++                if (!prompt.showDialog()
++                      || Game.rulesManager.getRulesPilot().isSinkCountBlocked(mek, mek.getGame().getPhase())) {
+                     return;
+                 }
+ 
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/SystemPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/SystemPanel.java
+@@ -546,7 +546,7 @@ class SystemPanel extends PicMap
+             if (clientgui == null) {
+                 return;
+             }
+-            if (ev.getSource().equals(m_chMode)
++            if (!Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(en) && ev.getSource().equals(m_chMode)
+                   && (ev.getStateChange() == ItemEvent.SELECTED)) {
+                 Mounted<?> m = getSelectedEquipment();
+                 if ((m != null) && m.hasModes()) {
+@@ -736,7 +736,7 @@ class SystemPanel extends PicMap
+             if (clientgui == null) {
+                 return;
+             }
+-            if ("dump".equals(ae.getActionCommand())) {
++            if ("dump".equals(ae.getActionCommand()) && !Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(en)) {
+                 Mounted<?> m = getSelectedEquipment();
+                 boolean bOwner = clientgui.getClient().getLocalPlayer().equals(en.getOwner());
+                 if ((m == null) || !bOwner) {
+@@ -1066,6 +1066,7 @@ class SystemPanel extends PicMap
+                         m_chMode.setSelectedItem(selectedMode.getStateName(mountedType));
+                     }
+                 }
++                limitModeControls(en, m_chMode, m_bDumpAmmo);
+                 // Note: EI Interface modes are now controlled via the EI Interface equipment, not cockpit
+             }
+             onResize();
+@@ -1074,6 +1075,14 @@ class SystemPanel extends PicMap
+         }
+     }
+ 
++    /** Apply last, so individual equipment exceptions cannot re-enable a refused mode. */
++    static void limitModeControls(Entity unit, JComboBox<?> modes, JButton dump) {
++        if (Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(unit)) {
++            modes.setEnabled(false);
++            dump.setEnabled(false);
++        }
++    }
++
+     private void addListeners() {
+         locList.addListSelectionListener(this);
+         slotList.addListSelectionListener(this);
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
+@@ -1937,7 +1937,7 @@ public class WeaponPanel extends PicMap implements ListSelectionListener, Action
+                 m_chAmmo.addItem(formatAmmo(mounted.getLinked()));
+             }
+             m_chAmmo.setSelectedIndex(0);
+-            m_chAmmo.setEnabled(count > 0);
++            m_chAmmo.setEnabled((count > 0) && !Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity));
+ 
+         } else if (weaponType.hasFlag(WeaponType.F_ONE_SHOT)) {
+             // this is the situation where there's some kind of ammo, but it's not changeable
+@@ -1996,7 +1996,7 @@ public class WeaponPanel extends PicMap implements ListSelectionListener, Action
+                     i++;
+                 }
+             }
+-            m_chAmmo.setEnabled(true);
++            m_chAmmo.setEnabled(!Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity));
+             for (var ammo : vAmmo) {
+                 m_chAmmo.addItem(formatAmmo(ammo));
+             }
+@@ -2570,6 +2570,7 @@ public class WeaponPanel extends PicMap implements ListSelectionListener, Action
+     public void actionPerformed(ActionEvent ev) {
+         ClientGUI clientgui = unitDisplayPanel.getClientGUI();
+         if (ev.getSource().equals(m_chAmmo)
++              && !Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)
+               && (m_chAmmo.getSelectedIndex() != -1)
+               && (clientgui != null)) {
+             int n = weaponList.getSelectedIndex();
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -735,6 +735,9 @@ public class FiringDisplay extends AttackPhaseDisplay implements ListSelectionLi
+          */
+ 
+         // send change to the server
++        if (megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(weaponMounted.getEntity())) {
++            return;
++        }
+         int nMode = weaponMounted.switchMode(forward);
+         // BattleArmor can fire popup-mine launchers individually. The mode determines
+         // how many will be fired, but we don't want to set the mode higher than the
+@@ -775,6 +778,9 @@ public class FiringDisplay extends AttackPhaseDisplay implements ListSelectionLi
+         }
+ 
+         // send change to the server
++        if (megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(weaponMounted.getEntity())) {
++            return;
++        }
+         int nChargeLevel = weaponMounted.switchChargeLevel();
+ 
+         clientgui.getClient().sendChargeLevelChange(weaponMounted.getEntity().getId(), weaponMounted.getEquipmentNum(),
+@@ -2649,7 +2655,7 @@ public class FiringDisplay extends AttackPhaseDisplay implements ListSelectionLi
+     private void updateRHS() {
+         Entity entity = currentEntity();
+         boolean hasRHS = (entity != null) && entity.hasWorkingRadicalHS() && !entity.hasDamagedRHS();
+-        setRHSEnabled(hasRHS);
++        setRHSEnabled(hasRHS && !megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity));
+ 
+         if (hasRHS) {
+             MegaMekButton rhsButton = buttons.get(FiringCommand.FIRE_RHS);
+@@ -2670,6 +2676,9 @@ public class FiringDisplay extends AttackPhaseDisplay implements ListSelectionLi
+             return;
+         }
+ 
++        if (megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)) {
++            return;
++        }
+         // Find the RHS equipment
+         for (MiscMounted mounted : entity.getMisc()) {
+             if (mounted.getType().hasFlag(MiscType.F_RADICAL_HEATSINK)) {
+@@ -2778,11 +2787,13 @@ public class FiringDisplay extends AttackPhaseDisplay implements ListSelectionLi
+     }
+ 
+     protected void setFireModeEnabled(boolean enabled) {
++        enabled = enabled && !megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(currentEntity());
+         enableFiringButton(FiringCommand.FIRE_MODE, enabled);
+     }
+ 
+     protected void setFireChargeLevelEnabled(boolean enabled) {
+-        enableFiringButton(FiringCommand.FIRE_CHARGE, enabled);
++        enableFiringButton(FiringCommand.FIRE_CHARGE, enabled
++              && !megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(currentEntity()));
+     }
+ 
+     /**
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/TargetingPhaseDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/TargetingPhaseDisplay.java
+@@ -576,6 +576,9 @@ public class TargetingPhaseDisplay extends AttackPhaseDisplay implements ListSel
+         }
+ 
+         // send change to the server
++        if (megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(weaponMounted.getEntity())) {
++            return;
++        }
+         int nMode = weaponMounted.switchMode(forward);
+         clientgui.getClient().sendModeChange(weaponMounted.getEntity().getId(), weaponMounted.getEquipmentNum(), nMode);
+ 
+@@ -1549,6 +1552,7 @@ public class TargetingPhaseDisplay extends AttackPhaseDisplay implements ListSel
+     }
+ 
+     private void setFireModeEnabled(boolean enabled) {
++        enabled = enabled && !megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(currentEntity());
+         buttons.get(TargetingCommand.FIRE_MODE).setEnabled(enabled);
+         clientgui.getMenuBar().setEnabled(FiringCommand.FIRE_MODE.getCmd(), enabled);
+     }
+--- a/megamek/src/megamek/common/rules/RulesPilot.java
++++ b/megamek/src/megamek/common/rules/RulesPilot.java
+@@ -282,6 +282,21 @@ public abstract class RulesPilot {
+         return null;
+     }
+ 
++    /** Shared by mounted mode controls and their packet handlers. */
++    public boolean isEquipmentModeBlocked(Entity entity) {
++        return isEquipmentSwitchBlockedByCrew(entity) || isEquipmentSwitchBlockedByShutdown(entity);
++    }
++
++    /** Whether a request to change the active heat sink count must wait. */
++    public boolean isSinkCountBlocked(Entity entity, GamePhase phase) {
++        return isEquipmentSwitchBlockedByCrew(entity);
++    }
++
++    /** Whether shutdown prevents equipment changes other than the heat sink count. */
++    public boolean isEquipmentSwitchBlockedByShutdown(Entity entity) {
++        return false;
++    }
++
+     /** Whether the state of the crew keeps the unit from switching its equipment. */
+     public boolean isEquipmentSwitchBlockedByCrew(Entity entity) {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPilot.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPilot.java
+@@ -287,6 +287,23 @@ public class CoreRulesPilot extends RulesPilot {
+               && (entity.isLocationBad(Mek.LOC_RIGHT_LEG) || entity.isLocationDoomed(Mek.LOC_RIGHT_LEG));
+     }
+ 
++    /** {@inheritDoc} Core pp.103, 117. Shutdown alone does not block the count. */
++    @Override
++    public boolean isSinkCountBlocked(Entity entity, GamePhase phase) {
++        if (!(entity instanceof Mek)) {
++            return false;
++        }
++        return isEquipmentSwitchBlockedByCrew(entity)
++              || !(phase.isLounge() || phase.isStartingScenario() || phase.isDeployment()
++              || phase.isPreEndDeclarations() || phase.isEnd() || phase.isEndReport());
++    }
++
++    /** {@inheritDoc} Core pp.103-104. Only the heat sink count may change during shutdown. */
++    @Override
++    public boolean isEquipmentSwitchBlockedByShutdown(Entity entity) {
++        return (entity instanceof Mek) && entity.isShutDown();
++    }
++
+     /** {@inheritDoc} Core p.117, also in the End Phase in which the crew wakes. */
+     @Override
+     public boolean isEquipmentSwitchBlockedByCrew(Entity entity) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -28303,6 +28303,27 @@ public class TWGameManager extends AbstractGameManager {
+                   entity.getDisplayName(), entity.getId(), sender.getName(),
+                   entity.getTraitorId(), oldEntity.getTraitorId());
+         }
++        // Core pp.103-104. The command console, transport and deployment controls send a whole
++        // unit. Merge their choices without replacing a shut-down Mek or its pending equipment state.
++        if (!game.getPhase().isLounge() && !sender.isGameMaster()
++              && Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(oldEntity)) {
++            if (entity.getTraitorId() != -1) {
++                oldEntity.setTraitorId(entity.getTraitorId());
++            }
++            Crew crew = oldEntity.getCrew();
++            if ((crew != null) && (crew.getCrewType() == CrewType.COMMAND_CONSOLE)
++                  && (entity.getCrew() != null) && crew.isActive(0) && crew.isActive(1)) {
++                crew.setSwapConsoleRoles(entity.getCrew().getSwapConsoleRoles());
++            }
++            if (game.getPhase().isDeployment() || game.getPhase().isMovement()) {
++                oldEntity.setTargetBay(entity.getTargetBay());
++            }
++            if (game.getPhase().isDeployment() && !oldEntity.isDeployed()) {
++                oldEntity.setHullDown(entity.isHullDown());
++            }
++            entityUpdate(oldEntity.getId());
++            return;
++        }
+         // In play, the client-sent copy carries whatever turn state it held when it was captured, which may be
+         // stale (for example a unit that has not moved yet but whose client snapshot is marked done). Swapping it
+         // in would overwrite the server's live turn state and could rob the owner of a move they still have. A
+@@ -28765,6 +28786,11 @@ public class TWGameManager extends AbstractGameManager {
+             return;
+         }
+ 
++        if (Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)) {
++            refuseSwitch(entity, mounted, connectionId);
++            return;
++        }
++
+         if (ServerHelper.isEcmDeactivationBlockedByStealth(entity, mounted, mode)) {
+             String message = entity.getShortName() + ": " + mounted.getName()
+                   + " cannot be deactivated while the stealth armor system is engaged or engaging";
+@@ -28800,8 +28826,7 @@ public class TWGameManager extends AbstractGameManager {
+             return;
+         }
+ 
+-        if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByCrew(entity)
+-              || ServerHelper.isCapacitorChargingRefused(game, entity, mounted, mode)) {
++        if (ServerHelper.isCapacitorChargingRefused(game, entity, mounted, mode)) {
+             refuseSwitch(entity, mounted, connectionId);
+             return;
+         }
+@@ -28907,7 +28932,7 @@ public class TWGameManager extends AbstractGameManager {
+             return;
+         }
+ 
+-        if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByCrew(entity)
++        if (Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)
+               || ((chargeInt == 1) && ServerHelper.isChargingRefused(game, entity, mounted))) {
+             refuseSwitch(entity, mounted, connectionId);
+             return;
+@@ -28931,6 +28956,10 @@ public class TWGameManager extends AbstractGameManager {
+         int sensorId = c.getIntValue(1);
+         Entity e = game.getEntity(entityId);
+         if (e != null) {
++            if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(e)) {
++                entityUpdate(e.getId());
++                return;
++            }
+             e.setNextSensor(e.getSensors().elementAt(sensorId));
+         }
+     }
+@@ -28945,8 +28974,11 @@ public class TWGameManager extends AbstractGameManager {
+         int entityId = packet.getIntValue(0);
+         int numSinks = packet.getIntValue(1);
+         Entity entity = game.getEntity(entityId);
+-        if ((entity instanceof ActiveHeatSinkController heatSinkController) && (connectionId == entity.getOwnerId())
+-              && !Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByCrew(entity)) {
++        if ((entity instanceof ActiveHeatSinkController heatSinkController) && (connectionId == entity.getOwnerId())) {
++            if (Game.rulesManager.getRulesPilot().isSinkCountBlocked(entity, game.getPhase())) {
++                entityUpdate(entityId);
++                return;
++            }
+             heatSinkController.setActiveSinksNextRound(numSinks);
+         }
+     }
+@@ -29000,6 +29032,10 @@ public class TWGameManager extends AbstractGameManager {
+             }
+             // FIXME: Greg: This can result in setting the network to link to hostile units. However, it should be
+             //  caught by both the isMemberOfNetwork test from the c3 module as well as by the clients possible input.
++            if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
++                entityUpdate(entity.getId());
++                return;
++            }
+             entity.setNewRoundNovaNetworkString(networkID);
+             // Trigger entity update to refresh BV display in lobby
+             entityUpdate(entityId);
+@@ -29030,6 +29066,10 @@ public class TWGameManager extends AbstractGameManager {
+                 return;
+             }
+ 
++            if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
++                entityUpdate(entity.getId());
++                return;
++            }
+             if (!AutomaticEjectionRules.setAutomaticEjection(entity, shouldEject)) {
+                 LOGGER.warn("Dropping an ejection setting change for {}: it has no ejection system",
+                       entity.getDisplayName());
+@@ -29067,6 +29107,10 @@ public class TWGameManager extends AbstractGameManager {
+                 return;
+             }
+ 
++            if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)) {
++                entityUpdate(entity.getId());
++                return;
++            }
+             entity.setPendingVariableRangeTargetingMode(mode);
+             entityUpdate(entityId);
+         } catch (Exception ex) {
+@@ -29162,7 +29206,8 @@ public class TWGameManager extends AbstractGameManager {
+         if (m == null) {
+             return;
+         }
+-        if (ServerHelper.isTurretTurnRefused(game, e, m)) {
++        if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(e)
++              || ServerHelper.isTurretTurnRefused(game, e, m)) {
+             refuseSwitch(e, m, connectionId);
+             return;
+         }
+@@ -29215,6 +29260,10 @@ public class TWGameManager extends AbstractGameManager {
+             return;
+         }
+         if ((e instanceof Mek) && (equipId == Mek.SYSTEM_COCKPIT)) {
++            if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(e)) {
++                entityUpdate(e.getId());
++                return;
++            }
+             ((Mek) e).setCockpitStatus(mode);
+         }
+     }
+@@ -29287,6 +29336,10 @@ public class TWGameManager extends AbstractGameManager {
+             return;
+         }
+ 
++        if (Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(shooter)) {
++            entityUpdate(shooter.getId());
++            return;
++        }
+         // Load the weapon.
+         shooter.loadWeapon(weaponMounted, selectedAmmo);
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/client/ui/dialogs/unitDisplay/ShutdownControlsTest.java
+@@ -0,0 +1,110 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.client.ui.dialogs.unitDisplay;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import javax.swing.JButton;
++import javax.swing.JComboBox;
++
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Tank;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.103-104, 117. The count, individual mount and sensor are separate controls. */
++class ShutdownControlsTest {
++    private final RulesManager previous = Game.rulesManager;
++    private final JComboBox<String> modes = new JComboBox<>();
++    private final JComboBox<String> sensors = new JComboBox<>();
++    private final JButton count = new JButton();
++    private final JButton dump = new JButton();
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    @Test
++    void onlyTheCountIsAvailableAndOnlyAtTheRightTime() {
++        Game game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        var mek = new BipedMek();
++        mek.setOwner(new megamek.common.Player(1, "Owner"));
++        mek.setGame(game);
++        mek.setShutDown(true);
++        game.setPhase(GamePhase.END_REPORT);
++        SystemPanel.limitModeControls(mek, modes, dump);
++        ExtraPanel.updateSwitchControls(mek, true, sensors, count);
++        assertFalse(modes.isEnabled());
++        assertFalse(dump.isEnabled());
++        assertFalse(sensors.isEnabled());
++        assertTrue(count.isEnabled());
++        ExtraPanel.updateSwitchControls(mek, false, sensors, count);
++        assertFalse(count.isEnabled());
++        game.setPhase(GamePhase.MOVEMENT);
++        ExtraPanel.updateSwitchControls(mek, true, sensors, count);
++        assertFalse(count.isEnabled());
++        game.setPhase(GamePhase.END);
++        mek.getCrew().setUnconscious(true);
++        ExtraPanel.updateSwitchControls(mek, true, sensors, count);
++        assertFalse(count.isEnabled());
++    }
++
++    @Test
++    void vehicleAndTotalWarfareKeepTheirControls() {
++        Game game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        Tank tank = new Tank();
++        tank.setShutDown(true);
++        SystemPanel.limitModeControls(tank, modes, dump);
++        assertTrue(modes.isEnabled());
++        assertTrue(dump.isEnabled());
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
++        var mek = new BipedMek();
++        mek.setOwner(new megamek.common.Player(1, "Owner"));
++        mek.setGame(game);
++        mek.setShutDown(true);
++        game.setPhase(GamePhase.MOVEMENT);
++        SystemPanel.limitModeControls(mek, modes, dump);
++        ExtraPanel.updateSwitchControls(mek, true, sensors, count);
++        assertTrue(modes.isEnabled());
++        assertTrue(sensors.isEnabled());
++        assertTrue(count.isEnabled());
++    }
++}
+--- a/megamek/unittests/megamek/server/totalWarfare/ChargeInsteadOfFiringTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/ChargeInsteadOfFiringTest.java
+@@ -133,6 +133,17 @@ class ChargeInsteadOfFiringTest {
+         assertEquals(accepted, chargeBombast());
+     }
+ 
++    @Test
++    void shutdownBlocksBothKindsOfChargeAndKeepsAHeldCharge() throws Exception {
++        arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
++        mek.setShutDown(true);
++        assertEquals(false, chargePPC());
++        assertEquals(false, chargeBombast());
++        bombast.setChargeState(ChargeLevel.CHARGING);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_CHARGE_CHANGE, 1, mek.getEquipmentNum(bombast), 0));
++        assertEquals(ChargeLevel.CHARGING, bombast.getChargeState());
++    }
++
+     @Test
+     void coreAWeaponThatFiredCannotCharge() throws Exception {
+         arm(OptionsConstants.RULES_CORE, GamePhase.FIRING);
+--- a/megamek/unittests/megamek/server/totalWarfare/UnconsciousCrewSwitchTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/UnconsciousCrewSwitchTest.java
+@@ -134,6 +134,10 @@ class UnconsciousCrewSwitchTest {
+     }
+ 
+     private void expectSwitch(boolean accepted) {
++        expectSwitch(accepted, accepted);
++    }
++
++    private void expectSwitch(boolean accepted, boolean sinksAccepted) {
+         int off = 0;
+         while (!suite.getType().getMode(off).equals(Mounted.MODE_OFF)) {
+             off++;
+@@ -141,7 +145,7 @@ class UnconsciousCrewSwitchTest {
+         manager.handlePacket(0, new Packet(PacketCommand.ENTITY_MODE_CHANGE, 1, mek.getEquipmentNum(suite), off));
+         manager.handlePacket(0, new Packet(PacketCommand.ENTITY_SINKS_CHANGE, 1, 1));
+         assertEquals(accepted, suite.isModeTurnedOffNextRound(), "ECM suite");
+-        assertEquals(accepted ? 1 : 3, mek.getActiveSinksNextRound(), "Active heat sinks");
++        assertEquals(sinksAccepted ? 1 : 3, mek.getActiveSinksNextRound(), "Active heat sinks");
+     }
+ 
+     @Test
+@@ -151,12 +155,86 @@ class UnconsciousCrewSwitchTest {
+     }
+ 
+     @Test
+-    void coreShutDownMaySwitch() throws Exception {
++    void coreShutdownAllowsOnlyHeatSinks() throws Exception {
+         arm(OptionsConstants.RULES_CORE);
+         mek.setShutDown(true);
++        expectSwitch(false, true);
++    }
++
++    @Test
++    void shutdownDoesNotOverrideAnUnconsciousCrew() throws Exception {
++        arm(OptionsConstants.RULES_CORE);
++        mek.setShutDown(true);
++        mek.getCrew().setUnconscious(true);
++        expectSwitch(false);
++    }
++
++    @Test
++    void totalWarfareKeepsBothSwitchesDuringShutdown() throws Exception {
++        arm(OptionsConstants.RULES_TW);
++        mek.setShutDown(true);
+         expectSwitch(true);
+     }
+ 
++    @Test
++    void coreDoesNotRestrictAShutDownVehicle() {
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        var tank = new megamek.common.units.Tank();
++        tank.setShutDown(true);
++        assertEquals(false, Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(tank));
++    }
++
++    @org.junit.jupiter.params.ParameterizedTest
++    @org.junit.jupiter.params.provider.CsvSource({
++          "DEPLOYMENT, true", "MOVEMENT, false", "FIRING, false",
++          "PREEND_DECLARATIONS, true", "END, true", "END_REPORT, true" })
++    void theCountAndTheServerUseTheSameWindow(GamePhase phase, boolean allowed) throws Exception {
++        arm(OptionsConstants.RULES_CORE);
++        game.setPhase(phase);
++        mek.setShutDown(true);
++        assertEquals(true, Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(mek));
++        assertEquals(!allowed, Game.rulesManager.getRulesPilot().isSinkCountBlocked(mek, phase));
++        org.mockito.Mockito.clearInvocations(manager);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_SINKS_CHANGE, 1, 1));
++        assertEquals(allowed ? 1 : 3, mek.getActiveSinksNextRound());
++        if (!allowed) {
++            org.mockito.Mockito.verify(manager).entityUpdate(1);
++        }
++    }
++
++    @Test
++    void aRefusedCountRefreshesTheCrewState() throws Exception {
++        arm(OptionsConstants.RULES_CORE);
++        mek.getCrew().setUnconscious(true);
++        org.mockito.Mockito.clearInvocations(manager);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_SINKS_CHANGE, 1, 1));
++        org.mockito.Mockito.verify(manager).entityUpdate(1);
++        assertEquals(3, mek.getActiveSinksNextRound());
++    }
++
++    @Test
++    void aConsoleUpdateCannotReplaceTheShutDownMek() throws Exception {
++        arm(OptionsConstants.RULES_CORE);
++        mek.setShutDown(true);
++        mek.setCrew(new megamek.common.units.Crew(megamek.common.units.CrewType.COMMAND_CONSOLE));
++        mek.setTraitorId(7);
++        Mek stale = new BipedMek();
++        stale.setOwner(mek.getOwner());
++        stale.setId(mek.getId());
++        stale.setCrew(new megamek.common.units.Crew(megamek.common.units.CrewType.COMMAND_CONSOLE));
++        stale.getCrew().setSwapConsoleRoles(true);
++        stale.setActiveSinksNextRound(0);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_UPDATE, stale));
++        org.junit.jupiter.api.Assertions.assertSame(mek, game.getEntity(1));
++        assertEquals(true, mek.getCrew().getSwapConsoleRoles());
++        assertEquals(true, mek.isShutDown());
++        assertEquals(3, mek.getActiveSinksNextRound());
++        assertEquals(7, mek.getTraitorId());
++        stale.setTraitorId(8);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_UPDATE, stale));
++        assertEquals(8, mek.getTraitorId());
++    }
++
+     @Test
+     void coreUnconscious() throws Exception {
+         arm(OptionsConstants.RULES_CORE);

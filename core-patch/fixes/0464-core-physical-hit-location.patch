@@ -1,0 +1,298 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -537,4 +537,9 @@ public abstract class RulesPhysical {
+     public boolean isShieldAndSpikesUnaffectedByBreach() {
+         return false;
+     }
++
++    /** First location to receive a physical blow, before any damage from that blow (Core p.89). */
++    public HitData physicalHit(Entity target, HitData hit) {
++        return hit;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -630,4 +630,20 @@ public class CoreRulesPhysical extends RulesPhysical {
+     public boolean isShieldAndSpikesUnaffectedByBreach() {
+         return true;
+     }
++
++    /** {@inheritDoc} */
++    @Override
++    public HitData physicalHit(Entity target, HitData hit) {
++        if (target instanceof Mek mek) {
++            while ((hit.getLocation() >= 0) && (mek.getInternal(hit) <= 0)) {
++                HitData next = mek.getTransferLocation(hit);
++                if (next.getLocation() < 0) {
++                    break;
++                }
++                // Keep the original hit's facing, modifiers and Edge history.
++                hit.setLocation(next.getLocation());
++            }
++        }
++        return hit;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -13711,6 +13711,7 @@ public class TWGameManager extends AbstractGameManager {
+                     hit.makeDirectBlow(toHit.getMoS() / 3);
+                 }
+ 
++                hit = Game.rulesManager.getRulesPhysical().physicalHit(te, hit);
+                 damage = checkForSpikes(te,
+                       hit.getLocation(),
+                       damage,
+@@ -14008,6 +14009,7 @@ public class TWGameManager extends AbstractGameManager {
+                     case KickAttackAction.LEFT_MULE -> Mek.LOC_LEFT_LEG;
+                     default -> Mek.LOC_RIGHT_LEG;
+                 };
++                hit = Game.rulesManager.getRulesPhysical().physicalHit(te, hit);
+                 damage = checkForSpikes(te, hit.getLocation(), damage, ae, leg);
+                 DamageType damageType = DamageType.NONE;
+                 addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
+@@ -15694,6 +15696,7 @@ public class TWGameManager extends AbstractGameManager {
+                     hit.makeDirectBlow(toHit.getMoS() / 3);
+                 }
+ 
++                hit = Game.rulesManager.getRulesPhysical().physicalHit(te, hit);
+                 damage = checkForSpikes(te, hit.getLocation(), damage, ae, Entity.LOC_NONE);
+ 
+                 DamageType damageType = DamageType.NONE;
+@@ -16076,8 +16079,10 @@ public class TWGameManager extends AbstractGameManager {
+             ((Mek) te).setCheckForCrit(true);
+         }
+ 
++        Entity table = (te instanceof Mek) && Game.rulesManager.getRulesPhysical().areSpikesUsedByChoice() ? te : ae;
++        HitData contact = table.rollHitLocation(ToHitData.HIT_PUNCH, ComputeSideTable.sideTable(ae, te));
+         checkForSpikes(te,
+-              ae.rollHitLocation(ToHitData.HIT_PUNCH, ComputeSideTable.sideTable(ae, te)).getLocation(),
++              Game.rulesManager.getRulesPhysical().physicalHit(te, contact).getLocation(),
+               0,
+               ae,
+               Mek.LOC_LEFT_ARM,
+@@ -17403,8 +17408,12 @@ public class TWGameManager extends AbstractGameManager {
+             }
+             damageTaken -= cluster;
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+-            cluster = checkForSpikes(ae, hit.getLocation(), cluster, te,
+-                  oneWeapon ? Entity.LOC_NONE : Mek.LOC_CENTER_TORSO);
++            // Core pp.78, 195: the raised shield assigns the group to its arm before spikes reduce it.
++            boolean shieldFirst = (ae instanceof Mek) && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm();
++            if (!shieldFirst) {
++                cluster = checkForSpikes(ae, hit.getLocation(), cluster, te,
++                      oneWeapon ? Entity.LOC_NONE : Mek.LOC_CENTER_TORSO);
++            }
+ 
+             if (ae.hasShield()) {
+                 HitData hitShield = Game.rulesManager.getRulesPhysical().shieldChargeDamage(ae);
+@@ -17416,6 +17425,11 @@ public class TWGameManager extends AbstractGameManager {
+                     hit = hitShield;
+                 }
+             }
++            if (shieldFirst) {
++                hit = Game.rulesManager.getRulesPhysical().physicalHit(ae, hit);
++                hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
++                cluster = checkForSpikes(ae, hit.getLocation(), cluster, te, Entity.LOC_NONE);
++            }
+             if (ChargeAttackAction.SPIKES.equals(weapon)) {
+                 strikesWithSpikes = ae.getId();
+                 pointsBeforeSpikes = ae.getTotalArmor() + ae.getTotalInternal();
+@@ -17512,6 +17526,7 @@ public class TWGameManager extends AbstractGameManager {
+                 if (sawChargeVsInfantry) {
+                     hit.setIgnoreInfantryDoubleDamage(true);
+                 }
++                hit = Game.rulesManager.getRulesPhysical().physicalHit(te, hit);
+                 cluster = checkForSpikes(te, hit.getLocation(), cluster, ae, Mek.LOC_CENTER_TORSO);
+ 
+                 final boolean shielded = isBehindShield(te, hit);
+@@ -18614,6 +18629,7 @@ public class TWGameManager extends AbstractGameManager {
+                         addReport(r);
+                         continue;
+                     }
++                    hit = Game.rulesManager.getRulesPhysical().physicalHit(targetEntity, hit);
+                     cluster = checkForSpikes(targetEntity,
+                           hit.getLocation(),
+                           cluster,
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PhysicalHitLocationTest.java
+@@ -0,0 +1,179 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.HitData;
++import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.IArmorState;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.78, 89, 194-196. A front 10 strikes LA, an 8 strikes LT. */
++class PhysicalHitLocationTest {
++    private static final int LA = Mek.LOC_LEFT_ARM;
++    private static final int LT = Mek.LOC_LEFT_TORSO;
++    private CoreMeleeHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules) throws Exception {
++        h = new CoreMeleeHarness(rules.equals("TW") ? OptionsConstants.RULES_TW : OptionsConstants.RULES_CORE,
++              "Wolverine WVR-6R", "Archer ARC-2R");
++        h.attacker.setWeight(30);
++        h.target.setWeight(50);
++        h.target.setArmor(15, LT);
++        CoreMeleeHarness.mount(h.attacker, "IS Lance", Mek.LOC_RIGHT_ARM);
++    }
++
++    private static void removeArm(Mek mek) {
++        mek.setInternal(IArmorState.ARMOR_DESTROYED, LA);
++        mek.setArmor(IArmorState.ARMOR_DESTROYED, LA);
++    }
++
++    private void strike() {
++        h.dice.next(6, 6, 5, 5, 4, 5, 1, 1);
++        h.resolve(new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, (MiscMounted) h.attacker.getClubs().getFirst(),
++              ToHitData.HIT_NORMAL, false));
++    }
++
++    private long checks() {
++        return h.manager.getMainPhaseReport().stream().filter(report -> report.messageId == 4021).count();
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "CORE, false, 9, 1", "CORE, true, 13, 1", "TW, false, 9, 0", "TW, true, 9, 0" })
++    void lanceSwing(String rules, boolean spikes, int armor, int pierced) throws Exception {
++        place(rules);
++        removeArm(h.target);
++        if (spikes) {
++            CoreMeleeHarness.mountInSlot(h.target, "Spikes", LT);
++        }
++        int before = CoreMeleeHarness.points(h.attacker);
++        strike();
++        assertEquals(armor, h.target.getArmor(LT));
++        assertEquals(pierced, h.target.getOInternal(LT) - h.target.getInternal(LT));
++        assertEquals(before, CoreMeleeHarness.points(h.attacker));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "Active, 12, 0", "None, 9, 1" })
++    void shieldOnTheReceivingTorso(String mode, int armor, int rolls) throws Exception {
++        place("CORE");
++        h.target.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_LEG);
++        h.target.setArmor(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_LEG);
++        h.target.addEquipment(EquipmentType.get("ISSmallShield"), LA).setModeImmediately(mode);
++        // A 9 starts on the missing left leg. The raised shield guards LT.
++        h.dice.next(6, 6, 4, 5, 4, 5, 1, 1);
++        h.resolve(new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, (MiscMounted) h.attacker.getClubs().getFirst(),
++              ToHitData.HIT_NORMAL, false));
++        assertEquals(armor, h.target.getArmor(LT));
++        assertEquals(rolls, checks());
++    }
++
++    @Test
++    void overflowDoesNotStartAnotherBlow() throws Exception {
++        place("CORE");
++        h.target.setArmor(1, LA);
++        h.target.setInternal(1, LA);
++        CoreMeleeHarness.mountInSlot(h.target, "Spikes", LT);
++        h.dice.next(6, 6, 5, 5, 1, 1, 1, 1);
++        h.resolve(new ClubAttackAction(1, Targetable.TYPE_ENTITY, 2, (MiscMounted) h.attacker.getClubs().getFirst(),
++              ToHitData.HIT_NORMAL, false));
++        assertEquals(11, h.target.getArmor(LT));
++        assertEquals(0, checks());
++    }
++
++    @Test
++    void followsTwoLostLocationsAndKeepsTheFacing() throws Exception {
++        place("CORE");
++        removeArm(h.target);
++        h.target.setInternal(IArmorState.ARMOR_DOOMED, LT);
++        HitData hit = Game.rulesManager.getRulesPhysical().physicalHit(h.target, new HitData(LA, true));
++        assertEquals(Mek.LOC_CENTER_TORSO, hit.getLocation());
++        assertTrue(hit.isRear());
++    }
++
++    private void charge(String weapon, int... dice) {
++        h.attacker.delta_distance = 1;
++        ToHitData toHit = new ToHitData(2, "charge");
++        toHit.setSideTable(ToHitData.SIDE_FRONT);
++        h.dice.next(dice);
++        h.manager.resolveChargeDamage(h.attacker, h.target, toHit, 0, weapon);
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "false, 10, 5", "true, 14, 7" })
++    void firstChargeGroup(boolean spikes, int armor, int selfDamage) throws Exception {
++        place("CORE");
++        removeArm(h.target);
++        if (spikes) {
++            CoreMeleeHarness.mountInSlot(h.target, "Spikes", LT);
++        }
++        int before = h.attacker.getArmor(Mek.LOC_CENTER_TORSO);
++        // Self CT, first group LA, lance 5, critical miss, remaining point CT.
++        charge(ChargeAttackAction.LANCE, 3, 4, 5, 5, 2, 3, 1, 1, 3, 4);
++        assertEquals(armor, h.target.getArmor(LT));
++        assertEquals(1, checks());
++        assertEquals(1, h.target.getOInternal(LT) - h.target.getInternal(LT));
++        assertEquals(selfDamage, before - h.attacker.getArmor(Mek.LOC_CENTER_TORSO));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "Active, 2, 0", "None, 0, 1" })
++    void raisedShieldAssignsTheGroupBeforeSpikes(String mode, int armLoss, int torsoLoss) throws Exception {
++        place("CORE");
++        h.attacker.addEquipment(EquipmentType.get("ISSmallShield"), LA).setModeImmediately(mode);
++        CoreMeleeHarness.mountInSlot(h.attacker, "Spikes", LT);
++        int arm = h.attacker.getArmor(LA);
++        int torso = h.attacker.getArmor(LT);
++        charge(ChargeAttackAction.NO_WEAPON, 4, 4);
++        assertEquals(armLoss, arm - h.attacker.getArmor(LA));
++        assertEquals(torsoLoss, torso - h.attacker.getArmor(LT));
++    }
++}

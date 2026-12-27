@@ -1,0 +1,234 @@
+--- a/megamek/src/megamek/common/rules/RulesGame.java
++++ b/megamek/src/megamek/common/rules/RulesGame.java
+@@ -333,4 +333,9 @@ public abstract class RulesGame {
+               .anyMatch(ammo -> (ammo.getUsableShotsLeft() > 0) && !(ammo.getType() instanceof BombType)
+                     && ammo.getType().getMunitionType().contains(AmmoType.Munitions.M_HOMING));
+     }
++
++    /** Should a joining player receive pending movement attacks in this phase? Core pp.61, 78-80. */
++    public boolean replayMovementAttacks(GamePhase phase) {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesGame.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesGame.java
+@@ -170,4 +170,10 @@ public class CoreRulesGame extends RulesGame {
+     public void setWalkOnDeployment(final boolean walkOn) {
+         logger.debug("Setting walk on deployment should never occur when running core.");
+     }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean replayMovementAttacks(GamePhase phase) {
++        return phase.isMovement() || phase.isMovementReport();
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -1102,6 +1102,14 @@ public class TWGameManager extends AbstractGameManager {
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getChargesVector(), true));
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getRamsVector(), true));
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getTeleMissileAttacksVector(), true));
++            } else if (Game.rulesManager.getRulesGame().replayMovementAttacks(game.getPhase())) {
++                // Entity snapshots contain each unit's declaration but not the order accepted during movement.
++                var pending = game.getChargesVector().stream()
++                      .filter(action -> (action instanceof ChargeAttackAction) || (action instanceof DfaAttackAction))
++                      .collect(Collectors.toCollection(ArrayList::new));
++                if (!pending.isEmpty()) {
++                    send(connectionId, packetHelper.createAttackPacket(pending, true));
++                }
+             }
+ 
+             // a player joining a scenario mid-way through a pre-game player-turn phase has no turn in an
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MovementAttackReconnectTest.java
+@@ -0,0 +1,189 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertSame;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.actions.AirMekRamAttackAction;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.actions.DisplacementAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.61, 78-80. A fresh client needs both the entity snapshot and the ordered attack list. */
++class MovementAttackReconnectTest {
++    private static final class OfflineManager extends TWGameManager {
++        private final List<Packet> sent = new ArrayList<>();
++        private final List<Integer> recipients = new ArrayList<>();
++
++        @Override
++        public void send(Packet packet) {
++            send(Player.PLAYER_NONE, packet);
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++            sent.add(packet);
++            if (packet.command() == PacketCommand.ENTITY_ATTACK) {
++                recipients.add(connectionId);
++            }
++        }
++
++        private int indexOf(PacketCommand command) {
++            return sent.stream().map(Packet::command).toList().indexOf(command);
++        }
++    }
++
++    private final RulesManager previous = Game.rulesManager;
++    private final OfflineManager manager = new OfflineManager();
++    private final Game game = manager.getGame();
++    private ChargeAttackAction charge;
++    private DfaAttackAction dfa;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    @BeforeEach
++    void setUp() {
++        EquipmentType.initializeTypes();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(Board.createEmptyBoard(2, 2));
++        game.addPlayer(0, new Player(0, "A"));
++        game.addPlayer(1, new Player(1, "B"));
++        for (int id = 1; id <= 4; id++) {
++            Entity unit = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++            assertNotNull(unit);
++            unit.setId(id);
++            unit.setOwner(game.getPlayer((id - 1) % 2));
++            game.addEntity(unit);
++            unit.setPosition(new Coords((id - 1) % 2, (id - 1) / 2));
++            unit.setDeployed(true);
++        }
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.setTurnIndex(0, Player.PLAYER_NONE);
++        charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 4, game.getEntity(4).getPosition());
++        dfa = new DfaAttackAction(2, Targetable.TYPE_ENTITY, 3, game.getEntity(3).getPosition());
++    }
++
++    private void accept(DisplacementAttackAction attack) {
++        Entity actor = game.getEntity(attack.getEntityId());
++        actor.setDisplacementAttack(attack);
++        manager.declareChargeOrDfa(actor, attack);
++    }
++
++    private void reconnect(int seat, List<DisplacementAttackAction> expected) throws Exception {
++        manager.sent.clear();
++        manager.recipients.clear();
++        manager.sendCurrentInfo(seat);
++        assertEquals(List.of(seat), manager.recipients);
++        int snapshot = manager.indexOf(PacketCommand.SENDING_ENTITIES);
++        int phase = manager.indexOf(PacketCommand.PHASE_CHANGE);
++        int replay = manager.indexOf(PacketCommand.ENTITY_ATTACK);
++        assertTrue((snapshot >= 0) && (snapshot < phase) && (phase < replay));
++        if (game.getPhase().isMovement()) {
++            assertTrue(replay < manager.indexOf(PacketCommand.SENDING_TURNS));
++            assertTrue(replay < manager.indexOf(PacketCommand.TURN));
++        }
++        List<Entity> units = manager.sent.get(snapshot).getEntityList(0);
++        for (DisplacementAttackAction action : expected) {
++            Entity actor = units.stream().filter(e -> e.getId() == action.getEntityId()).findFirst().orElseThrow();
++            assertSame(action, actor.getDisplacementAttack());
++        }
++        Packet packet = manager.sent.get(replay);
++        assertTrue(packet.getBooleanValue(1));
++        assertEquals(expected, packet.getEntityActionList(0));
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "MOVEMENT, false", "MOVEMENT, true", "MOVEMENT_REPORT, false", "MOVEMENT_REPORT, true" })
++    void bothSeatsReceiveAcceptanceOrder(GamePhase phase, boolean reverse) throws Exception {
++        List<DisplacementAttackAction> order = reverse ? List.of(dfa, charge) : List.of(charge, dfa);
++        order.forEach(this::accept);
++        game.setPhase(phase);
++        reconnect(0, order);
++        reconnect(1, order);
++        assertEquals(order, game.getChargesVector());
++    }
++
++    @Test
++    void onlyOutstandingChargesAndDfasAreReplayed() throws Exception {
++        accept(dfa);
++        accept(charge);
++        game.removeDisplacementAttack(dfa);
++        game.getEntity(2).setDisplacementAttack(null);
++        game.addDisplacementAttack(new AirMekRamAttackAction(game.getEntity(3), game.getEntity(4)));
++        reconnect(1, List.of(charge));
++        Packet replay = manager.sent.get(manager.indexOf(PacketCommand.ENTITY_ATTACK));
++        game.removeDisplacementAttack(charge);
++        game.getEntity(1).setDisplacementAttack(null);
++        assertEquals(List.of(charge), replay.getEntityActionList(0), "the packet owns a snapshot");
++        manager.recipients.clear();
++        manager.sendCurrentInfo(0);
++        assertTrue(manager.recipients.isEmpty());
++    }
++
++    @Test
++    void totalWarfareKeepsItsMovementPackets() {
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
++        accept(charge);
++        manager.sendCurrentInfo(1);
++        assertTrue(manager.recipients.isEmpty());
++    }
++}

@@ -18,10 +18,11 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+if [ -n "$java_home" ]; then java_home=$(cd "$java_home" && pwd -P); fi
 cd "$here"
 [ -f installed.sha256 ] || fail "Run install.sh first."
 find_platform
-java=$(cat java.txt)
+java=$(cat java.txt 2>/dev/null || true)
 if [ -n "$java_home" ] || ! is_java21 "$java"; then find_java; fi
 sha256_check < installed.sha256 || fail "A file of $product is damaged. Install it again."
 for item in mmconf/skins/defaultSkin.xml mmconf/milestoneReleases.yml data/images/hexes/defaulthexset.txt \
@@ -31,6 +32,7 @@ done
 for item in data/boards data/universe/factions data/mekfiles/meks; do
     [ -d "$item" ] || fail "Missing folder: $here/$item"
 done
+is_game_data "$here/data" || fail "Missing folder: $here/data/mekfiles/meks"
 # Without savegames MegaMek skips the first round's automatic save.
 mkdir -p home savegames
 

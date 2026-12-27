@@ -1,0 +1,126 @@
+--- a/megamek/src/megamek/client/bot/PhysicalCalculator.java
++++ b/megamek/src/megamek/client/bot/PhysicalCalculator.java
+@@ -174,7 +174,7 @@ public final class PhysicalCalculator {
+             // a competing damage value for comparison with other
+             // attacks
+ 
+-            if (entity.hasINarcPodsAttached()) {
++            if (entity.hasINarcPodsAttached() && Game.rulesManager.getRulesPhysical().canRemoveINarcPods()) {
+                 double test_ranking;
+                 double pod_ranking;
+                 INarcPod test_pod;
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -12283,7 +12283,8 @@ public abstract class Entity extends TurnOrdered
+         }
+ 
+         // check if we have iNarc pods attached that can be brushed off
+-        if (hasINarcPodsAttached() && (this instanceof Mek)) {
++        if (hasINarcPodsAttached() && (this instanceof Mek)
++              && Game.rulesManager.getRulesPhysical().canRemoveINarcPods()) {
+             return true;
+         }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/common/units/INarcPodPhysicalTurnTest.java
+@@ -0,0 +1,100 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.units;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.INarcPod;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.188: an attached pod stays, so it gives no physical turn. */
++class INarcPodPhysicalTurnTest {
++
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private static Mek mek(Game game, int id, Player owner, Coords at) {
++        Mek mek = new BipedMek();
++        mek.setWeight(50);
++        mek.setId(id);
++        mek.setOwner(owner);
++        for (int location = 0; location < mek.locations(); location++) {
++            mek.initializeInternal(10, location);
++            mek.initializeArmor(10, location);
++        }
++        game.addEntity(mek);
++        mek.setPosition(at);
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    /** The enemy is adjacent as a control: then both rule sets give the turn. */
++    @ParameterizedTest
++    @CsvSource({ "Core Rules, 8, false", "Core Rules, 1, true", "Total Warfare, 8, true", "Total Warfare, 1, true" })
++    void podAloneGivesATurnOnlyWhereItCanBeRemoved(String rules, int distance, boolean eligible) {
++        EquipmentType.initializeTypes();
++        Game game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(16, 17));
++        game.getOptions().getOption(OptionsConstants.BASE_SKIP_INELIGIBLE_PHYSICAL).setValue(true);
++        Player one = new Player(0, "One");
++        Player two = new Player(1, "Two");
++        one.setTeam(1);
++        two.setTeam(2);
++        game.addPlayer(0, one);
++        game.addPlayer(1, two);
++        game.setupTeams();
++        Mek podded = mek(game, 1, one, new Coords(5, 10));
++        mek(game, 2, two, new Coords(5, 10 - distance));
++        game.setPhase(GamePhase.PHYSICAL);
++        podded.attachINarcPod(new INarcPod(2, INarcPod.HOMING, Mek.LOC_RIGHT_TORSO));
++        podded.newRound(2);
++        assertTrue(podded.hasINarcPodsAttached());
++        assertEquals(eligible, podded.isEligibleForPhysical());
++    }
++}

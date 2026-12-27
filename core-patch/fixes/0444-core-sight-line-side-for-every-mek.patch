@@ -1,0 +1,194 @@
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1329,6 +1329,8 @@ public class LosEffects {
+             return los;
+         }
+ 
++        final int depthBesideBorders = ai.minimumWaterDepth;
++        boolean oneRoute = false;
+         // go through divided line segments
+         LosEffects totalLeftLos = new LosEffects();
+         LosEffects totalRightLos = new LosEffects();
+@@ -1468,7 +1470,7 @@ public class LosEffects {
+         int lVal = totalLeftLos.losModifiers(game).getValue();
+         int rVal = totalRightLos.losModifiers(game).getValue();
+         boolean useLeftPath = (lVal > rVal) || ((lVal == rVal) && totalLeftLos.isAttackerCover());
+-        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude && !ai.underWaterCombat) {
++        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude) {
+             Entity shooter = game.getEntity(ai.attackerId);
+             Entity defender = game.getEntity(ai.targetId);
+             if ((shooter != null) && (defender != null)
+@@ -1477,6 +1479,7 @@ public class LosEffects {
+                   && (ai.boardId == shooter.getBoardId()) && (ai.boardId == defender.getBoardId())) {
+                 List<Coords> chosen = game.getSightLine(ai.attackerId, ai.targetId);
+                 if (isOnBorders(in, chosen)) {
++                    ai.minimumWaterDepth = depthBesideBorders;
+                     for (Coords coords : chosen) {
+                         los.add(losForCoords(game, ai, coords, los.getThruBldg(), diagramLoS, partialCover));
+                     }
+@@ -1494,6 +1497,7 @@ public class LosEffects {
+                         useLeftPath = true;
+                     }
+                 }
++                oneRoute = true;
+             }
+         }
+         if (useLeftPath) {
+@@ -1506,9 +1510,28 @@ public class LosEffects {
+             selectedSplitHexes.add(in.get(useLeftPath ? i : i + 1));
+         }
+         los.selectedSplitHexes = List.copyOf(selectedSplitHexes);
++        if (oneRoute) {
++            ai.minimumWaterDepth = depthBesideBorders;
++            for (Coords coords : selectedSplitHexes) {
++                lowerMinimumWaterDepth(ai, game.getBoard(ai.boardId).getHex(coords));
++            }
++        }
+         return los;
+     }
+ 
++    /** Handles the minimum water depth of the line. Applies to Torpedoes. */
++    private static void lowerMinimumWaterDepth(AttackInfo ai, @Nullable Hex hex) {
++        if (hex == null) {
++            return;
++        }
++        if (!(hex.containsTerrain(Terrains.WATER))) {
++            ai.minimumWaterDepth = 0;
++        } else if ((hex.terrainLevel(Terrains.WATER) >= 0) &&
++              ((ai.minimumWaterDepth == -1) || (hex.terrainLevel(Terrains.WATER) < ai.minimumWaterDepth))) {
++            ai.minimumWaterDepth = hex.terrainLevel(Terrains.WATER);
++        }
++    }
++
+     /** Core p.56: do these hexes name one side for each border of the line? */
+     private static boolean isOnBorders(List<Coords> in, List<Coords> hexes) {
+         if (hexes.isEmpty() || (in.size() != 3 * hexes.size() + 1)) {
+@@ -1597,14 +1620,7 @@ public class LosEffects {
+         Hex hex = game.getBoard(ai.boardId).getHex(coords);
+         int hexEl = ai.underWaterCombat ? hex.floor() : hex.getLevel();
+ 
+-        // Handle minimum water depth.
+-        // Applies to Torpedoes.
+-        if (!(hex.containsTerrain(Terrains.WATER))) {
+-            ai.minimumWaterDepth = 0;
+-        } else if ((hex.terrainLevel(Terrains.WATER) >= 0) &&
+-              ((ai.minimumWaterDepth == -1) || (hex.terrainLevel(Terrains.WATER) < ai.minimumWaterDepth))) {
+-            ai.minimumWaterDepth = hex.terrainLevel(Terrains.WATER);
+-        }
++        lowerMinimumWaterDepth(ai, hex);
+ 
+         // Handle building elevation.
+         // Attacks through a building are not blocked by that building.
+--- a/megamek/src/megamek/common/SplitSightLine.java
++++ b/megamek/src/megamek/common/SplitSightLine.java
+@@ -62,7 +62,7 @@ public record SplitSightLine(int round, int attackerId, int targetId, int contro
+         if (!isPlayed(game) || (attacker == null) || (target == null) || !attacker.isEnemyOf(target)
+               || !Game.rulesManager.getRulesTarget().usesConsistentSplitLine(attacker, target)
+               || !game.onTheSameBoard(attacker, target) || !game.hasBoardLocationOf(attacker)
+-              || !game.hasBoardLocationOf(target) || (attacker.relHeight() < 0) || (target.relHeight() < 0)
++              || !game.hasBoardLocationOf(target)
+               || (attacker.getPosition().degree(target.getPosition()) % 60 != 30)
+               || !game.getSightLine(attackerId, targetId).isEmpty()) {
+             return null;
+@@ -77,7 +77,12 @@ public record SplitSightLine(int round, int attackerId, int targetId, int contro
+         if (borders.stream().noneMatch(border -> border.size() > 1)) {
+             return null;
+         }
+-        List<Coords> automatic = LosEffects.calculateLOS(game, attacker, target).getSelectedSplitHexes();
++        LosEffects los = LosEffects.calculateLOS(game, attacker, target);
++        // Core p.62: no attack crosses the water line, so no side matters
++        if (los.isShotBlockedByWater()) {
++            return null;
++        }
++        List<Coords> automatic = los.getSelectedSplitHexes();
+         SplitSightLine open = new SplitSightLine(game.getRoundCount(), attackerId, targetId, target.getOwnerId(),
+               List.copyOf(borders), automatic);
+         return open.accepts(automatic) ? open : null;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -45,7 +45,6 @@ import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.rules.RulesTarget;
+-import megamek.common.units.BipedMek;
+ import megamek.common.units.Dropship;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityWeightClass;
+@@ -60,7 +59,7 @@ public class CoreRulesTarget extends RulesTarget {
+     /** {@inheritDoc} Core pp.56, 73 */
+     @Override
+     public boolean usesConsistentSplitLine(Entity attacker, Entity target) {
+-        return (attacker instanceof BipedMek) && (target instanceof BipedMek);
++        return (attacker instanceof Mek) && (target instanceof Mek);
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/common/SplitSightLineTest.java
++++ b/megamek/unittests/megamek/common/SplitSightLineTest.java
+@@ -199,6 +199,66 @@ class SplitSightLineTest {
+         assertNull(SplitSightLine.open(game, 1, 2), "p.56: never through a partial hex");
+     }
+ 
++    @Test
++    void aQuadHasTheSameChoice() {
++        setUp(OptionsConstants.RULES_CORE);
++        Entity quad = MMTestUtilities.getEntityForUnitTesting("Great Turtle GTR-1", false);
++        assertNotNull(quad);
++        quad.setId(3);
++        quad.setOwner(game.getPlayer(2));
++        game.addEntity(quad);
++        quad.setPosition(new Coords(7, 6));
++        quad.setDeployed(true);
++        SplitSightLine open = SplitSightLine.open(game, 1, 3);
++        assertNotNull(open);
++        game.chooseSightLine(open, left());
++        assertEquals(left(), sight(1, 3).getSelectedSplitHexes());
++    }
++
++    private void flood() {
++        for (int x = 0; x < 16; x++) {
++            for (int y = 0; y < 17; y++) {
++                Coords coords = new Coords(x, y);
++                game.getBoard().setHex(coords, new Hex(0, "water:2", null, coords));
++            }
++        }
++        game.getEntity(1).setElevation(-2);
++        game.getEntity(2).setElevation(-2);
++    }
++
++    @Test
++    void submergedMeksHaveTheSameChoice() {
++        setUp(OptionsConstants.RULES_CORE);
++        flood();
++        hill(line().get(1), 0);
++        assertNotNull(SplitSightLine.open(game, 1, 2));
++        choose(List.of(line().get(2), line().get(5)));
++        assertTrue(sight(1, 2).canSee());
++        assertEquals(2, sight(1, 2).getMinimumWaterDepth(), "p.187: only the chosen side counts for a torpedo");
++    }
++
++    @Test
++    void theAutomaticSideAloneSetsTheDepth() {
++        setUp(OptionsConstants.RULES_CORE);
++        flood();
++        Coords shallow = line().get(2);
++        game.getBoard().setHex(shallow, new Hex(0, "water:1", null, shallow));
++        assertTrue(sight(1, 2).getSelectedSplitHexes().contains(shallow));
++        assertEquals(1, sight(1, 2).getMinimumWaterDepth());
++        choose(left());
++        assertEquals(2, sight(1, 2).getMinimumWaterDepth());
++    }
++
++    @Test
++    void thereIsNoChoiceAcrossTheWaterLine() {
++        setUp(OptionsConstants.RULES_CORE);
++        flood();
++        Coords shore = game.getEntity(2).getPosition();
++        hill(shore, 0);
++        game.getEntity(2).setElevation(0);
++        assertNull(SplitSightLine.open(game, 1, 2), "p.62");
++    }
++
+     @Test
+     void totalWarfareOffersNoChoice() {
+         setUp(OptionsConstants.RULES_TW);

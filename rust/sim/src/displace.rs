@@ -1,8 +1,9 @@
 //! Displacement (Core p.113), domino effects (p.114), accidental falls from above (p.116) and pushes (p.83).
-use crate::combat::{apply_damage, apply_fall, apply_fall_arc, prob_2d6, roll_physical_location, roll_psr_at, PhysTable};
+use crate::armour6::{HitClass, Source};
+use crate::combat::{apply_fall, apply_fall_arc, prob_2d6, roll_psr_at, PhysTable};
 use crate::hex::{opposite_facing, Board, Coord};
 use crate::los::Arc;
-use crate::mech::{Mech, MoveMode, LOC_LA, LOC_LL, LOC_RA, LOC_RL};
+use crate::mech::{Mech, MoveMode, LOC_LA, LOC_RA};
 use crate::movement::{ordinary_step, reverse_allowed};
 use crate::rng::Rng;
 use crate::move_rules::{count, C_DODGE, C_DOMINO, C_FALL_ABOVE, C_OFF_MAP, C_TRAPPED};
@@ -25,13 +26,14 @@ fn level(board: &Board, c: Coord) -> i32 {
 
 #[inline]
 fn occupant(mechs: &[Mech], c: Coord, except: usize) -> Option<usize> {
-    (0..mechs.len()).find(|&j| j != except && mechs[j].alive && mechs[j].pos == c && !in_air(&mechs[j]))
+    (0..mechs.len()).find(|&j| j != except && mechs[j].pos == c && occupies_ground(&mechs[j]))
 }
 
 /// Core p.79: a DFA attacker in the air occupies no hex until it lands.
 #[inline]
-pub(crate) fn in_air(m: &Mech) -> bool {
-    crate::attack_rules::on(crate::attack_rules::AIRBORNE_HOLDS_NO_HEX) && crate::charge_dfa::airborne(m)
+pub fn occupies_ground(m: &Mech) -> bool {
+    m.alive && m.walk_on == 0 && !(m.charge.is_some() && crate::attack_rules::on(crate::attack_rules::AIRBORNE_HOLDS_NO_HEX)
+        && crate::charge_dfa::airborne(m))
 }
 
 /// Remaining armour and structure: a unit's worth in damage points.
@@ -164,7 +166,7 @@ pub fn dodge_choice(board: &Board, mechs: &[Mech], target: usize, dir: u8, optio
         pts
     } else {
         let drop = level(board, t.pos) - level(board, y);
-        let fall = if drop >= 2 { f32::from(t.fall_damage()) * (drop + 1) as f32 } else { 0.0 };
+        let fall = if drop >= 2 { crate::armour6::fall(t, f32::from(t.fall_damage())) * (drop + 1) as f32 } else { 0.0 };
         fall + if occupant(mechs, y, target).is_some() { 0.0 } else { loss_at(y) }
     };
     let mut best: Option<(f32, Coord)> = None;
@@ -198,8 +200,8 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
         while rem > 0 && mechs[target].alive {
             let grp = rem.min(5);
             rem -= grp;
-            let (loc, rear, tac) = roll_physical_location(table, Arc::Front, rng);
-            apply_damage(board, &mut mechs[target], loc, rear, grp, tac, false, immediate, rng);
+            let (loc, rear, tac) = crate::quad6::physical_location(&mechs[target], table, Arc::Front, rng);
+            crate::melee6::dropped_on(board, &mut mechs[target], loc, rear, grp, HitClass::of(Source::Fall), tac, immediate, rng);
         }
         mechs[faller].pos = here;
         apply_fall_arc(board, &mut mechs[faller], levels, immediate, rng, Some(Arc::Rear));
@@ -303,26 +305,27 @@ pub(crate) fn wet_leg(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rn
 /// True if `m`, standing, would have a bare leg flooded in hex `at` (Core p.127).
 pub fn bare_leg_floods_at(board: &Board, m: &Mech, at: Coord) -> bool {
     crate::attack_rules::on(crate::attack_rules::SUBMERSION_FLOODS) && !m.prone && board.in_bounds(at) && board.get(at).water > 0
-        && [LOC_LL, LOC_RL].into_iter().any(|l| m.armor[l] == 0 && !m.leg_unusable(l))
+        && crate::quad6::bare_leg(m)
 }
 
 /// Target number of a push, or `None` if it is not legal (Core pp.77, 83): both arms present and unfired, a standing
 /// target directly in front of the feet, on the same level, not charging. Piloting - 1, movement modifiers, terrain,
 /// +2 per destroyed shoulder.
 pub fn push_to_hit(board: &Board, attacker: &Mech, target: &Mech) -> Option<i32> {
-    if !attacker.alive || !target.alive || attacker.prone || attacker.shutdown || attacker.pilot_unconscious || target.prone {
+    if !attacker.alive || !target.alive || attacker.prone || attacker.shutdown || attacker.pilot_unconscious || target.prone || attacker.is_quad() {
         return None;
     }
-    // only a charge or DFA still to be made bars a push (pp.78, 80)
-    let busy = attacker.charge.is_some_and(|o| !crate::attack_rules::on(crate::attack_rules::ATTACK_AFTER_CANCEL) || !(o.cancelled || (o.dfa && o.resolved)));
-    if busy || target.charge.is_some() || attacker.arms_reversed {
+    // Core pp.78, 80, 83. After cancellation either unit may participate again.
+    let busy = |m: &Mech| m.charge.is_some_and(|o| !crate::attack_rules::on(crate::attack_rules::ATTACK_AFTER_CANCEL)
+        || !o.resolved_or_cancelled_live());
+    if busy(attacker) || busy(target) || attacker.arms_reversed {
         // MegaMek refuses a push with reversed arms; Core p.62 names only punches and arm weapons.
         return None;
     }
     // Core pp.83, 127: a breached arm is present, but its shoulder costs +2.
     let hb = crate::attack_rules::on(crate::attack_rules::BREACHED_ARM_PUSH);
     for (arm, loc) in [(0usize, LOC_LA), (1, LOC_RA)] {
-        if attacker.internal[loc] == 0 || (!hb && attacker.hull_breached(loc)) || attacker.arm_fired_this_turn[arm] {
+        if attacker.internal[loc] == 0 || crate::melee6::barred(attacker, loc) || (!hb && attacker.hull_breached(loc)) || attacker.arm_fired_this_turn[arm] {
             return None;
         }
     }
@@ -338,7 +341,8 @@ pub fn push_to_hit(board: &Board, attacker: &Mech, target: &Mech) -> Option<i32>
         + target.tmm()
         + crate::probe::target_cover(board, attacker, target)
         + i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && board.get(target.pos).water == 1)
-        + 2 * shoulders_out(attacker);
+        + 2 * shoulders_out(attacker)
+        + crate::gear6::both_arms_mod(attacker);
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }
 }
 
@@ -395,10 +399,10 @@ pub fn push_off_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> 
             if e_idx == me || !e.alive || e.team == hyp.team || e.is_immobile() {
                 continue;
             }
-            if e.internal[LOC_LA] == 0 || e.internal[LOC_RA] == 0 {
+            if e.internal[LOC_LA] == 0 || e.internal[LOC_RA] == 0 || e.is_quad() {
                 continue;
             }
-            if (0..mechs.len()).any(|j| j != me && j != e_idx && mechs[j].alive && mechs[j].pos == h) {
+            if (0..mechs.len()).any(|j| j != me && j != e_idx && mechs[j].pos == h && occupies_ground(&mechs[j])) {
                 continue;
             }
             // Movement mode the enemy would need: none if it already stands there facing us.
@@ -417,7 +421,8 @@ pub fn push_off_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> 
                 }
             };
             let tn = i32::from(e.piloting) - 1 + amm + hyp.tmm() + crate::probe::target_cover(board, e, hyp)
-                + 2 * shoulders_out(e);
+                + 2 * shoulders_out(e)
+                + crate::gear6::both_arms_mod(e);
             best = best.max(prob_2d6(tn));
         }
     }
@@ -430,7 +435,7 @@ pub fn push_value(board: &Board, mechs: &[Mech], attacker: usize, target: usize)
     let a = &mechs[attacker];
     let t = &mechs[target];
     let dest = t.pos.neighbor(a.facing);
-    let fall_pts = |levels: i32| f32::from(t.fall_damage()) * (levels + 1) as f32 + 2.5;
+    let fall_pts = |levels: i32| crate::armour6::fall(t, f32::from(t.fall_damage())) * (levels + 1) as f32 + 2.5;
     let p_fail = 1.0 - prob_2d6(i32::from(t.piloting) + t.psr_forecast_mod());
     let gain = if crate::ground::lost(board, dest) {
         remaining_points(t)
@@ -450,7 +455,7 @@ pub fn push_value(board: &Board, mechs: &[Mech], attacker: usize, target: usize)
     let own = remaining_points(a) * (push_off_danger(board, &after, attacker, &after[attacker]) - push_off_danger(board, mechs, attacker, a)).max(0.0);
     // p.127: advancing into water with a bare leg is a certain fall
     let own_fall = if crate::game_rules::on(crate::game_rules::PUSH_OWN_FALL_COST) && bare_leg_floods_at(board, a, t.pos) {
-        f32::from(a.fall_damage()) + 2.5
+        crate::armour6::fall(a, f32::from(a.fall_damage())) + 2.5
     } else {
         0.0
     };

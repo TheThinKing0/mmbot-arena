@@ -47,6 +47,7 @@ import megamek.common.Hex;
 import megamek.common.Player;
 import megamek.common.Report;
 import megamek.common.SpecialHexDisplay;
+import megamek.common.SplitSightLine;
 import megamek.common.TagInfo;
 import megamek.common.actions.*;
 import megamek.common.board.Board;
@@ -290,6 +291,9 @@ public class Precognition implements Runnable {
                     break;
                 case ENTITY_NOVA_NETWORK_CHANGE:
                     receiveEntityNovaNetworkModeChange(c);
+                    break;
+                case SIGHT_LINE_CHOSEN:
+                    SplitSightLine.applyChosen(getGame(), c);
                     break;
                 case CLIENT_FEEDBACK_REQUEST:
                     final PacketCommand cfrType = (PacketCommand) c.data()[0];
@@ -956,7 +960,8 @@ public class Precognition implements Runnable {
         List<Entity> newOutOfGame = (List<Entity>) packet.getObject(1);
 
         // Replace the entities in the game.
-        getGame().setEntitiesVector(newEntities);
+        getGame().setEntitiesVector(newEntities,
+              packet.getObject(3) == null ? null : packet.getEntityActionList(3));
         if (newOutOfGame != null) {
             getGame().setOutOfGameEntitiesVector(newOutOfGame);
         }

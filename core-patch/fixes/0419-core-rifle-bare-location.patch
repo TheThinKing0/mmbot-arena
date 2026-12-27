@@ -1,0 +1,286 @@
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -181,4 +181,9 @@ public abstract class RulesWeapons {
+     public int getBombastLaserHeatAtTwelve() {
+         return 8;
+     }
++
++    /** Does a rifle (cannon) lose damage only when it strikes a facing of a Mek that still has armor? */
++    public boolean isRifleReducedByArmorOnly() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -235,4 +235,10 @@ public class CoreRulesWeapons extends RulesWeapons {
+     public int getBombastLaserHeatAtTwelve() {
+         return 9;
+     }
++
++    /** {@inheritDoc} "Rifles deal full damage to internal structure" (Core p.190). */
++    @Override
++    public boolean isRifleReducedByArmorOnly() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/RifleWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/RifleWeaponHandler.java
+@@ -53,6 +53,7 @@ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.weapons.DamageType;
+ import megamek.server.totalWarfare.TWGameManager;
+ 
+@@ -100,7 +101,8 @@ public class RifleWeaponHandler extends AmmoWeaponHandler {
+                   toHit.getCover());
+             hit.setAttackerId(getAttackerId());
+             if (!(te instanceof Infantry)
+-                  && (!te.hasBARArmor(hit.getLocation()) || (te.getBARRating(hit.getLocation()) >= 8))) {
++                  && (!te.hasBARArmor(hit.getLocation()) || (te.getBARRating(hit.getLocation()) >= 8))
++                  && !strikesBareLocation(te)) {
+                 toReturn = Math.max(0, toReturn - 3);
+             }
+         }
+@@ -119,6 +121,12 @@ public class RifleWeaponHandler extends AmmoWeaponHandler {
+         return (int) toReturn;
+     }
+ 
++    private boolean strikesBareLocation(Entity entityTarget) {
++        return (entityTarget instanceof Mek)
++              && (entityTarget.getArmor(entityTarget.heatReceivingLocation(hit)) <= 0)
++              && Game.rulesManager.getRulesWeapons().isRifleReducedByArmorOnly();
++    }
++
+     @Override
+     protected void handleEntityDamage(Entity entityTarget,
+           Vector<Report> vPhaseReport, IBuilding bldg, int hits, int nCluster,
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/RifleBareLocationTest.java
+@@ -0,0 +1,225 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.Vector;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.weapons.Weapon;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.190 with errata: rifle damage by the armor of the facing struck */
++class RifleBareLocationTest {
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int draws;
++
++        @Override
++        public int randomInt(int maxValue) {
++            draws++;
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final ScriptedDice dice = new ScriptedDice();
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(int id) {
++        Player owner = new Player(id, "P" + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 2 - id));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void prepare(String rules) {
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = place(1);
++        target = place(2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    /** Resolves one attack; dice after the scripted ones show 4. */
++    private void fire(WeaponMounted weapon, ToHitData toHit, int... faces) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(weapon));
++        for (int face : faces) {
++            dice.faces.add(face);
++        }
++        Compute.setRNG(dice);
++        ((Weapon) weapon.getType()).getCorrectHandler(toHit, attack, game, manager)
++              .handle(GamePhase.FIRING, new Vector<>());
++    }
++
++    private int points() {
++        return target.getTotalArmor() + target.getTotalInternal();
++    }
++
++    private void shoot(String rifle, int side, int... faces) throws Exception {
++        WeaponMounted weapon = (WeaponMounted) attacker.addEquipment(EquipmentType.get(rifle), Mek.LOC_LEFT_ARM);
++        weapon.setLinked(attacker.addEquipment(EquipmentType.get(rifle + " Ammo"), Mek.LOC_RIGHT_LEG));
++        ToHitData toHit = new ToHitData(2, "hit");
++        toHit.setSideTable(side);
++        fire(weapon, toHit, faces);
++    }
++
++    /** The location roll of 8 strikes the left torso. */
++    private int damage(String rules, String rifle, int armor) throws Exception {
++        prepare(rules);
++        target.setArmor(armor, Mek.LOC_LEFT_TORSO);
++        int before = points();
++        shoot(rifle, ToHitData.SIDE_FRONT);
++        assertTrue(target.getArmor(Mek.LOC_LEFT_TORSO) <= 0, "Control: the left torso is struck");
++        return before - points();
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "ISLightRifle, 3", "ISMediumRifle, 6", "ISHeavyRifle, 9" })
++    void coreBareLocation(String rifle, int damage) throws Exception {
++        assertEquals(damage, damage(OptionsConstants.RULES_CORE, rifle, 0));
++    }
++
++    @Test
++    void coreLastPointOfArmorReducesTheWholeHit() throws Exception {
++        assertEquals(6, damage(OptionsConstants.RULES_CORE, "ISHeavyRifle", 1));
++    }
++
++    @Test
++    void totalWarfareAlwaysReduces() throws Exception {
++        assertEquals(6, damage(OptionsConstants.RULES_TW, "ISHeavyRifle", 0));
++    }
++
++    @Test
++    void coreFullArmor() throws Exception {
++        prepare(OptionsConstants.RULES_CORE);
++        int before = points();
++        shoot("ISHeavyRifle", ToHitData.SIDE_FRONT);
++        assertEquals(6, before - points());
++    }
++
++    @Test
++    void coreRearFacingCountsItsOwnArmor() throws Exception {
++        prepare(OptionsConstants.RULES_CORE);
++        target.setArmor(0, Mek.LOC_LEFT_TORSO, true);
++        int before = points();
++        shoot("ISHeavyRifle", ToHitData.SIDE_REAR);
++        assertEquals(9, before - points());
++    }
++
++    /** An attack roll of 8, then a location roll of 10: the left arm, which is gone */
++    @ParameterizedTest
++    @CsvSource({ "20, 6", "0, 9" })
++    void coreMissingArmTheTorsoBehindItCounts(int torsoArmor, int damage) throws Exception {
++        prepare(OptionsConstants.RULES_CORE);
++        target.destroyLocation(Mek.LOC_LEFT_ARM);
++        target.setArmor(torsoArmor, Mek.LOC_LEFT_TORSO);
++        int torso = target.getArmor(Mek.LOC_LEFT_TORSO) + target.getInternal(Mek.LOC_LEFT_TORSO);
++        shoot("ISHeavyRifle", ToHitData.SIDE_FRONT, 4, 4, 5, 5);
++        assertEquals(damage, torso - Math.max(0, target.getArmor(Mek.LOC_LEFT_TORSO))
++              - target.getInternal(Mek.LOC_LEFT_TORSO));
++    }
++
++    @Test
++    void coreDestroyedLocationPassesTheHitToArmor() throws Exception {
++        prepare(OptionsConstants.RULES_CORE);
++        target.destroyLocation(Mek.LOC_LEFT_TORSO);
++        int before = points();
++        shoot("ISHeavyRifle", ToHitData.SIDE_FRONT);
++        assertEquals(6, before - points());
++    }
++}

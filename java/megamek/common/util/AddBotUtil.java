@@ -112,7 +112,13 @@ public class AddBotUtil {
         final String[] splitArgs = fullLine.toString().split("-");
         for (final String arg : splitArgs) {
             if (arg.toLowerCase().startsWith("b:")) {
-                botName = new StringBuilder(arg.replaceFirst("b:", "").split(" ")[0].trim());
+                String value = arg.substring(2).trim();
+                String lower = value.toLowerCase(java.util.Locale.ROOT);
+                String label = java.util.Arrays.stream(AIType.values()).map(AIType::displayName)
+                      .filter(n -> lower.equals(n.toLowerCase(java.util.Locale.ROOT))
+                            || lower.startsWith(n.toLowerCase(java.util.Locale.ROOT) + " "))
+                      .findFirst().orElse(value.split(" ")[0]);
+                botName = new StringBuilder(value.substring(0, label.length()));
                 parsingBot = true;
                 parsingConfig = false;
                 parsingPlayer = false;
@@ -138,7 +144,7 @@ public class AddBotUtil {
         if (StringUtility.isNullOrBlank(playerName)) {
             String argLine = fullLine.toString();
             argLine = argLine.replaceFirst("/replacePlayer", "");
-            argLine = argLine.replaceFirst("-b:" + botName, "");
+            argLine = argLine.replaceFirst("(?i)-b:" + java.util.regex.Pattern.quote(botName.toString()), "");
             argLine = argLine.replaceFirst("-c:" + configName, "");
             playerName = new StringBuilder(argLine.trim());
         }
@@ -188,8 +194,9 @@ public class AddBotUtil {
             botClient.getGame().addGameListener(new BotGUI(new JFrame(), botClient));
         }
         try {
-            botClient.connect();
+            if (!botClient.connect()) throw new java.io.IOException();
         } catch (final Exception ex) {
+            botClient.die();
             results.add(botName + " failed to connect.");
             return concatResults();
         }

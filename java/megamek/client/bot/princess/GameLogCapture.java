@@ -50,7 +50,7 @@ import megamek.common.units.Terrains;
 /** Writes the Game Log's session.json and frames. They never hold player names, pilot names, chat or file paths. */
 public final class GameLogCapture {
     public static final String FORMAT = "gamelog-v4";
-    public static final String VERSION = "0.1.3";
+    public static final String VERSION = "0.1.4";
     public static final int MAX_UNITS = 24;
 
     private static final int[] FRONT_LOCS = {
@@ -323,7 +323,7 @@ public final class GameLogCapture {
         }
         ArrayNode bots = root.putArray("bots");
         for (Player player : g.getPlayersList()) {
-            if (localBots != null && localBots.get(player.getName()) instanceof BotClient bot) {
+            if ((player.isBot() || player.isGhost()) && localBots != null && localBots.get(player.getName()) instanceof BotClient bot) {
                 var row = bots.addObject().put("player", player.getId());
                 describeBot(row, bot.getAIType());
                 if (bot instanceof UnifiedNativeBot nativeBot) row.put("program", nativeBot.verifiedSha256);
@@ -436,6 +436,9 @@ public final class GameLogCapture {
             int localPlayerId) {
         if (owner == null) {
             return "Unknown";
+        }
+        if (!owner.isBot() && !owner.isGhost()) {
+            return owner.getId() == localPlayerId || localPlayerId < 0 && sideOf(owner) == localSide ? "Human" : "Remote";
         }
         if (localBots != null) {
             Object bot = localBots.get(owner.getName());
@@ -659,7 +662,7 @@ public final class GameLogCapture {
 
     /** Puts the bots' reasons since the given one into the row, and says which is the last. */
     static long decisions(Game g, long since, ObjectNode row) {
-        BotDecisionLog.DrainResult drained = BotDecisionLog.drainSince(since);
+        BotDecisionLog.DrainResult drained = BotDecisionLog.drainSince(g, since);
         ArrayNode decisionsArr = row.putArray("decisions");
         for (BotDecisionLog.Entry entry : drained.entries()) {
             String reason = GameLogDesigns.scrub(g, entry.reason());

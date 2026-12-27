@@ -126,6 +126,7 @@ pub fn ground_search_from(board: &Board, mech: &Mech, occupied_enemy: &[bool], s
         return;
     }
     let width = board.width as usize;
+    let shifts = crate::quad6::shifts(mech);
     for &(start_idx, start_mp, water0) in starts {
         if start_mp > budget {
             continue;
@@ -176,11 +177,17 @@ pub fn ground_search_from(board: &Board, mech: &Mech, occupied_enemy: &[bool], s
                     relax(s, h, nf, back, mp as u8 + 1, hexes, water, path.turn(mp, df));
                 }
             }
-            for step_back in [false, true] {
+            // Ahead, behind, then the lateral shifts of a quad.
+            for way in 0..2 + shifts.len() {
+                let shift = way.checked_sub(2).map(|k| shifts[k]);
+                let step_back = shift.map_or(way == 1, |s| s.back);
                 if step_back && !seed.backward_ok {
                     continue;
                 }
-                let next = here.neighbor(if step_back { opposite_facing(fac) } else { fac });
+                let next = match shift {
+                    None => here.neighbor(if step_back { opposite_facing(fac) } else { fac }),
+                    Some(s) => s.to(here, fac),
+                };
                 if !board.in_bounds(next) {
                     continue;
                 }
@@ -193,12 +200,16 @@ pub fn ground_search_from(board: &Board, mech: &Mech, occupied_enemy: &[bool], s
                     continue;
                 }
                 let Some(cost) = ordinary_step(cur_hex, to, seed.max_elev, mech) else { continue };
-                let nmp = (mp as u8).saturating_add(cost);
+                let nmp = (mp as u8).saturating_add(cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 });
                 if nmp > budget {
                     continue;
                 }
                 let nh = if hexes == 0 || back != step_back { 1 } else { hexes + 1 };
-                let np = if step_back { path.backward(mp) } else { path.forward(mp) };
+                let np = match shift {
+                    None if step_back => path.backward(mp),
+                    None => path.forward(mp),
+                    Some(s) => s.extend(path, mp),
+                };
                 relax(s, ni, fac, step_back, nmp, nh, water || to.water > 0, np);
             }
         }
@@ -218,6 +229,7 @@ pub fn mode_limit(m: &Mech) -> u8 {
 /// Core p.51: two destroyed legs, or one leg and both arms, prevent standing; so does a destroyed gyro (p.98).
 #[inline]
 pub fn can_attempt_stand(m: &Mech) -> bool {
+    if m.is_quad() { return crate::quad6::can_stand(m); }
     let no_limbs = m.internal[LOC_LA] == 0 && m.internal[LOC_RA] == 0 && (m.leg_unusable(LOC_LL) || m.leg_unusable(LOC_RL));
     !no_limbs && !m.has_destroyed_gyro()
 }
@@ -226,10 +238,7 @@ pub fn can_attempt_stand(m: &Mech) -> bool {
 #[inline]
 pub fn stacked_with(mechs: &[Mech], idx: usize) -> Option<usize> {
     let p = mechs[idx].pos;
-    // Core p.79: a DFA attacker in the air occupies no hex
-    let air = |j: usize| crate::game_rules::on(crate::game_rules::NO_DOMINO_UNDER_DFA) && crate::displace::in_air(&mechs[j]);
-    // a unit waiting to walk on is not on the map
-    (0..mechs.len()).find(|&j| j != idx && mechs[j].alive && mechs[j].pos == p && !air(j) && mechs[j].walk_on == 0)
+    (0..mechs.len()).find(|&j| j != idx && mechs[j].pos == p && crate::displace::occupies_ground(&mechs[j]))
 }
 
 /// The menu of an open window: stop, turn in place (1 MP per hexside), or stand (2 MP) and move with the MP left.
@@ -250,7 +259,7 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
         end_prone: true,
         entered_water: false,
         run_path: RunPath::default(),
-        boost: 0,
+        boost: 0, x6: Default::default(),
     };
     out.push(stop);
     if m.is_immobile() || m.stuck {
@@ -301,7 +310,7 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
                     end_prone: false,
                     entered_water: water,
                     run_path: path,
-                    boost: 0,
+                    boost: 0, x6: Default::default(),
                 });
             }
         }
@@ -389,7 +398,7 @@ pub fn apply(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, r
         return;
     }
     let fell = after.prone && (!before.prone || mv.attempt_stand);
-    let lost_leg = [LOC_LL, LOC_RL].iter().any(|&leg| !before.leg_unusable(leg) && after.leg_unusable(leg));
+    let lost_leg = crate::quad6::legs_lost(&after) > crate::quad6::legs_lost(&before);
     if after.alive
         && fell
         && !end_of_move_fall

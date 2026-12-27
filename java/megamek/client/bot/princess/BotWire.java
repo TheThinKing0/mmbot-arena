@@ -79,10 +79,11 @@ public final class BotWire {
     }
 
     /** Not on the board yet, and enters in this round's movement phase. */
-    static boolean waiting(Game g, Entity m) {
-        return m instanceof BipedMek && !m.isDeployed() && !m.isDone() && !m.isOffBoard() && !m.isTransported() && !m.isDestroyed()
+    static boolean waiting(Game g, Entity m) { return waiting(g, m, false); }
+    static boolean waiting(Game g, Entity m, boolean start) {
+        return Wire6.mek(m) && !m.isDeployed() && (!m.isDone() || start || Wire6.on() && g.getPhase().isInitiativeReport()) && !m.isOffBoard() && !m.isTransported() && !m.isDestroyed()
               && !m.isDoomed() && !m.getCrew().isDead() && !g.getOutOfGameEntitiesVector().contains(m)
-              && !g.getPhase().isFiring() && !g.getPhase().isPhysical() && !g.getPhase().isOffboard()
+              && (start || !g.getPhase().isFiring() && !g.getPhase().isPhysical() && !g.getPhase().isOffboard())
               && (Game.rulesManager.getRulesGame().canWalkOnThisRound(m) || DeployWire.walksOnNext(g, m));
     }
     /** The seat's units that wait to walk on: Princess's own list leaves out those without a position. */
@@ -140,9 +141,10 @@ public final class BotWire {
         }
         return before < missing;
     }
-    static void unit(StringBuilder b, Game g, Entity m, Entity actor) {
-        boolean waits = waiting(g, m), placing = DeployWire.placing(g, m), off = waits || placing;
-        require(m instanceof BipedMek && !m.isAirborne() && (off || m.getBoardId() == actor.getBoardId()
+    static void unit(StringBuilder b, Game g, Entity m, Entity actor) { unit(b, g, m, actor, false); }
+    static void unit(StringBuilder b, Game g, Entity m, Entity actor, boolean start) {
+        boolean waits = waiting(g, m, start), placing = !start && DeployWire.placing(g, m), off = waits || placing;
+        require(Wire6.mek(m) && !m.isAirborne() && (off || m.getBoardId() == actor.getBoardId()
                 && m.isDeployed() && m.getPosition() != null && !m.isOffBoard()), "unsupported unit " + m.getId());
         String name = m.getShortNameRaw();
         require(!name.isBlank() && name.chars().noneMatch(Character::isISOControl) && !name.contains("\t"), "unit name");
@@ -160,7 +162,7 @@ public final class BotWire {
                 // A breached slot does not work either. A breached location goes in the breached field instead. The
                 // programs know no switch: an ECM suite that does not jam and an active probe that is off are damaged ones to
                 // them. Nor do they know that MegaMek can take a split weapon with no critical hit.
-                if (s != null && (s.isDamaged() || silentSuite(m, l, i) || lostSplit(m, l, i) || (s.isBreached() && m.getLocationStatus(l)
+                if (s != null && (s.isDamaged() || !Wire6.on() && silentSuite(m, l, i) || lostSplit(m, l, i) || (s.isBreached() && m.getLocationStatus(l)
                       != megamek.common.interfaces.ILocationExposureStatus.BREACHED))) mask |= 1 << i;
             }
             crit.add(Integer.toString(mask));
@@ -176,7 +178,7 @@ public final class BotWire {
             if (m.getLocationStatus(LOC[i]) == megamek.common.interfaces.ILocationExposureStatus.BREACHED) breached |= 1 << i;
         var p = m.getCrew();
         boolean movement = g.getPhase().isMovement() || g.getPhase().isDeployment();
-        boolean done = movement ? m.isDone() : true;
+        boolean done = Wire6.waitingDone(waits, movement, m.isDone());
         b.append("UNIT\t").append(m.getId()).append('\t').append(bit(actor.isEnemyOf(m))).append('\t')
          .append(name).append('\t').append(off ? 0 : m.getPosition().getX()).append('\t').append(off ? 0 : m.getPosition().getY())
          .append('\t').append(off ? 0 : m.getFacing()).append('\t').append(p.getGunnery()).append('\t')
@@ -194,7 +196,7 @@ public final class BotWire {
         // Values the program must derive for this unit. It logs any difference.
         b.append("CHECK\t").append(m.getId()).append('\t').append(m.getWalkMP()).append('\t').append(m.getRunMPWithoutMASC())
          .append('\t').append(m.getJumpMP()).append('\t').append(m.getBasePilotingRoll().getValue()).append('\t')
-         .append(m.getHeatCapacity()).append('\n');
+         .append(Wire6.cooling(m)).append('\n');
         StringJoiner rounds = new StringJoiner(",");
         for (var bin : m.getAmmo()) {
             int l = loc(bin.getLocation()), s = slot(m, bin);
@@ -211,7 +213,7 @@ public final class BotWire {
         if (movement && !done && m.mpUsed == 0 && (m.isMASCUsed() || m.isSuperchargerUsed()))
             b.append("RUNONLY\t").append(m.getId()).append('\n');
         // Working shoulder actuators, left arm then right.
-        b.append("SHOULDER\t").append(m.getId()).append('\t')
+        if (!m.entityIsQuad()) b.append("SHOULDER\t").append(m.getId()).append('\t')
          .append(bit(m.hasWorkingSystem(Mek.ACTUATOR_SHOULDER, Mek.LOC_LEFT_ARM))).append('\t')
          .append(bit(m.hasWorkingSystem(Mek.ACTUATOR_SHOULDER, Mek.LOC_RIGHT_ARM))).append('\n');
         // The first critical hit on an autocannon in one slot: MegaMek leaves the slot undamaged (Core Rulebook p.183).
@@ -245,8 +247,8 @@ public final class BotWire {
         }
         int stuck = bit(m.isStuck()) + 2 * bit(m.isHeldAgainOnStanding());
         if (stuck > 0) b.append("STUCK\t").append(m.getId()).append('\t').append(stuck).append('\n');
-        if (m.heatFromExternal > 0 || m.heatFromMagma > 0) {
-            b.append("WARM\t").append(m.getId()).append('\t').append(Math.min(100, m.heatFromExternal)).append('\t').append(Math.min(100, m.heatFromMagma)).append('\n');
+        if (m.heatFromExternal > 0 || m.heatFromMagma > 0 || Wire6.gained(m) > 0) {
+            b.append("WARM\t").append(m.getId()).append('\t').append(Math.min(100, m.heatFromExternal)).append('\t').append(Math.min(100, m.heatFromMagma)).append(Wire6.on() ? "\t" + Wire6.gained(m) + Wire6.movementPart(m) : "").append('\n');
         }
         if (doomed != 0 || pending) {
             b.append("PENDING\t").append(m.getId()).append('\t').append(doomed).append('\t').append(hitMasks).append('\n');
@@ -298,11 +300,15 @@ public final class BotWire {
     }
 
     static StringBuilder snapshot(Game g, Entity actor, String kind, String policy) {
+        return snapshot(g, actor, kind, policy, false);
+    }
+    static StringBuilder snapshot(Game g, Entity actor, String kind, String policy, boolean start) {
         require(POLICIES.contains(policy), "unknown policy");
         require(OptionsConstants.RULES_CORE.equals(g.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
                 && !g.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND), "requires open Core");
         var board = g.getBoard(actor);
         var state = clientState(g);
+        require(!LobbyCompatibility.ambiguousDesigns(g), "unsupported unit design");
         var fireSeen = state.fireSeen;
         var b = new StringBuilder(32768);
         String weather = weather(g, actor);
@@ -352,27 +358,38 @@ public final class BotWire {
         for (Entity m : g.getOutOfGameEntitiesVector()) if (!units.contains(m)) units.add(m);
         units.sort(Comparator.comparingInt(Entity::getId));
         var outOfGame = g.getOutOfGameEntitiesVector();
+        var alive = new ArrayList<Entity>();
+        var marks = kind.equals("ACT") || kind.equals("MOVE") ? new ArrayList<QuietRounds.Mark>() : null;
         for (Entity m : units) {
             if (!(m instanceof Mek)) continue;
             // Destroyed, off the map or off the board (Core Rulebook pp.83, 114).
             if (outOfGame.contains(m) || m.isOffBoard() || m.isDestroyed() || m.isDoomed() || m.getCrew().isDead()
-                  || !waiting(g, m) && !DeployWire.placing(g, m) && (!m.isDeployed() || m.getPosition() == null || !g.getBoard(actor).contains(m.getPosition()))) {
+                  || !waiting(g, m, start) && (start || !DeployWire.placing(g, m)) && (!m.isDeployed() || m.getPosition() == null || !g.getBoard(actor).contains(m.getPosition()))) {
                 gone(b, m, actor);
                 continue;
             }
-            unit(b, g, m, actor);
+            unit(b, g, m, actor, start);
+            if (marks != null) marks.add(QuietRounds.Mark.of(m, actor));
             M1Actions.held(b, m);
+            alive.add(m);
+        }
+        if (marks != null) {
+            var counter = state.quiet.computeIfAbsent(actor.getOwnerId(), ignored -> new QuietRounds());
+            int quiet = counter.note(g.getCurrentRound(), marks);
+            if (quiet > 0) b.append("QUIET\t").append(quiet).append('\n');
         }
         b.append(Sides.allies(g, actor, units));
         if (kind.equals("FOCUS")) {
             b.append(Sides.seat(g, units.stream().filter(e -> e.getOwnerId() == actor.getOwnerId() && e instanceof Mek).map(Entity::getId).toList()));
         }
+        Wire6.state(b, g, actor, alive);
         if (!kind.equals("FOCUS") && state.focusRound == g.getCurrentRound()) b.append(state.focusRow);
         return b;
     }
 
     // Two clients can share one JVM. Neither may see the other's state.
     private static final class ClientState {
+        final java.util.Map<Integer, QuietRounds> quiet = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.Map<String, Integer> fireSeen = new java.util.concurrent.ConcurrentHashMap<>();
         final java.util.Map<String, Segment> lastSegment = new java.util.concurrent.ConcurrentHashMap<>();
         final List<int[]> ownTurns = new ArrayList<>();
@@ -384,22 +401,39 @@ public final class BotWire {
         return clients.computeIfAbsent(g, ignored -> new ClientState());
     }
 
+    static synchronized void release(Game game) {
+        clients.remove(game);
+        WirePhase.release(game);
+    }
+
     /** Asks once per round, before movement, for each side's focus. Later requests carry it as a FOCUS row. */
     static void roundStart(Princess bot) {
+        LeaguePhysical.forgetCharges(bot.getGame(), true);
+        prepareFocus(bot).run();
+    }
+    static Runnable prepareFocus(Princess bot) {
         String policy = policyFor(bot);
-        if (!mine(bot) || !POLICIES.contains(policy)) return;
+        if (!mine(bot) || !POLICIES.contains(policy)) return () -> {};
         Game g = bot.getGame();
-        LeaguePhysical.forgetCharges(g, true);
         var state = clientState(g);
+        state.lastSegment.keySet().removeIf(key -> !key.startsWith(g.getCurrentRound() + ":"));
         state.focusRow = "";
         state.focusRound = g.getCurrentRound();
+        int round = g.getCurrentRound();
+        var identity = g.getAllReports();
+        Entity anchor = withWaiting(bot, bot.getEntitiesOwned()).stream().filter(e -> (waiting(g, e) || e.isDeployed() && e.getPosition() != null)
+                    && !e.isOffBoard() && !e.isDestroyed()).min(Comparator.comparingInt(Entity::getId)).orElse(null);
+        require(anchor != null, "no unit on the board");
+        String frame = LeaguePhysical.withMovementOrders(g, snapshot(g, anchor, "FOCUS", policy).append("END\n").toString());
+        return () -> {
+        if (g != bot.getGame() || g.getCurrentRound() != round
+                || identity != g.getAllReports()) return;
         String reason = "ok";
         try {
-            Entity anchor = withWaiting(bot, bot.getEntitiesOwned()).stream().filter(e -> (waiting(g, e) || e.isDeployed() && e.getPosition() != null)
-                    && !e.isOffBoard() && !e.isDestroyed()).min(Comparator.comparingInt(Entity::getId)).orElse(null);
-            require(anchor != null, "no unit on the board");
-            String answer = LiveBot.ask(exe(), LeaguePhysical.withMovementOrders(g, snapshot(g, anchor, "FOCUS", policy).append("END\n").toString()));
+            String answer = LiveBot.ask(exe(), frame);
             require(answer.matches("FOCUS\t-?\\d+\t-1"), answer);
+            if (g != bot.getGame() || g.getCurrentRound() != round || state.focusRound != round
+                  || identity != g.getAllReports()) return;
             state.focusRow = answer + "\n";
         } catch (Exception | LinkageError e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -409,6 +443,7 @@ public final class BotWire {
               + ",\"focus\":" + json(state.focusRow.strip()) + ",\"reason\":" + json(reason)
               + ",\"decision\":" + json("ok".equals(reason) ? "accepted" : "fallback") + "}", "queen.live.activationlog");
         LeagueSeat.requireAccepted(bot, "FOCUS", "ok".equals(reason), reason);
+        };
     }
     static String slots(Game g, Entity actor) {
         var turns = g.getTurnsList();
@@ -438,7 +473,7 @@ public final class BotWire {
         return s.append('"').toString();
     }
     private static synchronized void log(String line, String property) {
-        System.out.println(line);
+        if (Boolean.getBoolean("megamek.bots.diagnostics")) System.out.println(line);
         String name = System.getProperty(property, "");
         if (name.isBlank()) return;
         try {
@@ -510,11 +545,11 @@ public final class BotWire {
         }
         return declaredRun;
     }
-    private static MovePath route(Game g, Entity actor, String body, boolean run) { return route(g, actor, body, run, 0); }
-    private static MovePath route(Game g, Entity actor, String body, boolean run, int boosters) {
+    private static MovePath route(Game g, Entity actor, String body, boolean run) { return route(g, actor, body, run, 0, Wire6.PLAIN); }
+    private static MovePath route(Game g, Entity actor, String body, boolean run, int boosters, Wire6.Answer six) {
         boolean waits = waiting(g, actor);
         require(waits == body.startsWith("E"), "entry of a unit on the board, or none");
-        if (!waits) return route(g, actor, body, run, boosters, false);
+        if (!waits) return route(g, actor, body, run, boosters, false, six);
         // As Princess does, this client's copy of the unit stands in the entry hex; the DEPLOY step tells the server.
         require(body.matches("E\\d+\\.\\d+\\.[0-5]:.*"), "entry");
         String[] at = body.substring(1, body.indexOf(':')).split("\\.");
@@ -528,7 +563,7 @@ public final class BotWire {
         actor.setSecondaryFacing(actor.getFacing());
         actor.setElevation(actor.elevationOccupied(board.getHex(hex)) - board.getHex(hex).getLevel());
         try {
-            return route(g, actor, body.substring(body.indexOf(':') + 1), run, boosters, true);
+            return route(g, actor, body.substring(body.indexOf(':') + 1), run, boosters, true, six);
         } catch (RuntimeException e) {
             actor.setPosition(before);
             actor.setFacing(facing);
@@ -537,11 +572,11 @@ public final class BotWire {
             throw e;
         }
     }
-    private static MovePath route(Game g, Entity actor, String body, boolean run, int boosters, boolean entry) {
+    private static MovePath route(Game g, Entity actor, String body, boolean run, int boosters, boolean entry, Wire6.Answer six) {
         // Suffixes: P drops prone after the steps (Core Rulebook p.51); C<id> and D<id> end the move with a charge or death
         // from above on that unit (pp.78-79).
         if (entry && body.isEmpty()) body = "H";
-        require(body.length() <= 256 && !body.isEmpty() && body.matches("(H|[FBLR]+|S[FBLR]*|J[FLR]*)?(P|[CD]\\d+)?"), "unrecognized route");
+        require(body.length() <= 256 && !body.isEmpty() && body.matches(Wire6.route()), "unrecognized route");
         String attack = "";
         if (body.matches(".*[CD]\\d+")) {
             int k = body.length();
@@ -572,8 +607,11 @@ public final class BotWire {
             path.addStep(MoveStepType.DEPLOY);
             if (body.startsWith("J")) body = body.length() == 1 ? "H" : body.substring(1);
         }
+        six.prepare(path);
+        int nth = 0;
         if (!body.equals("H")) for (char c : body.toCharArray()) {
-            var type = switch (c) {
+            six.beforeStep(path, nth++);
+            var type = Wire6.shift(c) != null ? Wire6.shift(c) : switch (c) {
                 case 'P' -> MoveStepType.GO_PRONE;
                 case 'F' -> MoveStepType.FORWARDS;
                 case 'B' -> MoveStepType.BACKWARDS;
@@ -628,7 +666,7 @@ public final class BotWire {
             var from = seg.start();
             for (var step : seg.path().getStepVector()) {
                 var t = step.getType();
-                if (t == MoveStepType.FORWARDS || t == MoveStepType.BACKWARDS) {
+                if (t == MoveStepType.FORWARDS || t == MoveStepType.BACKWARDS || Wire6.lateral(t)) {
                     if (step.getPosition().equals(here) && !from.equals(here)) {
                         backward = bit(step.isThisStepBackwards());
                         entered = from.direction(here);
@@ -642,13 +680,8 @@ public final class BotWire {
               + backward + "\t" + entered + "\n";
     }
 
-    private static boolean stacked(Game g, Entity actor) {
-        for (Entity e : g.getEntitiesVector(actor.getPosition(), actor.getBoardId(), true))
-            if (e != actor && !e.isDestroyed() && !e.isDoomed()) return true;
-        return false;
-    }
     /** A legal way out of the hex the unit fell into: stand if prone, up to three turns, one step. Null if none. */
-    private static MovePath leaveFallHex(Game g, Entity actor) {
+    static MovePath leaveFallHex(Game g, Entity actor) {
         String[] turns = { "", "R", "L", "RR", "LL", "RRR" };
         for (String t : turns) for (String step : new String[] { "F", "B" }) {
             String body = (actor.isProne() ? "S" : "") + t + step;
@@ -657,6 +690,15 @@ public final class BotWire {
                 if (!p.getFinalCoords().equals(actor.getPosition())) return p;
             } catch (IllegalArgumentException | IllegalStateException e) {
             }
+        }
+        // The server also tries lateral steps. Mirror MoveStep.canLeaveHexAfterFall.
+        for (String t : turns) for (var step : new MoveStepType[] { MoveStepType.FORWARDS,
+                MoveStepType.BACKWARDS, MoveStepType.LATERAL_LEFT, MoveStepType.LATERAL_RIGHT }) {
+            MovePath path = new MovePath(g, actor);
+            if (actor.isProne()) path.addStep(MoveStepType.GET_UP);
+            for (char c : t.toCharArray()) path.addStep(c == 'L' ? MoveStepType.TURN_LEFT : MoveStepType.TURN_RIGHT);
+            path.addStep(step);
+            if (path.isMoveLegal() && !actor.getPosition().equals(path.getFinalCoords())) return path;
         }
         return null;
     }
@@ -669,7 +711,7 @@ public final class BotWire {
         int round = g.getCurrentRound();
         String reason = "ok", reply = "", used = "", limit = "", windowRow = "";
         MovePath answer = null;
-        boolean exact = false;
+        boolean exact = false, leftFallHex = false;
         int priorBackward = 0, priorEntered = 6;
         try {
             require(actor.getOwnerId() == bot.getLocalPlayer().getId(), "wrong player");
@@ -686,7 +728,8 @@ public final class BotWire {
             reply = LiveBot.ask(exe(), frame);
             require(frame.equals(LeaguePhysical.withMovementOrders(g, before + "END\n")), "stale MOVE orders");
             require(g.getTurn() == turn && snapshot(g, actor, "MOVE", policy).append(slots(g, actor)).append(R1Movement.context(g, actor, bot.getLocalPlayer())).append(LeagueSeat.seed()).append(windowRow).toString().equals(before), "stale request");
-            String[] f = reply.split("\t", -1);
+            var six = Wire6.answer(reply);
+            String[] f = six.fields();
             if (f[0].equals("UNSUPPORTED")) throw new IllegalArgumentException(reply);
             // Optional ninth field: why the program had to decide again.
             if (f.length == 9 && f[8].startsWith("LIMIT ")) {
@@ -714,13 +757,13 @@ public final class BotWire {
             for (String body : f[7].split("\\|")) {
                 try {
                     // A run that spends no more than Walking MP must be declared (Core Rulebook pp.44-45).
-                    var p = route(g, actor, body, mode == 2 && !body.equals("H"), boosters);
+                    var p = route(g, actor, body, mode == 2 && !body.equals("H"), boosters, six);
                     require(p.hasActiveMASC() == ((boosters & 1) != 0) && p.hasActiveSupercharger() == ((boosters & 2) != 0),
                           "boosters differ");
                     var d = endHex(p);
                     if (d.getX() != x || d.getY() != y || p.getFinalFacing() != facing) { errors.add(body + ": endpoint"); continue; }
                     // The server keeps a continued move's declared mode, so only the MP is compared.
-                    int m = body.equals("H") ? (continued ? mode : 0) : mode(p.getLastStepMovementType());
+                    int m = body.equals("H") ? (continued || six.moves() ? mode : 0) : mode(p.getLastStepMovementType());
                     boolean modeOk = m == mode || continued;
                     int pathMp = body.equals("H") && continued ? actor.mpUsed : p.getMpUsed();
                     if (modeOk && pathMp == mp) { answer = p; used = body; exact = true; break; }
@@ -735,10 +778,11 @@ public final class BotWire {
             if (continued) reason = "window";
             // The server refuses a continued move that stays in the hex the unit fell into while another unit is there and a
             // way out exists.
-            if (continued && answer.getFinalCoords().equals(actor.getPosition()) && stacked(g, actor)) {
+            if (continued && bot instanceof PrincessFixed fixed && fixed.forcedExit(actor, answer)) {
                 var out = leaveFallHex(g, actor);
                 if (out != null) {
                     answer = out;
+                    leftFallHex = true;
                     used = "";
                     exact = false;
                     reason = "fallback: r1 leave (simulator found no way out)";
@@ -762,7 +806,7 @@ public final class BotWire {
               + ",\"facing\":" + (ok ? answer.getFinalFacing() : -1) + ",\"mp\":" + (ok ? answer.getMpUsed() : -1)
               + ",\"reply\":" + json(reply) + ",\"reason\":" + json(reason)
               + ",\"ms\":" + (System.nanoTime() - start) / 1_000_000 + "}", "queen.live.log");
-        LeagueSeat.requireAccepted(bot, "MOVE", ok && exact && !reason.startsWith("fallback"), reason);
+        LeagueSeat.requireAccepted(bot, "MOVE", ok && (leftFallHex || (exact && !reason.startsWith("fallback"))), reason);
         return answer;
     }
 
@@ -904,7 +948,8 @@ public final class BotWire {
     private static void fireReady(Game g, Entity a) {
         require(g.getPhase().isFiring() && g.getTurn() != null && g.getTurn().isValid(a.getOwnerId(), a, g)
               && !a.isDone() && a.isEligibleForFiring(), "inactive shooter");
-        require(a.getSecondaryFacing() == a.getFacing() && !a.getArmsFlipped(), "prior twist or flip");
+        // A posture taken with TAG stays for this phase (Core p.53).
+        require(Wire6.on() || a.getSecondaryFacing() == a.getFacing() && !a.getArmsFlipped(), "prior twist or flip");
         for (var seen : Collections.list(g.getActions())) require(seen.getEntityId() != a.getId(), "already declared");
     }
     private static boolean canFire(Game g, Entity a) {
@@ -918,6 +963,9 @@ public final class BotWire {
     /** FIRE request: the weapons of every unit in {@code pool}, the POOL row, this phase's declarations and the
      *  excluded targets. */
     static String fireSnapshot(Game g, Entity a, String policy, Set<Integer> excluded, List<Entity> pool) {
+        return fireSnapshot(g, a, policy, excluded, pool, LeagueSeat.seed());
+    }
+    static String fireSnapshot(Game g, Entity a, String policy, Set<Integer> excluded, List<Entity> pool, String seed) {
         for (var u : pool) fireReady(g, u);
         var b = snapshot(g, a, "FIRE", policy);
         for (var u : pool) for (var w : u.getWeaponList()) {
@@ -929,7 +977,7 @@ public final class BotWire {
         for (var u : pool) b.append('\t').append(u.getId());
         b.append('\n').append(Sides.phase(g, a, pool.stream().map(Entity::getId).toList(), Sides.Turns.of(g).players())).append(declRows(g, a));
         WirePhase.append(b, g, a);
-        b.append(LeagueSeat.seed());
+        b.append(seed);
         excluded.stream().sorted().forEach(id -> b.append("EXCLUDE\t").append(id).append('\n'));
         return LeaguePhysical.withMovementOrders(g, b.append("END\n").toString());
     }
@@ -944,7 +992,8 @@ public final class BotWire {
     /** One unit's declaration as read from the public action list. */
     /** The load of a weapon with a choice of ammunition: LB-X slug 0, cluster round 1; ATM standard 0, extended-range 1,
      *  high-explosive 2; MML LRM 0, SRM 1. Others -1. */
-    static int load(AmmoType type) {
+    static int load(AmmoType type) { return Wire6.load(type, loadOf(type)); }
+    private static int loadOf(AmmoType type) {
         var munitions = type.getMunitionType();
         return switch (type.getAmmoType()) {
             case AC_LBX -> munitions.contains(AmmoType.Munitions.M_CLUSTER) ? 1 : 0;
@@ -955,7 +1004,7 @@ public final class BotWire {
     }
 
     static boolean hasLoads(Mounted<?> gun) {
-        return gun.getType() instanceof megamek.common.equipment.WeaponType type && switch (type.getAmmoType()) {
+        return Wire6.fed(gun) || gun.getType() instanceof megamek.common.equipment.WeaponType type && switch (type.getAmmoType()) {
             case AC_LBX, ATM, MML -> true;
             default -> false;
         };
@@ -1057,9 +1106,8 @@ public final class BotWire {
                 cur.ws.get(k).add(ls);
                 if (mount.curMode().equals("Single")) cur.single.add(ls);
                 if (hasLoads(gun)) {
-                    var bin = w.getAmmoId() < 0 ? null : e.getAmmo(w.getAmmoId());
-                    if (bin == null) bin = gun.getLinkedAmmo();
-                    cur.loads.add(ls + ":" + (bin == null ? 0 : load(bin.getType())));
+                    int load = Wire6.publicLoad(e, w, gun);
+                    if (load >= 0) cur.loads.add(ls + ":" + load);
                 }
                 if (w.getAimedLocation() != Entity.LOC_NONE) {
                     for (int i = 0; i < LOC.length; i++) if (LOC[i] == w.getAimedLocation()) cur.aim.add(ls + ":" + i);
@@ -1070,10 +1118,10 @@ public final class BotWire {
         for (var d : order) {
             if (d.u.getId() == actor.getId()) continue;
             if (!d.among) {
-                b.append(d.row()).append(M1Actions.extras(g, d.u, d.twist, !d.targets.isEmpty()));
+                b.append(d.row()).append(M1Actions.extras(g, d.u, d.twist, !d.targets.isEmpty())).append(Wire6.declared(g, d.u, null));
             } else if (!d.targets.isEmpty() || d.twist != 0 || actions.stream().anyMatch(x ->
                   x instanceof megamek.common.actions.SpotAction && x.getEntityId() == d.u.getId())) {
-                b.append(d.row());
+                b.append(d.row()).append(Wire6.declared(g, d.u, d.ws));
             }
         }
         return b.toString();
@@ -1082,7 +1130,7 @@ public final class BotWire {
     static List<Entity> firePool(Princess bot, Game g) {
         LeaguePhysical.forgetCharges(g, false);
         var turn = g.getTurn();
-        return bot.getEntitiesOwned().stream().filter(e -> e instanceof Mek && turn != null && turn.isValid(e.getOwnerId(), e, g) && e.getOwnerId() == bot.getLocalPlayer().getId() && canFire(g, e))
+        return bot.getEntitiesOwned().stream().filter(e -> e instanceof Mek && turn != null && turn.isValid(e.getOwnerId(), e, g) && e.getOwnerId() == bot.getLocalPlayer().getId() && !bot.isRefusedThisPhase(e) && canFire(g, e))
               .sorted(Comparator.comparingInt(Entity::getId)).toList();
     }
     public record Turn(Entity shooter, FirePlan.Checked plan) {}
@@ -1127,7 +1175,8 @@ public final class BotWire {
                       attempt == 0 ? pool : List.of(actor), before);
                 reply = LiveBot.ask(exe(), before + fresh, "--phase", WirePhase.current(g, actor));
                 require(turn == g.getTurn() && index == g.getTurnIndex() && plain.equals(fireSnapshot(g, hint, policy, Set.of(), pool)), "stale firing slot");
-                String[] f = reply.split("\t", -1);
+                var six = Wire6.answer(reply);
+                String[] f = six.fields();
                 if (f[0].equals("UNSUPPORTED")) throw new IllegalArgumentException(reply);
                 require(f.length >= 2, "short reply");
                 if (attempt == 0) {
@@ -1143,6 +1192,7 @@ public final class BotWire {
                     break;
                 }
                 if (f.length == 2 && f[0].equals("PASS")) {
+                    six.send(bot, actor);
                     plan = new FirePlan.Checked(List.of(), List.of(), 0);
                     break;
                 }
@@ -1192,9 +1242,11 @@ public final class BotWire {
                     named.put(targetId, spotter);
                 }
                 int uid = actor.getId(), twist = Integer.parseInt(f[2]);
-                int original = actor.getSecondaryFacing(), facing = Math.floorMod(original + twist, 6);
-                boolean reverse = twist == LeagueArmReversal.WIRE_VALUE;
-                require(reverse || (twist >= -1 && twist <= 1 && (twist == 0
+                int original = actor.getSecondaryFacing(), facing = Math.floorMod(actor.getFacing() + twist, 6);
+                // Arms flipped with TAG stay so.
+                boolean flipped = actor.getArmsFlipped(), reverse = twist == LeagueArmReversal.WIRE_VALUE && !flipped;
+                require(!flipped || twist == LeagueArmReversal.WIRE_VALUE, "the arms are reversed");
+                require(reverse || flipped || (twist >= -1 && twist <= 1 && (facing == original
                       || (actor.canChangeSecondaryFacing() && actor.isValidSecondaryFacing(facing)))), "invalid twist");
                 require(!reverse || hexes.isEmpty(), "unsupported reversed arm hex attack");
                 var commands = new ArrayList<EntityAction>();
@@ -1206,7 +1258,8 @@ public final class BotWire {
                 var links = new java.util.TreeMap<Integer, AmmoMounted>();
                 int heat = 0;
                 try (var posture = reverse ? LeagueArmReversal.preview(actor, commands) : null) {
-                    if (!reverse && twist != 0) {
+                    six.aimTurret(actor);
+                    if (!reverse && !flipped && facing != original) {
                         actor.setSecondaryFacing(facing, false);
                         require(actor.getSecondaryFacing() == facing, "twist failed");
                         commands.add(new TorsoTwistAction(uid, facing));
@@ -1231,7 +1284,8 @@ public final class BotWire {
                             nameBin(shot, bins.get(idx));
                             if (bins.get(idx) != null && hasLoads(mount)) {
                                 links.put(idx, ((WeaponMounted) mount).getLinkedAmmo());
-                                actor.loadWeapon((WeaponMounted) mount, bins.get(idx));
+                                boolean loaded = actor.loadWeapon((WeaponMounted) mount, bins.get(idx));
+                                require(!Wire6.on() || loaded, "could not preview named BIN");
                             }
                             if (aims.containsKey(idx)) {
                                 // Aimed shot at an immobile target, or at any other with a targeting computer (Core
@@ -1250,15 +1304,16 @@ public final class BotWire {
                                 originalModes.putIfAbsent(idx, modeNumber(mount));
                             }
                             if (directMode >= 0) mount.setMode(directMode);
+                            six.setMode(mount, idx, originalModes, single.contains(idx));
                             var hit = shot.toHit(g);
                             if (legal(hit.getValue()) > 12 && indirectMode >= 0) {
                                 Entity spotter = named.get(targetId);
-                                // Without a named spotter this was planned as a direct shot, which is impossible here.
-                                var viaSpotter = previewIndirect(g, actor, target, spotter, shot, indirectMode);
+                                var viaSpotter = spotter == null ? Wire6.preview(g, mount, shot, indirectMode)
+                                      : previewIndirect(g, actor, target, spotter, shot, indirectMode);
                                 if (viaSpotter != null && legal(viaSpotter.getValue()) <= 12) {
                                     require(mount.setMode(indirectMode) && mount.curMode().isIndirect(), "launcher mode");
                                     hit = viaSpotter;
-                                    why.add(idx + " " + mount.getName() + " at " + targetId + " indirect via " + spotter.getId()
+                                    why.add(idx + " " + mount.getName() + " at " + targetId + " indirect via " + (spotter == null ? "pod" : spotter.getId())
                                           + ": " + hit.getDesc());
                                 }
                             }
@@ -1282,7 +1337,21 @@ public final class BotWire {
                     }
                     boolean unitShots = !tn.isEmpty();
                     for (String value : hexes) {
-                        var shot = M1Actions.hexShot(g, actor, value, twist, unitShots, mounts);
+                        WeaponAttackAction shot;
+                        if (value.split(":", -1).length == 5) {
+                            shot = M1Actions.hexShot(g, actor, value, twist, unitShots, mounts);
+                        } else {
+                            int eq = Integer.parseInt(value.substring(0, value.indexOf(':')));
+                            require(eq >= 0 && eq < actor.getEquipment().size() && actor.getEquipment(eq) instanceof WeaponMounted && !mounts.contains(eq), "XHEX weapon");
+                            var gun = (WeaponMounted) actor.getEquipment(eq);
+                            if (bins.get(eq) != null) {
+                                links.put(eq, gun.getLinkedAmmo());
+                                require(actor.loadWeapon(gun, bins.get(eq)), "could not preview hex BIN");
+                            }
+                            six.setMode(gun, eq, originalModes, single.contains(eq));
+                            if (originalModes.containsKey(eq) && modeNumber(gun) != originalModes.get(eq)) newModes.put(eq, modeNumber(gun));
+                            shot = Wire6.hexShot(g, actor, value, twist, unitShots, mounts, bins.get(eq));
+                        }
                         int n = WirePhase.hexNumber(g, actor, shot, commands);
                         require(legal(n) <= 12, "XHEX cannot be executed: " + n);
                         heat = Math.addExact(heat, actor.getEquipment(shot.getWeaponId()).getCurrentHeat());
@@ -1293,8 +1362,10 @@ public final class BotWire {
                     for (var e : originalModes.entrySet()) actor.getEquipment(e.getKey()).setMode(e.getValue());
                     for (var e : links.entrySet()) {
                         if (e.getValue() != null) actor.loadWeapon((WeaponMounted) actor.getEquipment(e.getKey()), e.getValue());
+                        else if (Wire6.on()) actor.getEquipment(e.getKey()).setLinked(null);
                     }
-                    if (!reverse && twist != 0) {
+                    six.restore(actor);
+                    if (!reverse && !flipped && facing != original) {
                         actor.setSecondaryFacing(original, false);
                         actor.setAlreadyTwisted(false);
                     }
@@ -1303,7 +1374,8 @@ public final class BotWire {
                 require(mounts.containsAll(bins.keySet()), "BIN for undeclared weapon");
                 require(plain.equals(fireSnapshot(g, hint, policy, Set.of(), pool)), "state changed during validation");
                 if (!tn.isEmpty()) {
-                    // Launchers that must change between direct and indirect fire.
+                    six.send(bot, actor);
+                    // Launchers and guns that must change between direct and indirect fire.
                     for (var e : newModes.entrySet()) {
                         var mount = actor.getEquipment(e.getKey());
                         mount.setMode(e.getValue());
@@ -1343,6 +1415,7 @@ public final class BotWire {
                     }
                     for (int targetId : indirectTargets) {
                         Entity spotter = named.get(targetId);
+                        if (spotter == null && Wire6.on()) continue; // already validated by Core without a spotter
                         require(spotter != null, "indirect shot without a named spotter");
                         commands.add(new megamek.common.actions.SpotAction(spotter.getId(), g.getEntity(targetId)));
                         spots.add(spotter.getId() + "@" + targetId);
@@ -1384,7 +1457,7 @@ public final class BotWire {
               && !a.isDone() && a.isEligibleForPhysical() && !a.isProne()
               && Collections.list(g.getActions()).stream().noneMatch(x -> x.getEntityId() == a.getId());
     }
-    private static String physSnapshot(Game g, Entity a, String policy, List<Entity> pool) {
+    static String physSnapshot(Game g, Entity a, String policy, List<Entity> pool) {
         require(physReady(g, a), "inactive physical actor");
         for (var u : pool) require(physReady(g, u), "inactive physical pool unit");
         var b = snapshot(g, a, "PHYS", policy);
@@ -1397,8 +1470,8 @@ public final class BotWire {
             int twist = offset(u);
             require(Math.abs(twist) <= 1, "inconsistent orientation");
             b.append("PHYSICAL\t").append(u.getId()).append('\t').append(twist).append('\t')
-             .append(bit(u.getAlreadyTwisted())).append('\t').append(bit(u.weaponFiredFrom(Mek.LOC_LEFT_ARM)))
-             .append('\t').append(bit(u.weaponFiredFrom(Mek.LOC_RIGHT_ARM)))
+             .append(bit(u.getAlreadyTwisted())).append('\t').append(bit(Wire6.armBarred(u, Mek.LOC_LEFT_ARM)))
+             .append('\t').append(bit(Wire6.armBarred(u, Mek.LOC_RIGHT_ARM)))
              // A unit that spots for indirect fire this turn adds +1 to its physical attacks (Core Rulebook p.70).
              .append('\t').append(bit(u.isSpotting()))
              // A unit with flipped arms may not punch or push.

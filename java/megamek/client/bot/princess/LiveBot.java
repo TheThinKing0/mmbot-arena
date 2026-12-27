@@ -225,7 +225,7 @@ public final class LiveBot {
     }
 
     private static synchronized void log(String line, String property) {
-        System.out.println(line);
+        if (Boolean.getBoolean("megamek.bots.diagnostics")) System.out.println(line);
         String name = System.getProperty(property, "");
         if (name.isBlank()) return;
         try {

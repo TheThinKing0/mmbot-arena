@@ -1,0 +1,256 @@
+--- a/megamek/src/megamek/common/weapons/handlers/MGAWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MGAWeaponHandler.java
+@@ -52,6 +52,7 @@ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.weapons.DamageType;
+ import megamek.server.totalWarfare.TWGameManager;
+ 
+@@ -106,7 +107,7 @@ public class MGAWeaponHandler extends MGHandler {
+         setDone();
+         checkAmmo();
+         howManyShots = weapon.getCurrentShots();
+-        int total = weaponEntity.getTotalAmmoOfType(ammo.getType());
++        int total = roundsLeft();
+         if (total <= howManyShots) {
+             howManyShots = total;
+         }
+@@ -130,6 +131,18 @@ public class MGAWeaponHandler extends MGHandler {
+         ammo.setShotsLeft(ammo.getBaseShotsLeft() - shotsNeedFiring);
+     }
+ 
++    /** Rounds in all bins the array can draw from. Full and half-ton bins hold the same ammunition (Core p.72). */
++    private int roundsLeft() {
++        if (!(weaponEntity instanceof Mek)
++              || !Game.rulesManager.getRulesWeapons().isMunitionFixedAtDeclaration()) {
++            return weaponEntity.getTotalAmmoOfType(ammo.getType());
++        }
++        return weaponEntity.getAmmo().stream()
++              .filter(bin -> bin.isAmmoUsable() && ammo.getType().isSameMunition(bin.getType()))
++              .mapToInt(AmmoMounted::getUsableShotsLeft)
++              .sum();
++    }
++
+     /*
+      * (non-Javadoc)
+      *
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MachineGunArrayRoundsTest.java
+@@ -0,0 +1,215 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.Vector;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.ToHitData;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.weapons.Weapon;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.72, 185: rounds and hits of a machine gun array */
++class MachineGunArrayRoundsTest {
++
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int draws;
++
++        @Override
++        public int randomInt(int maxValue) {
++            draws++;
++            return Math.min(maxValue, faces.isEmpty() ? 4 : faces.poll()) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private static final class OfflineGameManager extends TWGameManager {
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int connectionId, Packet packet) {
++        }
++
++        @Override
++        void sendReport() {
++        }
++    }
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private final ScriptedDice dice = new ScriptedDice();
++    private final OfflineGameManager manager = new OfflineGameManager();
++    private final Game game = manager.getGame();
++    private Entity attacker;
++    private Entity target;
++
++    @AfterEach
++    void restore() {
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity place(int id) {
++        Player owner = new Player(id, "P" + id);
++        owner.setTeam(id);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 2 - id));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    private void prepare(String rules) {
++        game.initializeRulesManager(rules);
++        game.setBoard(BoardLoader.initializeBoard("size 1 2\nhex 0101 0 \"\" \"\"\nhex 0102 0 \"\" \"\"\nend"));
++        attacker = place(1);
++        target = place(2);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    /** Resolves one attack; dice after the scripted ones show 4. */
++    private void fire(WeaponMounted weapon, ToHitData toHit, int... faces) {
++        WeaponAttackAction attack = new WeaponAttackAction(attacker.getId(), target.getId(),
++              attacker.getEquipmentNum(weapon));
++        for (int face : faces) {
++            dice.faces.add(face);
++        }
++        Compute.setRNG(dice);
++        ((Weapon) weapon.getType()).getCorrectHandler(toHit, attack, game, manager)
++              .handle(GamePhase.FIRING, new Vector<>());
++    }
++
++    /** Fires an array of four, attack roll 8 and cluster roll 8. */
++    private AmmoMounted[] fireArray(String rules, int gunsLost, int halfBin, int fullBin) throws Exception {
++        prepare(rules);
++        WeaponMounted[] guns = new WeaponMounted[4];
++        for (int i = 0; i < guns.length; i++) {
++            guns[i] = (WeaponMounted) attacker.addEquipment(EquipmentType.get("ISMG"), Mek.LOC_LEFT_ARM);
++        }
++        WeaponMounted array = (WeaponMounted) attacker.addEquipment(EquipmentType.get("ISMGA"), Mek.LOC_LEFT_ARM);
++        for (int i = 0; i < guns.length; i++) {
++            array.addWeaponToBay(attacker.getEquipmentNum(guns[i]));
++            guns[i].setDestroyed(i < gunsLost);
++        }
++        AmmoMounted half = (AmmoMounted) attacker.addEquipment(EquipmentType.get("ISMG Ammo (100)"), Mek.LOC_LEFT_LEG);
++        AmmoMounted full = (AmmoMounted) attacker.addEquipment(EquipmentType.get("ISMG Ammo (200)"),
++              Mek.LOC_RIGHT_LEG);
++        half.setShotsLeft(halfBin);
++        full.setShotsLeft(fullBin);
++        array.setLinked(half);
++        assertEquals(4 - gunsLost, array.getCurrentShots());
++        fire(array, new ToHitData(2, "hit"));
++        return new AmmoMounted[] { half, full };
++    }
++
++    private int damage(int armorBefore) {
++        return armorBefore - target.getTotalArmor();
++    }
++
++    private int fullArmor() {
++        Entity archer = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(archer);
++        return archer.getTotalArmor();
++    }
++
++    @Test
++    void coreOneBin() throws Exception {
++        AmmoMounted[] bins = fireArray(OptionsConstants.RULES_CORE, 0, 100, 0);
++        assertEquals(96, bins[0].getUsableShotsLeft());
++        assertEquals(6, damage(fullArmor()), "8 + 2 on the column of four is three hits");
++    }
++
++    @Test
++    void coreHalfTonBinRunsOverIntoAFullOne() throws Exception {
++        AmmoMounted[] bins = fireArray(OptionsConstants.RULES_CORE, 0, 2, 200);
++        assertEquals(0, bins[0].getUsableShotsLeft());
++        assertEquals(198, bins[1].getUsableShotsLeft());
++        assertEquals(6, damage(fullArmor()));
++    }
++
++    @Test
++    void coreFewerRoundsThanGuns() throws Exception {
++        AmmoMounted[] bins = fireArray(OptionsConstants.RULES_CORE, 0, 2, 0);
++        assertEquals(0, bins[0].getUsableShotsLeft());
++        assertEquals(4, damage(fullArmor()), "Two shots, two hits");
++    }
++
++    @Test
++    void coreOneGunLeftHitsWithoutAClusterRoll() throws Exception {
++        AmmoMounted[] bins = fireArray(OptionsConstants.RULES_CORE, 3, 100, 0);
++        assertEquals(99, bins[0].getUsableShotsLeft());
++        assertEquals(2, damage(fullArmor()));
++        assertEquals(4, dice.draws, "Attack roll and location roll");
++    }
++
++    @Test
++    void totalWarfareCountsOneAmmoType() throws Exception {
++        AmmoMounted[] bins = fireArray(OptionsConstants.RULES_TW, 0, 2, 200);
++        assertEquals(200, bins[1].getUsableShotsLeft());
++    }
++}

@@ -91,8 +91,65 @@ import megamek.common.units.UnitLocation;
  * dodging.</p>
  */
 public final class GameLogEvents extends GameListenerAdapter {
-    private static volatile boolean recording;
-    private static final Map<Integer, ObjectNode> SENT = new ConcurrentHashMap<>();
+    // A bot has its own Game instance. Phase packets give the local clients the same match key.
+    private static final Map<Game, java.util.UUID> keys = new java.util.WeakHashMap<>();
+    private static final Map<Game, GameLogEvents> active = new java.util.IdentityHashMap<>();
+    private static final java.util.Set<Game> loading = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private final Map<Integer, ObjectNode> sentMoves = new ConcurrentHashMap<>();
+    private Runnable onLoad;
+    private java.util.UUID match;
+
+    public static synchronized void phase(Game game, Object id) {
+        loading.remove(game);
+        if (id instanceof String value) keys.put(game, java.util.UUID.fromString(value));
+    }
+
+    static synchronized java.util.UUID key(Game game) {
+        return game == null ? null : keys.getOrDefault(game, game.uuid);
+    }
+
+    static synchronized boolean loading(Game game) {
+        return loading.contains(game);
+    }
+
+    public static void beforeLoad(Game game) {
+        GameLogEvents events;
+        synchronized (GameLogEvents.class) {
+            loading.add(game);
+            events = active.get(game);
+            keys.remove(game);
+        }
+        if (events != null) events.onLoad.run();
+    }
+
+    void attach(Game game, Runnable stop) {
+        synchronized (GameLogEvents.class) {
+            match = key(game);
+            onLoad = stop;
+            active.put(game, this);
+            BotDecisionLog.start(match);
+        }
+        game.addGameListener(this);
+    }
+
+    void detach(Game game) {
+        game.removeGameListener(this);
+        synchronized (GameLogEvents.class) {
+            active.remove(game, this);
+            BotDecisionLog.stop(match);
+            match = null;
+            sentMoves.clear();
+        }
+        turns.clear();
+        ordered = "";
+        terrain = new String[0];
+        begun = null;
+        told = null;
+        toldRound = toldLines = 0;
+        conditions = null;
+        minefields = GameLogCapture.JSON.createArrayNode();
+        BotWire.release(game);
+    }
 
     private final Consumer<ObjectNode> out;
     private String ordered = "";
@@ -132,16 +189,16 @@ public final class GameLogEvents extends GameListenerAdapter {
         this.out = out;
     }
 
-    static void recording(boolean on) {
-        recording = on;
-        SENT.clear();
+    /** Called when a player or bot on this computer sends a move. */
+    public static synchronized void moveSent(Game game, int id, MovePath path) {
+        if (path == null || active.isEmpty() || loading(game)) return;
+        var key = key(game);
+        for (var events : active.values()) {
+            if (events.match.equals(key)) events.remember(id, path);
+        }
     }
 
-    /** Called when a player or bot on this computer sends a move. */
-    public static void moveSent(int id, MovePath path) {
-        if (!recording || path == null) {
-            return;
-        }
+    private void remember(int id, MovePath path) {
         try {
             ObjectNode row = GameLogCapture.JSON.createObjectNode();
             ArrayNode steps = row.putArray("steps");
@@ -159,7 +216,7 @@ public final class GameLogEvents extends GameListenerAdapter {
             row.put("facing", path.getFinalFacing()).put("mp", path.getMpUsed());
             row.put("moveType", path.getLastStepMovementType().name());
             row.put("masc", masc).put("supercharger", supercharger);
-            SENT.put(id, row);
+            sentMoves.put(id, row);
         } catch (RuntimeException | LinkageError | LeagueSeat.Refusal ignored) {
             // Recording must never disturb play.
         }
@@ -393,7 +450,7 @@ public final class GameLogEvents extends GameListenerAdapter {
         }
         boolean walked = path != null && !path.isEmpty();
         // The last two: a Mek that tried to stand up and fell back has not moved and may go on.
-        if (game.getPhase().isMovement() && (walked || (now.isDone() && !before.isDone()) || now.mpUsed > before.mpUsed || SENT.containsKey(now.getId()))) {
+        if (game.getPhase().isMovement() && (walked || (now.isDone() && !before.isDone()) || now.mpUsed > before.mpUsed || sentMoves.containsKey(now.getId()))) {
             ObjectNode row = row(game, "move").put("id", now.getId());
             ArrayNode hexes = row.putArray("path");
             if (before.getPosition() != null) {
@@ -422,7 +479,7 @@ public final class GameLogEvents extends GameListenerAdapter {
                 .put("mp", now.mpUsed).put("hexes", now.delta_distance)
                 .put("moveType", now.moved == null ? "MOVE_NONE" : now.moved.name())
                 .put("masc", now.isMASCUsed()).put("supercharger", now.isSuperchargerUsed()).put("done", now.isDone());
-            ObjectNode sent = SENT.remove(now.getId());
+            ObjectNode sent = sentMoves.remove(now.getId());
             if (sent != null) {
                 row.set("sent", sent);
             }

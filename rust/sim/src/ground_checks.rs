@@ -2,6 +2,7 @@
 use super::*;
 use crate::combat::apply_move;
 use crate::hex::Coord;
+use crate::mech::{LOC_LL, LOC_RL};
 use crate::movement::{enumerate_moves, step_mp_cost, MoveScratch, RunPath};
 use crate::rng::Rng;
 
@@ -346,7 +347,7 @@ fn a_running_mech_rolls_at_minus_one_for_each_turn_in_mud() {
     let slip = |share: f64, rolls: i32| assert!((share - (1.0 - (33.0f64 / 36.0).powi(rolls))).abs() < 0.015, "{share} for {rolls}");
     let path = |mode, turn: fn(RunPath) -> RunPath, dest, facing, mp| MoveCandidate {
         dest, facing, mode, hexes_moved: 2, mp_spent: mp, heat: 2, attempt_stand: false, end_prone: false, entered_water: false, boost: 0,
-        run_path: turn(RunPath::start(false, 0)) };
+        run_path: turn(RunPath::start(false, 0)), x6: Default::default() };
     // two hexes on, then three hexsides in the mud: one roll there
     let end = path(MoveMode::Run, |p| p.forward(0).forward(1).turn(2, 1).turn(3, 1).turn(4, 1), north(2), 3, 5);
     assert_eq!((mud_turns(&b, &ms[0], &end), crate::move_paths::path_psrs(&b, &ms[0], &end)), (1, 1));
@@ -463,7 +464,7 @@ fn after(b: &Board, ms: &[Mech], mv: MoveCandidate) -> Vec<Mech> {
 
 fn hold(m: &Mech) -> MoveCandidate {
     MoveCandidate { dest: m.pos, facing: m.facing, mode: MoveMode::Stationary, hexes_moved: 0, mp_spent: 0, heat: 0, attempt_stand: false,
-        end_prone: m.prone, entered_water: false, boost: 0, run_path: RunPath::default() }
+        end_prone: m.prone, entered_water: false, boost: 0, run_path: RunPath::default(), x6: Default::default() }
 }
 
 #[test]
@@ -620,8 +621,13 @@ fn a_mech_that_fell_in_magma_needs_three_rolls() {
     assert!(all.iter().all(|c| c.dest == START && c.hexes_moved == 0) && all.iter().any(|c| c.attempt_stand));
     let up = *all.iter().find(|c| c.attempt_stand && c.mode == MoveMode::Walk).unwrap();
     let mut stood = 0;
-    for m in after(&b, &ms, up).iter().filter(|m| m.alive) {
-        if m.prone {
+    for (seed, m) in after(&b, &ms, up).iter().enumerate().filter(|(_, m)| m.alive) {
+        // Core p.117: damage before the stand may prevent the attempt altogether.
+        let mut at_start = ms[0];
+        start(&b, &mut at_start, &mut Rng::new(seed as u64));
+        if at_start.is_immobile() {
+            assert!(m.is_immobile() && m.prone && m.held_prone && m.movement_heat == 0);
+        } else if m.prone {
             assert!(m.stuck && m.held_prone, "a failed stand is another fall");
         } else {
             stood += 1;
@@ -1008,4 +1014,83 @@ fn twenty_points_in_the_movement_phase_need_a_roll_at_its_end() {
     (heavy.tonnage, heavy.armor) = (100, [60; 11]);
     for _ in 0..2 { crate::combat::apply_fall(&b, &mut heavy, 0, true, &mut Rng::new(4)); }
     assert_eq!((heavy.damage_taken_this_phase, heavy.prone), (20, true));
+}
+
+#[test]
+fn phase_damage_expires_before_movement() {
+    let (_, mut ms) = field();
+    ms[0].damage_taken_this_phase = 20; // Already checked in the Heat Phase.
+    crate::combat::begin_round(&mut ms);
+    assert_eq!(ms[0].damage_taken_this_phase, 0);
+}
+
+#[test]
+fn unconscious_at_start_of_walk() {
+    let (mut b, mut ms) = field();
+    let h = b.get_mut(START);
+    h.water = 2;
+    h.acid = true;
+    ms[0].pilot_hits = 4;
+    let mv = pick(&b, &ms, |c| c.dest == north(1) && c.mode == MoveMode::Walk && c.facing == 0);
+    for seed in 0..4000 {
+        let mut test = ms[0];
+        start(&b, &mut test, &mut Rng::new(seed));
+        if !test.alive || !test.pilot_unconscious { continue; }
+        let mut paid = 99;
+        crate::combat::apply_move_segment(&b, &mut ms, 0, mv, &mut Rng::new(seed), &mut paid);
+        assert_eq!((ms[0].pos, ms[0].hexes_moved, paid), (START, 0, 0));
+        return;
+    }
+    panic!("no knockout");
+}
+
+#[test]
+fn dfa_over_an_occupied_hex() {
+    let (b, mut ms) = field();
+    ms[1].pos = north(2);
+    ms[1].moved_this_turn = true;
+    let mut friend = ms[0];
+    friend.id = 12;
+    friend.pos = north(1);
+    ms.push(friend);
+    let mv = menu(&b, &ms).into_iter().find(|c| c.run_path.attack() == Some((crate::charge_dfa::DFA, 1))).unwrap();
+    apply_move(&b, &mut ms, 0, mv, &mut Rng::new(12));
+    assert!(crate::charge_dfa::airborne(&ms[0]));
+    assert_eq!(crate::move_window::stacked_with(&ms, 2), None);
+    ms[2].pos = START;
+    let mut moves = vec![];
+    enumerate_moves(&b, &ms, 2, &mut MoveScratch::default(), &mut moves);
+    assert!(moves.iter().any(|c| c.dest == north(1) && c.mode == MoveMode::Walk));
+}
+
+#[test]
+fn long_sight_lines_include_the_last_hill() {
+    for y in [66, 130] {
+        let mut b = Board::new_flat(16, y + 2);
+        let (a, t) = (Coord::new(2, 0), Coord::new(2, y));
+        b.get_mut(Coord::new(2, y - 1)).elevation = 2;
+        for (from, to) in [(a, t), (t, a)] {
+            assert!(!crate::los::compute_los(&b, from, false, to, false).has_los);
+        }
+    }
+}
+
+#[test]
+fn unconscious_on_the_first_step_of_a_walk() {
+    let (mut b, mut ms) = field();
+    let h = b.get_mut(north(1));
+    (h.acid, h.water, h.elevation) = (true, 2, 2);
+    ms[0].pilot_hits = 4;
+    let mv = pick(&b, &ms, |c| c.dest == north(2) && c.mode == MoveMode::Walk && c.hexes_moved == 2);
+    for seed in 0..4000 {
+        let mut units = ms.clone();
+        let mut paid = 0;
+        crate::combat::apply_move_recorded(&b, &mut units, 0, mv, &mut Rng::new(seed), &mut paid);
+        let m = &units[0];
+        if m.alive && !m.prone && m.pilot_unconscious {
+            assert_eq!((m.pos, m.hexes_moved, paid), (north(1), 1, 3));
+            return;
+        }
+    }
+    panic!("no knockout");
 }

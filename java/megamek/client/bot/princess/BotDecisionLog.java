@@ -2,6 +2,8 @@ package megamek.client.bot.princess;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import megamek.common.game.Game;
 
 /** The last {@value #CAPACITY} bot decisions, for the Game Log. Never pass names, chat or file paths. */
 public final class BotDecisionLog {
@@ -11,6 +13,22 @@ public final class BotDecisionLog {
 
     private static final Object LOCK = new Object();
     private static final Entry[] BUFFER = new Entry[CAPACITY];
+    private static final java.util.Map<UUID, Integer> recording = new java.util.HashMap<>();
+    private static final UUID[] matches = new UUID[CAPACITY];
+
+    static void start(UUID id) {
+        synchronized (LOCK) { recording.merge(id, 1, Integer::sum); }
+    }
+
+    static void stop(UUID id) {
+        synchronized (LOCK) {
+            if (recording.computeIfPresent(id, (key, count) -> count == 1 ? null : count - 1) != null) return;
+            for (int i = 0; i < CAPACITY; i++) {
+                if (id.equals(matches[i])) { BUFFER[i] = null; matches[i] = null; }
+            }
+        }
+    }
+
     private static int head = 0;
     private static int size = 0;
     private static long nextSeq = 1L;
@@ -30,6 +48,7 @@ public final class BotDecisionLog {
     private BotDecisionLog() {}
 
     public static void record(
+            Game game,
             int round,
             String phase,
             int entityId,
@@ -38,27 +57,14 @@ public final class BotDecisionLog {
             String reason,
             String summary) {
         try {
-            Entry entry = new Entry(
-                    0L,
-                    round,
-                    sanitize(phase, 40),
-                    entityId,
-                    sanitize(botType, 40),
-                    fallback,
-                    sanitize(reason, MAX_REASON_LEN),
-                    sanitize(summary, MAX_SUMMARY_LEN));
+            UUID match = GameLogEvents.key(game);
             synchronized (LOCK) {
-                long seq = nextSeq++;
-                Entry stored = new Entry(
-                        seq,
-                        entry.round(),
-                        entry.phase(),
-                        entry.entityId(),
-                        entry.botType(),
-                        entry.fallback(),
-                        entry.reason(),
-                        entry.summary());
+                if (!recording.containsKey(match) && !Boolean.getBoolean("megamek.bots.diagnostics")) return;
+                Entry stored = new Entry(nextSeq++, round, sanitize(phase, 40), entityId,
+                        sanitize(botType, 40), fallback, sanitize(reason, MAX_REASON_LEN),
+                        sanitize(summary, MAX_SUMMARY_LEN));
                 int index = (head + size) % CAPACITY;
+                matches[index] = match;
                 if (size == CAPACITY) {
                     BUFFER[head] = stored;
                     head = (head + 1) % CAPACITY;
@@ -73,12 +79,18 @@ public final class BotDecisionLog {
     }
 
     public static DrainResult drainSince(long lastSeq) {
+        return drainSince(null, lastSeq);
+    }
+
+    static DrainResult drainSince(Game game, long lastSeq) {
+        UUID match = GameLogEvents.key(game);
         try {
             synchronized (LOCK) {
                 long cursor = lastSeq;
                 List<Entry> out = new ArrayList<>();
                 for (int i = 0; i < size; i++) {
                     Entry e = BUFFER[(head + i) % CAPACITY];
+                    if (game != null && (match == null || !match.equals(matches[(head + i) % CAPACITY]))) continue;
                     if (e != null && e.seq() > lastSeq) {
                         out.add(e);
                         if (e.seq() > cursor) {
@@ -103,6 +115,7 @@ public final class BotDecisionLog {
         synchronized (LOCK) {
             for (int i = 0; i < CAPACITY; i++) {
                 BUFFER[i] = null;
+                matches[i] = null;
             }
             head = 0;
             size = 0;

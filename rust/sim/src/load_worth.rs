@@ -1,7 +1,7 @@
 //! What a hit with one of the loads of a weapon does to one target, in points of damage: the damage,
 //! and as shares of what the target has left the critical hits (Core pp.86-90), the injuries of its MechWarrior (p.117) and
 //! its destruction at once.
-use crate::aim_plan::{blast, blast_kills, lethal, HITS_PER_ROLL};
+use crate::aim_plan::{blast, blast_kills, hits_per_roll, lethal};
 use crate::combat::{consciousness_tn, prob_2d6, PhysTable};
 use crate::hex::Board;
 use crate::loads::Choice;
@@ -26,6 +26,7 @@ struct Place {
     lethal: bool,
     /// Worth of one roll for critical hits, in points.
     roll: f32,
+    leg: bool,
 }
 
 pub(crate) struct Worth {
@@ -101,7 +102,7 @@ impl Worth {
         let all = (scale * (t.total_armor() + t.internal.iter().map(|&x| u32::from(x)).sum::<u32>()) as f32).max(1.0);
         let mut w = Worth {
             flat: if let Choice::Flat(r) = choice { Some(r) } else { None },
-            all, places: Default::default(), legs: shares[LOC_LL] + shares[LOC_RL], tac: 0.0, injury: 0.0,
+            all, places: Default::default(), legs: if t.is_quad() { crate::quad6::leg_hit_frac(t, arc) } else { shares[LOC_LL] + shares[LOC_RL] }, tac: 0.0, injury: 0.0,
         };
         if w.flat.is_none() && !t.torso_cockpit() {
             // The next injury: it kills at six, and may knock the MechWarrior out.
@@ -117,6 +118,7 @@ impl Worth {
             at
         };
         for l in 0..8 {
+            w.places[l].leg = t.is_leg(l);
             let Some(at) = inward(l) else { continue };
             w.places[at].share += shares[l];
         }
@@ -127,16 +129,18 @@ impl Worth {
                 LOC_RT if arc == Arc::Rear => ARMOR_RTR,
                 _ => l,
             }];
-            p.left = p.armor + t.internal[l];
+            p.left = p.armor + crate::struct6::structure_points(t, l) as u8;
             p.lethal = lethal(t, l);
             if w.flat.is_none() {
                 // On a 12 a limb is blown off.
                 let limb = match l {
                     LOC_CT | LOC_LT | LOC_RT | LOC_HD => 0.0,
-                    LOC_LL | LOC_RL => LEG / 36.0,
+                    // Reinforced structure: no 12 is reached.
+                    _ if crate::struct6::check_mod(t) != 0 => 0.0,
+                    _ if t.is_leg(l) => LEG / 36.0,
                     _ => GUNS * crate::aiming::part(t, l) / 36.0,
                 };
-                p.roll = all * (HITS_PER_ROLL * critical(t, l, all, w.injury) + limb);
+                p.roll = all * (hits_per_roll(t) * critical(t, l, all, w.injury) + limb);
             }
         }
         let lucky = match arc { Arc::Left => LOC_LT, Arc::Right => LOC_RT, _ => LOC_CT };
@@ -158,7 +162,7 @@ impl Worth {
         let lands = if cover { 1.0 - self.legs } else { 1.0 };
         let mut sum = hits * f32::from(points) * lands;
         // Behind cover the shares of the legs count as nothing; a destroyed leg's go with them.
-        let places = self.places.iter().enumerate().filter(|(l, _)| !(cover && matches!(*l, LOC_LL | LOC_RL)));
+        let places = self.places.iter().enumerate().filter(|(_, p)| !(cover && p.leg));
         if let Some(roll) = self.flat {
             let open: f32 = places.filter(|(_, p)| p.armor < points).map(|(_, p)| p.share).sum();
             return sum + hits * roll * (open + 2.0 / 36.0);
@@ -184,8 +188,23 @@ impl Worth {
     }
 }
 
-/// Shares of the locations on the Punch or Kick Location Table (Core p.81).
-fn physical_shares(table: PhysTable, arc: Arc) -> [f32; 8] {
+/// Shares of the locations on the Punch or Kick Location Table (Core p.81), or a quad's (p.239).
+fn physical_shares(t: &Mech, table: PhysTable, arc: Arc) -> [f32; 8] {
+    if t.is_quad() {
+        if table == PhysTable::Kick {
+            return crate::wet6::kick_shares(t, arc);
+        }
+        // As `quad6::punch_location`.
+        let row = match arc {
+            Arc::Front => [LOC_RA, LOC_RT, LOC_CT, LOC_LT, LOC_LA, LOC_HD],
+            Arc::Rear => [LOC_RL, LOC_RT, LOC_CT, LOC_LT, LOC_LL, LOC_HD],
+            Arc::Left => [LOC_LT, LOC_LT, LOC_CT, LOC_LA, LOC_LL, LOC_HD],
+            Arc::Right => [LOC_RT, LOC_RT, LOC_CT, LOC_RA, LOC_RL, LOC_HD],
+        };
+        let mut s = [0.0; 8];
+        row.iter().for_each(|&l| s[l] += 1.0 / 6.0);
+        return s;
+    }
     let on: &[(usize, f32)] = match (table, arc) {
         (PhysTable::Kick, Arc::Left) => &[(LOC_LL, 6.0)],
         (PhysTable::Kick, Arc::Right) => &[(LOC_RL, 6.0)],
@@ -206,7 +225,7 @@ pub(crate) fn called_table(board: &Board, a: &Mech, t: &Mech, table: PhysTable, 
     }
     let arc = crate::los::combat_arc(board, a, t);
     let worth = |w: Worth| w.hit(points, 1.0, false, false);
-    worth(Worth::on(t, arc, crate::loads::COUNTED, physical_shares(table, arc), false)) - worth(Worth::new(t, arc, crate::loads::COUNTED))
+    worth(Worth::on(t, arc, crate::loads::COUNTED, physical_shares(t, table, arc), false)) - worth(Worth::new(t, arc, crate::loads::COUNTED))
 }
 
 #[cfg(test)]

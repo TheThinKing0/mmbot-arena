@@ -3,14 +3,17 @@ use super::*;
 
 const USAGE: &str = "\
 play game <start file> <bot 1> <bot 2> --data <MegaMek data folder> [--seed N] [--rounds N] [--log FILE]
+          [--loadouts draw]
 play batch <start file or folder> <bot 1> <bot 2> --data <MegaMek data folder> [--games N] [--seed N] [--rounds N]
-           [--threads N] [--out FILE]
+           [--threads N] [--out FILE] [--loadouts draw]
 play designs --data <MegaMek data folder>
 
 game     plays one game and prints the result. --log writes every action; `--log -` prints them.
 batch    plays --games games (default 20) over all start files and prints a table. The bots change sides after every
          game, with the same dice. --out writes one line a game.
 designs  lists the unit files that can play.
+
+--loadouts draw puts other munitions into some ammunition bins, by the seed; it needs the rule switch MUNITIONS.
 
 Bots: queen, council, starter. The default seed is 1 and the round limit 150.";
 
@@ -33,6 +36,9 @@ impl Options {
     fn data(&self) -> R<PathBuf> {
         let data = PathBuf::from(self.get("data").ok_or("--data must name MegaMek's data folder")?);
         if data.join("mekfiles").is_dir() { Ok(data) } else { Err(format!("{} has no folder mekfiles", data.display())) }
+    }
+    fn loadouts(&self) -> R<bool> {
+        match self.get("loadouts") { None => Ok(false), Some("draw") => Ok(true), Some(x) => Err(format!("--loadouts {x}: only `draw` is known")) }
     }
     /// The start and the two bots.
     fn three(&self) -> R<(&Path, [String; 2])> {
@@ -58,10 +64,10 @@ pub fn run() {
 }
 
 fn game() -> R<()> {
-    let o = Options::read(&["data", "seed", "rounds", "log"])?;
+    let o = Options::read(&["data", "seed", "rounds", "log", "loadouts"])?;
     let (path, bots) = o.three()?;
     let start = start::load(path, &o.data()?)?;
-    let setup = Setup { bots, seed: o.number("seed", 1)?, rounds: o.number("rounds", 150)?, log: o.get("log").is_some() };
+    let setup = Setup { bots, seed: o.number("seed", 1)?, rounds: o.number("rounds", 150)?, log: o.get("log").is_some(), loadouts: o.loadouts()? };
     let p = play(&start, &setup)?;
     let mut text = p.log.join("\n");
     text.push('\n');
@@ -81,7 +87,7 @@ fn game() -> R<()> {
 }
 
 fn batch() -> R<()> {
-    let o = Options::read(&["data", "seed", "rounds", "games", "threads", "out"])?;
+    let o = Options::read(&["data", "seed", "rounds", "games", "threads", "out", "loadouts"])?;
     let (path, bots) = o.three()?;
     let data = o.data()?;
     let mut files = vec![path.to_path_buf()];
@@ -95,6 +101,7 @@ fn batch() -> R<()> {
     let games: usize = o.number("games", 20)?;
     let threads: usize = o.number("threads", std::thread::available_parallelism().map_or(1, |n| n.get() / 2))?.max(1);
     let (seed, rounds): (u64, u32) = (o.number("seed", 1)?, o.number("rounds", 150)?);
+    let loadouts = o.loadouts()?;
     let mut file = match o.get("out") {
         Some(f) => Some(fs::File::create(f).map_err(|e| format!("{f}: {e}"))?),
         None => None,
@@ -112,7 +119,7 @@ fn batch() -> R<()> {
             let start = &starts[pair % starts.len()];
             let sides = if swap { [bots[1].clone(), bots[0].clone()] } else { bots.clone() };
             // At most 53 bits, so that spreadsheets keep every digit.
-            let setup = Setup { bots: sides, seed: mix(seed, pair as u64) >> 11, rounds, log: false };
+            let setup = Setup { bots: sides, seed: mix(seed, pair as u64) >> 11, rounds, log: false, loadouts };
             let p = play(start, &setup).unwrap_or_else(|note| Played { outcome: Outcome::Unresolved, rounds: 0, note, digest: 0, log: vec![], seconds: 0.0 });
             let result = match p.outcome { Outcome::Side(i) => (i + 1).to_string(), Outcome::Draw => "draw".into(), Outcome::Unresolved => "unresolved".into() };
             if let Some(f) = file.lock().unwrap().as_mut() {

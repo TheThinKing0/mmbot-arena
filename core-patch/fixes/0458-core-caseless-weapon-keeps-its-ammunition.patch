@@ -1,0 +1,193 @@
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -202,6 +202,11 @@ public abstract class RulesWeapons {
+         return true;
+     }
+ 
++    /** Whether a weapon of the unit cannot change between caseless and other ammunition. */
++    public boolean isCaselessFeedFixed(Entity entity) {
++        return false;
++    }
++
+     /** Whether a PPC capacitor in a breached location does nothing. */
+     public boolean isBreachedCapacitorInert(Entity entity) {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -285,6 +285,12 @@ public class CoreRulesWeapons extends RulesWeapons {
+         return (round.getBaseAmmo() == null) ? round : round.getBaseAmmo();
+     }
+ 
++    /** {@inheritDoc} Core p.192 */
++    @Override
++    public boolean isCaselessFeedFixed(Entity entity) {
++        return entity instanceof Mek;
++    }
++
+     /** {@inheritDoc} Core p.127 */
+     @Override
+     public boolean isBreachedCapacitorInert(Entity entity) {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -5513,6 +5513,11 @@ public abstract class Entity extends TurnOrdered
+         WeaponType weaponType = mounted.getType();
+         AmmoType ammoType = mountedAmmo.getType();
+ 
++        if ((mounted.getLinkedAmmo() != null) && Game.rulesManager.getRulesWeapons().isCaselessFeedFixed(this)
++              && (isCaseless(mounted.getLinkedAmmo().getType()) != isCaseless(ammoType))) {
++            return false;
++        }
++
+         if (mountedAmmo.isAmmoUsable() &&
+             !weaponType.hasFlag(WeaponType.F_ONE_SHOT) &&
+             (ammoType.getAmmoType() == weaponType.getAmmoType()) &&
+@@ -5552,6 +5557,10 @@ public abstract class Entity extends TurnOrdered
+         return loadWeapon(mounted, mountedAmmo);
+     }
+ 
++    private static boolean isCaseless(AmmoType ammoType) {
++        return ammoType.getMunitionType().contains(AmmoType.Munitions.M_CASELESS);
++    }
++
+     /**
+      * @return True when this unit has fired a weapon has been fired this turn.
+      */
+--- /dev/null
++++ b/megamek/unittests/megamek/common/units/CaselessFeedTest.java
+@@ -0,0 +1,136 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.units;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertSame;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++
++/** Core p.192: a weapon that uses caseless ammunition uses no other */
++class CaselessFeedTest {
++    private final RulesManager previousRules = Game.rulesManager;
++    private Entity unit;
++    private WeaponMounted gun;
++    private AmmoMounted caseless;
++    private AmmoMounted standard;
++
++    @BeforeAll
++    static void initializeEquipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private static AmmoType caselessRound() {
++        AmmoType plain = (AmmoType) EquipmentType.get("ISAC10 Ammo");
++        return AmmoType.getMunitionsFor(plain.getAmmoType()).stream()
++              .filter(round -> (round.getBaseAmmo() == plain)
++                    && round.getMunitionType().contains(AmmoType.Munitions.M_CASELESS))
++              .findFirst().orElseThrow();
++    }
++
++    /** An AC/10 with one bin of each kind */
++    private void load(String rules, Entity entity, int location) throws Exception {
++        new Game().initializeRulesManager(rules);
++        unit = entity;
++        gun = (WeaponMounted) unit.addEquipment(EquipmentType.get("ISAC10"), location);
++        caseless = (AmmoMounted) unit.addEquipment(caselessRound(), location);
++        standard = (AmmoMounted) unit.addEquipment(EquipmentType.get("ISAC10 Ammo"), location);
++    }
++
++    @Test
++    void coreNoChangeOfBin() throws Exception {
++        load(OptionsConstants.RULES_CORE, new BipedMek(), Mek.LOC_RIGHT_TORSO);
++        gun.setLinked(caseless);
++        assertFalse(unit.loadWeapon(gun, standard));
++        assertSame(caseless, gun.getLinked());
++        gun.setLinked(standard);
++        assertFalse(unit.loadWeapon(gun, caseless));
++        assertSame(standard, gun.getLinked());
++    }
++
++    @Test
++    void coreAnEmptyOrDestroyedBinIsNotReplacedByStandardRounds() throws Exception {
++        load(OptionsConstants.RULES_CORE, new BipedMek(), Mek.LOC_RIGHT_TORSO);
++        gun.setLinked(caseless);
++        caseless.setShotsLeft(0);
++        unit.loadWeaponWithSameAmmo(gun);
++        assertSame(caseless, gun.getLinked());
++        caseless.setDestroyed(true);
++        unit.loadWeaponWithSameAmmo(gun);
++        assertSame(caseless, gun.getLinked());
++    }
++
++    @Test
++    void coreASecondCaselessBinIsUsed() throws Exception {
++        load(OptionsConstants.RULES_CORE, new BipedMek(), Mek.LOC_RIGHT_TORSO);
++        AmmoMounted second = (AmmoMounted) unit.addEquipment(caselessRound(), Mek.LOC_LEFT_TORSO);
++        gun.setLinked(caseless);
++        caseless.setShotsLeft(0);
++        unit.loadWeaponWithSameAmmo(gun);
++        assertSame(second, gun.getLinked());
++    }
++
++    @Test
++    void coreTwoWeaponsWithABinEach() throws Exception {
++        load(OptionsConstants.RULES_CORE, new BipedMek(), Mek.LOC_RIGHT_TORSO);
++        WeaponMounted other = (WeaponMounted) unit.addEquipment(EquipmentType.get("ISAC10"), Mek.LOC_LEFT_TORSO);
++        gun.setLinked(null);
++        other.setLinked(null);
++        assertTrue(unit.loadWeapon(gun, caseless) && unit.loadWeapon(other, standard));
++    }
++
++    @Test
++    void totalWarfareAndVehiclesAreUnchanged() throws Exception {
++        load(OptionsConstants.RULES_TW, new BipedMek(), Mek.LOC_RIGHT_TORSO);
++        gun.setLinked(caseless);
++        assertTrue(unit.loadWeapon(gun, standard));
++        load(OptionsConstants.RULES_CORE, new Tank(), Tank.LOC_FRONT);
++        gun.setLinked(caseless);
++        assertTrue(unit.loadWeapon(gun, standard));
++    }
++}

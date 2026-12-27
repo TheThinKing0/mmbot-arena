@@ -3,8 +3,30 @@
 // 3 the mean of the two in log odds, 4 the fitted score's log odds, on a straight scale to +-6: the mean without the pull of the tails. Same answer whichever Mek asks, opposite for the other side.
 use super::*;
 use bot_sim::{los, mech::Mech};
+use search_plan::Network;
 
 include!("position_score_weights.rs");
+include!("round_limit_weights.rs");
+
+/// The ordinary search has just simulated the current round. Longer horizons
+/// take the original path exactly, including the selected score variant.
+pub fn at_limit(s: &PublicState, team: u8, clock: round_limit::Clock) -> Option<f64> {
+    let k = clock.after as usize;
+    if k > LIMIT.len() { return None; }
+    let bv = clock.tally(&s.mechs);
+    let result = f64::from(bv.result());
+    let v = if k == 0 || bv.left.contains(&0) {
+        result
+    } else {
+        let features = terms(s).into_iter().chain([result, bv.gap()]);
+        let z = features.zip(LIMIT[k-1]).map(|(x, w)| x*w).sum::<f64>();
+        (0.5*z).tanh()
+    };
+    Some(if team == 0 { v } else { -v })
+}
+mod network {
+    include!("position_network.rs");
+}
 
 thread_local! { static ON: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) }; }
 /// `wide_leaf` fitted to results by one scale: a lead of 0.1 wins 68% of games, not 55%.
@@ -130,13 +152,202 @@ fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
 /// Log odds that side 0 wins.
 pub fn log_odds(s: &PublicState) -> f64 {
     let (logs, means) = sides(s);
-    (0..LOGS).map(|k| LOG_WEIGHTS[k].0 * ((logs[0][k] + LOG_WEIGHTS[k].1) / (logs[1][k] + LOG_WEIGHTS[k].1)).ln()).sum::<f64>()
-        + (0..MEANS).map(|k| MEAN_WEIGHTS[k] * (means[0][k] - means[1][k])).sum::<f64>()
+    fitted(&terms_from(&logs, &means))
 }
+
+fn fitted(x: &[f64; LOGS + MEANS]) -> f64 {
+    (0..LOGS).map(|k| LOG_WEIGHTS[k].0 * x[k]).sum::<f64>()
+        + (0..MEANS).map(|k| MEAN_WEIGHTS[k] * x[k + LOGS]).sum::<f64>()
+}
+
+/// What the weights multiply, for side 0: the logarithms of the ratios, then the differences of the averages. `log_odds` is their sum
+/// by `LOG_WEIGHTS` and `MEAN_WEIGHTS`.
+pub fn terms(s: &PublicState) -> [f64; LOGS + MEANS] {
+    let (logs, means) = sides(s);
+    terms_from(&logs, &means)
+}
+
+fn terms_from(logs: &[[f64; LOGS]; 2], means: &[[f64; MEANS]; 2]) -> [f64; LOGS + MEANS] {
+    std::array::from_fn(|k| if k < LOGS { ((logs[0][k] + LOG_WEIGHTS[k].1) / (logs[1][k] + LOG_WEIGHTS[k].1)).ln() } else { means[0][k - LOGS] - means[1][k - LOGS] })
+}
+pub fn weights() -> [f64; LOGS + MEANS] { std::array::from_fn(|k| if k < LOGS { LOG_WEIGHTS[k].0 } else { MEAN_WEIGHTS[k - LOGS] }) }
+
+thread_local! { static KEPT: std::cell::RefCell<Option<(u32, [f64; LOGS + MEANS])>> = const { std::cell::RefCell::new(None) }; }
+/// From now on this thread adds up the terms of every position it scores, as the scoring side sees them: for the audit, which fits
+/// other weights to them. Nothing is kept unless this was called.
+pub fn keep_terms() { KEPT.with(|k| *k.borrow_mut() = Some((0, [0.0; LOGS + MEANS]))); }
+/// Positions scored since `keep_terms` and the sums of their terms; keeping ends.
+pub fn kept_terms() -> (u32, [f64; LOGS + MEANS]) { KEPT.with(|k| k.borrow_mut().take()).unwrap_or((0, [0.0; LOGS + MEANS])) }
 
 /// Chance of winning minus chance of losing for `team`, on the scale of a finished playout (1 and -1).
 pub fn score(s: &PublicState, team: u8) -> f64 {
-    let z = log_odds(s);
-    let v = (0.5 * z).tanh();
+    score_with(s, team, search_plan::network())
+}
+
+pub(super) fn score_with(s: &PublicState, team: u8, mode: Network) -> f64 {
+    let x = terms(s);
+    KEPT.with(|k| if let Some((n, sum)) = &mut *k.borrow_mut() {
+        let sign = if team == 0 { 1.0 } else { -1.0 };
+        *n += 1;
+        for (total, term) in sum.iter_mut().zip(x) { *total += sign * term; }
+    });
+    let v = score_terms(&x, mode);
     if team == 0 { v } else { -v }
+}
+
+fn score_terms(x: &[f64; LOGS + MEANS], mode: Network) -> f64 {
+    match mode {
+        Network::Off => (fitted(x) * 0.5).tanh(),
+        Network::Alone => (network::log_odds(x) * 0.5).tanh(),
+        Network::MeanOdds => ((fitted(x) + network::log_odds(x)) * 0.25).tanh(),
+        Network::MeanChance => ((fitted(x) * 0.5).tanh() + (network::log_odds(x) * 0.5).tanh()) * 0.5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, hint::black_box, io::{BufWriter, Write}, time::Instant};
+    #[test]
+    fn clock_uses_starting_bv_and_only_the_remaining_rounds() {
+        let mut a = Mech::from_template(1, 0, 0);
+        let mut b = Mech::from_template(2, 1, 0);
+        let mut gone = Mech::from_template(3, 1, 0);
+        a.pos = Coord::new(3, 3);
+        b.pos = Coord::new(3, 8);
+        a.bv = 1;
+        b.bv = 5000;
+        gone.alive = false;
+        let s = PublicState { board: Board::new_flat(16, 17), mechs: vec![a,b,gone], order: vec![], focus: [None; 2] };
+        let clock = |k| round_limit::Clock::new(k, [1000, 950, 50].into_iter(), 3).unwrap();
+        assert_eq!(at_limit(&s, 0, clock(0)), Some(1.0));
+        assert_eq!(at_limit(&s, 1, clock(0)), Some(-1.0));
+        let draw = round_limit::Clock::new(0, [1000, 951, 49].into_iter(), 3).unwrap();
+        assert_eq!(at_limit(&s, 1, draw), Some(0.0));
+        for k in 1..=15 {
+            let v = at_limit(&s, 0, clock(k)).unwrap();
+            assert!(v.abs() < 1.0);
+            assert_eq!(at_limit(&s, 1, clock(k)), Some(-v));
+        }
+        assert_eq!(at_limit(&s, 0, clock(16)), None);
+        assert_eq!(at_limit(&s, 0, clock(u32::MAX)), None);
+
+        // The league control uses the release plan in the very same game.
+        // The reader and all its parallel continuations get the same clock.
+        let normal = wide_leaf(&s, 0, wide_cfg());
+        round_limit::set(Some(clock(0)));
+        let before = search_plan::swap(Some(search_plan::parse(search_plan::OWN)));
+        assert_eq!(wide_leaf(&s, 0, wide_cfg()), normal);
+        for q in [false, true] {
+            let plan = if q {
+                queen_plan::parse(&format!("{};limit=1", queen_plan::BUNDLE)).search
+            } else {
+                search_plan::parse(&format!("{};limit=1", search_plan::OWN))
+            };
+            search_plan::set(plan);
+            round_limit::set(None);
+            assert_eq!(wide_leaf(&s, 0, wide_cfg()), normal);
+            round_limit::set(Some(clock(10_000)));
+            assert_eq!(wide_leaf(&s, 0, wide_cfg()), normal);
+            round_limit::set(Some(clock(0)));
+            assert_eq!(parallel_map(3, &s.board, |_| wide_leaf(&s, 0, wide_cfg())), [1.0; 3]);
+            round_limit::set(Some(clock(1)));
+            assert_eq!(wide_leaf(&s, 0, wide_cfg()), at_limit(&s, 0, clock(1)).unwrap());
+        }
+        round_limit::set(None);
+        search_plan::swap(before);
+    }
+    #[test]
+    fn the_terms_by_their_weights_are_the_log_odds() {
+        let (mut a, mut b) = (Mech::from_template(1, 0, 0), Mech::from_template(2, 1, 0));
+        (a.pos, b.pos, a.heat) = (Coord::new(3, 3), Coord::new(3, 8), 9);
+        b.armor[1] /= 2;
+        let s = PublicState { board: Board::new_flat(16, 17), mechs: vec![a, b], order: vec![], focus: [None; 2] };
+        let by = |x: [f64; LOGS + MEANS]| x.iter().zip(weights()).map(|(x, w)| x * w).sum::<f64>();
+        let sum = by(terms(&s));
+        assert!((sum - log_odds(&s)).abs() < 1e-9 && sum != 0.0, "{sum} {}", log_odds(&s));
+        // Kept terms are those of the scoring side: side 1 sees the opposite of side 0.
+        keep_terms();
+        let v = score(&s, 1);
+        let (n, kept) = kept_terms();
+        assert_eq!(n, 1);
+        assert!((by(kept) + sum).abs() < 1e-9 && (v + (0.5 * sum).tanh()).abs() < 1e-12);
+        score(&s, 0);
+        assert_eq!(kept_terms().0, 0);
+    }
+
+    #[test]
+    fn both_seats_and_all_three_network_scores() {
+        let before = search_plan::swap(Some(search_plan::parse("net=3")));
+        let mut units = fixture(4);
+        units.mechs[0].gyro_hits = 1;
+        let x = terms(&units);
+        let a = fitted(&x) * 0.5;
+        let b = network::log_odds(&x) * 0.5;
+        assert!(b.abs() > 0.01 && (a - b).abs() > 0.0001);
+        assert_eq!(network::log_odds(&x.map(|v| -v)), -2.0 * b);
+        for (key, expected) in [("net=1", b.tanh()), ("net=2", ((a + b) * 0.5).tanh()),
+                                ("net=3", (a.tanh() + b.tanh()) * 0.5)] {
+            let q = crate::queen_plan::parse(&format!("{};{key}", crate::queen_plan::BUNDLE));
+            let _seat = q.enter();
+            assert_eq!(wide_leaf(&units, 0, wide_cfg()), expected);
+            assert_eq!(wide_leaf(&units, 1, wide_cfg()), -expected);
+        }
+        assert_eq!(search_plan::network(), Network::MeanChance);
+        assert_eq!(search_plan::parse("net=0"), search_plan::SHIPPED);
+        assert!(std::panic::catch_unwind(|| search_plan::parse("net=4")).is_err());
+        search_plan::swap(before);
+    }
+
+    #[test]
+    #[ignore = "reads held terms and writes Rust logits for the offline Python comparison"]
+    fn network_held_logits() {
+        const WIDTH: usize = (LOGS + MEANS) * 8;
+        let bytes = fs::read(std::env::var_os("NET_HELD_TERMS").unwrap()).unwrap();
+        let mut out = BufWriter::new(fs::File::create(std::env::var_os("NET_HELD_LOGITS").unwrap()).unwrap());
+        let rows = bytes.chunks_exact(WIDTH);
+        assert!(rows.remainder().is_empty() && rows.len() > 0);
+        for row in rows {
+            let x = std::array::from_fn(|i| f64::from_le_bytes(row[8 * i..8 * (i + 1)].try_into().unwrap()));
+            for value in [fitted(&x), network::log_odds(&x)] {
+                out.write_all(&value.to_le_bytes()).unwrap();
+            }
+        }
+        out.flush().unwrap();
+    }
+
+    fn fixture(size: usize) -> PublicState {
+        let mechs = (0..2).flat_map(|team| (0..size).map(move |i| {
+            let mut m = Mech::from_template((team * size + i + 1) as u8, team as u8, 0);
+            m.pos = Coord::new(1 + i as i16 * 2, 3 + team as i16 * 5);
+            m
+        })).collect();
+        PublicState { board: Board::new_flat(16, 17), mechs, order: vec![], focus: [None; 2] }
+    }
+
+    #[test]
+    #[ignore = "run in the isolated timing slot"]
+    fn network_call_time() {
+        for size in [1, 2, 4, 8] {
+            let mut state = fixture(size);
+            state.mechs[0].heat = 9;
+            let x = terms(&state);
+            for repeat in 0..6 {
+                let mut modes = [Network::Off, Network::Alone, Network::MeanOdds, Network::MeanChance];
+                modes.rotate_left(repeat % 4);
+                for mode in modes {
+                    let start = Instant::now();
+                    for _ in 0..2048 {
+                        black_box(score_with(black_box(&state), 0, mode));
+                    }
+                    println!("{size}v{size} {repeat} {mode:?} {:.3} us", start.elapsed().as_secs_f64() * 1e6 / 2048.0);
+                }
+                let start = Instant::now();
+                for _ in 0..32768 {
+                    black_box(network::log_odds(black_box(&x)));
+                }
+                println!("{size}v{size} {repeat} inference {:.3} us", start.elapsed().as_secs_f64() * 1e6 / 32768.0);
+            }
+        }
+    }
 }

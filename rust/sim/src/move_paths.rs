@@ -2,7 +2,7 @@
 //! more level one can save piloting rolls (pp.45-46, 51, 113). The menu keeps every path not dominated on mode,
 //! modifier band and rolls.
 use crate::hex::{opposite_facing, rotate_facing, Board, Coord};
-use crate::mech::{Mech, MoveMode, LOC_CT, LOC_HD, LOC_LL, LOC_RA, LOC_RL, LOC_RT};
+use crate::mech::{Mech, MoveMode, LOC_CT, LOC_HD, LOC_RA, LOC_RT};
 use crate::movement::{ordinary_step, reverse_allowed, MoveCandidate, RunPath};
 use crate::move_window::Seed;
 use std::cell::RefCell;
@@ -13,14 +13,14 @@ const HAZ_CAP: u8 = 15;
 
 /// An unbreached location above the legs without armour, which floods when the whole 'Mech is submerged (Core p.127).
 pub fn bare_upper(m: &Mech) -> bool {
-    (LOC_HD..=LOC_RA).any(|l| m.internal[l] > 0 && !m.hull_breached(l)
+    (LOC_HD..=LOC_RA).any(|l| m.internal[l] > 0 && !m.hull_breached(l) && !m.is_leg(l)
         && (m.armor[l] == 0 || ((LOC_CT..=LOC_RT).contains(&l) && m.armor[l + 7] == 0)))
 }
 
 /// True if `m`, standing in water of `depth`, has a submerged location without armour (Core p.127; Depth 1: legs,
 /// Depth 2+: any).
 pub fn floods_standing(m: &Mech, depth: u8) -> bool {
-    depth > 0 && ([LOC_LL, LOC_RL].into_iter().any(|l| m.armor[l] == 0 && !m.leg_unusable(l))
+    depth > 0 && (crate::quad6::bare_leg(m)
         || (depth >= 2 && bare_upper(m)))
 }
 
@@ -55,7 +55,7 @@ pub fn path_psrs(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
     if (mv.end_prone && mech.prone) || !matches!(mv.mode, MoveMode::Walk | MoveMode::Run) {
         return 0;
     }
-    let stripped = [LOC_LL, LOC_RL].into_iter().any(|leg| mech.armor[leg] == 0 && !mech.leg_unusable(leg));
+    let stripped = crate::quad6::bare_leg(mech);
     let upper = deep && bare_upper(mech);
     let mut n = 0u8;
     let mut prior = mech.pos;
@@ -191,7 +191,9 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
     if seed.start_mp > budget {
         return;
     }
-    let stripped = [LOC_LL, LOC_RL].into_iter().any(|leg| mech.armor[leg] == 0 && !mech.leg_unusable(leg));
+    let shifts = crate::quad6::shifts(mech);
+    let trips = !walking && !mech.is_quad(); // in mud (Core pp.124, 239)
+    let stripped = crate::quad6::bare_leg(mech);
     let breach_run = crate::game_rules::on(crate::game_rules::RUN_FLOODS_LEG);
     let upper = crate::game_rules::on(crate::game_rules::ENTRY_FLOODS) && bare_upper(mech);
     let width = board.width as usize;
@@ -229,7 +231,7 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
             let here = Coord::new((h % width) as i16, (h / width) as i16);
             let cur = board.hexes[h];
             if mp < budget as usize {
-                let turned = !walking && crate::ground::muddy(cur);
+                let turned = trips && crate::ground::muddy(cur);
                 let haz = if turned && !l.turned { l.haz.saturating_add(1).min(HAZ_CAP) } else { l.haz };
                 for df in [-1i8, 1] {
                     let nf = rotate_facing(fac, df);
@@ -237,11 +239,17 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
                         Label { mp: l.mp + 1, path: l.path.turn(mp, df), haz, turned, ..l });
                 }
             }
-            for step_back in [false, true] {
+            // Ahead, behind, then the lateral shifts of a quad.
+            for way in 0..2 + shifts.len() {
+                let shift = way.checked_sub(2).map(|k| shifts[k]);
+                let step_back = shift.map_or(way == 1, |s| s.back);
                 if step_back && !walking {
                     continue;
                 }
-                let next = here.neighbor(if step_back { opposite_facing(fac) } else { fac });
+                let next = match shift {
+                    None => here.neighbor(if step_back { opposite_facing(fac) } else { fac }),
+                    Some(s) => s.to(here, fac),
+                };
                 if !board.in_bounds(next) {
                     continue;
                 }
@@ -254,7 +262,7 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
                     continue;
                 }
                 let Some(cost) = ordinary_step(cur, to, seed.max_elev, mech) else { continue };
-                let nmp = l.mp.saturating_add(cost);
+                let nmp = l.mp.saturating_add(cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 });
                 if nmp > budget {
                     continue;
                 }
@@ -277,7 +285,11 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, walk
                 if upper && to.water >= 2 {
                     haz = haz.saturating_add(CERTAIN_FALL);
                 }
-                let np = if step_back { l.path.backward(mp) } else { l.path.forward(mp) };
+                let np = match shift {
+                    None if step_back => l.path.backward(mp),
+                    None => l.path.forward(mp),
+                    Some(s) => s.extend(l.path, mp),
+                };
                 let fire = l.fire.saturating_add(u8::from(to.fire != 0));
                 insert(s, (ni * 6 + fac as usize) * 2 + usize::from(step_back),
                     Label { mp: nmp, hexes: nh, haz: haz.min(HAZ_CAP), fire, water: l.water || to.water > 0, turned: false, path: np });
@@ -382,7 +394,7 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
                         let c = MoveCandidate {
                             dest, facing, mode, hexes_moved: l.hexes, mp_spent: base + l.mp, heat,
                             attempt_stand: seed.standing_up, end_prone: false, entered_water: l.water,
-                            run_path: l.path, boost,
+                            run_path: l.path, boost, x6: Default::default(),
                         };
                         s.fresh.push((st, key, c, beaten, dk));
                     }
@@ -399,7 +411,7 @@ pub(crate) fn append(board: &Board, mech: &Mech, occupied_enemy: &[bool], occupi
                                         x.charges.push(MoveCandidate {
                                             dest, facing, mode, hexes_moved: l.hexes, mp_spent: base + l.mp, heat,
                                             attempt_stand: seed.standing_up, end_prone: false, entered_water: l.water,
-                                            run_path: l.path, boost,
+                                            run_path: l.path, boost, x6: Default::default(),
                                         });
                                     }
                                 }

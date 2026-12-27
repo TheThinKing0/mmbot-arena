@@ -134,6 +134,12 @@ fn unit_sight(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech,last_split:
     let air=crate::charge_dfa::air_level(board,b).filter(|_|crate::attack_rules::on(crate::attack_rules::AIRBORNE_IS_DRY));
     sight_x(board,a.pos,a.prone,b.pos,b.prone && air.is_none(),a.id < b.id,last_split,air)
 }
+/// The end of the split part of `combat_los`'s line that it chose; `None` without a split.
+pub(crate) fn chosen_side(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech)->Option<Coord> {
+    let mut split=None;
+    unit_sight(board,a,b,&mut split);
+    split
+}
 pub fn combat_arc_candidate(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech)->Arc {
     let mut final_split=None;
     unit_sight(board,a,b,&mut final_split);
@@ -147,8 +153,7 @@ pub fn combat_arc_candidate(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Me
 pub(crate) fn smoke_on_line(board:&Board,a:&crate::mech::Mech,b:&crate::mech::Mech,from:Coord,range:i32)->i32 {
     if a.pos==b.pos { return 0; }
     let mut steps=[InterveningStep{primary:a.pos,alt:None};64];
-    let n=intervening_hexes(a.pos,b.pos,&mut steps);
-    let steps=&steps[..n];
+    let steps=intervening_hexes(a.pos,b.pos,&mut steps);
     let near=|c:Coord| if board.in_bounds(c) && from.distance(c)<=range { crate::probe::smoke(board.get(c)) } else { 0 };
     if steps.iter().all(|s| near(s.primary)==0 && s.alt.map_or(true,|c| near(c)==0)) { return 0; }
     let air=crate::charge_dfa::air_level(board,b).filter(|_|crate::attack_rules::on(crate::attack_rules::AIRBORNE_IS_DRY));
@@ -218,12 +223,12 @@ pub fn left_better(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,
     let a_top=a_floor+2;
     let t_top=t_floor+1;
     let mut steps=[InterveningStep{primary:Coord::new(0,0),alt:None};64];
-    let n=intervening_hexes(attacker,target,&mut steps);
+    let steps=intervening_hexes(attacker,target,&mut steps);
     let (ax,ay)=attacker.to_world();
     let (tx,ty)=target.to_world();
     let (dx,dy)=(tx-ax,ty-ay);
     let (mut lt,mut rt)=(0i64,0i64);
-    for step in &steps[..n] {
+    for step in steps.iter() {
         let Some(alt)=step.alt else { continue };
         let (px,py)=step.primary.to_world();
         // y grows downward: a negative cross product is on the attacker's left.
@@ -429,12 +434,19 @@ fn arc_of(bits: u32) -> Arc {
 /// Arc of `origin` (facing `facing`) that holds the hex `other`.
 #[inline]
 pub fn relative_arc(origin: Coord, facing: u8, other: Coord) -> Arc {
+    relative_arcs(origin, [facing], other)[0]
+}
+
+/// All facings of the same pair share one table word. A salvo needs six,
+/// and its compressed cache key needs just the three possible torso facings.
+#[inline]
+pub fn relative_arcs<const N: usize>(origin: Coord, facings: [u8; N], other: Coord) -> [Arc; N] {
     if origin == other {
-        return Arc::Front;
+        return [Arc::Front; N];
     }
     match kept_arcs(origin, other) {
-        Some(kept) => arc_of(kept >> (2 * (facing % 6))),
-        None => relative_arc_made(origin, facing, other),
+        Some(kept) => facings.map(|f| arc_of(kept >> (2 * (f % 6)))),
+        None => facings.map(|f| relative_arc_made(origin, f, other)),
     }
 }
 
@@ -621,7 +633,9 @@ mod table_checks {
     fn arcs_and_zones_from_the_table_are_the_calculated_ones() {
         for ox in -3..68i16 { for oy in -3..68i16 { for tx in -3..68i16 { for ty in (-3..68i16).step_by(3) {
             let (origin, other) = (Coord::new(ox, oy), Coord::new(tx, ty + (ox + oy + tx).rem_euclid(3)));
+            let arcs = relative_arcs(origin, [0, 1, 2, 3, 4, 5], other);
             for facing in 0..6u8 {
+                assert_eq!(arcs[facing as usize], relative_arc(origin, facing, other));
                 assert_eq!(relative_arc(origin, facing, other), relative_arc_made(origin, facing, other), "{origin:?} {facing} {other:?}");
                 if origin != other {
                     let rel = origin.relative_angle_deg(facing, other);

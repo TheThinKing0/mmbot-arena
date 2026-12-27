@@ -3,16 +3,31 @@
 use crate::mech::{CritSlot, Mech};
 use crate::game_rules;
 
-/// The anti-missile systems of `m` whose arc covers an attack from `from`, as a mask over `Mech::ams` (Core p.206).
+/// The anti-missile systems of `m` whose arc covers an attack from `from`, as a mask over `Mech::ams` (Core p.206). A raised
+/// shield bars those behind it that face the front (p.195).
 pub fn ams_covering(m: &Mech, from: crate::hex::Coord) -> u8 {
-    m.ams.iter().enumerate().filter(|(_, x)| m.ams_works(x)
-        && crate::los::weapon_in_arc(m.pos, m.facing, m.torso_twist, usize::from(x.loc), x.rear, from)).fold(0, |s, (k, _)| s | 1 << k)
+    let arc = |loc: usize| if m.is_quad() && m.is_leg(loc) { crate::mech::LOC_LL } else { loc };
+    m.ams.iter().enumerate().filter(|(_, x)| m.ams_works(x) && (x.rear || !crate::melee6::barred(m, usize::from(x.loc)))
+        && crate::los::weapon_in_arc(m.pos, m.facing, m.torso_twist, arc(usize::from(x.loc)), x.rear, from)).fold(0, |s, (k, _)| s | 1 << k)
 }
 
 /// Core p.206: each system engages up to two attacks that it covers, and one attack meets one system. Of the attacks (index,
 /// expected damage, systems that cover it) the worst go first; a system gives an attack up if another one can take it.
-pub fn engaged(mut attacks: Vec<(usize, f32, u8)>) -> Vec<usize> {
-    fn place(k: usize, attacks: &[(usize, f32, u8)], held: &mut [Vec<usize>; crate::mech::MAX_AMS], seen: &mut u8) -> bool {
+pub fn engaged(attacks: Vec<(usize, f32, u8)>) -> Vec<usize> {
+    assigned(attacks).into_iter().map(|e| e.index).collect()
+}
+
+/// One attack and the system that engages it, as a place in the mask of `special6::ams_covering`; `covers` is that mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Engagement {
+    pub index: usize,
+    pub system: u8,
+    pub covers: u8,
+}
+
+/// `engaged` with the system of each attack.
+pub fn assigned(mut attacks: Vec<(usize, f32, u8)>) -> Vec<Engagement> {
+    fn place(k: usize, attacks: &[(usize, f32, u8)], held: &mut [Vec<usize>; 8], seen: &mut u8) -> bool {
         for s in 0..held.len() {
             if attacks[k].2 >> s & 1 == 0 || *seen >> s & 1 == 1 {
                 continue;
@@ -32,29 +47,31 @@ pub fn engaged(mut attacks: Vec<(usize, f32, u8)>) -> Vec<usize> {
         false
     }
     attacks.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut held: [Vec<usize>; crate::mech::MAX_AMS] = Default::default();
-    (0..attacks.len()).filter(|&k| place(k, &attacks, &mut held, &mut 0)).map(|k| attacks[k].0).collect()
+    let mut held: [Vec<usize>; 8] = Default::default();
+    for k in 0..attacks.len() {
+        place(k, &attacks, &mut held, &mut 0);
+    }
+    held.iter().enumerate()
+        .flat_map(|(s, h)| h.iter().map(move |&k| (s, k)))
+        .map(|(s, k)| Engagement { index: attacks[k].0, system: s as u8, covers: attacks[k].2 })
+        .collect()
 }
 
 /// Core pp.95, 206: every AMS use spends its round and heat at once, in attack order, before any attack resolves.
 /// Returns per pending attack whether it is intercepted.
 pub fn allot_ams<T>(mechs: &mut [Mech], pending: &[T], target: impl Fn(&T) -> usize,
-                    threats: &[Vec<usize>]) -> Option<Vec<bool>> {
+                    threats: &[Vec<Engagement>]) -> Option<Vec<bool>> {
     if !game_rules::on(game_rules::AMS_ROUND_FIRED) {
         return None;
     }
     let mut out = vec![false; pending.len()];
     for (index, hit) in pending.iter().enumerate() {
         let t = target(hit);
-        if !threats[t].contains(&index) {
-            continue;
-        }
+        let Some(e) = threats[t].iter().find(|e| e.index == index) else { continue };
         let d = &mut mechs[t];
-        if !d.has_ams() || d.ams_ammo == 0 || d.ams_shots_this_turn >= 2 * d.num_ams() || d.shutdown || d.pilot_unconscious {
+        if d.shutdown || d.pilot_unconscious || !crate::special6::engage(d, e) {
             continue;
         }
-        d.consume_ams_round();
-        d.weapon_heat_this_turn = d.weapon_heat_this_turn.saturating_add(1);
         d.ams_shots_this_turn += 1;
         out[index] = true;
     }
@@ -287,10 +304,11 @@ pub fn console_deferred(m: &mut Mech, rng: &mut crate::rng::Rng) -> bool {
 }
 
 /// Recovery rolls per warrior in slot order, then the role swap.
-pub fn console_wakeup(m: &mut Mech, rng: &mut crate::rng::Rng) -> bool {
+pub fn console_wakeup(m: &mut Mech, switches: crate::equipment_switches::EquipmentSwitches, rng: &mut crate::rng::Rng) -> bool {
     if !has_console(m) {
         return false;
     }
+    let mut woke = [false; 2];
     for role in seats(m) {
         let mut w = member(m, role);
         // no roll in the round of the knock-out
@@ -302,16 +320,22 @@ pub fn console_wakeup(m: &mut Mech, rng: &mut crate::rng::Rng) -> bool {
         }
         if m.alive && w.hits < 6 && w.unconscious && rng.roll_2d6() >= crate::combat::consciousness_tn(w.hits) {
             w.unconscious = false;
+            woke[usize::from(role == 1)] = true;
         }
         set_member(m, role, w);
     }
     settle_crew(m);
+    let mut pilot = 0;
     if m.alive && swap_roles(m) {
+        pilot = 1;
         let p = member(m, 0);
         set_member(m, 0, m.crew2);
         m.crew2 = p;
         m.console_seat = !m.console_seat;
         game_rules::count(game_rules::C_CONSOLE_SWAP);
+    }
+    if woke[pilot] {
+        crate::steps6::woke(m, switches);
     }
     true
 }
@@ -326,11 +350,11 @@ pub fn swap_roles(m: &Mech) -> bool {
 /// hands working, +2 per damaged arm actuator. Damage tons / 5; the target rolls.
 pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8) -> Option<i32> {
     use crate::mech::{LOC_CT, LOC_LA, LOC_RA};
-    if !game_rules::on(game_rules::CLUB_ATTACKS) || a.arms_reversed || a.pos.distance(t.pos) != 1 {
+    if !game_rules::on(game_rules::CLUB_ATTACKS) || a.is_quad() || a.arms_reversed || a.pos.distance(t.pos) != 1 {
         return None;
     }
     for (k, loc) in [(0usize, LOC_LA), (1, LOC_RA)] {
-        if a.internal[loc] == 0 || a.hull_breached(loc) || a.arm_fired_this_turn[k] || a.arm_shoulder_hit[k]
+        if a.internal[loc] == 0 || crate::melee6::barred(a, loc) || a.hull_breached(loc) || a.arm_fired_this_turn[k] || a.arm_shoulder_hit[k]
             || !(a.arm_has_hand[k] || a.claw[k]) {
             return None;
         }
@@ -354,7 +378,7 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
         + t.tmm() - if t.prone { 2 } else { 0 }
         + crate::combat::contact_modifier(board, a, t, crate::combat::Contact::Weapon)?
         + crate::probe::target_cover(board, a, t)
-        + actuators;
+        + actuators + crate::gear6::both_arms_mod(a);
     // above 12 still counts for the turn list, as for the other physical attacks
     if tn > 12 && !game_rules::physical_no_cap() { None } else { Some(tn) }
 }
@@ -380,7 +404,7 @@ pub(crate) fn terrain_club(board: &crate::hex::Board, hex: crate::hex::Coord) ->
 
 fn can_take_club(m: &Mech) -> bool {
     use crate::mech::MeleeWeapon;
-    game_rules::on(game_rules::CLUB_ATTACKS) && m.alive && !m.shutdown && !m.pilot_unconscious && m.melee_weapon[crate::mech::HELD] == MeleeWeapon::None
+    game_rules::on(game_rules::CLUB_ATTACKS) && m.alive && !m.is_quad() && !m.shutdown && !m.pilot_unconscious && m.melee_weapon[crate::mech::HELD] == MeleeWeapon::None
         && (0..2).all(|k| m.shoulder_works(k) && (m.arm_has_hand[k] || m.claw[k]))
 }
 
@@ -401,12 +425,13 @@ pub fn limb_in_hex(mechs: &[Mech], c: crate::hex::Coord) -> Option<(usize, usize
 /// Expected damage of the best physical attack `m` can make this turn.
 fn best_physical(board: &crate::hex::Board, mechs: &[Mech], m: &Mech) -> f32 {
     use crate::combat::{kick_to_hit, melee_to_hit, prob_2d6, punch_to_hit};
+    if let Some(v) = crate::melee6::finder_value(board, mechs, m) { return v; }
     mechs.iter().filter(|e| e.alive && e.team != m.team && e.pos.distance(m.pos) == 1).map(|e| {
-        let kick = kick_to_hit(board, m, e).map_or(0.0, |tn| prob_2d6(tn) * f32::from(m.kick_damage()));
+        let kick = kick_to_hit(board, m, e).map_or(0.0, |tn| prob_2d6(tn) * crate::armour6::physical(e, f32::from(crate::quad6::kick_damage(m, e))));
         let punch: f32 = (0..2).map(|k| punch_to_hit(board, m, e, k)
-            .map_or(0.0, |tn| prob_2d6(tn) * f32::from(m.punch_damage(k)))).sum();
+            .map_or(0.0, |tn| prob_2d6(tn) * crate::armour6::physical(e, f32::from(m.punch_damage(k))))).sum();
         let melee = (0..3).map(|k| melee_to_hit(board, m, e, k, 0)
-            .map_or(0.0, |tn| prob_2d6(tn) * f32::from(m.melee_damage(k)))).fold(0.0f32, f32::max);
+            .map_or(0.0, |tn| prob_2d6(tn) * crate::armour6::physical(e, f32::from(m.melee_damage(k))))).fold(0.0f32, f32::max);
         kick.max(punch).max(melee)
     }).fold(0.0, f32::max)
 }
@@ -525,8 +550,13 @@ pub fn ammo_class(shots: u16) -> u8 {
     u8::from(shots > 2)
 }
 
+/// `ammo_class` for weapon `w`: the last shots are those one attack can empty, six rounds for a rotary autocannon.
+fn burst_class(m: &Mech, w: usize, shots: u16) -> u8 {
+    if crate::ac6::rotary(m, w) { u8::from(shots > u16::from(crate::ac6::MAX_RATE)) } else { ammo_class(shots) }
+}
+
 /// Sort key of the default chooser; smaller is preferred.
-fn drain_key(m: &Mech, i: usize, linked: Option<usize>) -> (bool, u16, bool, usize) {
+pub(crate) fn drain_key(m: &Mech, i: usize, linked: Option<usize>) -> (bool, u16, bool, usize) {
     use crate::mech::{LOC_CT, LOC_LT, LOC_RT};
     let b = m.ammo[i];
     let loc = b.loc as usize;
@@ -540,18 +570,18 @@ pub fn bin_options(m: &Mech, w: usize) -> Vec<u8> {
     if !game_rules::on(game_rules::NAMED_BIN) || !game_rules::on(game_rules::PLAYER_CHOICES) || w >= m.num_weapons as usize {
         return vec![];
     }
-    let wtype = m.weapons[w].wtype;
-    if !wtype.spec().uses_ammo {
+    let wtype = crate::table6::ammo_type(m, w);
+    if !crate::table6::draws_ammo(m, w) {
         return vec![];
     }
     let linked = m.megamek_ammo_bin(wtype);
-    let mut bins: Vec<usize> = (0..m.num_ammo as usize).filter(|&i| bin_usable(m, wtype, i)).collect();
+    let mut bins: Vec<usize> = (0..m.num_ammo as usize).filter(|&i| bin_usable(m, wtype, i) && (m.x6_empty() || crate::fire6::bin_feeds(m, w, i))).collect();
     bins.sort_by_key(|&i| drain_key(m, i, linked));
     let mut seen: Vec<(u8, crate::mech::Munition, u8)> = vec![];
     let mut out = vec![];
     for i in bins {
         let b = m.ammo[i];
-        let class = (b.loc, b.munition, ammo_class(b.shots));
+        let class = (b.loc, b.munition, burst_class(m, w, b.shots));
         if !seen.contains(&class) {
             seen.push(class);
             out.push(i as u8);
@@ -565,7 +595,7 @@ pub fn bin_option_of(m: &Mech, w: usize, i: usize) -> Option<u8> {
     let b = m.ammo[i];
     bin_options(m, w).into_iter().find(|&o| {
         let r = m.ammo[o as usize];
-        (r.loc, r.munition, ammo_class(r.shots)) == (b.loc, b.munition, ammo_class(b.shots))
+        (r.loc, r.munition, burst_class(m, w, r.shots)) == (b.loc, b.munition, burst_class(m, w, b.shots))
     })
 }
 
@@ -586,7 +616,7 @@ pub fn declare_bins(mechs: &[Mech], d: &mut crate::combat::WeaponDeclaration, po
     }
     let m = &mechs[d.attacker_idx];
     let fired = d.weapon_mask | d.secondary_weapon_mask;
-    let mut ws: Vec<usize> = (0..m.num_weapons as usize).filter(|&w| fired >> w & 1 == 1 && m.weapons[w].wtype.spec().uses_ammo).collect();
+    let mut ws: Vec<usize> = (0..m.num_weapons as usize).filter(|&w| fired >> w & 1 == 1 && crate::table6::draws_ammo(m, w)).collect();
     if ws.is_empty() {
         return;
     }
@@ -604,9 +634,10 @@ pub fn declare_bins(mechs: &[Mech], d: &mut crate::combat::WeaponDeclaration, po
         let pick = match policy {
             BinPolicy::Drain => opts.first().map(|&o| o as usize),
             BinPolicy::Princess => {
-                let wtype = m.weapons[w].wtype;
-                let need = u16::from(crate::combat::rapid_fire_shots(m, w, d.single_mask >> w & 1 == 1));
-                let order = megamek_bin_order(m, wtype);
+                let wtype = crate::table6::ammo_type(m, w);
+                let need = u16::from(crate::ac6::shots(m, w, d));
+                let mut order = megamek_bin_order(m, wtype);
+                if !m.x6_empty() { order.retain(|&i| crate::fire6::bin_feeds(m, w, i)); }
                 let left = |i: usize, p: &[u16]| m.ammo[i].shots.saturating_sub(p[i]);
                 let pick = order.iter().copied().find(|&i| left(i, &promised) >= need).or(order.first().copied());
                 if let Some(i) = pick {

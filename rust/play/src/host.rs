@@ -2,7 +2,7 @@
 // to MegaMek, so that Queen and Council decide through the same functions as in a game there.
 use super::*;
 use crate::bot_turn;
-use bot_sim::{alternating_turns, battle_value::Design, combat, equipment_rules, fire_smoke, mech::MeleeWeapon, phase_history};
+use bot_sim::{alternating_turns, battle_value::Design, combat, equipment_rules, fire_smoke, mech::MeleeWeapon, phase_history, steps6};
 use player::{FireTurn, MoveTurn, PhysicalTurn, Player};
 use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
 
@@ -42,7 +42,7 @@ fn bot(name: &str, seed: u64) -> R<Bot> {
 }
 
 #[derive(Clone)]
-struct Setup { bots: [String; 2], seed: u64, rounds: u32, log: bool }
+struct Setup { bots: [String; 2], seed: u64, rounds: u32, log: bool, loadouts: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Outcome { Side(usize), Draw, Unresolved }
@@ -116,6 +116,22 @@ fn own_focus(s: &PublicState, held: &[Option<usize>; 2], team: u8) -> [Option<us
     f
 }
 
+/// One of the steps between the phases, by the shared calculator for every bot, and a line for each unit that it changed. Where no
+/// unit has anything to decide nothing is played, copied or noted.
+fn step(g: &mut Game, s: &mut PublicState, play: impl FnOnce(&mut PublicState, &mut Rng)) {
+    if steps6::idle(&s.board, &s.mechs) { return; }
+    let state = |m: &Mech| { let x = m.x6(); (x.sys_on, x.weap_off, x.sinks_off, x.shield_raised, m.tagged) };
+    let before: Vec<_> = s.mechs.iter().map(state).collect();
+    play(s, &mut g.dice);
+    for i in 0..s.mechs.len() {
+        let now = state(&s.mechs[i]);
+        if now == before[i] { continue; }
+        let mut line = format!("  step   {}: systems {:x}, weapons off {:x}, sinks off {}, shield {}", label(s, i), now.0, now.1, now.2, now.3);
+        if let Some(t) = now.4.filter(|&t| t < s.mechs.len()) { line += &format!(", TAG on {}", label(s, t)); }
+        g.note(line);
+    }
+}
+
 fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], loser: u8) -> Turn<()> {
     let mut steps = 0;
     while !s.order.is_empty() && !over(s) {
@@ -177,10 +193,11 @@ fn weapon_names(m: &Mech, mask: u32) -> String {
 
 fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], loser: u8) -> Turn<()> {
     alternating_turns::clear();
+    step(g, s, |s, dice| steps6::before_fire(&s.board, &mut s.mechs, loser, &mut steps6::Shared, dice));
     for team in alternating_turns::fire_turns(&s.mechs, loser, 1 - loser) {
         let prefix = phase_history::capture_prefix(&s.mechs, team).for_initiative(loser);
         let mut auth = s.clone();
-        // MegaMek fires TAG in a phase of its own, and it does no damage: no bot fires it here.
+        // TAG has a step of its own (`steps6::before_fire`), and it does no damage: no bot fires it here.
         for m in &mut auth.mechs {
             m.weapons.iter_mut().filter(|w| w.wtype.is_tag()).for_each(|w| w.destroyed = true);
         }
@@ -202,6 +219,7 @@ fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], lose
         };
         let (plan, shot) = answer.map_err(|e| g.stop(team, "firing", e))?;
         let i = shot.attacker_idx;
+        let shot = phase_history::settled(&s.board, &s.mechs, shot);
         phase_history::check_volley(&s.mechs[i], &shot, &[]).map_err(|e| g.stop(team, "firing", e))?;
         let before = s.mechs.clone();
         let d = phase_history::publish(&s.board, &mut s.mechs, shot, &plan, bins);
@@ -237,6 +255,8 @@ fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], lose
 }
 
 fn physical_phase(g: &mut Game, s: &mut PublicState, loser: u8) -> Turn<()> {
+    if over(s) { combat::settle_displacements(&s.board, &mut s.mechs, &mut g.dice); }
+    step(g, s, |s, _| steps6::before_physical(&s.board, &mut s.mechs, loser, &mut steps6::Shared));
     let (mut orders, mut twists) = (vec![], vec![]);
     // Not alternating_turns::physical_turns, which counts a unit whose target is about to be charged differently.
     for team in phase_history::physical_turns(&s.board, &s.mechs, loser, 1 - loser) {
@@ -249,14 +269,7 @@ fn physical_phase(g: &mut Game, s: &mut PublicState, loser: u8) -> Turn<()> {
                 auth.focus = [None; 2];
                 ask(&s.board, move || {
                     let (d, marked) = bot_turn::physical(&auth, &before, role)?;
-                    // The refusals of physical_answer, which writes the reply to MegaMek.
-                    match d.kind {
-                        PhysicalKind::Kick if marked => return Err("a kick cannot change the torso twist".into()),
-                        PhysicalKind::Kick => { phase_history::with_physical_prefix(&before, || kick_leg(&auth.board, &auth.mechs, d))?; }
-                        PhysicalKind::None | PhysicalKind::Push | PhysicalKind::PunchLeft | PhysicalKind::PunchRight
-                            | PhysicalKind::PunchBoth | PhysicalKind::MeleeLeft | PhysicalKind::MeleeRight | PhysicalKind::Club => {}
-                        _ => return Err("this physical attack is not supported".into()),
-                    }
+                    check_selected_physical(&auth, &before, d, marked)?;
                     Ok((d, marked))
                 })
             }
@@ -309,12 +322,14 @@ fn rounds(g: &mut Game, s: &mut PublicState) -> Turn<bool> {
         let (loser, winner) = roll_initiative(&mut g.dice);
         s.order = compute_movement_order(&s.mechs, loser, winner);
         g.note(format!("Round {}: side {} wins initiative", g.round, winner + 1));
+        let first = g.round == 1;
+        step(g, s, |s, _| steps6::before_movement(first, &s.board, &mut s.mechs, loser, &mut steps6::Shared));
         movement_phase(g, s, &held, loser)?;
         if !over(s) { fire_phase(g, s, &held, loser)?; }
         let done = over(s);
         // A survivor in mid-charge or mid-DFA still finishes it. As in MegaMek, a winner is looked for after the End Phase.
         if !done || s.mechs.iter().any(|m| m.alive && m.charge.is_some()) { physical_phase(g, s, loser)?; }
-        combat::resolve_end_phase(&s.board, &mut s.mechs, &mut g.dice);
+        steps6::end_round(&s.board, &mut s.mechs, loser, &mut steps6::Shared, &mut g.dice);
         fire_smoke::end_turn(&mut s.board);
         combat::begin_round(&mut s.mechs);
         status(g, s);
@@ -334,7 +349,8 @@ fn mix(seed: u64, salt: u64) -> u64 {
 /// The same start, bots and seed give the same game, whatever else runs.
 fn play(start: &Start, setup: &Setup) -> R<Played> {
     let t = Instant::now();
-    let (setup, state, designs) = (setup.clone(), start.state.clone(), start.designs.clone());
+    let state = if setup.loadouts { start.drawn(setup.seed)? } else { start.state.clone() };
+    let (setup, designs) = (setup.clone(), start.designs.clone());
     let done = std::thread::Builder::new().stack_size(4 * STACK).spawn(move || -> R<Played> {
         rules_on();
         let bots = [bot(&setup.bots[0], mix(setup.seed, 2))?, bot(&setup.bots[1], mix(setup.seed, 3))?];
@@ -361,6 +377,30 @@ fn play(start: &Start, setup: &Setup) -> R<Played> {
     Ok(Played { seconds: t.elapsed().as_secs_f64(), ..done })
 }
 
+/// The host plays the steps: a system that starts switched off comes on, and a game of release 0.1.3 has no line for them.
+#[test]
+fn a_game_has_the_steps_between_its_phases() {
+    use bot_sim::mech::{EngineType, WeaponType, SYS_NULL};
+    let unit = |id: u8, team: u8, y: i16, gun: WeaponType| {
+        let mut m = Mech::new_empty(id, team, 0, "step", 55, 1000, false, EngineType::Standard, false, 5, 0, 20, [20; 11], [true; 2], [true; 2]);
+        (m.pos, m.facing, m.gunnery, m.piloting) = (Coord::new(8, y), if team == 0 { 0 } else { 3 }, 4, 5);
+        for loc in [bot_sim::mech::LOC_LT, bot_sim::mech::LOC_RT] { m.add_weapon(gun, loc, false).unwrap(); }
+        m
+    };
+    let played = |fitted: u16| {
+        let mut mechs = vec![unit(101, 0, 17, WeaponType::MediumLaser), unit(201, 1, 2, WeaponType::ERLargeLaser)];
+        if fitted != 0 { mechs[0].x6_mut().sys_fitted = fitted; }
+        let state = PublicState { board: Board::new_flat(17, 20), mechs, order: vec![], focus: [None; 2] };
+        let start = Start { name: "steps".into(), state, designs: std::sync::Arc::new(vec![None, None]), texts: vec![Default::default(); 2] };
+        let setup = Setup { bots: ["starter".into(), "starter".into()], seed: 5, rounds: 2, log: true, loadouts: false };
+        play(&start, &setup).unwrap()
+    };
+    let (old, new) = (played(0), played(SYS_NULL));
+    assert!(old.rounds >= 1 && !old.note.starts_with("panic") && !old.log.iter().any(|l| l.starts_with("  step")), "{:?}", old.log);
+    let first = new.log.iter().position(|l| l.starts_with("  step") && l.contains("systems 2")).expect("the system comes on");
+    assert!(first < new.log.iter().position(|l| l.starts_with("  move")).unwrap(), "before the first move");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,7 +411,7 @@ mod tests {
         let mut mechs = vec![Mech::from_template(1, 0, 0), Mech::from_template(2, 1, 0)];
         (mechs[0].pos, mechs[1].pos) = (Coord::new(1, 1), Coord::new(14, 15));
         let mut s = PublicState { board, mechs, order: vec![], focus: [None; 2] };
-        let setup = Setup { bots: ["starter".into(), "starter".into()], seed: 1, rounds: 20, log: false };
+        let setup = Setup { bots: ["starter".into(), "starter".into()], seed: 1, rounds: 20, log: false, loadouts: false };
         let bots = [bot("starter", 1).unwrap(), bot("starter", 2).unwrap()];
         let mut g = Game { bots, start: s.clone(), designs: Default::default(), plan: 1, dice: Rng::new(1), log: vec![], digest: 0, round: 0, quiet: Default::default(), setup };
         rules_on();
@@ -390,4 +430,27 @@ mod tests {
         assert_eq!(round(&mut g, &mut s, 9), [0, 0]);
         assert_eq!(round(&mut g, &mut s, 10), [1, 1]);
     }
+}
+
+#[test]
+fn skipped_fire_lands_cancelled_dfa() {
+    rules_on();
+    let text = fs::read_to_string(env::var("TREE_CLUB_MTF").unwrap()).unwrap();
+    let mut mechs: Vec<_> = (0..2).map(|i| parse_mtf_str(&text, i + 10, i).unwrap()).collect();
+    mechs[0].pos = Coord::new(5, 8);
+    mechs[1].pos = Coord::new(5, 6);
+    mechs[1].moved_this_turn = true;
+    mechs[1].prone = true;
+    let mut s = PublicState { board: Board::new_flat(12, 12), mechs, order: vec![0], focus: [None; 2] };
+    let setup = Setup { bots: ["queen".into(), "queen".into()], seed: 1, rounds: 1, log: false, loadouts: false };
+    let mut g = Game { setup, bots: [Bot::Release(12), Bot::Release(12)], start: s.clone(), designs: Default::default(),
+        plan: 1, dice: Rng::new(1), log: vec![], digest: 0, round: 1, quiet: Default::default() };
+    let mv = s.legal().into_iter().find(|m| m.run_path.attack() == Some((bot_sim::charge_dfa::DFA, 1))).unwrap();
+    combat::apply_move(&s.board, &mut s.mechs, 0, mv, &mut g.dice);
+    assert!(bot_sim::charge_dfa::airborne(&s.mechs[0]));
+    s.order.clear();
+    s.mechs[1].alive = false;
+    physical_phase(&mut g, &mut s, 0).unwrap();
+    assert_eq!(s.mechs[0].pos, s.mechs[1].pos);
+    assert!(!bot_sim::charge_dfa::airborne(&s.mechs[0]));
 }

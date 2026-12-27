@@ -29,7 +29,7 @@ final class NativeDeployment {
     private NativeDeployment() { }
 
     static boolean legal(Game game, Entity unit, Coords site, int boardId) {
-        if (!(unit instanceof BipedMek) || unit.isDeployed() || unit.isOffBoard() || unit.isAirborne()
+        if (!Wire6.mek(unit) || unit.isDeployed() || unit.isOffBoard() || unit.isAirborne()
                 || unit.getBoardId() != boardId) {
             return false;
         }
@@ -45,7 +45,7 @@ final class NativeDeployment {
 
     /** A place for the unit, or null if Princess Fixed has to find one. */
     static Placement choose(Game game, Entity unit) {
-        if (!(unit instanceof BipedMek)) {
+        if (!Wire6.mek(unit)) {
             return null;
         }
         if (unit.getStartingPos() == Board.START_ANY) {

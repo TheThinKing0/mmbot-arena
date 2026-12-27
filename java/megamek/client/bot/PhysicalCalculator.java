@@ -174,7 +174,7 @@ public final class PhysicalCalculator {
             // a competing damage value for comparison with other
             // attacks
 
-            if (entity.hasINarcPodsAttached()) {
+            if (entity.hasINarcPodsAttached() && Game.rulesManager.getRulesPhysical().canRemoveINarcPods()) {
                 double test_ranking;
                 double pod_ranking;
                 INarcPod test_pod;
@@ -421,7 +421,7 @@ public final class PhysicalCalculator {
             // a competing damage value for comparison with other
             // attacks
 
-            if (entity.hasINarcPodsAttached()) {
+            if (entity.hasINarcPodsAttached() && Game.rulesManager.getRulesPhysical().canRemoveINarcPods()) {
                 double test_ranking;
                 double pod_ranking;
                 INarcPod test_pod;

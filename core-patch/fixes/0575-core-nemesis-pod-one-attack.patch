@@ -1,0 +1,808 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -402,6 +402,7 @@
+ 3122=<data> launches bearings-only capital missile(s), will go active in <data> turn(s).
+ 3123=<B>Message from missile at <data></B>: No targets found within specified detection parameters. <span class='warning'>Self destructing.</span>
+ 3124=<data> (<data> <data> round(s)) at <B><data></B> (<data>);
++3128=An iNarc Nemesis pod diverts the attack from <B><data></B> (<data>).
+ 3125=, but a friendly unit with an attached iNarc Nemesis Pod is standing in the way!
+ 3126=<data> (<data> <data> round(s)) at <B><data></B> ;
+ 3130=Now targeting original Target again
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -337,7 +337,8 @@
+               (weaponType instanceof SRTWeapon) ||
+               (weaponType instanceof LRTWeapon);
+ 
+-        if (te != null) {
++        boolean nemesisAttack = isNemesisConfused && Game.rulesManager.getRulesTarget().usesSingleNemesisAttack(ae, te);
++        if ((te != null) && !nemesisAttack) {
+             if (!isTargetECMAffected &&
+                   te.isINarcedBy(ae.getOwner().getTeam()) &&
+                   (ammoType != null) &&
+@@ -843,7 +844,8 @@
+               munition,
+               isFlakAttack,
+               isIndirect,
+-              narcSpotter);
++              narcSpotter,
++              nemesisAttack);
+ 
+         // Collect the modifiers specific to the ammo the attacker is using
+         toHit = compileAmmoToHitMods(game,
+@@ -1605,10 +1607,12 @@
+      * @param isFlakAttack flag that indicates whether the attacker is using Flak against an airborne target
+      * @param isIndirect   flag that indicates whether this is an indirect attack (LRM, mortar...)
+      * @param narcSpotter  flag that indicates whether this spotting entity is using NARC equipment
++     * @param nemesisAttack whether this is a Core Nemesis diversion without homing bonuses
+      */
+     private static ToHitData compileWeaponToHitMods(Game game, Entity ae, Entity spotter, Targetable target,
+           int targetType, ToHitData toHit, WeaponType weaponType, Mounted<?> weapon, AmmoType ammoType, Mounted<?> ammo,
+-          EnumSet<AmmoType.Munitions> munition, boolean isFlakAttack, boolean isIndirect, boolean narcSpotter) {
++          EnumSet<AmmoType.Munitions> munition, boolean isFlakAttack, boolean isIndirect, boolean narcSpotter,
++          boolean nemesisAttack) {
+         if (ae == null || weaponType == null || weapon == null) {
+             // Can't calculate weapon mods without a valid weapon and an attacker to fire it
+             return toHit;
+@@ -1791,7 +1795,7 @@
+         boolean isTargetECMAffected = ComputeECM.isAffectedByECM(ae,
+               target.getPosition(),
+               target.getPosition());
+-        if (entityTarget != null && ammoType != null) {
++        if (!nemesisAttack && entityTarget != null && ammoType != null) {
+             if (ammoType.getMunitionType().contains(AmmoType.Munitions.M_NARC_CAPABLE) && (entityTarget.isNarcedBy(
+                   ae.getOwner().getTeam()) || entityTarget
+                   .isINarcedBy(ae.getOwner().getTeam())) && !isTargetECMAffected && !isIndirect) {
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -4069,7 +4069,8 @@
+ 
+                 // Check for target with attached Narc or iNarc homing pod from
+                 // friendly unit
+-                if ((target != null)
++                if ((target != null) && !(weaponAttackAction.isNemesisConfused()
++                      && Game.rulesManager.getRulesTarget().usesSingleNemesisAttack(attacker, target))
+                       && (target.isNarcedBy(attacker.getOwner().getTeam())
+                       || target.isINarcedBy(attacker.getOwner().getTeam()))) {
+                     if (((at.getAmmoType() == AmmoTypeEnum.LRM)
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -264,4 +264,9 @@
+     public boolean areNemesisShotsAtFriendsResolved(Entity attacker) {
+         return false;
+     }
++
++    /** Core p.194. A Nemesis diversion replaces the attack and provides no Narc homing modifiers. */
++    public boolean usesSingleNemesisAttack(Entity attacker, Targetable friend) {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -295,4 +295,9 @@
+     public boolean areNemesisShotsAtFriendsResolved(Entity attacker) {
+         return attacker instanceof Mek;
+     }
++
++    @Override
++    public boolean usesSingleNemesisAttack(Entity attacker, Targetable friend) {
++        return areNemesisShotsAtFriendsResolved(attacker) && (friend instanceof Mek);
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/Weapon.java
++++ b/megamek/src/megamek/common/weapons/Weapon.java
+@@ -52,6 +52,7 @@
+ import megamek.common.weapons.bayWeapons.capital.CapitalLaserBayWeapon;
+ import megamek.common.weapons.bayWeapons.subCapital.SubCapLaserBayWeapon;
+ import megamek.common.weapons.handlers.AttackHandler;
++import megamek.common.weapons.handlers.MissileWeaponHandler;
+ import megamek.common.weapons.handlers.WeaponHandler;
+ import megamek.common.weapons.handlers.lrm.LRMSwarmHandler;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -122,6 +123,18 @@
+ 
+     public @Nullable AttackHandler fire(WeaponAttackAction weaponAttackAction, Game game, TWGameManager gameManager) {
+         ToHitData toHit = weaponAttackAction.toHit(game);
++        // Validate the declaration first. Resolve a diversion before rolling, paying ammo or assigning defenses.
++        if (hasFlag(F_MISSILE) && (toHit.getValue() != TargetRoll.IMPOSSIBLE)) {
++            WeaponAttackAction resolved = MissileWeaponHandler.resolveNemesisTarget(game, weaponAttackAction);
++            if (resolved != weaponAttackAction) {
++                weaponAttackAction = resolved;
++                toHit = resolved.toHit(game);
++                // The missiles have left the launcher even if the new target cannot be hit.
++                if (toHit.getValue() == TargetRoll.IMPOSSIBLE) {
++                    toHit = new ToHitData(TargetRoll.AUTOMATIC_FAIL, toHit.getDesc());
++                }
++            }
++        }
+         // FIXME: SUPER DUPER EVIL HACK: swarm missile handlers must be returned even if the have an impossible to
+         //  hit, because there might be other targets someone else please please figure out how to do this nice
+         AttackHandler attackHandler = getCorrectHandler(toHit, weaponAttackAction, game, gameManager);
+--- a/megamek/src/megamek/common/weapons/handlers/CLIATMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/CLIATMHandler.java
+@@ -649,10 +649,6 @@
+             final boolean bldgDamagedOnMiss = targetInBuilding
+                   && !(target instanceof Infantry)
+                   && attackingEntity.getPosition().distance(target.getPosition()) <= 1;
+-            boolean bNemesisConfusable = isNemesisConfusable();
+-            boolean stockNemesis = Game.rulesManager.getRulesTarget().areNemesisShotsAtFriendsResolved(attackingEntity)
+-                  ? isStockNemesisConfusable() : bNemesisConfusable;
+-
+             if (entityTarget != null) {
+                 attackingEntity.setLastTarget(entityTarget.getId());
+                 attackingEntity.setLastTargetDisplayName(entityTarget.getDisplayName());
+@@ -676,12 +672,12 @@
+             vPhaseReport.addElement(report);
+             // check for nemesis
+             boolean shotAtNemesisTarget = false;
+-            if ((bNemesisConfusable || stockNemesis) && !weaponAttackAction.isNemesisConfused()) {
++            if (!weaponAttackAction.isNemesisConfused() && isStockNemesisConfusable()) {
+                 // loop through nemesis targets
+                 for (Enumeration<Entity> e = game.getNemesisTargets(attackingEntity,
+                       target.getPosition()); e.hasMoreElements(); ) {
+                     Entity entity = e.nextElement();
+-                    if (!acceptsNemesisCandidate(entity, bNemesisConfusable, stockNemesis)) {
++                    if (Game.rulesManager.getRulesTarget().usesSingleNemesisAttack(attackingEntity, entity)) {
+                         continue;
+                     }
+                     // friendly unit with attached iNarc Nemesis pod standing in
+@@ -696,7 +692,7 @@
+                     newWaa.setNemesisConfused(true);
+                     Mounted<?> m = weaponEntity.getEquipment(weaponAttackAction.getWeaponId());
+                     Weapon w = (Weapon) m.getType();
+-                    AttackHandler attackHandler = fireAtPod(w, newWaa, entity);
++                    AttackHandler attackHandler = fireAtPod(w, newWaa);
+                     // if the new attack has an impossible to-hit, go on to next
+                     // entity
+                     if (attackHandler == null) {
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -37,6 +37,7 @@
+ import static megamek.common.equipment.AmmoType.INCENDIARY_MOD;
+ 
+ import java.io.Serial;
++import java.util.ArrayList;
+ import java.util.Enumeration;
+ import java.util.List;
+ import java.util.Vector;
+@@ -49,6 +50,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.compute.ComputeArc;
+ import megamek.common.compute.ComputeECM;
++import megamek.common.enums.AimingMode;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.AmmoMounted;
+@@ -80,8 +82,6 @@
+ public class MissileWeaponHandler extends AmmoWeaponHandler {
+     @Serial
+     private static final long serialVersionUID = -4801130911083653548L;
+-    // Core pp.102, 194. A later diversion of the same salvo carries no additional weapon heat.
+-    private boolean diversionHeatPaid;
+     boolean advancedAMS;
+     /** The hexes between the target and an APDS that engages beside any AMS, or -1 */
+     protected int separateAPDSDistance = -1;
+@@ -220,7 +220,7 @@
+             } else {
+                 nMissilesModifier += 2;
+             }
+-        } else if ((entityTarget != null)
++        } else if ((entityTarget != null) && !isSingleNemesisAttack()
+               && (entityTarget.isNarcedBy(attackingEntity.getOwner().getTeam())
+               || entityTarget.isINarcedBy(attackingEntity.getOwner().getTeam()))) {
+             // only apply Narc bonus if we're not suffering ECM effect,
+@@ -727,9 +727,16 @@
+         final boolean bldgDamagedOnMiss = targetInBuilding
+               && !(target instanceof Infantry)
+               && attackingEntity.getPosition().distance(target.getPosition()) <= 1;
+-        boolean bNemesisConfusable = isNemesisConfusable();
+-        boolean stockNemesis = Game.rulesManager.getRulesTarget().areNemesisShotsAtFriendsResolved(attackingEntity)
+-              ? isStockNemesisConfusable() : bNemesisConfusable;
++        if (isSingleNemesisAttack()) {
++            Entity original = game.getEntity(weaponAttackAction.getOriginalTargetId());
++            if (original != null) {
++                Report diversion = new Report(3128);
++                diversion.subject = subjectId;
++                diversion.indent();
++                diversion.addDesc(original);
++                vPhaseReport.addElement(diversion);
++            }
++        }
+ 
+         if (entityTarget != null) {
+             attackingEntity.setLastTarget(entityTarget.getId());
+@@ -768,12 +775,12 @@
+         vPhaseReport.addElement(r);
+         // check for nemesis
+         boolean shotAtNemesisTarget = false;
+-        if ((bNemesisConfusable || stockNemesis) && !weaponAttackAction.isNemesisConfused()) {
++        if (!weaponAttackAction.isNemesisConfused() && isStockNemesisConfusable()) {
+             // loop through nemesis targets
+             for (Enumeration<Entity> e = game.getNemesisTargets(attackingEntity, target.getPosition());
+                   e.hasMoreElements(); ) {
+                 Entity entity = e.nextElement();
+-                if (!acceptsNemesisCandidate(entity, bNemesisConfusable, stockNemesis)) {
++                if (Game.rulesManager.getRulesTarget().usesSingleNemesisAttack(attackingEntity, entity)) {
+                     continue;
+                 }
+                 // friendly unit with attached iNarc Nemesis pod standing in the way
+@@ -784,33 +791,20 @@
+                 WeaponAttackAction newWaa = new WeaponAttackAction(attackingEntity.getId(),
+                       entity.getId(), weaponAttackAction.getWeaponId());
+                 newWaa.setNemesisConfused(true);
+-                // Core p.194: the friend is attacked first, with the roll already made
+-                final boolean oneRoll = (entity instanceof Mek) && Game.rulesManager.getRulesTarget()
+-                      .areNemesisShotsAtFriendsResolved(attackingEntity);
+-                if (oneRoll) {
+-                    newWaa.setRollMade(roll);
+-                }
+                 Mounted<?> m = attackingEntity.getEquipment(weaponAttackAction.getWeaponId());
+                 Weapon w = (Weapon) m.getType();
+-                AttackHandler attackHandler = fireAtPod(w, newWaa, entity);
++                AttackHandler attackHandler = fireAtPod(w, newWaa);
+                 // if the new attack has an impossible to-hit, go on to next entity
+                 if (attackHandler == null) {
+                     continue;
+                 }
+                 WeaponHandler wh = (WeaponHandler) attackHandler;
+-                // attack the new target, and if we hit it, return;
+-                if (oneRoll && (wh instanceof MissileWeaponHandler child)) {
+-                    child.diversionHeatPaid = shotAtNemesisTarget;
+-                }
+                 wh.handle(phase, vPhaseReport);
+                 // if the new attack hit, we are finished.
+                 if (!wh.bMissed) {
+                     return false;
+                 }
+ 
+-                if (oneRoll) {
+-                    roll = rollToHit();
+-                }
+                 shotAtNemesisTarget = true;
+             }
+ 
+@@ -908,7 +902,7 @@
+ 
+         // Do this stuff first, because some weapon's miss report reference the
+         // amount of shots fired and stuff.
+-        if (!shotAtNemesisTarget && !diversionHeatPaid) {
++        if (!shotAtNemesisTarget) {
+             addHeat();
+         }
+ 
+@@ -1166,39 +1160,67 @@
+         return amsEngaged ? 0 : Math.max(0, separateAPDSDistance);
+     }
+ 
+-    /** Core p.194. The secondary calculation uses the salvo already paid for by this handler. */
+-    protected AttackHandler fireAtPod(Weapon launcher, WeaponAttackAction shot, Entity friend) {
+-        if (!(friend instanceof Mek) || !Game.rulesManager.getRulesTarget()
+-              .areNemesisShotsAtFriendsResolved(attackingEntity)) {
+-            AttackHandler handler = launcher.fire(shot, game, gameManager);
+-            weapon.getLinked().setShotsLeft(weapon.getLinked().getBaseShotsLeft() + 1);
+-            return handler;
+-        }
+-        int remaining = ammo.getBaseShotsLeft();
+-        Mounted<?> previous = weapon.getLinked();
+-        try {
+-            weapon.setLinked(ammo);
+-            ammo.setShotsLeft(remaining + 1);
+-            return launcher.fire(shot, game, gameManager);
+-        } finally {
+-            ammo.setShotsLeft(remaining);
+-            weapon.setLinked(previous);
+-        }
+-    }
+-
+-    protected boolean acceptsNemesisCandidate(Entity friend, boolean coreMissile, boolean stockMissile) {
+-        return ((friend instanceof Mek) ? coreMissile : stockMissile) && onNemesisLine(friend);
++    protected boolean isSingleNemesisAttack() {
++        return weaponAttackAction.isNemesisConfused()
++              && Game.rulesManager.getRulesTarget().usesSingleNemesisAttack(attackingEntity, target);
++    }
++
++    /** Keep the nested attacks and ammo refund only for MegaMek's own diversions. */
++    protected AttackHandler fireAtPod(Weapon launcher, WeaponAttackAction shot) {
++        AttackHandler handler = launcher.fire(shot, game, gameManager);
++        weapon.getLinked().setShotsLeft(weapon.getLinked().getBaseShotsLeft() + 1);
++        return handler;
++    }
++
++    /** Core p.194. Leave the declared target in the action list for other weapons' secondary-target checks. */
++    public static WeaponAttackAction resolveNemesisTarget(Game game, WeaponAttackAction order) {
++        Entity attacker = game.getEntity(order.getEntityId());
++        var rules = Game.rulesManager.getRulesTarget();
++        if ((attacker == null) || order.isNemesisConfused() || !rules.areNemesisShotsAtFriendsResolved(attacker)
++              || !(order.getTarget(game) instanceof Entity enemy) || !attacker.isEnemyOf(enemy)
++              || !game.hasBoardLocationOf(attacker) || !game.hasBoardLocationOf(enemy)
++              || !game.onTheSameBoard(attacker, enemy)) {
++            return order;
++        }
++        WeaponMounted launcher = attacker.getWeapon(order.getWeaponId());
++        if ((launcher == null) || (launcher.getLinkedAmmo() == null) || !isDrawnByNemesis(launcher)) {
++            return order;
++        }
++
++        List<Entity> closest = new ArrayList<>();
++        int shortest = Integer.MAX_VALUE;
++        var pods = game.getNemesisTargets(attacker, enemy.getPosition());
++        while (pods.hasMoreElements()) {
++            Entity friend = pods.nextElement();
++            if (!rules.usesSingleNemesisAttack(attacker, friend) || !onNemesisLine(game, attacker, enemy, friend)) {
++                continue;
++            }
++            int distance = attacker.getPosition().distance(friend.getPosition());
++            if (distance < shortest) {
++                shortest = distance;
++                closest.clear();
++            }
++            if (distance == shortest) {
++                closest.add(friend);
++            }
++        }
++        if (closest.isEmpty()) {
++            return order;
++        }
++        Entity friend = closest.size() == 1 ? closest.getFirst() : closest.get(Compute.randomInt(closest.size()));
++        WeaponAttackAction shot = new WeaponAttackAction(order);
++        shot.setOriginalTargetType(order.getTargetType());
++        shot.setOriginalTargetId(enemy.getId());
++        shot.setTargetId(friend.getId());
++        shot.setNemesisConfused(true);
++        shot.setAimedLocation(Entity.LOC_NONE);
++        shot.setAimingMode(AimingMode.NONE);
++        return shot;
+     }
+ 
+     /** Core pp.56, 194. MegaMek's own enumeration includes both sides of a divided line and pods of either team. */
+-    protected boolean onNemesisLine(Entity friend) {
+-        if (!(friend instanceof Mek) || !Game.rulesManager.getRulesTarget()
+-              .areNemesisShotsAtFriendsResolved(attackingEntity)) {
+-            return true;
+-        }
+-        // The nested to-hit calculation looks up the original shooter and launcher again.
++    static boolean onNemesisLine(Game game, Entity attackingEntity, Entity target, Entity friend) {
+         if ((game.getEntity(attackingEntity.getId()) != attackingEntity)
+-              || (attackingEntity.getWeapon(weaponAttackAction.getWeaponId()) != weapon)
+               || !game.hasBoardLocationOf(friend) || !game.hasBoardLocationOf(attackingEntity)
+               || !game.onTheSameBoard(attackingEntity, friend) || (target.getPosition() == null)) {
+             return false;
+@@ -1223,18 +1245,14 @@
+         return false;
+     }
+ 
+-    protected boolean isNemesisConfusable() {
+-        if (Game.rulesManager.getRulesTarget().areNemesisShotsAtFriendsResolved(attackingEntity)) {
+-            AmmoType ammoType = ammo.getType();
+-            Mounted<?> mLinker = weapon.getLinkedBy();
+-            // Core p.194: Artemis IV, Narc and semi-guided missiles, along the line of sight to the target
+-            return !(weapon.hasModes() && weapon.curMode().isIndirect())
+-                  && (ammoType.getMunitionType().contains(Munitions.M_NARC_CAPABLE)
+-                  || ammoType.getMunitionType().contains(Munitions.M_SEMIGUIDED)
+-                  || (ammoType.getMunitionType().contains(Munitions.M_ARTEMIS_CAPABLE)
+-                  && EquipmentActivation.isGuidanceActive(mLinker, MiscType.F_ARTEMIS)));
+-        }
+-        return isStockNemesisConfusable();
++    static boolean isDrawnByNemesis(WeaponMounted weapon) {
++        var munitions = weapon.getLinkedAmmo().getType().getMunitionType();
++        // Core p.194: only direct fire with Artemis IV, Narc or semi-guided missiles.
++        return !(weapon.hasModes() && weapon.curMode().isIndirect())
++              && (munitions.contains(Munitions.M_NARC_CAPABLE)
++              || munitions.contains(Munitions.M_SEMIGUIDED)
++              || (munitions.contains(Munitions.M_ARTEMIS_CAPABLE)
++              && EquipmentActivation.isGuidanceActive(weapon.getLinkedBy(), MiscType.F_ARTEMIS)));
+     }
+ 
+     /** Keep MegaMek's missile list when the pod is on a non-Mek, even for a Mek shooter. */
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
+@@ -313,7 +313,7 @@
+                 } else {
+                     nMissilesModifier += 2;
+                 }
+-            } else if ((entityTarget != null)
++            } else if ((entityTarget != null) && !isSingleNemesisAttack()
+                   && (entityTarget.isNarcedBy(attackingEntity.getOwner().getTeam()) || entityTarget
+                   .isINarcedBy(attackingEntity.getOwner().getTeam()))) {
+                 // only apply Narc bonus if we're not suffering ECM effect,
+--- a/megamek/unittests/megamek/common/weapons/handlers/NemesisPodFriendlyTargetTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/NemesisPodFriendlyTargetTest.java
+@@ -136,12 +136,6 @@
+         return weapon;
+     }
+ 
+-    private MissileWeaponHandler paidSalvo(WeaponMounted gun) {
+-        var attack = new WeaponAttackAction(SHOOTER, ENEMY, shooter.getEquipmentNum(gun));
+-        return assertInstanceOf(MissileWeaponHandler.class,
+-              ((Weapon) gun.getType()).getCorrectHandler(new ToHitData(2, "hit"), attack, game, manager));
+-    }
+-
+     @ParameterizedTest
+     @CsvSource({ "false, false", "true, false", "true, true" })
+     void lastRoundIsNeitherRefusedNorRefunded(boolean spare, boolean blocked) throws Exception {
+@@ -152,17 +146,16 @@
+         bin.setShotsLeft(1);
+         var other = spare ? shooter.addEquipment(narc, Mek.LOC_RIGHT_ARM) : null;
+         int reserve = spare ? other.getBaseShotsLeft() : 0;
+-        MissileWeaponHandler parent = paidSalvo(gun);
+-        assertEquals(0, bin.getBaseShotsLeft());
+         if (blocked) {
+             Coords hill = new Coords(0, 11);
+             game.getBoard().setHex(hill, new Hex(5, "", null, hill));
+         }
+-        var diverted = new WeaponAttackAction(SHOOTER, FRIEND, shooter.getEquipmentNum(gun));
+-        diverted.setNemesisConfused(true);
+-        gun.setUsedThisRound(false);
+-        var result = parent.fireAtPod((Weapon) gun.getType(), diverted, game.getEntity(FRIEND));
++        var order = new WeaponAttackAction(SHOOTER, ENEMY, shooter.getEquipmentNum(gun));
++        var result = ((Weapon) gun.getType()).fire(order, game, manager);
+         assertEquals(blocked, result == null);
++        if (!blocked) {
++            assertEquals(FRIEND, result.getWeaponAttackAction().getTargetId());
++        }
+         assertEquals(0, bin.getBaseShotsLeft());
+         org.junit.jupiter.api.Assertions.assertSame(bin, gun.getLinked());
+         if (spare) {
+@@ -174,20 +167,24 @@
+     void aVehiclePodKeepsTheStockMissileList() throws Exception {
+         vehicleFriend = true;
+         setUp(OptionsConstants.RULES_CORE);
+-        var parent = paidSalvo(launcher("ISLRM10", load("ISLRM10 Ammo", AmmoType.Munitions.M_SEMIGUIDED), "none"));
+-        assertEquals(true, parent.isNemesisConfusable());
+-        assertEquals(false, parent.isStockNemesisConfusable());
+-        assertEquals(false, parent.acceptsNemesisCandidate(game.getEntity(FRIEND),
+-              parent.isNemesisConfusable(), parent.isStockNemesisConfusable()));
++        WeaponMounted gun = launcher("ISLRM10", load("ISLRM10 Ammo", AmmoType.Munitions.M_SEMIGUIDED), "none");
++        var order = new WeaponAttackAction(SHOOTER, ENEMY, shooter.getEquipmentNum(gun));
++        assertEquals(ENEMY, MissileWeaponHandler.resolveNemesisTarget(game, order).getTargetId());
++        var handler = assertInstanceOf(MissileWeaponHandler.class,
++              ((Weapon) gun.getType()).getCorrectHandler(new ToHitData(2, "hit"), order, game, manager));
++        assertEquals(false, handler.isStockNemesisConfusable());
++    }
++
++    private boolean onLine(Entity friend) {
++        return MissileWeaponHandler.onNemesisLine(game, shooter, game.getEntity(ENEMY), friend);
+     }
+ 
+     @Test
+     void aRemovedShooterCannotStartAnotherCalculation() throws Exception {
+         setUp(OptionsConstants.RULES_CORE);
+-        var parent = paidSalvo(launcher("ISLRM10", load("ISLRM10 Ammo", AmmoType.Munitions.M_NARC_CAPABLE), "none"));
+-        assertEquals(true, parent.onNemesisLine(game.getEntity(FRIEND)));
++        assertEquals(true, onLine(game.getEntity(FRIEND)));
+         game.removeEntity(SHOOTER, megamek.common.interfaces.IEntityRemovalConditions.REMOVE_SALVAGEABLE);
+-        assertEquals(false, parent.onNemesisLine(game.getEntity(FRIEND)));
++        assertEquals(false, onLine(game.getEntity(FRIEND)));
+     }
+ 
+     @Test
+@@ -202,15 +199,14 @@
+         var open = megamek.common.SplitSightLine.open(game, SHOOTER, ENEMY);
+         assertNotNull(open);
+         game.chooseSightLine(open, List.of(border.get(2)));
+-        var parent = paidSalvo(launcher("ISLRM10", load("ISLRM10 Ammo", AmmoType.Munitions.M_NARC_CAPABLE), "none"));
+         friend.setPosition(border.get(1));
+-        assertEquals(false, parent.onNemesisLine(friend));
++        assertEquals(false, onLine(friend));
+         friend.setPosition(border.get(2));
+-        assertEquals(true, parent.onNemesisLine(friend));
++        assertEquals(true, onLine(friend));
+         friend.removeAllINarcPods();
+         friend.attachINarcPod(new INarcPod(1, INarcPod.NEMESIS, Mek.LOC_CENTER_TORSO));
+         friend.newRound(3);
+-        assertEquals(false, parent.onNemesisLine(friend));
++        assertEquals(false, onLine(friend));
+     }
+ 
+     private ToHitData shotAtFriend(boolean drawn) throws Exception {
+@@ -293,6 +289,7 @@
+         WeaponAttackAction attack = new WeaponAttackAction(SHOOTER, ENEMY, shooter.getEquipmentNum(weapon));
+         MissileWeaponHandler handler = assertInstanceOf(MissileWeaponHandler.class,
+               ((Weapon) weapon.getType()).getCorrectHandler(new ToHitData(2, "hit"), attack, game, manager));
+-        assertEquals(drawn, handler.isNemesisConfusable());
++        assertEquals(drawn, rules.equals("RULES_CORE") ? MissileWeaponHandler.isDrawnByNemesis(weapon)
++              : handler.isStockNemesisConfusable());
+     }
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/NemesisPodAttackRollTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/NemesisPodAttackRollTest.java
+@@ -118,9 +118,9 @@
+     private boolean twoFriends;
+ 
+     @org.junit.jupiter.api.Test
+-    void aMissThenAHitStillHeatsOnlyOnce() throws Exception {
++    void aMissAtTheNearerFriendEndsTheSalvo() throws Exception {
+         twoFriends = true;
+-        rolls("CORE", 1, true, false, 2);
++        rolls("CORE", 1, false, false, 1);
+     }
+ 
+     private Entity place(int id, int team, int row) {
+@@ -149,7 +149,7 @@
+ 
+     /** @param first the face of both dice of the first attack roll; the second is 12 */
+     @ParameterizedTest(name = "{0}, first roll of two {1}s: friend struck {2}, enemy {3}, attack rolls {4}")
+-    @CsvSource({ "CORE, 6, true, false, 1", "CORE, 1, false, true, 2", "TW, 1, true, false, 2" })
++    @CsvSource({ "CORE, 6, true, false, 1", "CORE, 1, false, false, 1", "TW, 1, true, false, 2" })
+     void rolls(String rules, int first, boolean friendStruck, boolean enemyStruck, int rolls) throws Exception {
+         boolean core = rules.equals("CORE");
+         game.initializeRulesManager(core ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
+@@ -200,6 +200,11 @@
+             assertEquals(0, weapon.getLinkedAmmo().getBaseShotsLeft());
+         }
+         assertEquals(2 * rolls, attackDice, "attack dice only");
++        if (!friendStruck && !enemyStruck) {
++            assertTrue(manager.getMainPhaseReport().stream().noneMatch(r -> r.messageId == 3325),
++                  "a miss has no cluster hits");
++            return;
++        }
+         if (vehicleFriend) {
+             // The remaining dice use the vehicle location table.
+             return;
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/NemesisPodOneAttackTest.java
+@@ -0,0 +1,264 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertInstanceOf;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Collections;
++import java.util.List;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.INarcPod;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.weapons.handlers.MissileWeaponHandler;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Core p.194. Run the server's declaration, defense assignment and damage passes in order. */
++class NemesisPodOneAttackTest {
++    private final RulesManager previous = Game.rulesManager;
++    private final CoreMeleeHarness.OfflineGameManager manager = new CoreMeleeHarness.OfflineGameManager();
++    private final CoreMeleeHarness.Dice dice = new CoreMeleeHarness.Dice();
++    private final Game game = manager.getGame();
++    private Entity shooter;
++    private Entity enemy;
++    private Entity friend;
++    private WeaponMounted gun;
++    private WeaponAttackAction order;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++        Compute.setRNG(MMRandom.R_DEFAULT);
++    }
++
++    private Entity place(int id, int column, int row, boolean pod) {
++        Player owner = new Player(id, "Player " + id);
++        owner.setTeam(id == 2 ? 2 : 1);
++        game.addPlayer(id, owner);
++        Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        assertNotNull(unit);
++        unit.setId(id);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(column, row));
++        unit.setFacing(id == 1 ? 0 : 3);
++        unit.setSecondaryFacing(unit.getFacing());
++        unit.setDeployed(true);
++        if (pod) {
++            unit.attachINarcPod(new INarcPod(2, INarcPod.NEMESIS, Mek.LOC_CENTER_TORSO));
++            unit.newRound(2);
++        }
++        return unit;
++    }
++
++    private void prepare(boolean core, boolean pod, int column) throws Exception {
++        EquipmentType.initializeTypes();
++        game.initializeRulesManager(core ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW);
++        game.setBoard(Board.createEmptyBoard(3, 17));
++        game.getOptions().getOption(OptionsConstants.BASE_FRIENDLY_FIRE).setValue(!core);
++        game.getOptions().getOption(OptionsConstants.BASE_AUTO_AMS).setValue(true);
++        shooter = place(1, 0, 14, false);
++        enemy = place(2, 0, 4, false);
++        friend = place(3, column, 9, pod);
++        AmmoType plain = (AmmoType) EquipmentType.get("ISLRM10 Ammo");
++        AmmoType narc = AmmoType.getMunitionsFor(plain.getAmmoType()).stream()
++              .filter(a -> a.getRackSize() == 10 && a.isClan() == plain.isClan())
++              .filter(a -> a.getMunitionType().contains(AmmoType.Munitions.M_NARC_CAPABLE))
++              .findFirst().orElseThrow();
++        gun = (WeaponMounted) shooter.addEquipment(EquipmentType.get("ISLRM10"), Mek.LOC_LEFT_ARM);
++        shooter.setGameOptions();
++        gun.setLinked(shooter.addEquipment(narc, Mek.LOC_RIGHT_ARM));
++        gun.getLinkedAmmo().setShotsLeft(core ? 1 : 3);
++        order = new WeaponAttackAction(1, 2, shooter.getEquipmentNum(gun));
++    }
++
++    private WeaponMounted defense(Entity owner, String type) throws Exception {
++        var system = (WeaponMounted) owner.addEquipment(EquipmentType.get(type), Mek.LOC_RIGHT_TORSO);
++        system.setLinked(owner.addEquipment(EquipmentType.get(type + " Ammo"), Mek.LOC_LEFT_TORSO));
++        system.getLinkedAmmo().setShotsLeft(2);
++        return system;
++    }
++
++    private MissileWeaponHandler fire(int... faces) {
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        game.addAction(order);
++        Compute.setRNG(dice);
++        dice.next(faces);
++        manager.resolveOnlyWeaponAttacks();
++        assertEquals(1, game.getAttacksVector().size());
++        var flight = assertInstanceOf(MissileWeaponHandler.class, game.getAttacksVector().getFirst());
++        assertEquals(enemy.getId(), order.getTargetId(), "keep the declaration");
++        manager.assignAMS();
++        manager.handleAttacks();
++        return flight;
++    }
++
++    private long reports(int message) {
++        return manager.getMainPhaseReport().stream().filter(r -> r.messageId == message).count();
++    }
++
++    private void checkCoreFlight(MissileWeaponHandler flight, Entity victim) {
++        assertEquals(victim.getId(), flight.getWeaponAttackAction().getTargetId());
++        assertEquals(victim != enemy, flight.getWeaponAttackAction().isNemesisConfused());
++        assertTrue(victim.getAttackedByThisTurn().contains(shooter.getId()));
++        assertEquals(0, gun.getLinkedAmmo().getBaseShotsLeft());
++        assertEquals(gun.getHeatByBay(), shooter.heatBuildup);
++        assertEquals(victim == enemy ? 0 : 1, reports(3128));
++        assertEquals(1, reports(3116), "one launcher and ammunition report");
++        assertEquals(1, reports(3155), "one attack roll");
++        assertEquals(0, reports(3130), "no return to original target");
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "true, false", "false, false", "true, true", "false, true" })
++    void onlyTheNearestFriendIsAttacked(boolean hit, boolean two) throws Exception {
++        prepare(true, true, 0);
++        Entity victim = two ? place(4, 0, 11, true) : friend;
++        int before = CoreMeleeHarness.points(victim);
++        int farBefore = CoreMeleeHarness.points(friend);
++        int enemyBefore = CoreMeleeHarness.points(enemy);
++        // A second attack after the forced miss would hit.
++        int face = hit ? 6 : 1;
++        var flight = fire(face, face, 6, 6);
++        checkCoreFlight(flight, victim);
++        if (hit) {
++            assertTrue(CoreMeleeHarness.points(victim) < before);
++        } else {
++            assertEquals(before, CoreMeleeHarness.points(victim));
++        }
++        assertEquals(enemyBefore, CoreMeleeHarness.points(enemy));
++        assertFalse(enemy.getAttackedByThisTurn().contains(shooter.getId()));
++        if (two) {
++            assertEquals(farBefore, CoreMeleeHarness.points(friend));
++            assertFalse(friend.getAttackedByThisTurn().contains(shooter.getId()));
++        }
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "false, 0", "true, 1" })
++    void noPodOrOffLine(boolean pod, int column) throws Exception {
++        prepare(true, pod, column);
++        int before = CoreMeleeHarness.points(enemy);
++        checkCoreFlight(fire(6, 6, 6, 6), enemy);
++        assertTrue(CoreMeleeHarness.points(enemy) < before);
++        assertFalse(friend.getAttackedByThisTurn().contains(shooter.getId()));
++    }
++
++    @ParameterizedTest
++    @ValueSource(ints = { 1, 2 })
++    void equalDistanceUsesOneRandomChoice(int choice) throws Exception {
++        prepare(true, true, 0);
++        place(4, 0, 9, true);
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        var candidates = Collections.list(game.getNemesisTargets(shooter, enemy.getPosition()));
++        assertEquals(2, candidates.size());
++        Compute.setRNG(dice);
++        dice.next(choice);
++        var shot = MissileWeaponHandler.resolveNemesisTarget(game, order);
++        assertEquals(candidates.get(choice - 1).getId(), shot.getTargetId());
++        assertEquals(List.of(2), dice.drawn);
++    }
++
++    @ParameterizedTest
++    @CsvSource({ "ISAMS, true", "ISAMS, false", "ISAPDS, true", "ISAPDS, false" })
++    void onlyTheFriendsDefenseCanEngageAndOnlyOnAHit(String type, boolean hit) throws Exception {
++        prepare(true, true, 0);
++        WeaponMounted friendly = defense(friend, type);
++        WeaponMounted hostile = defense(enemy, type);
++        int face = hit ? 6 : 1;
++        var flight = fire(face, face, 6, 6);
++        checkCoreFlight(flight, friend);
++        assertEquals(hit ? 1 : 2, friendly.getLinkedAmmo().getBaseShotsLeft());
++        assertEquals(hit ? friendly.getCurrentHeat() : 0, friend.heatBuildup);
++        assertEquals(2, hostile.getLinkedAmmo().getBaseShotsLeft());
++        assertEquals(0, enemy.heatBuildup);
++        if (hit) {
++            assertEquals(List.of(friendly), flight.getWeaponAttackAction().getCounterEquipment());
++        }
++    }
++
++    @ParameterizedTest
++    @ValueSource(booleans = { true, false })
++    void onlyOrdinaryAttacksReceiveNarcBonuses(boolean diverted) throws Exception {
++        prepare(true, diverted, 0);
++        Entity victim = diverted ? friend : enemy;
++        victim.attachINarcPod(new INarcPod(1, INarcPod.HOMING, Mek.LOC_CENTER_TORSO));
++        victim.newRound(3);
++        assertTrue(victim.isINarcedBy(1));
++        var flight = fire(6, 6, 3, 3);
++        checkCoreFlight(flight, victim);
++        assertEquals(!diverted, flight.toHit.getDesc().contains("target has a narc pod"));
++        assertEquals(1, reports(3325));
++        assertEquals(diverted ? 0 : 1, reports(3340), "positive cluster modifier");
++    }
++
++    @Test
++    void totalWarfareStillReturnsToTheEnemyAfterMissingTheFriend() throws Exception {
++        prepare(false, true, 0);
++        int enemyBefore = CoreMeleeHarness.points(enemy);
++        int friendBefore = CoreMeleeHarness.points(friend);
++        // MegaMek pre-rolls the enemy's hit, then rolls the friend's miss.
++        var flight = fire(6, 6, 1, 1, 6, 6);
++        assertEquals(enemy.getId(), flight.getWeaponAttackAction().getTargetId());
++        assertEquals(friendBefore, CoreMeleeHarness.points(friend));
++        assertTrue(CoreMeleeHarness.points(enemy) < enemyBefore);
++        assertEquals(1, reports(3125));
++        assertEquals(1, reports(3130));
++        assertEquals(2, reports(3155));
++        assertEquals(0, reports(3128));
++    }
++}
