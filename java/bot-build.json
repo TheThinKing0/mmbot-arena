@@ -1,7 +1,7 @@
 {
-  "tag": "v0.2",
-  "clientVersion": "0.2",
-  "core": "845595166d7b",
+  "tag": "v0.2.1",
+  "clientVersion": "0.2.1",
+  "core": "a381a8dcadab",
   "settings": {
     "queen": {},
     "council": {}

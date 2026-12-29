@@ -50,7 +50,7 @@ import megamek.common.units.Terrains;
 /** Writes the Game Log's session.json and frames. They never hold player names, pilot names, chat or file paths. */
 public final class GameLogCapture {
     public static final String FORMAT = "gamelog-v4";
-    public static final String VERSION = "0.2";
+    public static final String VERSION = "0.2.1";
     public static final int MAX_UNITS = 24;
 
     private static final int[] FRONT_LOCS = {

@@ -4,8 +4,8 @@
  2220=<data> (<data>) takes <data> damage from the collision.
  2230=<newline><span class='info'>*** <data> (<data>) has been forced from the field to the <data>. ***</span>
  2235=<data> (<data>) is displaced into hex <data>.
-+2236=The wall in hex <data> takes a Destroy Check (needs <data>, rolls <data>): <span class='info'>WALL DESTROYED</span>.
-+2237=The wall in hex <data> takes a Destroy Check (needs <data>, rolls <data>): the wall holds, and <data> (<data>) does not move.
++2236=Destroy Check for wall in hex <data>; needs <data>, rolls <data> : <span class='warning'>destroyed!</span>
++2237=Destroy Check for wall in hex <data>; needs <data>, rolls <data> : <span class='success'>holds</span>, <data> (<data>) is not displaced.
  2240=<data> (<data>) is displaced into hex <data>, violating stacking with <data> (<data>).
  2245=<data> attempts to clear a(n) <data> mine in hex <data>:
  2246=<data> attempts to clear a(n) <data> mine in hex <data> with mine clearance manipulators:

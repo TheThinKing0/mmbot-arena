@@ -1,4 +1,4 @@
-# Source code of MMBot Arena 0.2
+# Source code of MMBot Arena 0.2.1
 
 This archive and MegaMek's public repository hold everything needed to build the packages for Windows,
 macOS and Linux.

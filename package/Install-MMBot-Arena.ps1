@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs MMBot Arena 0.2, or with -CheckOnly checks that everything needed is present.
+    Installs MMBot Arena 0.2.1, or with -CheckOnly checks that everything needed is present.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 # Under -File, Windows PowerShell leaves $PSScriptRoot empty in parameter defaults.
 if (!$PackageDir) { $PackageDir = $PSScriptRoot }
 
-$ReleaseVersion = '0.2'
+$ReleaseVersion = '0.2.1'
 $RequiredBots = @('bots/queen.exe', 'bots/council.exe')
 
 function Get-Sha256Hex([string]$Path) {
@@ -36,11 +36,11 @@ function Get-Sha256Hex([string]$Path) {
 
 function Assert-Sha256([string]$Path, [string]$Expected, [string]$Label) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Missing ${Label}: $Path"
+        throw "Missing ${Label}: $Path. Extract the complete 0.2.1 package again."
     }
     $actual = Get-Sha256Hex $Path
     if ($actual -cne $Expected.ToLowerInvariant()) {
-        throw "Integrity check failed for $Label ($Path): expected $Expected, got $actual"
+        throw "Integrity check failed for $Label ($Path): expected $Expected, got $actual. Extract the complete 0.2.1 package again."
     }
 }
 
@@ -68,12 +68,12 @@ function Find-SystemJava21 {
 
 $manifestPath = Join-Path $PackageDir 'manifest.json'
 if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.2 folder."
+    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.2.1 folder."
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $data = $manifest.game_data
 if ([string]$manifest.version -cne $ReleaseVersion) {
-    throw "Unexpected package version '$([string]$manifest.version)' (expected '$ReleaseVersion')."
+    throw "Unexpected package version '$([string]$manifest.version)' (expected '$ReleaseVersion'). Extract the complete 0.2.1 package again."
 }
 
 if (!$JavaHome) {
@@ -114,33 +114,39 @@ function Assert-GameDataRevision([string]$Folder) {
         }
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing game data file $($entry.Name): $path" }
         try { Assert-Sha256 $path ([string]$entry.Value) "game data file $($entry.Name)" }
-        catch { throw "This game data is from a different revision. Choose the data for this kit or download it. ($($entry.Name))" }
+        catch { throw "This game data does not match this version. ($($entry.Name))" }
     }
 }
-$haveData = !(Test-Link $dstData) -and (Test-Path -LiteralPath $dstData)
-if ($haveData -and !(Test-Path -LiteralPath $dataMark -PathType Leaf)) {
-    throw "$dstData is not a complete copy made by this installer. Rename or delete it, or choose another -InstallDir."
-}
-$replaceData = $false
-if ($haveData) {
-    try {
-        $origin = (Get-Content -LiteralPath $dataMark -Raw).Trim()
+$dataMessage = 'Game data not found.'
+$linkedData = Test-Link $dstData
+$replaceData = $linkedData -or (Test-Path -LiteralPath $dstData)
+$haveData = $false
+if ($linkedData) {
+    $dataMessage = "The game data folder is a link. This installer needs its own copy. The linked folder will stay unchanged."
+} elseif ($replaceData) {
+    if (!(Test-Path -LiteralPath $dstData -PathType Container)) {
+        throw "A file is in the way at $dstData. Rename it or choose another -InstallDir."
+    }
+    $dataMessage = 'The installed game data is incomplete or has changed. This version needs a fresh copy.'
+    if (Test-Path -LiteralPath $dataMark -PathType Leaf) {
+        $origin = ([string](Get-Content -LiteralPath $dataMark -Raw)).Trim()
         if ($origin -match '^mm-data ([0-9a-f]{40})$' -and $Matches[1] -cne $data.commit) {
-            throw 'The downloaded file is not the expected version of the game data.'
+            $dataMessage = 'The installed game data belongs to an earlier version. This version needs newer game data.'
+        } else {
+            try {
+                Assert-GameData $dstData
+                Assert-GameDataRevision $dstData
+                $haveData = $true
+                $replaceData = $false
+            } catch { Write-Verbose $_.Exception.Message }
         }
-        Assert-GameData $dstData
-        Assert-GameDataRevision $dstData
-    } catch {
-        if (!$GameData -and !$DownloadGameData) { throw }
-        $haveData = $false
-        $replaceData = $true
     }
 }
 if ($haveData -and !($GameData -and $CheckOnly)) {
     if ($GameData) { Write-Host "Keeping the game data that is already in $dstData." }
     $GameData = $dstData
 }
-if (!$GameData -and !$DownloadGameData) {
+if (!$replaceData -and !$GameData -and !$DownloadGameData) {
     foreach ($candidate in @((Join-Path $PackageDir 'Runtime\data'), (Join-Path $PackageDir 'data'))) {
         if (Test-Path -LiteralPath $candidate -PathType Container) {
             $GameData = $candidate
@@ -175,14 +181,18 @@ Assert-Sha256 $srcJar ([string]$manifest.jar_sha256) $jarName
 foreach ($botRel in $RequiredBots) {
     $prop = $manifest.bots.PSObject.Properties[$botRel]
     if (!$prop -or ![string]$prop.Value) {
-        throw "Manifest is missing integrity pin for $botRel"
+        throw "Manifest is missing integrity pin for $botRel. Extract the complete 0.2.1 package again."
     }
     Assert-Sha256 (Join-Path $PackageDir $botRel) ([string]$prop.Value) "bot executable $botRel"
 }
 
 if ($GameData -and (!$haveData -or $CheckOnly)) {
-    Assert-GameData $GameData
-    Assert-GameDataRevision $GameData
+    try {
+        Assert-GameData $GameData
+        Assert-GameDataRevision $GameData
+    } catch {
+        throw "$($_.Exception.Message) Choose the matching unpacked folder with -GameData or run again with -DownloadGameData instead."
+    }
 }
 
 if (!$JavaLibraries -or !(Test-Path -LiteralPath $JavaLibraries -PathType Container)) {
@@ -196,13 +206,13 @@ foreach ($dep in $manifest.dependencies) {
 $requiredLaunchers = @('Launch-Unified.ps1', 'Play-MMBot-Arena.cmd')
 foreach ($launcher in $requiredLaunchers) {
     $path = Join-Path $PackageDir $launcher
-    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path" }
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path. Extract the complete 0.2.1 package again." }
 }
 $settings = Join-Path $InstallDir 'mmconf'
 if (!(Test-Path -LiteralPath $settings)) { $settings = Join-Path $PackageDir 'Runtime/mmconf' }
 foreach ($item in @('skins/defaultSkin.xml', 'milestoneReleases.yml')) {
     $path = Join-Path $settings $item
-    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing configuration asset: $path" }
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing configuration asset: $path. Restore it from Runtime/mmconf in the extracted package." }
 }
 
 $dataUrl = "https://github.com/MegaMek/mm-data/archive/$($data.commit).zip"
@@ -214,7 +224,7 @@ if ($InstallDir.Length -gt 88 -and !($longPaths -and $longPaths.LongPathsEnabled
 }
 
 foreach ($old in @(Get-ChildItem -LiteralPath $InstallDir -Directory -Filter 'gd-*' -ErrorAction SilentlyContinue)) {
-    Write-Host "Left over from an earlier try, you can delete it: $($old.FullName)"
+    Write-Host "Check this folder for files from an earlier installation attempt: $($old.FullName)"
 }
 
 function New-WorkFolder {
@@ -231,22 +241,28 @@ function Remove-WorkFolder([string]$Folder) {
 }
 
 function Complete-GameData([string]$Folder, [string]$Origin) {
-    if (Test-Link $dstData) {
-        # Not recursive: this removes the link and leaves the folder it points to alone.
-        [IO.Directory]::Delete($dstData, $false)
-        Write-Host "Removed the link $dstData. The folder it pointed to is unchanged."
-    }
     if ($replaceData) {
-        $previous = Join-Path $InstallDir ('data-' + [Guid]::NewGuid().ToString('N'))
+        $previous = Join-Path $InstallDir ('data-previous-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
         [IO.Directory]::Move($dstData, $previous)
     }
     try {
         [IO.Directory]::Move($Folder, $dstData)
-        try { [IO.File]::WriteAllText($dataMark, "$Origin`r`n") }
+        try {
+            $mark = Join-Path (Split-Path -Parent $Folder) 'revision.txt'
+            [IO.File]::WriteAllText($mark, $Origin + [Environment]::NewLine)
+            if ([IO.File]::Exists($dataMark)) { [IO.File]::Replace($mark, $dataMark, "$mark.old") }
+            else { [IO.File]::Move($mark, $dataMark) }
+        }
         catch { [IO.Directory]::Move($dstData, $Folder); throw }
     } catch {
         if ($replaceData) { [IO.Directory]::Move($previous, $dstData) }
         throw
+    }
+    if ($linkedData) {
+        Write-Host "Your old link is now at $previous. The folder it points to is unchanged."
+    } elseif ($replaceData) {
+        Write-Host "Your previous game data is in $previous"
+        Write-Host 'Any units and maps you added are in that folder. Copy out what you want to keep, then you can delete it.'
     }
 }
 
@@ -260,7 +276,7 @@ function Get-GameData {
     $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($base))
     $needed = 1.2 * ($data.bytes + $data.download_mb * 1MB)
     if ($root -match '^[A-Za-z]:' -and ([IO.DriveInfo]::new($root)).AvailableFreeSpace -lt $needed) {
-        throw "Not enough free space on $root for the game data ($dataSize)."
+        throw "Not enough free space on $root for the game data ($dataSize). Free some space and run this again."
     }
     $work = New-WorkFolder
     try {
@@ -283,13 +299,13 @@ function Get-GameData {
                 [void]$stream.Read($tail, 0, 40)
             }
         } finally { $stream.Dispose() }
-        if ([Text.Encoding]::ASCII.GetString($tail) -cne $data.commit) { throw 'The downloaded file is not the expected version of the game data.' }
+        if ([Text.Encoding]::ASCII.GetString($tail) -cne $data.commit) { throw 'The downloaded file is not the expected version of the game data. Try again or pass -GameData "path".' }
 
         Write-Host 'Unpacking the game data ...'
         & $tar -xf $zip -C $work --strip-components 1 "mm-data-$($data.commit)/data"
-        if ($LASTEXITCODE -ne 0) { throw "The game data could not be unpacked (tar error $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { throw "The game data could not be unpacked (tar error $LASTEXITCODE). Try again or pass -GameData <path>." }
         $new = Join-Path $work 'data'
-        Assert-GameData $new
+        if (!(Test-Path -LiteralPath $new -PathType Container)) { throw 'No game data in the download. Try again or pass -GameData <path>.' }
         $count = 0
         $bytes = 0
         foreach ($file in ([IO.DirectoryInfo]::new($new)).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) {
@@ -297,9 +313,12 @@ function Get-GameData {
             $bytes += $file.Length
         }
         if ($count -ne $data.files -or $bytes -ne $data.bytes) {
-            throw "The game data is incomplete: $count files with $bytes bytes, expected $($data.files) with $($data.bytes)."
+            throw "The game data is incomplete: $count files with $bytes bytes, expected $($data.files) with $($data.bytes). Try again or pass -GameData <path>."
         }
-        Assert-GameDataRevision $new
+        try {
+            Assert-GameData $new
+            Assert-GameDataRevision $new
+        } catch { throw "The downloaded game data failed verification. Try again or pass -GameData <path>. $($_.Exception.Message)" }
         if (!$CheckOnly) { Complete-GameData $new "mm-data $($data.commit)" }
     } finally {
         Remove-WorkFolder $work
@@ -309,7 +328,7 @@ function Get-GameData {
 if ($CheckOnly) {
     if (!$GameData -and $DownloadGameData) { Get-GameData }
     elseif (!$GameData) {
-        Write-Output "Game data not found. Run without -CheckOnly to download it ($dataSize), or pass -GameData <path>."
+        Write-Output "$dataMessage Run without -CheckOnly to download it ($dataSize), or pass -GameData <path>."
         exit 1
     }
     Write-Output "INSTALL-CHECKONLY-OK version=$ReleaseVersion installDir=$InstallDir java=$JavaHome libs=$($manifest.dependencies.Count) bots=$($RequiredBots.Count)"
@@ -317,12 +336,15 @@ if ($CheckOnly) {
 }
 
 if (!$GameData) {
-    Write-Host "Game data not found. It can be downloaded from MegaMek's public repository:"
+    Write-Host "$dataMessage It can be downloaded from MegaMek's public repository:"
     Write-Host "  $dataUrl"
     Write-Host "  $dataSize"
-    if (!$DownloadGameData -and (Read-Host 'Download it now? (Y/N)') -notmatch '^\s*y(es)?\s*$') {
-        Write-Output 'Nothing was installed. To use a data folder you have, add -GameData "path".'
-        exit 1
+    if (!$DownloadGameData) {
+        Write-Host 'Download it now? (Y/N) ' -NoNewline
+        if ((Read-Host) -notmatch '^\s*y(es)?\s*$') {
+            Write-Output 'Nothing was installed. To use a data folder you have, add -GameData "path".'
+            exit 1
+        }
     }
     [void][IO.Directory]::CreateDirectory($InstallDir)
     Get-GameData
@@ -361,8 +383,10 @@ if ($replaceData -or (Test-Link $dstData) -or !(Test-Path -LiteralPath $dstData)
     $work = New-WorkFolder
     try {
         Copy-Item -LiteralPath $GameData -Destination (Join-Path $work 'data') -Recurse
-        Assert-GameData (Join-Path $work 'data')
-        Assert-GameDataRevision (Join-Path $work 'data')
+        try {
+            Assert-GameData (Join-Path $work 'data')
+            Assert-GameDataRevision (Join-Path $work 'data')
+        } catch { throw "The copy failed verification. Check -GameData or use -DownloadGameData. $($_.Exception.Message)" }
         Complete-GameData (Join-Path $work 'data') "copied from $GameData"
     } finally {
         Remove-WorkFolder $work
@@ -422,7 +446,7 @@ try {
         $installed++
     }
     $result = & (Join-Path $InstallDir 'Launch-Unified.ps1') -CheckOnly
-    if ($LASTEXITCODE -ne 0 -or !($result -match '^CHECKONLY-OK ')) { throw 'CheckOnly failed' }
+    if ($LASTEXITCODE -ne 0 -or !($result -match '^CHECKONLY-OK ')) { throw 'The launcher check failed. Close the game and try again, or choose another -InstallDir.' }
     $complete = $true
 } finally {
     if (!$complete) {
@@ -523,7 +547,7 @@ if ($shortcut) {
     $sc = $shell.CreateShortcut($shortcutPath)
     $sc.TargetPath = Join-Path $InstallDir 'Play-MMBot-Arena.cmd'
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = 'MMBot Arena 0.2 with two new bots'
+    $sc.Description = 'MMBot Arena 0.2.1 with two new bots'
     try {
         $iconPath = Join-Path $InstallDir 'MMBot-Arena.ico'
         New-ShortcutIcon $iconPath
@@ -535,7 +559,7 @@ if ($shortcut) {
 }
 
 Write-Output ''
-Write-Output "MMBot Arena 0.2 is installed in $InstallDir"
+Write-Output "MMBot Arena 0.2.1 is installed in $InstallDir"
 if ($shortcut) {
     Write-Output 'Start it with the "MMBot Arena" shortcut on your Desktop, or with Play-MMBot-Arena.cmd in that folder.'
 } else {

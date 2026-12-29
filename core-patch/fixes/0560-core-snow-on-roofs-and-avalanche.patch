@@ -1,8 +1,8 @@
 --- a/megamek/resources/megamek/common/report-messages.properties
 +++ b/megamek/resources/megamek/common/report-messages.properties
 @@ -208,6 +208,7 @@
- 2238=The bridge in hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data> for weight): <span class='info'>BRIDGE DESTROYED</span>.
- 2239=The bridge in hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data> for weight): the bridge holds.
+ 2238=Destroy Check for bridge in hex <data> (excess weight); needs <data>, rolls <data> + <data> : <span class='warning'>destroyed!</span>
+ 2239=Destroy Check for bridge in hex <data> (excess weight); needs <data>, rolls <data> + <data> : <span class='success'>holds</span>.
  2240=<data> (<data>) is displaced into hex <data>, violating stacking with <data> (<data>).
 +2244=<data> (<data>) sets off an avalanche in hex <data>.
  2245=<data> attempts to clear a(n) <data> mine in hex <data>:

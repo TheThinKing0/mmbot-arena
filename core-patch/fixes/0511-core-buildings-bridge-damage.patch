@@ -1,14 +1,3 @@
---- a/megamek/resources/megamek/common/report-messages.properties
-+++ b/megamek/resources/megamek/common/report-messages.properties
-@@ -1878,6 +1878,8 @@ report.unknownOwner=Unknown owner
- 7724=\ The flammable atmosphere spreads this attack across the platoon as an area-effect attack: <data> damage.
- 
- # Core buildings: collapse, bridges, charges and deaths from above
-+8100=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
-+8101=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): it holds.
- 
- # Core buildings: entry and roof movement
- 
 --- a/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
 +++ b/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
 @@ -35,18 +35,21 @@ package megamek.server.totalWarfare;
@@ -43,7 +32,7 @@
          if ((kind == 0) || (game.getBoard(building.getBoardId()).getBuildingAt(coords) != building)) {
              return false;
          }
-@@ -106,27 +109,39 @@ final class CoreStructureDamage {
+@@ -106,27 +109,40 @@ final class CoreStructureDamage {
      }
  
      /** Core p.135: the Destroy Checks follow the attacker's last attack of the phase */
@@ -78,10 +67,11 @@
              }
 +            Report report = new Report(isDestroyed ? 8100 : 8101);
 +            report.subject = attackerId;
++            report.add(CoreBipedBuildings.structureName(game, location.coords(), location.boardId()));
 +            report.add(location.coords().getBoardNum(), true);
 +            report.add(CoreBuildings.destroyTarget(kind));
 +            report.add(diceRoll);
-+            report.add(modifier);
++            report.add(modifier == 0 ? "" : " + " + modifier);
 +            reports.add(report);
          }
 +        return reports;

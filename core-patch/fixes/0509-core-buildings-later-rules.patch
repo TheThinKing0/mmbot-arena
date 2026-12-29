@@ -1,21 +1,76 @@
 --- a/megamek/resources/megamek/common/report-messages.properties
 +++ b/megamek/resources/megamek/common/report-messages.properties
-@@ -1876,3 +1876,9 @@ report.unknownOwner=Unknown owner
+@@ -1876,3 +1876,38 @@ report.unknownOwner=Unknown owner
  7722=\ no ignition.
  7723=<data> (<data>) needs <data>+ for its exhaust to set the hexes behind hex <data> alight as it lands, rolled <data> :<msg:7721,7722>
  7724=\ The flammable atmosphere spreads this attack across the platoon as an area-effect attack: <data> damage.
 +
-+# Core buildings: collapse, bridges, charges and deaths from above
++# Core buildings: damage and displacement
++8100=Destroy Check for <data> in hex <data> (damage); needs <data>, rolls <data><data> : <span class='warning'>destroyed!</span>
++8101=Destroy Check for <data> in hex <data> (damage); needs <data>, rolls <data><data> : <span class='success'>holds</span>.
++8102=Destroy Check for building in hex <data> (entry of <data> (<data>)); needs <data>, rolls <data> : <span class='warning'>destroyed!</span>
++8103=Destroy Check for building in hex <data> (entry of <data> (<data>)); needs <data>, rolls <data> : <span class='success'>holds</span>.
++8104=<data> (<data>) cannot enter the building in hex <data> and stays in its hex.
++structure.building=building
++structure.wall=wall
++structure.bridge=bridge
 +
 +# Core buildings: entry and roof movement
++8130=<data> (<data>) must make a piloting skill roll to enter the building in hex <data> and <B>automatically fails</B> (<data>).
++entry.fell=fell while entering
++entry.deliberate=Destructive Entry
++entry.superheavy=superheavy Mek
++8131=Destroy Check for <data> in hex <data> (<msg:entry.weight,entry.failed>); needs <data>, rolls <data><data> : <span class='warning'>destroyed!</span>
++8132=Destroy Check for <data> in hex <data> (<msg:entry.weight,entry.failed>); needs <data>, rolls <data><data> : <span class='success'>holds</span>.
++entry.weight=excess weight
++entry.failed=failed entry roll
 +
 +# Core buildings: fire in buildings
++8150=Checking for building fire in hex <data>; needs <data> heat, has taken <data> this phase : <data>
++buildingFire.none=no fire.
++buildingFire.ignite=<span class='warning'>catches fire at the end of the phase!</span>
++buildingFire.weather=no fire (rain or snow).
++buildingFire.burning=already on fire.
++
++# Saved reports made before the structure, reason or fire outcome was recorded
++legacy.8100=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
++legacy.8101=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): it holds.
++legacy.8130=<data> (<data>) fails the piloting roll for its forced entry into hex <data> without dice.
++legacy.8131=Hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
++legacy.8132=Hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data>): it stands.
++legacy.8150=Building in hex <data>: <data> heat this phase, <data> needed to set it on fire.
+--- a/megamek/src/megamek/common/Report.java
++++ b/megamek/src/megamek/common/Report.java
+@@ -691,7 +691,13 @@
+      */
+     @Override
+     public String text() {
+-        String primary = ReportMessages.getString(String.valueOf(messageId));
++        // Saved games carry the original report fields. Do not infer missing details from the current board.
++        boolean oldBuildingReport = switch (messageId) {
++            case 8100, 8101, 8131, 8132 -> dataCount() == 4;
++            case 8130, 8150 -> dataCount() == 3;
++            default -> false;
++        };
++        String primary = ReportMessages.getString(oldBuildingReport ? "legacy." + messageId : String.valueOf(messageId));
+         if (primary == null) {
+             logger.error("No message found for ID {}", messageId);
+             return "[Reporting Error for message ID " + messageId + "]";
 --- a/megamek/src/megamek/common/CoreBipedBuildings.java
 +++ b/megamek/src/megamek/common/CoreBipedBuildings.java
-@@ -116,6 +116,15 @@ public final class CoreBipedBuildings {
+@@ -116,6 +116,24 @@ public final class CoreBipedBuildings {
                ? kind : 0;
      }
  
++    /** The name to use in a Destroy Check, including a wall when its top acts as a roof. */
++    public static String structureName(Game game, Coords coords, int boardId) {
++        if (wallKind(game, coords, boardId) > 0) {
++            return ReportMessages.getString("structure.wall");
++        }
++        return ReportMessages.getString(bridgeClass(game, coords, boardId) > 0
++              ? "structure.bridge" : "structure.building");
++    }
++
 +    /** @return the Core class of the building or bridge, or 0 (walls: {@link #wallKind}) */
 +    public static int structureKind(Game game, Coords coords, int boardId) {
 +        if (!active(game)) {

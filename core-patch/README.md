@@ -479,7 +479,7 @@ and `make-patched.sh` do this.
 - 0524: Meks cross level roofs and wall tops as pavement. They can go down one level moving forward. They cannot climb
   onto a roof from the ground (pp. 46-47, 131, 134-135; new in 0.2)
 - 0525: Ground movement into a building ends inside, whatever the climb mode (pp. 46, 132; new in 0.2)
-- 0526: New buttons for a careful entry, and for failing an entry roll on purpose (p. 133; new in 0.2)
+- 0526: New buttons: Careful Entry, and Destructive Entry, which fails the entry roll on purpose (p. 133; new in 0.2)
 - 0527: A Mek that falls on its way in fails the entry roll. One that survives a collapse may go on with the MP it has
   left (pp. 46, 133; new in 0.2)
 - 0528: Crossing the roof of a burning building gives 2 heat (pp. 102, 124, 136; new in 0.2)

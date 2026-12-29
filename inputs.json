@@ -1,5 +1,5 @@
 {
-  "release": "0.2",
+  "release": "0.2.1",
   "jar": "MMBot-Arena-Bots.jar",
   "megamek_commit": "32eca550339e172153cac4db084e228dd80cc945",
   "mm_data_commit": "09e533ba8696a7ab031ae510250f4f455b52d620",
@@ -13,13 +13,13 @@
     "release: 1.100.1",
     "LLVM version: 23.1.5"
   ],
-  "kit_jar_sha256": "26a9fd6fefc7d2dccbe87ed6109caade3637cdded7d9a8c978db6cd8052f0534",
+  "kit_jar_sha256": "5faae1e3c3091d083f17ef2b1b61ad2cd857314c1c79608081d09414241bcd6f",
   "bots": {
     "queen.exe": {
       "wire_role": "queen",
       "replacements": [],
-      "identity": "Queen v0.2",
-      "kit_sha256": "c6d2b6d845a8bd4578c84e56618a7a5ba77543eccd6ab93a2698f8d70e561b3f"
+      "identity": "Queen v0.2.1",
+      "kit_sha256": "d65620a81eeb015d15c47c3852ca551d42f115fd7bf57ddb5d9b8d91095dd455"
     },
     "council.exe": {
       "wire_role": "council",
@@ -29,15 +29,15 @@
           "\"council\" => Ok(17),"
         ],
         [
-          "\"Queen v0.2\"",
-          "\"Council v0.2\""
+          "\"Queen v0.2.1\"",
+          "\"Council v0.2.1\""
         ]
       ],
-      "identity": "Council v0.2",
-      "kit_sha256": "2189004273ed3631dccc0f259430aef67dc9b76fd2cfc96407d8dc7bac31671d"
+      "identity": "Council v0.2.1",
+      "kit_sha256": "d22629cdad1ed6298576800840810784d74d42ad848b5f075858142275e0c80c"
     }
   },
-  "rust_sha256": "c05416db3fc2a4ae4278500f5e8ac7cfc63617d4d155a4a1b0650341f8136833",
+  "rust_sha256": "46f986cf6e416fb9fc8352dbe4d3bafbe3f42c6cfd23475fc246ed676d1792b3",
   "libraries": {
     "jackson-dataformat-yaml-2.21.7.jar": "df2b3e6a194181dc067b7211d750926b4ae9e4f3c892a0005b8219a9b59be681",
     "jackson-datatype-jsr310-2.21.7.jar": "5989b937f0aa5b6407e7a061077c9bfcac0590dc0a32e54b2fac6a3e2d49e812",
@@ -2002,7 +2002,7 @@
     "megamek/common/CompositeTechLevelReport$ReportRow.class": "8075cbe62a008668003f3f4b1124473dab9cc1d04edd8aec4718eb228f1c0575",
     "megamek/common/CompositeTechLevelReport.class": "2397b3aafb1dff519634863533e309ed8b0cae316c81f1539511be32ef46baa5",
     "megamek/common/Configuration.class": "3a126821cff89cd7182d09aecceb1c4f12463241a05eca38b37b6b7b8f3e2e20",
-    "megamek/common/CoreBipedBuildings.class": "07c0da9f8756eabe2840804784231219a45bcca64834355a73615988a9ccf201",
+    "megamek/common/CoreBipedBuildings.class": "923343aac99140d3aec9bbe118c08fb4ce85303888fc28e7fa4146f591772c82",
     "megamek/common/CoreBuildingAttacks.class": "b14894a334abc362c3a3a8a27f333601724488898c279eb3c5d9f007df4335a4",
     "megamek/common/CoreBuildingDeployment.class": "913cf7db8c2e85dc0d6f6d40eb1f82d072fe0a92c8e91501c622e846d7e39386",
     "megamek/common/CriticalSlot.class": "cddaafe3ac19502f99e5f4f48765c11df81be7c156e36b39d360beb3ea621c55",
@@ -2046,7 +2046,7 @@
     "megamek/common/RangeType.class": "e77fe83d01cb506d36c317d09902b20ef4e2dffa45e94cf18323e1011388ab1c",
     "megamek/common/RecordingCompositeTechLevel$ComponentTechRecord.class": "0c4e4c5fcbb77b18742a6a58f0ad81d12e01142121a38c9a036975b6a58d96b0",
     "megamek/common/RecordingCompositeTechLevel.class": "6240b8398ea9eed69a96f7caddc9026a9765280ae6f24042eeb6885ab8aa9e57",
-    "megamek/common/Report.class": "27196bbc499e7a1812229e9f224f5db9836cb7b35addd2f644231fb4bfbf61cb",
+    "megamek/common/Report.class": "d9f481f8cacdb36ce440e43d20622ebd16e3d8755f48f3c865bf4c79616236a9",
     "megamek/common/ReportMessages.class": "6f39972af13f2efcb585eba417341799a08738228689b69ca8527e6e77c2f676",
     "megamek/common/RulesRef.class": "c8f618a224939ba3374bf63a6eb94daf8ed9ed61eb2d30cd702d0ca3b5aa0099",
     "megamek/common/SBFFullGameReport.class": "4284c8dd51092f3e2a94a5d14ad7e090f8a2c71626bd3f614479469b2881ac19",
@@ -5096,8 +5096,8 @@
     "megamek/server/totalWarfare/C3EmergencyMasterProcessor.class": "815f7407a97ffa3115666f81905811836a8959af5e7daa1e0311b8bdc4119f68",
     "megamek/server/totalWarfare/CapitalFighterWeaponCritical.class": "e2dfe831216393e60325204e03ffdcacf27504677847bc4b67818f9e6a563e7c",
     "megamek/server/totalWarfare/CarriedUnitRelinker.class": "2f96c3f1fab77ed04f6153f5779b4da4ef9e15e159e2b9ec789368c6a0fbd76c",
-    "megamek/server/totalWarfare/CoreBuildingFire.class": "7cf4d5791f6d9a47c09a86cc8fab9f3967fb54049bb74009e8987afd8d600456",
-    "megamek/server/totalWarfare/CoreStructureDamage.class": "8af6b4206976243639ada4270eadc3e2baa9a1e82101406438dfbf221bbe0ebf",
+    "megamek/server/totalWarfare/CoreBuildingFire.class": "44af766656b0cf83d413e3428a8fbf01b85fba599e7ee6d51a3d64ab02c0b94b",
+    "megamek/server/totalWarfare/CoreStructureDamage.class": "d9b9e72c9463afcf95269fc309d565870fe7f14a0e27253dd89f18182a483589",
     "megamek/server/totalWarfare/CraneOperationHandler.class": "06a44d9dd126b41d5bcec0f6ec3e09740bdef03b0de82cd60038e70e3912ff32",
     "megamek/server/totalWarfare/DeploymentDiagnostics.class": "51e230b82de048b05c4212001a04eb70494dcc5a722b20357bdee06c6e35d513",
     "megamek/server/totalWarfare/DeploymentProcessor.class": "2bbaa9c49925ffb769aa3a5687f74f85a0e712c6b6e039b1e75e5d68b82f441b",
@@ -5106,7 +5106,7 @@
     "megamek/server/totalWarfare/EMPMineEffectResolver.class": "a4100cb8e8a08001a2d1fabbd830b5c9f2a0b41717a30570d53bacade9c55545",
     "megamek/server/totalWarfare/EjectedCrewCaptureHandler.class": "200162a2828c4a3c7c0e0dee9cc7c4c25eb8a6955ba31065191a404769cec653",
     "megamek/server/totalWarfare/EntryResolver$Entry.class": "49020c6165c098b9f28a590d6d978e9845e4a6718c7b0cafc7c6b03ed500c643",
-    "megamek/server/totalWarfare/EntryResolver.class": "9d0d1e04ca3929549ab037c37ac00797bb3600238a9d8dc145f181ebb75aee57",
+    "megamek/server/totalWarfare/EntryResolver.class": "bb676b1e707f5bf7f65cb19616384c85fc8b713cecf8c7072048168e068e524f",
     "megamek/server/totalWarfare/EquipmentExplosionHandler$Outcome.class": "8cfb12c2fb6bf58835a1ea94cb25e3ac5625bd0249afee3e209f0b3fcca6f5a0",
     "megamek/server/totalWarfare/EquipmentExplosionHandler.class": "6e673f7799d29e5edcfe8b80bb26119ddbc413ac943ad6438acf3d3586b7bfcd",
     "megamek/server/totalWarfare/GamemasterTurnUpkeep.class": "2b06c5a9a540bd2333fda1a859e072dcd532912dff7916e47c2df14270c1a233",
@@ -5278,7 +5278,7 @@
     "megamek/client/BugReport_en.properties": "4a38df0104917264e4458f0abed4c995f1ce55a2166864ee922c33ca689dcdb1",
     "megamek/client/TipOfTheDay.properties": "07c3e65f03ba3593612453d81ac20859bc14700b098e1712ec1dbb2484fa2623",
     "megamek/client/acs-report-messages.properties": "6984ef490405fddf32ad20bd04983049457f9f84ec77b05948f9424ed142f0b0",
-    "megamek/client/messages.properties": "2c48c4ed4a7cebb27fba922a8fee656dff17aa7dd391c0028f9cd550ec61f8a8",
+    "megamek/client/messages.properties": "24843c336a7c6278ec01258ade03658b3465073b0df9be66d7c509257db0e9cb",
     "megamek/client/messages_de.properties": "544ccb4aa84adabeadc714d224dd904ce4028a48a15c956b4a988dcfba8bf582",
     "megamek/client/messages_en.properties": "5bf2b31e9dc41e294738c82b89a4f3fae1f96271d9c7916bdd20cb1a7c50fc73",
     "megamek/client/messages_es.properties": "88e6ce93e8e1f456e1363d9a87bd67ad590f585bf4d10f1e3a643bd581d2b15f",
@@ -5300,7 +5300,7 @@
     "megamek/common/messages_en.properties": "5bf2b31e9dc41e294738c82b89a4f3fae1f96271d9c7916bdd20cb1a7c50fc73",
     "megamek/common/messages_es.properties": "c68fe6c33bb0c2b7a021eb498e52dc099a83e6b5f03b2a54735f287b81b0d00e",
     "megamek/common/messages_ru.properties": "fd1b084a4fd0f344eb4a849e6f02735c608b351bde847e71c4c7d9364dcd8c53",
-    "megamek/common/report-messages.properties": "2aa6d483b194ee56f7dff17b73aa43f107adb0fc30d5d806c2e10f94edbbc49c",
+    "megamek/common/report-messages.properties": "aadc765dd53dce2d346c14df8e594b3b2537d7710c8440f19c674d86fe78eae0",
     "megamek/common/report-messages_de.properties": "af3bcf3a84ddc55705b558ac8ffbb5e6b6fbc28c06b1f830ec006706424f8f82",
     "megamek/common/report-messages_en.properties": "5bf2b31e9dc41e294738c82b89a4f3fae1f96271d9c7916bdd20cb1a7c50fc73",
     "megamek/common/report-messages_es.properties": "589964d17fd6dcec8c7bee45e01f5aab7cf813f450019399540be619bda6510f",

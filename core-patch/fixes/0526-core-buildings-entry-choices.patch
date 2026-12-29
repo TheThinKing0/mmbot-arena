@@ -5,10 +5,10 @@
  MovementDisplay.moveClimbModeOn=Climbing
  MovementDisplay.moveClimbModeOff=Move Thru
 +MovementDisplay.moveCarefulEntry=Careful Entry
-+MovementDisplay.moveCarefulEntryTip=<html>Enter the building in front with your whole movement (Core Rulebook p.133).<br>No entry roll and no Destroy Check. The Mek must not have moved or turned.</html>
-+MovementDisplay.moveFailEntry=Fail Entry Roll
-+MovementDisplay.moveFailEntryOn=Failing Entry Rolls
-+MovementDisplay.moveFailEntryTip=<html>Fail the entry roll on purpose, so that the building takes a Destroy Check at once (Core Rulebook p.133).<br>Applies to the buildings your next steps enter, until you press this again.</html>
++MovementDisplay.moveCarefulEntryTip=Expend all movement to enter the building directly in front, no entry roll or Destroy Check.
++MovementDisplay.moveFailEntry=Destructive Entry
++MovementDisplay.moveFailEntryOn=Destructive Entry (On)
++MovementDisplay.moveFailEntryTip=Enter a building hex while forcing a Destroy Check, applies to all building hexes until toggled off.
  MovementDisplay.moveDescend=Descend
  MovementDisplay.moveDescendTip=<html>Open the Dangle / Drop / Climb Down dialog for a Mek mid-climb or mid-dangle.<br>Only enabled when the unit is on a cliff face or dangling.</html>
  MovementDisplay.climbModeCtx.upCliff=Cliff

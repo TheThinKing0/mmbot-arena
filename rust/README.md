@@ -22,9 +22,9 @@ The tree as it stands builds Queen. The other two differ in two strings of `src/
 
 | Program | Role in `fn role` | `--identity` line |
 |---|---|---|
-| `queen.exe` | `"queen" => Ok(12),` | `Queen v0.2` |
-| `pretender.exe` | `"pretender" => Ok(1),` | `Pretender v0.2` |
-| `council.exe` | `"council" => Ok(17),` | `Council v0.2` |
+| `queen.exe` | `"queen" => Ok(12),` | `Queen v0.2.1` |
+| `pretender.exe` | `"pretender" => Ok(1),` | `Pretender v0.2.1` |
+| `council.exe` | `"council" => Ok(17),` | `Council v0.2.1` |
 
 ## Build
 

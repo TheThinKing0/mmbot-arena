@@ -68,12 +68,9 @@ find_java
 echo "Checking the download ..."
 # Every file of the kit is listed as   "path": "sha256"   in manifest.json.
 list=$(sed -n 's/^ *"\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manifest" | grep -v '  data/' || true)
-[ -n "$list" ] || fail "manifest.json lists no files."
+[ -n "$list" ] || fail "manifest.json lists no files. Extract the complete package again."
 (cd "$kit" && printf '%s\n' "$list" | sha256_check) || fail "The download is damaged or incomplete. Extract or download it again."
 
-if [ -L "$install_dir/data" ]; then
-    fail "$install_dir/data is a link. Remove the link and run this again."
-fi
 number() { sed -n "s/^ *\"$1\": \([0-9]*\),\{0,1\}\$/\1/p" "$manifest"; }
 commit=$(sed -n 's/^ *"commit": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$manifest")
 data_mark=$install_dir/game-data-revision.txt
@@ -104,23 +101,26 @@ matches_revision() {
     )
 }
 replace_data=0
-if [ -e "$install_dir/data" ] && ! is_game_data "$install_dir/data"; then
+data_message="Game data not found."
+if [ -L "$install_dir/data" ]; then
     replace_data=1
-    [ -n "$game_data" ] ||
-    fail "$install_dir/data is not a complete data folder. Move it away and run this again."
-fi
-if is_game_data "$install_dir/data"; then
-    if { [ -f "$data_mark" ] && [ "$(cat "$data_mark")" != "$commit" ]; } ||
-        ! matches_revision "$install_dir/data"; then
-        [ -n "$game_data" ] || [ "$download" = 1 ] || fail "This game data is from a different revision. Choose the data for this kit or download it."
+    data_message="The game data folder is a link. This installer needs its own copy. The linked folder will stay unchanged."
+elif [ -e "$install_dir/data" ]; then
+    [ -d "$install_dir/data" ] || fail "A file is in the way at $install_dir/data. Rename it or choose another --install-dir."
+    if [ -f "$data_mark" ] && [ "$(cat "$data_mark")" != "$commit" ]; then
         replace_data=1
+        data_message="The installed game data belongs to an earlier version. This version needs newer game data."
+    elif ! is_game_data "$install_dir/data" || ! matches_revision "$install_dir/data"; then
+        replace_data=1
+        data_message="The installed game data is incomplete or has changed. This version needs a fresh copy."
     fi
 fi
+[ ! -d "$data_mark" ] || fail "A folder is in the way at $data_mark. Rename it or choose another --install-dir."
 if [ -n "$game_data" ]; then
-    [ -d "$game_data" ] || fail "No such folder: $game_data"
+    [ -d "$game_data" ] || fail "No such folder: $game_data. Check --game-data or use --download-game-data."
     game_data=$(cd "$game_data" && pwd -P)
-    is_game_data "$game_data" || fail "Not an unpacked MegaMek data folder: $game_data"
-    matches_revision "$game_data" || fail "This game data is from a different revision. Choose the data for this kit or download it."
+    is_game_data "$game_data" || fail "Not an unpacked MegaMek data folder: $game_data. Choose the data folder itself or use --download-game-data."
+    matches_revision "$game_data" || fail "The game data does not match this version. Choose the matching folder with --game-data PATH or use --download-game-data."
 elif [ "$replace_data" = 0 ] && is_game_data "$install_dir/data"; then
     game_data=$install_dir/data
 fi
@@ -133,7 +133,7 @@ for bot in queen council; do
     program=$kit/bots/$platform/$bot
     [ -x "$program" ] || chmod +x "$program"
     identity=$("$program" --identity) ||
-        fail "The bot program $bot does not start on this computer."
+        fail "The bot program $bot does not start on this computer. Check the system requirements in README.txt."
     echo "  $identity starts"
 done
 
@@ -142,10 +142,22 @@ work=
 trap 'exit 1' INT TERM
 
 swap_data() {
-    if [ "$replace_data" = 1 ]; then mv "$install_dir/data" "$work/previous-data"; fi
+    local previous="$install_dir/data-previous-${work##*-}"
+    if [ "$replace_data" = 1 ]; then
+        [ ! -e "$previous" ] && [ ! -L "$previous" ] || fail "Backup name already in use at $previous. Run the installer again."
+        mv "$install_dir/data" "$previous"
+    fi
     if ! mv "$1" "$install_dir/data"; then
-        if [ "$replace_data" = 1 ]; then mv "$work/previous-data" "$install_dir/data"; fi
-        exit 1
+        if [ "$replace_data" = 1 ]; then mv "$previous" "$install_dir/data"; fi
+        fail "Could not install the new game data. Check permissions on $install_dir and try again."
+    fi
+    if [ "$replace_data" = 1 ]; then
+        if [ -L "$previous" ]; then
+            echo "Your old link is now at $previous. The folder it points to is unchanged."
+        else
+            echo "Your previous game data is in $previous"
+            echo "Any units and maps you added are in that folder. Copy out what you want to keep, then you can delete it."
+        fi
     fi
 }
 
@@ -154,8 +166,10 @@ get_game_data() {
     if [ "$check_only" = 1 ]; then base=${TMPDIR:-/tmp}; fi
     command -v curl >/dev/null || fail "curl is needed to download the game data. Install it, or pass --game-data PATH."
     free=$(df -Pk "$base" | awk 'NR == 2 { print $4 }')
-    [ "$free" -ge $((data_bytes / 1024 * 2)) ] || fail "Not enough free space for the game data ($data_size)."
+    [ "$free" -ge $((data_bytes / 1024 * 2)) ] || fail "Not enough free space for the game data ($data_size). Free some space and run this again."
     work=$(mktemp -d "$base/get-XXXXXX")
+    # This directory contains only the download. Previous data always stays outside it.
+    trap 'rm -rf "$work"' EXIT
     try=1
     # GitHub cannot continue a broken download of this file, so each try starts again.
     until curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 30 \
@@ -165,22 +179,18 @@ get_game_data() {
         echo "The download stopped. Trying again."
     done
     echo "Unpacking the game data ..."
-    tar -xzf "$work/mm-data.tar.gz" -C "$work" "mm-data-$commit/data" || fail "The game data could not be unpacked."
+    tar -xzf "$work/mm-data.tar.gz" -C "$work" "mm-data-$commit/data" || fail "The game data could not be unpacked. Try again or pass --game-data PATH."
     new=$work/mm-data-$commit/data
     count=$(find "$new" -type f | wc -l | tr -d ' ')
     bytes=$(find "$new" -type f -exec cat {} + | wc -c | tr -d ' ')
     [ "$count" = "$data_files" ] && [ "$bytes" = "$data_bytes" ] ||
-        fail "The game data is incomplete: $count files with $bytes bytes, expected $data_files with $data_bytes."
+        fail "The game data is incomplete: $count files with $bytes bytes, expected $data_files with $data_bytes. Try again or pass --game-data PATH."
     matches_revision "$new" ||
-        fail "This game data is from a different revision. Choose the data for this kit or download it."
-    is_game_data "$new" || fail "The game data is incomplete."
+        fail "The game data does not match this version. Choose the matching folder with --game-data PATH or use --download-game-data."
+    is_game_data "$new" || fail "The game data is incomplete. Try again or pass --game-data PATH."
     if [ "$check_only" = 0 ]; then swap_data "$new"; fi
-    if [ "$replace_data" = 1 ] && [ "$check_only" = 0 ]; then
-        rm -f "$work/mm-data.tar.gz"
-        rmdir "$work/mm-data-$commit"
-    else
-        rm -rf "$work"
-    fi
+    rm -rf "$work"
+    trap - EXIT
     work=
 }
 
@@ -188,18 +198,18 @@ if [ $check_only = 1 ]; then
     if [ -z "$game_data" ] && [ "$download" = 1 ]; then
         get_game_data
     elif [ -z "$game_data" ]; then
-        fail "Game data not found. Run without --check-only to download it ($data_size), or pass --game-data PATH."
+        fail "$data_message Run without --check-only to download it ($data_size), or pass --game-data PATH."
     fi
     echo "CHECK-OK platform=$platform java=$java install_dir=$install_dir"
     exit 0
 fi
 
 if [ -z "$game_data" ]; then
-    echo "Game data not found. It can be downloaded from MegaMek's public repository:"
+    echo "$data_message It can be downloaded from MegaMek's public repository:"
     echo "  $data_url"
     echo "  $data_size"
     if [ $download = 0 ]; then
-        printf 'Download it now? (y/n) '
+        printf 'Download it now? (Y/N) '
         read -r answer || answer=n
         case $answer in
             y|Y|yes|Yes|YES) ;;
@@ -222,14 +232,13 @@ if [ "$game_data" != "$install_dir/data" ]; then
         echo "Copying the game data ..."
         work=$(mktemp -d "$install_dir/get-XXXXXX")
         cp -RL "$game_data" "$work/data"
-        is_game_data "$work/data" || fail "The game data is incomplete."
-        matches_revision "$work/data" || fail "This game data is from a different revision. Choose the data for this kit or download it."
+        is_game_data "$work/data" || fail "The game data is incomplete. Try again or pass --game-data PATH."
+        matches_revision "$work/data" || fail "The game data does not match this version. Choose the matching folder with --game-data PATH or use --download-game-data."
         swap_data "$work/data"
-        if [ "$replace_data" = 0 ]; then rmdir "$work"; fi
+        rmdir "$work"
         work=
     fi
 fi
-[ ! -d "$data_mark" ] || fail "This game data is from a different revision. Choose the data for this kit or download it."
 mark_tmp=$(mktemp "$install_dir/.data-revision-XXXXXX")
 printf '%s\n' "$commit" > "$mark_tmp"
 mv -f "$mark_tmp" "$data_mark"
@@ -278,7 +287,7 @@ trap rollback EXIT
 for path in "$stage"/*.jar "$stage"/lib/*.jar "$stage"/bots/* "$stage"/*.sh "$stage"/*.txt "$stage"/*.md "$stage"/installed-files.sha256 "$stage"/installed.sha256; do
     file=${path#"$stage"/}
     live=$install_dir/$file
-    if [ -L "$live" ] || [ -d "$live" ]; then exit 1; fi
+    if [ -L "$live" ] || [ -d "$live" ]; then fail "A link or directory is in the way at $live. Rename it and try again."; fi
     if [ -f "$live" ]; then
         ln "$live" "$stage/old/$file" 2>/dev/null || cp -p "$live" "$stage/old/$file"
     fi
@@ -313,7 +322,7 @@ if [ $shortcut = 1 ]; then
             chmod 755 "$target" ;;
         *)
             target="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$linux_name.desktop"
-            case $install_dir in *[\"\\\`\$%]*) fail "Installed, but no shortcut: the folder's path has special characters." ;; esac
+            case $install_dir in *[\"\\\`\$%]*) fail "Installed, but no shortcut: the folder's path has special characters. Start the game with $install_dir/play.sh." ;; esac
             mkdir -p "$(dirname "$target")"
             printf '[Desktop Entry]\nType=Application\nName=%s\nExec="%s"\nCategories=Game;\n' "$product" "$install_dir/play.sh" > "$target" ;;
     esac
