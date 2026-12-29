@@ -2,7 +2,7 @@
 use crate::combat::{GameState, PhysicalDeclaration, PhysicalKind};
 use crate::hex::{rotate_facing, Board, Coord};
 use crate::mech::{Mech, MoveMode};
-use crate::movement::step_mp_cost;
+use crate::movement::step_mp_on;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeStep {
@@ -122,11 +122,11 @@ impl GameState {
                     let from = board.get(pos);
                     let to = board.get(next);
                     if to.water > 0
-                        || (final_step && from.floor_elevation() != to.floor_elevation())
+                        || (final_step && from.floor_elevation() != crate::bld6::floor(board, t))
                     {
                         return Err(UnsupportedTerrain);
                     }
-                    mp += u16::from(step_mp_cost(from, to, max_level).ok_or(Blocked)?);
+                    mp += u16::from(step_mp_on(board, pos, next, max_level).ok_or(Blocked)?);
                     if !final_step {
                         pos = next;
                     }
@@ -141,7 +141,7 @@ impl GameState {
         if !board.in_bounds(beyond)
             || occupied(beyond)
             || board.get(beyond).water > 0
-            || board.get(beyond).floor_elevation() != board.get(t.pos).floor_elevation()
+            || board.get(beyond).floor_elevation() != crate::bld6::floor(board, t)
         {
             return Err(UnsupportedTerrain);
         }
@@ -199,11 +199,12 @@ pub(crate) fn declared_attack(mechs: &[Mech], attacker_idx: usize) -> Option<Phy
 }
 
 /// Core p.76: displacement waits until all attacks have resolved.
-pub(crate) fn displace(board: &Board, mechs: &mut [Mech], attacker: usize, target: usize) {
+pub(crate) fn displace(board: &mut Board, mechs: &mut [Mech], attacker: usize, target: usize) {
     let old = mechs[target].pos;
     let next = old.neighbor(mechs[attacker].facing);
     if mechs[target].alive {
-        if !board.in_bounds(next) || mechs.iter().any(|m| m.pos == next && crate::displace::occupies_ground(m)) {
+        if !board.in_bounds(next) || board.get(next).impassable
+            || mechs.iter().any(|m| m.pos == next && crate::displace::occupies_ground(m)) {
             return;
         }
         mechs[target].pos = next;

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Starts the game. Options: --no-game-log, --check-only, --java-home PATH
+# Starts the game. Options: --no-game-log, --check-only, --java-home PATH, --crash-report FILE
+# --crash-report: If the launcher stops unexpectedly, save a local report with the kit version and exit status.
 set -eu
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -8,16 +9,19 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 . "$here/common.sh"
 
 game_log=1 check_only=0 java_home=
+crash_report=
 while [ $# -gt 0 ]; do
     case $1 in
         --no-game-log|-NoGameLog) game_log=0 ;;
         --check-only) check_only=1 ;;
+        --crash-report) [ $# -ge 2 ] || fail "$1 needs a path."; crash_report=$2; shift ;;
         --java-home) [ $# -ge 2 ] || fail "$1 needs a path."; java_home=$2; shift ;;
-        *) fail "Unknown option: $1. Options: --no-game-log, --check-only, --java-home PATH" ;;
+        *) fail "Unknown option: $1. Options: --no-game-log, --check-only, --java-home PATH, --crash-report FILE" ;;
     esac
     shift
 done
 
+case $crash_report in '' | /*) ;; *) crash_report=$PWD/$crash_report ;; esac
 if [ -n "$java_home" ]; then java_home=$(cd "$java_home" && pwd -P); fi
 cd "$here"
 [ -f installed.sha256 ] || fail "Run install.sh first."
@@ -66,4 +70,10 @@ if [ $check_only = 1 ]; then
     echo "CHECK-OK bots=2 game_log=$game_log java=$java"
     exit 0
 fi
-exec "$java" "$@"
+if [ -z "$crash_report" ]; then exec "$java" "$@"; fi
+result=0
+"$java" "$@" || result=$?
+if [ "$result" -ne 0 ]; then
+    (set -C; printf 'version=%s\nexitCode=%s\n' '@VERSION@' "$result" > "$crash_report") || true
+fi
+exit "$result"

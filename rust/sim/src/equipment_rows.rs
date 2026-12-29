@@ -13,6 +13,24 @@ pub(crate) const fn row(w: WeaponType) -> WeaponSpec {
     use WeaponClass::*;
     use WeaponType::*;
     match w {
+        // Core pp.182, 190, 250, 252. No conventional range brackets:
+        // only arrow6 can launch one. This also keeps ordinary bots from firing it.
+        ArrowIV | ClanArrowIV => {
+            let clan = matches!(w, ClanArrowIV);
+            let mut s = with_ammo(base_spec("Arrow IV", Special, 10, 20, 0, 0, 0, 0, if clan { 12 } else { 15 }), 5);
+            s.is_clan = clan;
+            s
+        }
+        // Core pp.182, 248. The smaller two have radius zero.
+        ThumperCannon | SniperCannon | LongTomCannon => {
+            let mut s = match w {
+                ThumperCannon => with_ammo(base_spec("Thumper Cannon", Ballistic, 5, 5, 3, 4, 9, 14, 7), 20),
+                SniperCannon => with_ammo(base_spec("Sniper Cannon", Ballistic, 10, 10, 2, 4, 8, 12, 10), 10),
+                _ => with_ammo(base_spec("Long Tom Cannon", Ballistic, 20, 20, 4, 6, 13, 20, 15), 5),
+            };
+            s.indirect = true;
+            s
+        }
         ProtoAC2 => {
             let mut s = with_ammo(base_spec("ProtoMech AC/2", Ballistic, 1, 2, 0, 7, 14, 20, 2), 40);
             s.is_clan = true;
@@ -178,7 +196,7 @@ pub(crate) const fn row(w: WeaponType) -> WeaponSpec {
             s
         }
         APDSAmmo => with_ammo(base_spec("APDS ammunition", Special, 0, 2, 0, 0, 0, 0, 1), 12),
-        _ => panic!("a weapon without a row"),
+        _ => crate::mek_b_weapons::row(w),
     }
 }
 

@@ -7,13 +7,13 @@ mod queen {
             .iter()
             .map(|m| {
                 fast::project(s, m, &mut buf, &cfg);
-                let projected = PublicState {
+                let mut projected = PublicState {
                     board: s.board.clone(),
                     focus: s.focus,
                     order: vec![],
                     mechs: buf.roll_mechs.clone(),
                 };
-                evaluator::evaluate_after_moves(&projected, s.team(), seed, 32)
+                evaluator::evaluate_after_moves(&mut projected, s.team(), seed, 32)
             })
             .collect()
     }

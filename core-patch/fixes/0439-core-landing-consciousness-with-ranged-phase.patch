@@ -1,0 +1,59 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -218,6 +218,8 @@
+                 gameManager.cleanupDestroyedNarcPods();
+                 gameManager.addReport(gameManager.resolvePilotingRolls());
+                 gameManager.collapseAfterPilotingRolls();
++                // Core pp.80, 117: a cancelled death from above lands in this phase and shares its Consciousness Roll
++                gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
+                 gameManager.addReport(gameManager.resolveCrewConsciousness());
+                 gameManager.checkForFlawedCooling();
+                 // check phase report
+--- a/megamek/unittests/megamek/server/totalWarfare/DfaWithGoneTargetLandsBeforePhysicalPhaseTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/DfaWithGoneTargetLandsBeforePhysicalPhaseTest.java
+@@ -38,7 +38,9 @@
+ import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
++import java.util.List;
+ import java.util.concurrent.TimeUnit;
++import java.util.stream.Stream;
+ 
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+@@ -65,6 +67,8 @@
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.Timeout;
++import org.mockito.ArgumentMatchers;
++import org.mockito.Mockito;
+ 
+ /**
+  * Core p.80: a death from above whose target was destroyed before the Physical Attack Phase lands as a normal jump.
+@@ -294,4 +298,26 @@
+         assertTrue((attacker.getDisplacementAttack() != null) || (dice.drawn > 0),
+               "Total Warfare keeps MegaMek's behaviour: no landing without a roll before the phase");
+     }
++
++    /** Every die is a 1: the landing, the seat belt and the Consciousness Roll all fail. */
++    @Test
++    void coreThePilotRollsOnceForTheRangedPhaseAndTheLanding() {
++        OfflineGameManager manager = prepare(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", false, true, 1);
++        manager.getGame().setPhase(GamePhase.FIRING);
++        attacker.getCrew().setHits(1, 0);
++        attacker.getCrew().setPendingConRolls(true, 0);
++        OfflineGameManager spy = Mockito.spy(manager);
++        Mockito.doNothing().when(spy).changePhase(ArgumentMatchers.any());
++
++        new TWPhaseEndManager(spy).managePhase();
++
++        assertEquals(TARGET_HEX, attacker.getPosition(), "p.80: landed before the Physical Attack Phase");
++        assertEquals(2, attacker.getCrew().getHits(), "Control: the pilot was hurt by the landing too");
++        assertTrue(attacker.getCrew().isUnconscious());
++        assertFalse(attacker.getCrew().hasPendingConRolls());
++        long rolls = Stream.concat(spy.getMainPhaseReport().stream(),
++                    manager.getGame().getAllReports().stream().flatMap(List::stream)).distinct()
++              .filter(report -> report.messageId == 6030).count();
++        assertEquals(1, rolls, "p.117: one roll at the end of the phase");
++    }
+ }

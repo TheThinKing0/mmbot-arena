@@ -1,5 +1,5 @@
 //! What heat from outside does to a target (Core pp.102-106, 189), in points of damage: the value of a hit with a plasma
-//! weapon beside its damage.
+//! weapon or flamer beside its damage.
 //!
 //! The heat counts from where the target will end the turn by itself. A Mek with heat sinks to spare takes some of it for
 //! nothing. The rest costs fire in the next turn, modifiers to hit, MP, and at worst a shutdown or an explosion.
@@ -48,6 +48,22 @@ impl WeaponType {
     }
 }
 
+/// On: under Core a flamer always does damage and heat (p. 183). `BOT_FLAMER_HEAT=0` gives the choice of fire of 0.1.4.
+fn value_flamers() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("BOT_FLAMER_HEAT").as_deref() != Ok("0"))
+}
+
+/// Whether the fire planners value a weapon's outside heat.
+pub(crate) fn values_heat(w: WeaponType) -> bool {
+    w.rolls_heat() || value_flamers() && w.spec().is_flamer
+}
+
+/// A flamer hit that strikes partial cover puts no heat on the Mek (Core pp.66, 183).
+pub(crate) fn flamer_cover(w: WeaponType, partial_cover: bool) -> bool {
+    partial_cover && value_flamers() && w.spec().is_flamer
+}
+
 /// One target before any more heat.
 struct Target<'a> {
     unit: &'a Mech,
@@ -78,22 +94,23 @@ impl Target<'_> {
         let idle = base - crate::direct::outside_heat(board, t) - cooling;
         // It fires all it can without ending above 4.
         let own = if t.shutdown || t.pilot_unconscious { idle } else { (idle + guns).min(FREE).max(idle) };
-        let left = t.total_armor() + t.internal.iter().map(|&x| u32::from(x)).sum::<u32>();
+        let left = t.total_armor() + t.total_internal();
         Target { unit: t, own, cooling, fire, guns, whole: WHOLE * left as f32 }
     }
 
     /// What it costs the target to end the turn at `heat`.
     fn cost(&self, heat: i32) -> f32 {
-        let step = |at: &[i32]| at.iter().filter(|&&x| heat >= x).count() as f32;
+        let next = crate::mek_group_d::carried(self.unit, heat);
+        let step = |at: &[i32]| at.iter().filter(|&&x| next >= x).count() as f32;
         // Next turn it walks, and fires what it can sink beside the heat that is left.
-        let over = (heat + 1 + self.guns - self.cooling - FREE).clamp(0, self.guns);
+        let over = (next + 1 + self.guns - self.cooling - FREE).clamp(0, self.guns);
         let silent = if self.guns > 0 { over as f32 / self.guns as f32 } else { 0.0 };
         let mut out = self.fire * ((1.0 - silent) * PER_MODIFIER * step(&[8, 13, 17, 24]) + silent + PER_MP * step(&[5, 10, 15, 20, 25]));
         if !self.unit.shutdown {
-            out += shutdown_chance(heat) * SHUTDOWN * self.whole;
+            out += crate::mek_c::shutdown_risk(self.unit, heat) * SHUTDOWN * self.whole;
         }
         if self.unit.has_live_ammo() {
-            out += explosion_chance(heat) * self.whole;
+            out += explosion_for(self.unit, heat) * self.whole;
         }
         out
     }
@@ -105,8 +122,27 @@ pub fn shutdown_chance(heat: i32) -> f32 {
 }
 
 /// Chance that ammunition of a unit that ends the Heat Phase at `heat` explodes, if it has any that can (Core p.107).
+pub fn ammo_risk(m: &Mech, heat: i32) -> f32 {
+    let bonus = m.tech_bonus() + u8::from(m.x6().laser_sinks());
+    if bonus == 0 && m.weather.extreme == 0 { return explosion_chance(heat); }
+    crate::combat::ammo_tn(heat.clamp(0,i16::MAX.into()) as i16)
+        .map_or(0.0, |tn| fails(i32::from(m.weather.avoid(tn)) - i32::from(bonus)))
+}
+
+
 pub fn explosion_chance(heat: i32) -> f32 {
     match heat { 28.. => fails(8), 23.. => fails(6), 19.. => fails(4), _ => 0.0 }
+}
+
+/// Core pp.104, 107, 236. Only a functioning technical officer modifies
+/// the roll, and an extreme temperature (p.120). A mandatory shutdown at heat 30 still has no roll.
+pub fn shutdown_for(m:&Mech, heat:i32)->f32 {
+    if m.tech_bonus()==0 && m.weather.extreme==0 || heat>=30 {return shutdown_chance(heat);}
+    crate::combat::shutdown_tn(heat.max(0) as i16).map_or(0.0, |tn| fails(i32::from(m.weather.avoid(tn))-i32::from(m.tech_bonus())))
+}
+
+pub fn explosion_for(m:&Mech, heat:i32)->f32 {
+    ammo_risk(m,heat)
 }
 
 /// What the heat that it ends the turn with costs the unit that made it, one turn ahead (`direct::HEAT_SCALE`). Not the price
@@ -140,10 +176,19 @@ impl<'a> Own<'a> {
     /// Only the difference between two heats means anything.
     pub fn cost(&self, heat: i32, next: f32, fire: f32) -> f32 {
         let h = heat.max(0);
-        let step = |at: &[i32]| at.iter().filter(|&&x| h >= x).count() as f32;
+        let after = crate::mek_group_d::carried(self.unit.unit, h);
+        let step = |at: &[i32]| at.iter().filter(|&&x| after >= x).count() as f32;
         let next = crate::direct::heat_next() * next * (1.0 - PER_MODIFIER * step(&[8, 13, 17, 24])).max(0.0);
-        let down = shutdown_chance(h);
-        -(1.0 - down) * next + fire * PER_MP * step(&[5, 10, 15, 20, 25]) + down * SHUTDOWN * self.unit.whole + explosion_chance(h) * self.blast
+        let down = crate::mek_c::shutdown_risk(self.unit.unit, h);
+        -(1.0 - down) * next + fire * PER_MP * step(&[5, 10, 15, 20, 25]) + down * SHUTDOWN * self.unit.whole + explosion_for(self.unit.unit, h) * self.blast
+    }
+
+    /// `cost` with the unit's own guns: next turn it fires what it can sink beside the heat that is left.
+    pub fn after(&self, heat: i32) -> f32 {
+        let t = &self.unit;
+        let over = (heat.max(0) + 1 + t.guns - t.cooling - FREE).clamp(0, t.guns);
+        let silent = if t.guns > 0 { over as f32 / t.guns as f32 } else { 0.0 };
+        self.cost(heat, t.fire * (1.0 - silent), t.fire)
     }
 }
 
@@ -154,7 +199,7 @@ const MOST: usize = crate::fire_smoke::OUTSIDE_CAP as usize;
 pub struct Heats<'a> {
     board: &'a Board,
     unit: &'a Mech,
-    /// Only once a plasma weapon asks.
+    /// Only once a weapon that adds heat to the estimate asks.
     now: Option<State>,
 }
 
@@ -169,21 +214,26 @@ impl State {
     fn new(board: &Board, t: &Mech) -> State {
         let target = Target::new(board, t);
         let mut chance = [0.0; MOST + 1];
-        let (outside, magma) = if crate::direct::outside_heat(board, t) != 0 {
+        // Even a planner without HEAT_SUM must reserve the fire underfoot.
+        let (outside, magma) = if (t.moved_this_turn || t.movement_heat == 0) && board.in_bounds(t.pos) {
             let (capped, magma, _) = crate::fire_smoke::outside_parts(board, t);
             (capped, magma)
         } else { (t.outside_heat, 0) };
         chance[usize::from(outside).min(MOST)] = 1.0;
         // Heat-dissipating armour keeps all of it out (Core p.202).
-        let felt = |h: usize| if crate::armour6::fireproof(t) { 0 } else { h as i32 };
+        let room = if crate::armour6::fireproof(t) { 0 } else { usize::from(crate::fire_smoke::outside_room(t)) };
+        let felt = |h: usize| h.min(room) as i32;
         State { cost: std::array::from_fn(|h| target.cost((target.own + i32::from(magma) + felt(h)).max(0))), chance }
     }
 
     fn after(&self, w: WeaponType, hit: f32) -> State {
         let mut next = *self;
+        let spec = w.spec();
+        let fixed = [(spec.target_heat, 36)];
+        let heat = if spec.is_flamer { &fixed[..] } else { w.heat_dealt() };
         for (h, &p) in self.chance.iter().enumerate().filter(|x| *x.1 > 0.0) {
             next.chance[h] -= p * hit;
-            for &(more, n) in w.heat_dealt() {
+            for &(more, n) in heat {
                 next.chance[(h + usize::from(more)).min(MOST)] += p * hit * f32::from(n) / 36.0;
             }
         }
@@ -205,9 +255,9 @@ impl<'a> Heats<'a> {
         Heats { board, unit, now: Some(State::new(board, unit)) }
     }
 
-    /// What one more shot with `w` adds in points of damage, `hit` being its chance to hit; 0 for a weapon without plasma.
+    /// What one more shot with `w` adds in points of damage. `hit` is the chance it puts heat on the target.
     pub fn next(&mut self, w: WeaponType, hit: f32) -> f32 {
-        if !w.rolls_heat() {
+        if !values_heat(w) {
             return 0.0;
         }
         let now = self.now.get_or_insert_with(|| State::new(self.board, self.unit));
@@ -217,7 +267,7 @@ impl<'a> Heats<'a> {
     /// The same, and the shot is fired.
     pub fn add(&mut self, w: WeaponType, hit: f32) -> f32 {
         let more = self.next(w, hit);
-        if let Some(now) = self.now.as_mut().filter(|_| w.rolls_heat()) {
+        if let Some(now) = self.now.as_mut().filter(|_| values_heat(w)) {
             *now = now.after(w, hit);
         }
         more
@@ -230,10 +280,10 @@ pub fn of(board: &Board, w: WeaponType, t: &Mech) -> f32 {
 }
 
 /// The same target at the same TMM can have a different movement or outside
-/// heat total. Both plasma and Inferno use it when valuing a hit (pp.189, 192).
+/// heat total. The fire search uses it when valuing an outside heat weapon (pp.183–184, 189, 192).
 #[inline]
 pub fn uses_target_heat(shooter: &Mech) -> bool {
-    shooter.weapons[..shooter.num_weapons as usize].iter().any(|w| w.wtype.rolls_heat())
+    shooter.weapons[..shooter.num_weapons as usize].iter().any(|w| values_heat(w.wtype))
         || crate::munition6::has_inferno_shot(shooter)
 }
 
@@ -269,5 +319,57 @@ pub(crate) fn roll(w: WeaponType, rng: &mut crate::rng::Rng) -> u8 {
         WeaponType::LightPlasmaRifle => rng.d6().div_ceil(2),
         WeaponType::ClanPlasmaCannon | WeaponType::HeavyPlasmaRifle => rng.roll_2d6(),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod flamer_checks {
+    use super::*;
+
+    #[test]
+    fn flamer_heat_changes_the_low_budget_salvo_only_when_enabled() {
+        use crate::hex::Coord;
+        use crate::mech::{EngineType, LOC_LA, LOC_RA};
+
+        let make = |team, y| {
+            let mut unit = Mech::new_empty(team, team, 0, "Test", 100, 2000, false, EngineType::Standard,
+                false, 4, 0, 10, [25; 11], [true; 2], [true; 2]);
+            unit.pos = Coord::new(3, y);
+            unit.facing = 3 * team;
+            unit.gunnery = 4;
+            unit
+        };
+        let mut shooter = make(0, 4);
+        shooter.heat = i16::from(shooter.base_cooling());
+        shooter.add_weapon(WeaponType::MediumLaser, LOC_RA, false).unwrap();
+        shooter.add_weapon(WeaponType::Flamer, LOC_LA, false).unwrap();
+        let mut target = make(1, 3);
+        target.heat = 27;
+        let board = Board::new_flat(8, 8);
+        let enabled = std::env::var("BOT_FLAMER_HEAT").as_deref() != Ok("0");
+        let scored = Heats::on(&board, &target).next(WeaponType::Flamer, 1.0);
+        assert_eq!(scored > 3.0, enabled, "outside heat value at the 18-point shutdown threshold");
+        let mask = crate::bot::best_salvo_vs_target_full(&board, &[shooter, target], 0, None, 1, None, 3, None).1;
+        assert_eq!(mask, if enabled { 2 } else { 1 });
+    }
+
+    #[test]
+    fn fixed_flamer_heat_uses_hit_chance_and_the_outside_cap() {
+        let mut empty = State { cost: std::array::from_fn(|h| h as f32), chance: [0.0; MOST + 1] };
+        empty.chance[0] = 1.0;
+        for w in [WeaponType::Flamer, WeaponType::ClanFlamer, WeaponType::ERFlamer, WeaponType::HeavyFlamer] {
+            let warmed = empty.after(w, 0.5);
+            assert_eq!(warmed.chance[0], 0.5);
+            assert_eq!(warmed.chance[usize::from(w.spec().target_heat)], 0.5);
+        }
+
+        let mut almost_full = empty;
+        almost_full.chance[0] = 0.0;
+        almost_full.chance[MOST - 1] = 1.0;
+        let warmed = almost_full.after(WeaponType::HeavyFlamer, 0.5);
+        assert_eq!(warmed.worth(), MOST as f32 - 0.5);
+        let capped = warmed.after(WeaponType::Flamer, 1.0);
+        assert_eq!(capped.chance[MOST], 1.0);
+        assert_eq!(capped.after(WeaponType::Flamer, 1.0).worth(), capped.worth());
     }
 }

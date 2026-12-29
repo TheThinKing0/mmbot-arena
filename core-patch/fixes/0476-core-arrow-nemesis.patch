@@ -1,0 +1,66 @@
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
+@@ -155,6 +155,26 @@
+             return false;
+         }
+ 
++        boolean diverted = false;
++        if (coreHoming && entityTarget instanceof megamek.common.units.Mek && toHit.getValue() != TargetRoll.IMPOSSIBLE) {
++            Coords intended = entityTarget.getPosition();
++            int boardId = entityTarget.getBoardId();
++            var carriers = game.getEntitiesVector().stream()
++                  .filter(e -> e instanceof megamek.common.units.Mek && !e.isDestroyed() && !e.isOffBoard()
++                        && e.getPosition() != null && e.getBoardId() == boardId
++                        && e.getPosition().distance(intended) == 1
++                        && e.isINarcedWith(megamek.common.equipment.INarcPod.NEMESIS))
++                  .toList();
++            if (!carriers.isEmpty() && nemesisDraw(Compute.d6())) {
++                entityTarget = carriers.get(Compute.randomInt(carriers.size()));
++                target = entityTarget;
++                aaa.setTargetId(target.getId());
++                aaa.setTargetType(target.getTargetType());
++                toHit = new ToHitData(TargetRoll.AUTOMATIC_SUCCESS, "Nemesis pod");
++                diverted = true;
++            }
++        }
++
+         final boolean targetInBuilding = Compute.isInBuilding(game,
+               entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+@@ -277,7 +297,7 @@
+             }
+         }
+         int nCluster = 1;
+-        if ((entityTarget != null) && (entityTarget.getTaggedBy() != -1)) {
++        if (entityTarget != null && (diverted || entityTarget.getTaggedBy() != -1)) {
+             if (aaa.getCoords() != null && hits > 0) {
+                 toHit.setSideTable(entityTarget.sideTable(aaa.getCoords()));
+             }
+@@ -387,6 +407,10 @@
+         }
+         Report.addNewline(vPhaseReport);
+         return false;
++    }
++
++    static boolean nemesisDraw(int die) {
++        return die <= 3;
+     }
+ 
+     static boolean splashMek(boolean missed, boolean directTarget, boolean submerged, int elevation) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/CoreArrowNemesisTest.java
+@@ -0,0 +1,14 @@
++package megamek.common.weapons.handlers.artillery;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import org.junit.jupiter.api.Test;
++
++class CoreArrowNemesisTest {
++    @Test
++    void halfTheFacesDivert() {
++        for (int die = 1; die <= 6; die++) {
++            assertEquals(die <= 3, ArtilleryWeaponDistantHomingHandler.nemesisDraw(die));
++        }
++    }
++}

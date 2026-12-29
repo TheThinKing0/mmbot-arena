@@ -1,0 +1,265 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -35,6 +35,7 @@ package megamek.common;
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.BuildingTerrain;
+ import megamek.common.units.Entity;
+@@ -76,8 +77,7 @@ public final class CoreBipedBuildings {
+         if (hex.containsTerrain(Terrains.BLDG_CLASS) && (structure.getBldgClass() != IBuilding.STANDARD)) {
+             return 0;
+         }
+-        int type = structure.getBuildingType().getTypeValue();
+-        return (type >= 1) && (type <= 4) ? type : 0;
++        return CoreBuildings.boardClass(hex, structure.getBuildingType().getTypeValue());
+     }
+ 
+     private static BuildingTerrain buildingAt(Game game, Coords coords, int boardId) {
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -95,7 +95,8 @@ public final class EntryRules {
+             return false;
+         }
+         if (careful) {
+-            return !unable
++            // Core p.133
++            return (to != CoreBuildings.CASTLE_BRIAN) && !unable
+                   && step.isFirstStep() && (step.getType() == MoveStepType.FORWARDS)
+                   && source.equals(entity.getPosition())
+                   && destination.equals(source.translated(entity.getFacing()))
+--- a/megamek/src/megamek/common/board/Board.java
++++ b/megamek/src/megamek/common/board/Board.java
+@@ -1684,6 +1684,7 @@ public class Board implements Serializable {
+         curHex.removeTerrain(Terrains.BUILDING);
+         curHex.removeTerrain(Terrains.BLDG_CF);
+         curHex.removeTerrain(Terrains.BLDG_ELEV);
++        curHex.removeTerrain(Terrains.BLDG_CORE_CLASS);
+         curHex.removeTerrain(Terrains.FUEL_TANK);
+         curHex.removeTerrain(Terrains.FUEL_TANK_CF);
+         curHex.removeTerrain(Terrains.FUEL_TANK_ELEV);
+@@ -1757,6 +1758,7 @@ public class Board implements Serializable {
+             curHex.removeTerrain(Terrains.BLDG_CF);
+             curHex.removeTerrain(Terrains.BLDG_ELEV);
+             curHex.removeTerrain(Terrains.BLDG_CLASS);
++            curHex.removeTerrain(Terrains.BLDG_CORE_CLASS);
+             curHex.removeTerrain(Terrains.BLDG_ARMOR);
+             curHex.removeTerrain(Terrains.BLDG_BASEMENT_TYPE);
+         }
+--- a/megamek/src/megamek/common/rules/core/CoreBuildings.java
++++ b/megamek/src/megamek/common/rules/core/CoreBuildings.java
+@@ -32,6 +32,9 @@ package megamek.common.rules.core;
+  * affiliated with Microsoft.
+  */
+ 
++import megamek.common.Hex;
++import megamek.common.units.Terrains;
++
+ /** The Core Buildings Table (p.131). Classes 1-4 are the MegaMek building types; 0 is no Core building. */
+ public final class CoreBuildings {
+     public static final int LIGHT = 1;
+@@ -49,8 +52,23 @@ public final class CoreBuildings {
+ 
+     public static final int NO_FORCED_ENTRY = Integer.MAX_VALUE;
+ 
++    /** Levels of the terrain {@link Terrains#BLDG_CORE_CLASS} */
++    public static final int MARKER_CIVILIAN = 1;
++    public static final int MARKER_CASTLE_BRIAN = 2;
++
+     private CoreBuildings() {}
+ 
++    /** The class is the building type unless the hex carries {@link Terrains#BLDG_CORE_CLASS} */
++    public static int boardClass(Hex hex, int type) {
++        if ((type < LIGHT) || (type > HARDENED)) {
++            return 0;
++        }
++        return switch (hex.terrainLevel(Terrains.BLDG_CORE_CLASS)) {
++            case MARKER_CASTLE_BRIAN -> CASTLE_BRIAN;
++            default -> type;
++        };
++    }
++
+     public static boolean isCoreClass(int kind) {
+         return (kind >= LIGHT && kind <= HARDENED) || kind == CIVILIAN || kind == CASTLE_BRIAN;
+     }
+--- a/megamek/src/megamek/common/units/Terrains.java
++++ b/megamek/src/megamek/common/units/Terrains.java
+@@ -208,6 +208,9 @@ public class Terrains implements Serializable {
+      */
+     public static final int BRIDGE_REPAIRED = 60;
+ 
++    /** Core p.131 class without a MegaMek building type: 1 civilian, 2 Castle Brian */
++    public static final int BLDG_CORE_CLASS = 62;
++
+     /**
+      * Keeps track of the different type of terrains that can have exits.
+      */
+@@ -229,7 +232,7 @@ public class Terrains implements Serializable {
+                                             "incline_top", "incline_bottom", "incline_high_top", "incline_high_bottom",
+                                             "foliage_elev", "black_ice", "sky",
+                                             "deployment_zone", "hazardous_liquid", "ultra_sublevel",
+-                                            "bridge_repaired", "industrial_elevator" };
++                                            "bridge_repaired", "industrial_elevator", "bldg_core_class" };
+ 
+     /** Terrains in this set are hidden in the Editor, not saved to board files and handled internally. */
+     public static final HashSet<Integer> AUTOMATIC = new HashSet<>(Arrays.asList(
+@@ -519,6 +522,12 @@ public class Terrains implements Serializable {
+                 return "Solaris Elevator";
+             case INDUSTRIAL_ELEVATOR:
+                 return "Industrial Elevator";
++            case BLDG_CORE_CLASS:
++                return switch (level) {
++                    case 1 -> "Civilian building (Core)";
++                    case 2 -> "Castle Brian (Core)";
++                    default -> null;
++                };
+             case METAL_CONTENT:
+                 if (level < 1) {
+                     return "No metal content";
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreCastleBrianTest.java
+@@ -0,0 +1,142 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayList;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.exceptions.LocationFullException;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.131, 133, 135 */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreCastleBrianTest {
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    @Test
++    void noForcedEntry() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, castleBrian(2), CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 3, 0, 0);
++        assertFalse(h.path(atlas, MoveStepType.FORWARDS).isMoveLegal(), "p.131: Castle Brian forced entry None");
++    }
++
++    @Test
++    void noCarefulEntry() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, castleBrian(2), CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 3, 0, 0);
++        MovePath path = h.path(atlas);
++        path.declareCoreEntry(true, false);
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal(), "p.133: careful entry works for any class except Castle Brian");
++    }
++
++    @Test
++    void carefulEntryIntoHardenedStillLegal() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(4, 2), CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 3, 0, 0);
++        MovePath path = h.path(atlas);
++        path.declareCoreEntry(true, false);
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal(), "p.133: careful entry into Hardened");
++    }
++
++    @Test
++    void jumpOntoTheRoof() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, castleBrian(2), CLEAR, CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 4, 0, 0);
++        h.move(wolverine, MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS);
++        assertEquals(hex(2), wolverine.getPosition());
++        assertEquals(2, wolverine.getElevation(), "on the roof");
++        assertEquals(2, wolverine.mpUsed);
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left());
++    }
++
++    private Entity threePpcs() throws LocationFullException {
++        Entity marauder = h.unit(MARAUDER, 1, 0, 6, 0, 0);
++        addWeapon(marauder, "ISPPC");
++        return marauder;
++    }
++
++    @Test
++    void thirtyPointsAndATwelveDestroy() throws LocationFullException {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, castleBrian(2), CLEAR, CLEAR, CLEAR, CLEAR);
++        Entity marauder = threePpcs();
++        h.declare(marauder, h.buildingTarget(2), weapons(marauder, "PPC"));
++        h.dice.totals(12, 12, 12, 12);
++        h.resolveAttacks();
++        assertTrue(h.hasBuilding(2), "p.136: destroyed at the end of the phase");
++        h.endOfPhase();
++        assertFalse(h.hasBuilding(2), "p.135: 12 + 1 against 13");
++        assertEquals(0, h.coreClassMarker(2), "the class marker goes with the building");
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void twentyPointsCannotDestroy() throws LocationFullException {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, castleBrian(2), CLEAR, CLEAR, CLEAR, CLEAR);
++        Entity marauder = threePpcs();
++        h.declare(marauder, h.buildingTarget(2), new ArrayList<WeaponMounted>(weapons(marauder, "PPC").subList(0, 2)));
++        h.dice.totals(12, 12, 12);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertTrue(h.hasBuilding(2), "p.135: a Castle Brian needs at least 21 points");
++        assertEquals(0, h.dice.left(), "p.135: 20 reaches the Threshold: the check is rolled");
++    }
++
++    @Test
++    void totalWarfareIgnoresTheMarker() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_TW, CLEAR, castleBrian(2), CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 3, 0, 0);
++        assertTrue(h.path(atlas, MoveStepType.FORWARDS).isMoveLegal());
++    }
++}

@@ -1,0 +1,367 @@
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryCannonWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryCannonWeaponHandler.java
+@@ -345,7 +345,15 @@
+         if (coreImpact) {
+             var falloff = AreaEffectHelper.calculateDamageFallOff(ammoType, 0, false);
+             falloff.coreCannon = true;
+-            if (!bMissed && targetIsEntity && (toHit.getCover() != megamek.common.LosEffects.COVER_NONE
++            falloff.coreOrigin = attackingEntity.getPosition();
++            if (targetPos.equals(target.getPosition())) {
++                var line = megamek.common.LosEffects.calculateLOS(game, attackingEntity, target).getSelectedSplitHexes();
++                if (!line.isEmpty()) {
++                    falloff.incoming = line.getLast();
++                }
++            }
++            if (targetIsEntity && targetPos.equals(target.getPosition())
++                  && (toHit.getCover() != megamek.common.LosEffects.COVER_NONE
+                   || toHit.getHitTable() == ToHitData.HIT_PARTIAL_COVER)) {
+                 falloff.coveredMek = target.getId();
+             }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -11199,6 +11199,15 @@
+         boolean spotterNamed = (entity instanceof Mek)
+               && Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack();
+         Map<String, Entity> namedSpotters = spotterNamed ? namedSpotters(entity, entityActions) : Map.of();
++        if (spotterNamed && entityActions.stream().anyMatch(a -> a instanceof WeaponAttackAction w
++              && cannonMount(entity, w))) {
++            // One native unit binding. Never collapse a second name, even on a different Mek.
++            if (namedSpotters.values().stream().anyMatch(java.util.Objects::isNull) || namedSpotters.keySet().stream()
++                  .filter(k -> k.startsWith(Targetable.TYPE_ENTITY + ":")).count() > 1) {
++                return;
++            }
++            entityActions = groupedCannonVolley(entityActions);
++        }
+         List<EntityAction> accepted = new ArrayList<>();
+         for (EntityAction ea : entityActions) {
+             // is this the right entity?
+@@ -11211,6 +11220,17 @@
+             if (attacker == null) {
+                 LOGGER.error("Attack packet has invalid attacker entity");
+                 continue;
++            }
++            if (spotterNamed && weaponEntity == entity && ea instanceof WeaponAttackAction w && cannonMount(entity, w)) {
++                var gun = entity.getWeapon(w.getWeaponId());
++                var linked = gun.getLinkedAmmo();
++                if (w.getAmmoId() >= 0 && (linked == null || entity.getEquipment(w.getAmmoId()) != linked)) {
++                    continue; // the explicit link must agree before reservation
++                }
++                if (linked != null && linked.getUsableShotsLeft() > 0) {
++                    w.setAmmoId(entity.getEquipmentNum(linked));
++                    w.setAmmoMunitionType(linked.getType().getMunitionType());
++                }
+             }
+             // names a spotter; read before this loop
+             if (spotterNamed && (ea instanceof SpotAction) && (attacker.getId() != entity.getId())) {
+@@ -12506,16 +12526,16 @@
+         Targetable target = waa.getTarget(game);
+         Entity named = namedSpotters.get(spotKey(target.getTargetType(), target.getId()));
+         if (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && attacker instanceof Mek
+-              && target instanceof megamek.common.HexTarget
+               && attacker.getEquipment(waa.getWeaponId()).getType()
+                     instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon
+-              && named == null && attacker.getNamedSpotter(target) == Entity.NONE) {
++              && (named == null || (attacker.getNamedSpotter(target) != Entity.NONE
++                    && attacker.getNamedSpotter(target) != named.getId()))) {
+             return false; // A hex attack cannot silently choose another spotter.
+         }
+         boolean namedNow = (named != null) && !named.isSpotting()
+               && Compute.canBeNamedSpotter(game, attacker, named, target);
+         if ((named != null) && !namedNow && !(named.isSpotting()
+-              && Targetable.isSameTarget(named.getSpotTarget(game), target))) {
++              && Compute.sameSpotTarget(attacker, named.getSpotTarget(game), target))) {
+             // Core p.62: a named unit that may not spot makes the declaration invalid
+             LOGGER.warn("Indirect attack refused at declaration, its named spotter may not spot: {} for {}", named,
+                   waa);
+@@ -12594,7 +12614,14 @@
+             if ((ea instanceof SpotAction spot) && (spot.getEntityId() != declaring.getId())) {
+                 Entity spotter = game.getEntity(spot.getEntityId());
+                 if ((spotter != null) && (spotter.getOwnerId() == declaring.getOwnerId())) {
+-                    named.putIfAbsent(spotKey(spot.getTargetType(), spot.getTargetId()), spotter);
++                    String key = spotKey(spot.getTargetType(), spot.getTargetId());
++                    if (declaring instanceof Mek && declaring.getWeaponList().stream().anyMatch(w ->
++                          w.getType() instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon)
++                          && named.containsKey(key) && named.get(key) != spotter) {
++                        named.put(key, null); // ambiguous, even after a third name
++                    } else if (!named.containsKey(key)) {
++                        named.put(key, spotter);
++                    }
+                 } else {
+                     LOGGER.warn("Spot order for a unit of another player ignored: {} in {}'s declaration", spot,
+                           declaring);
+@@ -12604,13 +12631,34 @@
+         return named;
+     }
+ 
++    private static boolean cannonMount(Entity unit, WeaponAttackAction w) {
++        var mount = unit.getEquipment(w.getWeaponId());
++        return mount != null && mount.getType() instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon;
++    }
++
++    // Stable first-target order before ServerHelper reserves any rounds. Keep non-gun slots in place.
++    static List<EntityAction> groupedCannonVolley(List<EntityAction> actions) {
++        var groups = new java.util.LinkedHashMap<String, List<EntityAction>>();
++        for (var action : actions) {
++            if (action instanceof WeaponAttackAction w) {
++                groups.computeIfAbsent(spotKey(w.getTargetType(), w.getTargetId()), k -> new ArrayList<>()).add(w);
++            }
++        }
++        var ordered = groups.values().stream().flatMap(List::stream).iterator();
++        List<EntityAction> result = new ArrayList<>(actions.size());
++        for (var action : actions) {
++            result.add(action instanceof WeaponAttackAction ? ordered.next() : action);
++        }
++        return result;
++    }
++
+     private static String spotKey(int targetType, int targetId) {
+         return targetType + ":" + targetId;
+     }
+ 
+     /** A unit spots one target per turn. Core p.62 */
+     private boolean acceptOwnSpotOrder(Entity entity, SpotAction spot) {
+-        if (entity.isSpotting() && !Targetable.isSameTarget(entity.getSpotTarget(game),
++        if (entity.isSpotting() && !Compute.sameSpotTarget(entity, entity.getSpotTarget(game),
+               game.getTarget(spot.getTargetType(), spot.getTargetId()))) {
+             LOGGER.warn("Spot order refused, {} already spots another target: {}", entity, spot);
+             return false;
+@@ -34058,6 +34106,6 @@
+               && ammo != null && ammo.getMunitionType().contains(Munitions.M_STANDARD)
+               && switch (ammo.getAmmoType()) {
+                   case ARROW_IV -> true;
+-                  case THUMPER_CANNON, SNIPER_CANNON, LONG_TOM_CANNON -> falloff != null && falloff.coreCannon;
++                  case THUMPER_CANNON, SNIPER_CANNON, LONG_TOM_CANNON -> falloff != null && falloff.coreOrigin != null;
+                   default -> false;
+               };
+@@ -34083,7 +34131,8 @@
+             // Non-ASF-targeting flak artillery damages terrain
+             if (!asfFlak) {
+                 // Report that damage applied to terrain, if there's TF to damage and the level matches
+-                if (hex.hasTerrainFactor() && (altitude == hex.getLevel())) {
++                if (!(falloff != null && falloff.coreOrigin != null) && hex.hasTerrainFactor()
++                      && (altitude == hex.getLevel())) {
+                     r = new Report(3386);
+                     r.indent(2);
+                     r.subject = subjectId;
+@@ -34177,7 +34226,7 @@
+             // get units in hex at the specified altitude (elevation + hex level for non-Aerospace) ignoring
+             // Core cannon groups use the same stable tie order as the simulator.
+             var victims = game.getEntitiesVector(coords, boardId, true);
+-            if (coreArea && falloff != null && falloff.coreCannon) {
++            if (coreArea && falloff != null && falloff.coreOrigin != null) {
+                 victims = new ArrayList<>(victims);
+                 victims.sort(java.util.Comparator.comparingInt(Entity::getId));
+             }
+@@ -34211,9 +34260,12 @@
+                     alreadyHit.add(entity.getId());
+                 }
+ 
+-                Coords source = coreMek && coords.equals(attackSource) && killer.getPosition() != null
+-                      ? killer.getPosition() : attackSource;
+-                if (coreMek && falloff != null && falloff.coreCannon) {
++                Coords source = attackSource;
++                if (coreMek && coords.equals(attackSource)) {
++                    source = falloff != null && falloff.incoming != null ? falloff.incoming
++                          : falloff != null && falloff.coreOrigin != null ? falloff.coreOrigin : killer.getPosition();
++                }
++                if (coreMek && falloff != null && falloff.coreOrigin != null) {
+                     // Core pp.66,74,181,201-202,248. Every group is both DB
+                     // and AE. A terrain screen applies only to its direct victim.
+                     boolean cover = entity.getId() == falloff.coveredMek
+@@ -34224,7 +34276,7 @@
+                         if (cover && ((Mek) entity).locationIsLeg(hit.getLocation())) {
+                             continue;
+                         }
+-                        hit.setGeneralDamageType(HitDamageType.DAMAGE_BALLISTIC);
++                        if (falloff.coreCannon) hit.setGeneralDamageType(HitDamageType.DAMAGE_BALLISTIC);
+                         vPhaseReport.addAll(damageEntity(entity, hit, Math.min(5, left),
+                               false, DamageType.NONE, false, true, false));
+                     }
+@@ -34324,7 +34376,15 @@
+               game,
+               false);
+ 
+-        for (Map.Entry<Integer, Coords> entry : blastShape.keySet()) {
++        // The simulator visits center, NW, N, NE, SE, S, SW (Core pp.72-74).
++        Iterable<Map.Entry<Integer, Coords>> impacts = blastShape.keySet();
++        if (falloff != null && falloff.coreOrigin != null) {
++            var ordered = new ArrayList<>(blastShape.keySet());
++            ordered.sort(java.util.Comparator.comparingInt(e -> centre.equals(e.getValue())
++                  ? 0 : 1 + (centre.direction(e.getValue()) + 1) % 6));
++            impacts = ordered;
++        }
++        for (Map.Entry<Integer, Coords> entry : impacts) {
+             Coords bCoords = entry.getValue();
+             int bLevel = entry.getKey();
+             alreadyHit = artilleryDamageHex(bCoords,
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1228,7 +1228,7 @@
+             Entity bound = game.getEntity(attacker.getNamedSpotter(target));
+             if ((bound != null) && bound.isSpotting()
+                   && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(bound)
+-                  && Targetable.isSameTarget(bound.getSpotTarget(game), target)
++                  && sameSpotTarget(attacker, bound.getSpotTarget(game), target)
+                   && !attacker.isEnemyOf(bound)) {
+                 return bound;
+             }
+@@ -1238,7 +1238,7 @@
+             // a Recon Camera that spotted the target counts as a spotter without the attack penalty (TO:AUE p.150)
+             boolean isCameraSpotter = ReconCameraRules.isCameraSpotting(other, target);
+             if (((other.isSpotting() && (other.getSpotTargetId() == target.getId())
+-                  && Targetable.isSameTarget(other.getSpotTarget(game), target))
++                  && sameSpotTarget(attacker, other.getSpotTarget(game), target))
+                   || isCameraSpotter || (taggedBy == other.getId()))
+                   && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
+                   && !attacker.isEnemyOf(other)) {
+@@ -1268,6 +1268,20 @@
+         return spotter;
+     }
+ 
++    public static boolean hasCannon(Game game) {
++        return game != null && game.getEntitiesVector().stream().anyMatch(e -> e instanceof Mek
++              && e.getWeaponList().stream().anyMatch(w ->
++                    w.getType() instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon));
++    }
++
++    public static boolean sameSpotTarget(Entity actor, Targetable spot, Targetable target) {
++        if (actor instanceof Mek && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
++              && target instanceof megamek.common.HexTarget && hasCannon(actor.getGame())) {
++            return spot != null && spot.getTargetType() == target.getTargetType() && spot.getId() == target.getId();
++        }
++        return Targetable.isSameTarget(spot, target);
++    }
++
+     /** Can this unit be named as the spotter of the attacker's indirect attack on the target? Core p.62 */
+     public static boolean canBeNamedSpotter(Game game, Entity attacker, Entity other, Targetable target) {
+         return namedSpotterModifiers(game, attacker, other, target) != null;
+@@ -1282,7 +1296,7 @@
+               || Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
+               || (other.getDisplacementAttack() instanceof ChargeAttackAction)
+               || (other.getDisplacementAttack() instanceof DfaAttackAction)
+-              || (other.isSpotting() && !Targetable.isSameTarget(other.getSpotTarget(game), target))) {
++              || (other.isSpotting() && !sameSpotTarget(attacker, other.getSpotTarget(game), target))) {
+             return null;
+         }
+         ToHitData mods = spotterLineOfSightModifiers(game, other, target, true);
+@@ -2863,10 +2877,15 @@
+             return null;
+         }
+ 
+-        int primaryTarget = Entity.NONE;
++        // Core pp.62,64. Hex IDs include the board, but not the kind.
++        record Key(int type, int id) { }
++        boolean typed = attacker instanceof Mek
++              && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && hasCannon(game);
++        Key current = new Key(typed ? target.getTargetType() : 0, target.getId());
++        Key primaryTarget = null;
+         boolean primaryInFrontArc = false;
+         // Track # of targets, for secondary modifiers w/ multi-crew vehicles
+-        Set<Integer> targIds = new HashSet<>();
++        Set<Key> targIds = new HashSet<>();
+         for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
+             Object o = i.nextElement();
+             if (!(o instanceof WeaponAttackAction prevAttack)) {
+@@ -2874,8 +2893,9 @@
+             }
+             if (prevAttack.getEntityId() == attacker.getId()) {
+                 // Don't add id of current target, as it gets counted elsewhere
+-                if (prevAttack.getTargetId() != target.getId()) {
+-                    targIds.add(prevAttack.getTargetId());
++                Key previous = new Key(typed ? prevAttack.getTargetType() : 0, prevAttack.getTargetId());
++                if (!previous.equals(current)) {
++                    targIds.add(previous);
+                 }
+                 // first front arc target is our primary.
+                 // if first target is non-front, and either a later target or
+@@ -2890,15 +2910,15 @@
+                     }
+ 
+                     // Determine primary target
+-                    if ((primaryTarget == Entity.NONE || !primaryInFrontArc)
++                    if ((primaryTarget == null || !primaryInFrontArc)
+                           && ComputeArc.isInPrimaryArc(attacker, pte)) {
+-                        primaryTarget = prevAttack.getTargetId();
++                        primaryTarget = previous;
+                         primaryInFrontArc = true;
+-                    } else if ((primaryTarget == Entity.NONE) && !curInFrontArc) {
+-                        primaryTarget = prevAttack.getTargetId();
++                    } else if ((primaryTarget == null) && !curInFrontArc) {
++                        primaryTarget = previous;
+                     }
+-                } else if (primaryTarget == Entity.NONE) {
+-                    primaryTarget = prevAttack.getTargetId();
++                } else if (primaryTarget == null) {
++                    primaryTarget = previous;
+                 }
+             }
+         }
+@@ -2930,7 +2950,7 @@
+             return null; // no modifier
+         }
+ 
+-        if ((primaryTarget == Entity.NONE) || (primaryTarget == target.getId())) {
++        if ((primaryTarget == null) || (current.equals(primaryTarget))) {
+             // current target is primary target
+             return null; // no modifier
+         }
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -104,6 +104,7 @@
+         public boolean targetInfantry;
+         public boolean targetIsMek;
+         boolean targetIsCoreStructure;
++        private boolean anonymousHex;
+         public boolean attackerIsMek;
+         private boolean noAttackerCover;
+         private boolean noTargetCover;
+@@ -754,6 +755,8 @@
+         ai.targetPos = targetPosition;
+         ai.targetEntity = target.getTargetType() == Targetable.TYPE_ENTITY;
+         ai.targetIsMek = target instanceof Mek;
++        ai.anonymousHex = target.getTargetType() == Targetable.TYPE_HEX_CLEAR
++              || target.getTargetType() == Targetable.TYPE_HEX_IGNITE;
+         ai.noAttackerCover = attacker instanceof Mek a && a.isProne()
+               && Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0;
+         ai.noTargetCover = target instanceof Mek t && t.isProne()
+@@ -1288,6 +1291,27 @@
+         boolean attackerAboveWater = ai.attOnLand || ai.attHoverOnWater;
+         boolean targetAboveWater = ai.targetOnLand || ai.targetHoverOnWater;
+         return (attackerAboveWater && ai.targetUnderWater) || (ai.attUnderWater && targetAboveWater);
++    }
++
++    /** Core p.56. One keyed bit shared by preview, clients, saves and server. 0 means no choice. */
++    public static int anonymousSide(Game game, int actor, int board, Coords from, Coords at) {
++        if (from.equals(at) || (from.degree(at) % 60 != 30)) {
++            return 0;
++        }
++        var path = Coords.intervening(from, at, true);
++        for (int i = 1; i < path.size() - 2; i += 3) {
++            if (!game.hasBoardLocation(path.get(i), board) || !game.hasBoardLocation(path.get(i + 1), board)) {
++                return 0;
++            }
++        }
++        long key = 0;
++        for (int n : new int[] { game.getCurrentRound(), actor, board, at.getX(), at.getY() }) {
++            key += n + 0x9E3779B97F4A7C15L;
++            key = (key ^ (key >>> 30)) * 0xBF58476D1CE4E5B9L;
++            key = (key ^ (key >>> 27)) * 0x94D049BB133111EBL;
++            key ^= key >>> 31;
++        }
++        return 1 + (int) (key & 1);
+     }
+ 
+     /**
+@@ -1520,6 +1544,12 @@
+             useLeftPath = staysOnBoard(game, ai, in, CoreBuildingAttacks.isLeftOfBorder(
+                   game.getRoundCount() ^ game.getBuildingSightSeed(), ai.attackerId, ai.targetPos, ai.boardId));
+         }
++        if (ai.attackerIsMek && ai.anonymousHex && !ai.lowAltitude && megamek.common.compute.Compute.hasCannon(game)
++              && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager) {
++            int side = anonymousSide(game, ai.attackerId, ai.boardId, ai.attackPos, ai.targetPos);
++            useLeftPath = side == 1 || (side == 0 && game.hasBoardLocation(in.get(1), ai.boardId));
++            oneRoute = true;
++        }
+         if (useLeftPath) {
+             los.add(totalLeftLos);
+         } else {

@@ -34,9 +34,14 @@ fn step(level: u8) -> u8 {
     level.saturating_sub(1)
 }
 
+/// Levels that a shot of weapon `w` can be declared with: the Bombast laser's points, or beam and pulses of a RISC module.
+pub fn most_levels(m: &Mech, w: usize) -> u8 {
+    if bombast(m, w) { 3 } else if crate::mek_group_d::pulses(m, w) { crate::mek_group_d::PULSES } else { 0 }
+}
+
 /// To-hit modifier of the declared level; a charged laser has none.
 pub fn level_mod(m: &Mech, w: usize, level: u8) -> i32 {
-    if bombast(m, w) && m.mount(w).charge != 2 { i32::from(step(level)) } else { 0 }
+    if bombast(m, w) && m.mount(w).charge != 2 { i32::from(step(level)) } else { crate::mek_group_d::level_mod(m, w, level) }
 }
 
 /// Damage above the row's: the level, or the capacitor's charge.
@@ -58,7 +63,8 @@ pub fn declared(m: &Mech, w: usize, level: u8) -> WeaponSpec {
     } else if capacitor(m, w) && m.mount(w).charge == 2 {
         s.heat += EXTRA;
     }
-    s
+    s.heat += crate::mek_group_d::more_heat(m, w, level);
+    crate::mek_c::insulated_spec(m, w, s)
 }
 
 /// May weapon `w` begin to charge this turn?
@@ -110,7 +116,7 @@ pub fn charged_blast(m: &Mech, w: usize) -> u32 {
     if m.mount(w).charge != 2 {
         return 0;
     }
-    2 * (u32::from(m.weapons[w].wtype.spec().crit_slots) + u32::from(capacitor(m, w)))
+    2 * (u32::from(m.slot_width(m.weapons[w].wtype.spec().crit_slots)) + u32::from(capacitor(m, w)))
 }
 
 /// The explosion destroys every slot of the weapon and its capacitor.
@@ -168,14 +174,15 @@ pub fn heat_points(s: &WeaponSpec, rng: &mut Rng) -> u8 {
     s.target_heat + roll(s.heat_dice, rng)
 }
 
-/// A rifle does 3 points less to a facing with armour (p.190, erratum E25; reading E9-R3: on the whole hit).
+/// A rifle does 3 points less to a facing with armour (p.190, erratum E25; reading E9-R3: on the whole hit). Commercial armour
+/// takes it all: RifleWeaponHandler exempts a barrier rating below 8.
 #[inline]
 pub fn rifle_damage(s: &WeaponSpec, t: &Mech, mut loc: usize, rear: bool, damage: u32) -> u32 {
-    if !s.is_rifle {
+    if !s.is_rifle || t.x6().commercial() {
         return damage;
     }
     // A hit on a lost location strikes the next one inward.
-    while t.internal[loc] == 0 {
+    while t.structure_at(loc) == 0 {
         let Some(inward) = inward_location(loc) else { break };
         loc = inward;
     }
@@ -185,7 +192,7 @@ pub fn rifle_damage(s: &WeaponSpec, t: &Mech, mut loc: usize, rear: bool, damage
         LOC_RT if rear => ARMOR_RTR,
         l => l,
     };
-    if t.armor[panel] > 0 { damage.saturating_sub(3) } else { damage }
+    if (if loc==crate::big_meks::CL {t.leg_armor(loc)} else {t.armor[panel]}) > 0 { damage.saturating_sub(3) } else { damage }
 }
 
 /// May this weapon set a hex on fire? For the plasma weapons of release 0.1.3 that is a new choice.
@@ -290,7 +297,7 @@ pub fn engage(m: &mut Mech, e: &crate::equipment_rules::Engagement) -> bool {
 // ---- The bots' calculator ----
 
 /// Discomfort of ending a turn at this heat, in points of damage. Untuned.
-fn heat_cost(heat: f32) -> f32 {
+pub(crate) fn heat_cost(heat: f32) -> f32 {
     0.04 * heat.max(0.0).powi(2)
 }
 
@@ -329,44 +336,55 @@ pub fn better_charged(m: &Mech, w: usize, tn: i32, dist: i32) -> bool {
     }
     let x = &m.weapons[w];
     let gain = if capacitor(m, w) { f32::from(EXTRA) } else { 4.0 };
-    let slots = f32::from(x.wtype.spec().crit_slots) + if capacitor(m, w) { 1.0 } else { 0.0 };
+    let slots = f32::from(m.slot_width(x.wtype.spec().crit_slots)) + if capacitor(m, w) { 1.0 } else { 0.0 };
     prob_2d6(tn) * f32::from(x.wtype.damage_at_range(dist)) < gain * 0.5 - CHARGE_HIT * 2.0 * slots
 }
 
 /// Worth of having weapon `w` charged next turn, before the heat of getting there.
 fn charged_worth(mechs: &[Mech], m: &Mech, w: usize) -> f32 {
     let x = &m.weapons[w];
-    let slots = f32::from(x.wtype.spec().crit_slots) + if capacitor(m, w) { 1.0 } else { 0.0 };
+    let slots = f32::from(m.slot_width(x.wtype.spec().crit_slots)) + if capacitor(m, w) { 1.0 } else { 0.0 };
     // A charge saves the Bombast laser's +2 at 16 points: about a quarter of the hits.
     let gain = if capacitor(m, w) { f32::from(EXTRA) } else { 4.0 };
     gain * next_shot(mechs, m, w) - CHARGE_HIT * 2.0 * slots
 }
 
 /// Heat `m` can expect to end next turn with: a run, its engine, and as much fire as its sinks carry.
-fn next_heat(m: &Mech) -> f32 {
+/// `snow`: what the ground cools where it stands.
+fn next_heat(m: &Mech, snow: i32) -> f32 {
     let guns: i32 = (0..m.num_weapons as usize).filter(|&w| m.weapon_ready(w)).map(|w| i32::from(m.weapons[w].wtype.spec().heat)).sum();
-    let cooling = i32::from(m.base_cooling());
-    (i32::from(m.heat) + 2 + 5 * i32::from(m.engine_hits) + guns.min(cooling) - cooling) as f32
+    let cooling = i32::from(m.base_cooling()) + snow;
+    (i32::from(m.heat) + 2 + i32::from(m.engine_heat()) + guns.min(cooling) - cooling) as f32
 }
 
 /// End Phase and start: worth of holding a charge (`v` = 2) against none.
 pub fn charge_value(mechs: &[Mech], i: usize, w: usize, v: u8) -> f32 {
+    charge_value_in(mechs, i, w, v, 0)
+}
+
+/// The same where the ground cools `snow` points a turn.
+pub fn charge_value_in(mechs: &[Mech], i: usize, w: usize, v: u8, snow: i32) -> f32 {
     if v == 0 {
         return 0.0;
     }
     let m = &mechs[i];
-    let heat = next_heat(m);
+    let heat = next_heat(m, snow);
     let price = if capacitor(m, w) { heat_cost(heat + f32::from(EXTRA)) - heat_cost(heat) } else { 0.0 };
     charged_worth(mechs, m, w) - price
 }
 
 /// End Phase and start: worth of the laser anti-missile system switched on, against the missiles that can reach the unit.
 pub fn laser_ams_value(mechs: &[Mech], i: usize, on: bool) -> f32 {
-    let kind = mechs[i].x6().pd.iter().find(|p| p.kind != 0 && p.destroyed == 0).map_or(2, |p| p.kind);
-    defence_value(mechs, i, kind, on)
+    laser_ams_value_in(mechs, i, on, 0)
 }
 
-pub(crate) fn defence_value(mechs: &[Mech], i: usize, kind: u8, on: bool) -> f32 {
+/// The same where the ground cools `snow` points a turn.
+pub fn laser_ams_value_in(mechs: &[Mech], i: usize, on: bool, snow: i32) -> f32 {
+    let kind = mechs[i].x6().pd.iter().find(|p| p.kind != 0 && p.destroyed == 0).map_or(2, |p| p.kind);
+    defence_value(mechs, i, kind, on, snow)
+}
+
+pub(crate) fn defence_value(mechs: &[Mech], i: usize, kind: u8, on: bool, snow: i32) -> f32 {
     if !on {
         return 0.0;
     }
@@ -380,7 +398,7 @@ pub(crate) fn defence_value(mechs: &[Mech], i: usize, kind: u8, on: bool) -> f32
         .map(|(_, wt)| wt.expected_damage_on_hit() * 0.5)
         .collect();
     flights.sort_by(|a, b| b.total_cmp(a));
-    let heat = next_heat(m);
+    let heat = next_heat(m, snow);
     let price = heat_cost(heat + match kind { 1 => 2.0, 3 => 5.0, _ => 7.0 }) - heat_cost(heat);
     // Half of an average flight is stopped; it is paid for only when a flight hits.
     flights.iter().take(2).map(|f| f * 0.5 - price * 0.5).sum()
@@ -445,6 +463,9 @@ pub fn settle(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration) {
     let mut open = false;
     for w in 0..m.num_weapons as usize {
         let bit = 1u32 << w;
+        if fired & bit != 0 && crate::mek_group_d::pulses(m, w) && d.x6().level[w] == 0 {
+            d.x6_mut().level[w] = crate::mek_group_d::beam_or_pulses(board, mechs, d, w);
+        }
         if fired & bit != 0 && bombast(m, w) && d.x6().level[w] == 0 {
             let (t, second) = crate::fire6::aimed_at(mechs, d, w);
             let Some((tn, cover, indirect)) = crate::combat::weapon_to_hit_full(board, mechs, d.attacker_idx, t, w, d.posture(), second) else { continue };
@@ -484,10 +505,17 @@ pub fn check(m: &Mech, d: &WeaponDeclaration, mounts: u32) -> Result<(), &'stati
     if d.x6_empty() {
         return Ok(());
     }
+    if d.x6().saturation >> MAX_WEAPONS != 0 {
+        return Err("unknown saturation mount");
+    }
     for w in 0..MAX_WEAPONS {
         let known = w < m.num_weapons as usize;
+        if d.x6().saturation >> w & 1 != 0 && (!known || (d.weapon_mask | d.secondary_weapon_mask) >> w & 1 == 0
+            || !crate::area6::apollo(m, w)) {
+            return Err("saturation requires a firing MRM with working Apollo");
+        }
         let level = d.x6().level[w];
-        if level != 0 && (level > 3 || !known || mounts >> w & 1 == 0 || !bombast(m, w)) {
+        if level != 0 && (!known || mounts >> w & 1 == 0 || level > most_levels(m, w)) {
             return Err("level on a weapon that has none");
         }
         if d.x6().charge_mask >> w & 1 != 0 && (!known || mounts >> w & 1 != 0 || !chargeable(m, w)) {

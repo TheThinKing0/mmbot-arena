@@ -1,0 +1,90 @@
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
+@@ -138,6 +138,13 @@
+             gameManager.sendArtilleryNetToast("splash", attackingEntity, game.getRoundCount(),
+                   target.getPosition().getBoardNum());
+         }
++        boolean coreHoming = Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
++              && attackingEntity instanceof megamek.common.units.Mek
++              && ammoType.getAmmoType() == AmmoTypeEnum.ARROW_IV;
++        if (coreHoming && !handledAmmoAndReport) {
++            addHeat();
++            handledAmmoAndReport = true;
++        }
+         Entity entityTarget;
+         try {
+             convertHomingShotToEntityTarget();
+@@ -251,7 +258,7 @@
+         }
+ 
+         // Any AMS/Point Defense fire against homing rounds?
+-        int hits = handleAMS(vPhaseReport);
++        int hits = coreHoming && entityTarget instanceof megamek.common.units.Mek ? 1 : handleAMS(vPhaseReport);
+ 
+         if (bMissed && !missReported) {
+             // Notify player of last-second miss that hits the hex instead
+@@ -325,8 +332,22 @@
+             targetingHex = true;
+         }
+ 
+-        // Use original target coordinates for splash damage, not current entity position.
+-        // If target was converted from hex to entity, use saved coords; otherwise use current position.
++        boolean mekSplash = coreHoming && entityTarget instanceof megamek.common.units.Mek;
++        if (mekSplash) {
++            Coords impact = entityTarget.getPosition();
++            Hex surface = game.getHex(impact, entityTarget.getBoardId());
++            for (Entity other : game.getEntitiesVector(impact, entityTarget.getBoardId(), true)) {
++                if (other instanceof megamek.common.units.Mek
++                      && splashMek(bMissed, other == entityTarget, other.isUnderwater(), other.getElevation())) {
++                    AreaEffectHelper.artilleryDamageEntity(other, 5, null, 0, false, false, false,
++                          surface.getLevel(), aaa.getCoords(), ammoType, impact, false, attackingEntity,
++                          surface, attackingEntity.getId(), vPhaseReport, gameManager);
++                }
++            }
++            AreaEffectHelper.clearCoreImpact(impact, attackingEntity, vPhaseReport, game, gameManager);
++        }
++
++        // Keep the original resolution for non-Meks and other artillery.
+         Coords coords = (aaa.getOldTargetCoords() != null) ? aaa.getOldTargetCoords() : target.getPosition();
+         int ratedDamage = 5; // splash damage is 5 from all launchers
+ 
+@@ -350,6 +371,9 @@
+             Hex hex = game.getBoard().getHex(coords);
+ 
+             for (Entity entity : game.getEntitiesVector(coords)) {
++                if (mekSplash && entity instanceof megamek.common.units.Mek) {
++                    continue;
++                }
+                 if (!bMissed && (entity == entityTarget)) {
+                     continue; // don't splash the original target unless it's a miss
+                 }
+@@ -363,6 +387,10 @@
+         }
+         Report.addNewline(vPhaseReport);
+         return false;
++    }
++
++    static boolean splashMek(boolean missed, boolean directTarget, boolean submerged, int elevation) {
++        return (missed || !directTarget) && !submerged && elevation <= 1;
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/CoreHomingSplashTest.java
+@@ -0,0 +1,16 @@
++package megamek.common.weapons.handlers.artillery;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import org.junit.jupiter.api.Test;
++
++class CoreHomingSplashTest {
++    @Test
++    void excludesDirectHitButIncludesMiss() {
++        assertTrue(ArtilleryWeaponDistantHomingHandler.splashMek(true, true, false, 0));
++        assertFalse(ArtilleryWeaponDistantHomingHandler.splashMek(false, true, false, 0));
++        assertTrue(ArtilleryWeaponDistantHomingHandler.splashMek(false, false, false, 1));
++        assertFalse(ArtilleryWeaponDistantHomingHandler.splashMek(true, false, true, -2));
++    }
++}

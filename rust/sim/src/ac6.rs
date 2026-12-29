@@ -209,7 +209,7 @@ fn heat_room(board: &Board, m: &Mech, d: &WeaponDeclaration, w: usize, cap: i32)
     let others: i32 = (0..m.num_weapons as usize).filter(|&k| k != w && fired >> k & 1 == 1)
         .map(|k| i32::from(m.weapons[k].wtype.spec().heat) * i32::from(shots(m, k, d))).sum();
     crate::munition6::heat_cap(m, cap) + i32::from(m.base_cooling()) + i32::from(wet) - i32::from(m.heat) - i32::from(m.movement_heat)
-        - 5 * i32::from(m.engine_hits) - if m.stealth_active { 10 } else { 0 } - i32::from(crate::stealth6::heat(m)) - i32::from(m.x6().bin_heat) - others
+        - i32::from(m.engine_heat()) - if m.stealth_active { 10 } else { 0 } - i32::from(crate::stealth6::heat(m)) - i32::from(m.x6().bin_heat) - others
 }
 
 /// Names the rate of gun `w` at target number `tn` where `d` does not, within the `free` rounds of its load. An aimed gun fires one

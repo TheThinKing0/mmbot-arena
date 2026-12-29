@@ -53,7 +53,7 @@ impl Game {
 
     fn play(&mut self, mv: MoveCandidate, rng: &mut Rng) -> u8 {
         let mut paid = 0;
-        combat::apply_move_recorded(&self.board, &mut self.mechs, 0, mv, rng, &mut paid);
+        combat::apply_move_recorded(&mut self.board, &mut self.mechs, 0, mv, rng, &mut paid);
         paid
     }
 

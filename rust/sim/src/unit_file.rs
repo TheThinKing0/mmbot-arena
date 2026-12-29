@@ -9,6 +9,9 @@ use std::sync::OnceLock;
 use crate::mech::*;
 use crate::mtf::location_header;
 
+#[path = "stand_in.rs"]
+pub mod stand_in;
+
 /// Items that release 0.1.3 does not play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -66,6 +69,36 @@ pub enum Item {
     QuadTurret,
     /// Bins that a design file loads with armour-piercing, flak, precision, caseless, inferno, semi-guided or acid rounds.
     SpecialMunition,
+    TsempAndTaser,
+    ShortRangeEw,
+    DroneControl,
+    InterfaceCockpit,
+    VehicleFlamerGun,
+    ExternalArmour,
+    DonorSections,
+    Patchwork,
+    LaserEnhancement,
+    C3Sensors,
+    RamPlate,
+    LocalTurret,
+    MekMortar,
+    RiscOverride,
+    ImprovedAtm,
+    MekBWeapons,
+    MekBPrimitivePpc,
+    MekBPrototypes,
+    MekBTools,
+    MekBMovement,
+    UnloadedWorkGear,
+    ExtendedFuelTank,
+    AdvancedSinks,
+    IndustrialMek,
+    ArtilleryCannon,
+    ArrowIV,
+    PulseModule,
+    EmergencyCoolant,
+    /// Mine dispenser, grenade launcher, chaff pod, booby trap, bridge layer: carried, never used.
+    VehicularGear,
 }
 /// The items that are played. A lane adds its item here, with its proof, and nowhere else: the bot program asks `unrecorded`.
 pub const ADMITTED: &[Item] = &[
@@ -130,13 +163,13 @@ pub enum Class {
 }
 use Class::*;
 
-const fn new(item: Item) -> Class {
+pub(super) const fn new(item: Item) -> Class {
     New(item, None)
 }
 
 /// What an item adds to the unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
+pub(super) enum Part {
     /// No slot is recorded: a hit there is rolled again (Core p.94). See `records_nothing`.
     Filler,
     Slot(CritSlot),
@@ -155,12 +188,19 @@ enum Part {
     /// Place in `Mech::boosters`.
     Booster(usize),
     ImprovedJet,
+    PrototypeJet(u8),
+    PrototypeSink,
+    JumpBooster(u8),
     /// Slots of the suite.
     Ecm(u8),
     AngelEcm,
     /// Range and slots.
     Probe(u8, u8),
     Watchdog,
+    EwSuite(bool),
+    DroneOs,
+    Modular,
+    Drape,
     Computer,
     ArtemisIv,
     ArtemisV,
@@ -178,14 +218,15 @@ enum Part {
     CooledMyomer,
     Aes,
     HarJel(u8),
+    EmergencyCoolant,
 }
 
 type Table = HashMap<String, (Class, Part)>;
 
-struct Builder(Table);
+pub(super) struct Builder(Table);
 impl Builder {
     /// `names`: lower-case letters and digits, blank-separated. `~x` stands for "isx", `+x` for "clx" and "clanx".
-    fn add(&mut self, class: Class, names: &str, part: Part) {
+    pub(super) fn add(&mut self, class: Class, names: &str, part: Part) {
         for n in names.split_whitespace() {
             let full = match n.as_bytes()[0] {
                 b'~' => vec![format!("is{}", &n[1..])],
@@ -265,6 +306,7 @@ fn build() -> Table {
         searchlight lifthoistarrestinghoist communicationsequipment remotesensordispenser ~collapsiblecommandmodule \
         ~groundmobilehpg ~reconcamera paramedicequipment mechsprayer ejectionseatindustrialmech \
         ~remotedronecommandconsole", Part::Slot(C::Inert));
+    crate::mek_coverage_a::register_slots(b);
 
     for (names, w) in [
         ("smalllaser ~smalllaser", SmallLaser), ("mediumlaser ~mediumlaser", MediumLaser),
@@ -434,6 +476,21 @@ fn build() -> Table {
         b.weapon(thunderbolt, &format!("thunderbolt{n} ~thunderbolt{n}"), tbolt);
         b.ammo(thunderbolt, false, &format!("thunderbolt{n}"), tbolt);
     }
+    for (clan, w) in [(false, ArrowIV), (true, ClanArrowIV)] {
+        let class = new(Item::ArrowIV);
+        b.weapon(class, if clan { "+arrowiv" } else { "~arrowiv" }, w);
+        for (suffix, kind) in [("", Munition::Standard), ("homing", Munition::Homing)] {
+            b.bin(class, clan, &format!("arrowiv{suffix}"), w, 5, false, kind);
+        }
+    }
+    for (name, weapon) in [("thumpercannon", ThumperCannon), ("snipercannon", SniperCannon), ("longtomcannon", LongTomCannon)] {
+        // Core p.248 has a single row for both tech bases. Do not match the field pieces.
+        let long = name.replace("cannon", "artillerycannon");
+        b.weapon(new(Item::ArtilleryCannon), &format!("~{name} +{name} ~{long} +{long}"), weapon);
+        for clan in [false, true] {
+            b.ammo(new(Item::ArtilleryCannon), clan, &format!("{name} {long}"), weapon);
+        }
+    }
     b.add(new(Item::Apollo), "~apollo", Part::Apollo);
     for clan in [false, true] {
         b.gun_ammo(Modelled, clan, "lightmachinegun lightmg", LightMG);
@@ -502,6 +559,125 @@ fn build() -> Table {
     b.add(new(Item::Apds), "~apds", Part::Defence(1, 2));
     b.ammo(new(Item::Apds), false, "apds", APDSAmmo);
     b.add(new(Item::QuadTurret), "~quadturret clquadturret", Part::Slot(C::QuadTurret));
+    if crate::mek_c::enabled() {
+        b.add(new(Item::ShortRangeEw), "novacews clncews", Part::EwSuite(true));
+        b.add(new(Item::ShortRangeEw), "~electronicwarfareequipment", Part::EwSuite(false));
+        b.add(new(Item::DroneControl), "~droneoperatingsystem cldroneoperatingsystem", Part::DroneOs);
+        b.add(new(Item::LaserEnhancement), "~laserinsulator", Part::Slot(C::Insulator(u8::MAX)));
+        b.weapon(new(Item::LaserEnhancement), "~rischyperlaser", RiscHyperLaser);
+        // MiscType.createRISCViralJammerDecoy has no game rules.
+        b.add(new(Item::CarriedOnly), "riscviraljammerdecoy", Part::Slot(C::Inert));
+        b.weapon(new(Item::C3Sensors), "~c3remotesensorlauncher", C3RemoteSensor);
+        b.add(new(Item::C3Sensors), "~c3sensors", Part::Ammo {
+            wtype: C3RemoteSensor, shots: 4, torpedo: false, munition: Munition::Standard,
+        });
+        let flamer = new(Item::VehicleFlamerGun);
+        b.weapon(flamer, "flamervehicle vehicleflamer ~vehicleflamer +vehicleflamer", VehicleFlamer);
+        b.ammo(flamer, false, "vehicleflamer", VehicleFlamer);
+        b.ammo(flamer, true, "vehicleflamer", VehicleFlamer);
+        b.add(new(Item::ExternalArmour), "~modulararmor +modulararmor", Part::Modular);
+        b.add(new(Item::ExternalArmour), "chaindrapecape", Part::Drape);
+        b.add(new(Item::RamPlate), "ramplate", Part::Slot(C::RamPlate));
+        b.add(new(Item::LocalTurret), "~headturret clheadturret", Part::Slot(C::HeadTurret));
+        b.add(new(Item::LocalTurret), "~shoulderturret clshoulderturret", Part::Slot(C::ShoulderTurret));
+        for (rack, wt) in [(4, ClanMortar4), (8, ClanMortar8)] {
+            b.weapon(new(Item::MekMortar), &format!("+mechmortar{rack}"), wt);
+            for (kind, munition) in crate::mek_mortars::LOADS {
+                b.add(new(Item::MekMortar), &format!("+ammo{kind}mortar{rack}"), Part::Ammo {
+                    wtype: wt, shots: wt.spec().ammo_per_ton, torpedo: false, munition,
+                });
+            }
+        }
+        for (rack, wt) in [(3, IATM3), (6, IATM6), (9, IATM9), (12, IATM12)] {
+            b.weapon(new(Item::ImprovedAtm), &format!("+iatm{rack}"), wt);
+            for (&load, suffix) in wt.loads().iter().zip(["", "er", "he"]) {
+                b.add(new(Item::ImprovedAtm), &format!("+ammoiatm{rack}{suffix} +iatm{rack}ammo{suffix}"), Part::Ammo {
+                    wtype: load, shots: load.spec().ammo_per_ton, torpedo: false, munition: Munition::Standard,
+                });
+            }
+        }
+        let emp = new(Item::TsempAndTaser);
+        b.weapon(emp, "tsempcannon ~tsempcannon", Tsemp);
+        b.weapon(emp, "tsemponeshot ~tsempos", TsempOneShot);
+        b.weapon(emp, "tsemprepeatingcannon ~tsemprepeating", TsempRepeating);
+        b.weapon(emp, "mektaser ~mektaser ~battlemechtaser", MekTaser);
+        b.add(emp, "taserammo mektaserammo", Part::Ammo {
+            wtype: MekTaser, shots: MekTaser.spec().ammo_per_ton, torpedo: false, munition: Munition::Standard,
+        });
+    }
+    if crate::mek_group_d::enabled() { crate::mek_group_d::register(b); }
+    let mek_b = new(Item::MekBWeapons);
+    for (names, weapon) in [
+        ("improvedlargelaser implargelaser", ImprovedLargeLaser),
+        ("lightblazer islightblazerr", LightBlazer),
+        ("enhancedppc clwerppc wolverineerppc iseherppc", EnhancedPPC),
+        ("improvedlrm15 +improvedlrm15 +implrm15", ImprovedLRM15),
+        ("improvedlrm20 +improvedlrm20 +implrm20", ImprovedLRM20),
+        ("improvedsrm6 +improvedsrm6", ImprovedSRM6),
+        ("improvedautocannon5 climpac5", ImprovedAC5),
+        ("improvedgaussrifle climpgaussrifle", ImprovedGauss),
+        ("hypervelocityautocannon10 ishvac10 ishypervelocityautocannon10 hvac10", Hvac10),
+    ] {
+        b.weapon(mek_b, names, weapon);
+    }
+    for (names, wtype) in [
+        ("clanimprovedlrm15ammo", ImprovedLRM15),
+        ("clanimprovedlrm20ammo", ImprovedLRM20),
+        ("climpammosrm6", ImprovedSRM6),
+        ("climpammoac5", ImprovedAC5),
+        ("climpgaussammo", ImprovedGauss),
+        ("isammohvac10 ishvac10ammo ishypervelocityautocannon10ammo hypervelocityac10ammo", Hvac10),
+    ] {
+        b.add(mek_b, names, Part::Ammo { wtype, shots: wtype.spec().ammo_per_ton, torpedo: false, munition: Munition::Standard });
+    }
+    b.weapon(new(Item::MekBPrimitivePpc), "primitiveprototypeppc particlecannonprimitive isppcp", PrimitivePPC);
+    let movement = new(Item::MekBMovement);
+    b.add(movement, "industrialtriplestrengthmyomer industrialtsm isindustrialtsm", Part::Filler);
+    b.add(movement, "tracks", Part::Slot(C::Track));
+    b.add(movement, "mechanicaljumpbooster", Part::JumpBooster(0));
+    let tools = new(Item::MekBTools);
+    for (name, tool) in [
+        ("chainsaw", MeleeWeapon::Chainsaw), ("dualsaw", MeleeWeapon::DualSaw),
+        ("miningdrill", MeleeWeapon::MiningDrill), ("spotwelder", MeleeWeapon::SpotWelder),
+        ("rockcutter", MeleeWeapon::RockCutter), ("combine", MeleeWeapon::Combine),
+        ("heavydutypiledriver", MeleeWeapon::PileDriver), ("backhoe", MeleeWeapon::Backhoe),
+        ("iswreckingball", MeleeWeapon::WreckingBall), ("isflail", MeleeWeapon::Flail),
+        ("chainwhip", MeleeWeapon::ChainWhip),
+    ] {
+        b.add(tools, name, Part::Melee(tool));
+    }
+    b.add(tools, "salvagearm", Part::Slot(C::Inert));
+    b.weapon(tools, "isfluidgun", FluidGun);
+    b.ammo(tools, false, "fluidgun", FluidGun);
+    b.add(tools, "coolantfluidgunammo iscoolantfluidgunammo", Part::Ammo {
+        wtype: FluidGun, shots: 20, torpedo: false, munition: Munition::FluidCoolant,
+    });
+    b.weapon(tools, "nailrivetgun isnailrivetgun clnailrivetgun", NailRivet);
+    b.gun_ammo(tools, false, "nailrivet", NailRivet);
+    let prototypes = new(Item::MekBPrototypes);
+    for (name, weapon) in [
+        ("autocannon10primitive", PrimitiveAC10),
+        ("isgaussrifleprototype", PrototypeGauss),
+        ("islbxac10prototype", PrototypeLB10XSlug),
+        ("clultraac10prototype", PrototypeUltra10),
+        ("clstreaksrm4prototype", PrototypeStreak4),
+        ("clstreaksrm6prototype", PrototypeStreak6),
+        ("clermediumlaserprototype", PrototypeClanERMedium),
+        ("clersmalllaserprototype", PrototypeClanERSmall),
+        ("iserlargelaserprototype", PrototypeERLarge),
+        ("ismediumpulselaserprototype", PrototypeMediumPulse),
+        ("clrocketlauncher10prototype", PrototypeRL10),
+        ("clrocketlauncher15prototype", PrototypeRL15),
+        ("rocketlauncher20prototype", PrototypeRL20),
+    ] {
+        b.weapon(prototypes, name, weapon);
+    }
+    b.add(prototypes, "isammoac10primitive", Part::Ammo {
+        wtype: PrimitiveAC10, shots: 8, torpedo: false, munition: Munition::Standard,
+    });
+    b.add(prototypes, "isprototypejumpjet", Part::PrototypeJet(1));
+    b.add(prototypes, "isprototypeimprovedjumpjet", Part::PrototypeJet(2));
+    b.add(prototypes, "isdoubleheatsinkprototype", Part::PrototypeSink);
     t.0
 }
 
@@ -568,7 +744,21 @@ struct Line {
     one_shot: u16,
 }
 
+/// The weapon a line of a design file names, whether or not it is admitted.
+#[cfg(test)]
+pub(crate) fn gun_named(raw: &str, clan: bool) -> Option<WeaponType> {
+    match lookup(raw).part {
+        Part::Weapon(w) => Some(w),
+        Part::ByBase(is, clans) => Some(if clan { clans } else { is }),
+        _ => None,
+    }
+}
+
 fn lookup(raw: &str) -> Line {
+    lookup_for_admission(raw, None)
+}
+
+fn lookup_for_admission(raw: &str, items: Option<&[Item]>) -> Line {
     let mut text = raw.trim().to_lowercase();
     let mut item = Line { class: Modelled, part: Part::Filler, rear: false, turret: false, armored: false, one_shot: 0 };
     if text.contains('|') {
@@ -593,9 +783,10 @@ fn lookup(raw: &str) -> Line {
     if tag("(ios)") | tag("(i-os)") {
         item.one_shot = MOUNT_IMPROVED_ONE_SHOT;
     }
-    if let Some(i) = text.find(":size:") {
-        text.truncate(i);
-    }
+    let size = text.split_once(":size:").and_then(|(_, value)| {
+        value.trim().strip_suffix(".0").unwrap_or(value.trim()).parse::<u8>().ok()
+    });
+    if let Some(i) = text.find(":size:") { text.truncate(i); }
     let name: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
     let mut found = table().get(&name).copied();
     if found.is_none() {
@@ -608,11 +799,20 @@ fn lookup(raw: &str) -> Line {
             found = munition_bin(&name);
         }
     }
-    let Some((class, part)) = found else {
+    let Some((class, part)) = found.filter(|(class, _)| match class {
+        New(item @ (Item::MekBWeapons | Item::MekBPrimitivePpc | Item::MekBPrototypes | Item::MekBTools | Item::MekBMovement), _) => items.is_none_or(|set| set.contains(item)),
+        _ => true,
+    }) else {
         item.class = Refused(family(&name));
         return item;
     };
     (item.class, item.part) = (class, part);
+    if part == Part::JumpBooster(0) {
+        match size {
+            Some(mp @ 1..=32) => item.part = Part::JumpBooster(mp),
+            _ => item.class = Refused("mechanical jump booster size"),
+        }
+    }
     if item.one_shot != 0 {
         item.class = match part {
             Part::Weapon(w) | Part::ByBase(w, _) | Part::Torpedo(w) if missile_launcher(w) => with(class, Item::OneShotLauncher),
@@ -644,8 +844,32 @@ fn with(class: Class, item: Item) -> Class {
     }
 }
 
+const GROUP_C: &[Item] = &[
+    Item::TsempAndTaser, Item::ShortRangeEw, Item::DroneControl, Item::InterfaceCockpit,
+    Item::VehicleFlamerGun, Item::ExternalArmour, Item::DonorSections, Item::Patchwork,
+    Item::LaserEnhancement, Item::C3Sensors, Item::RamPlate,
+    Item::LocalTurret, Item::MekMortar, Item::RiscOverride, Item::ImprovedAtm,
+];
+
+pub fn active_admission() -> &'static [Item] {
+    static ITEMS: OnceLock<Vec<Item>> = OnceLock::new();
+    ITEMS.get_or_init(|| {
+        let mut items = ADMITTED.to_vec();
+        crate::mek_coverage_a::add_admitted(&mut items);
+        if crate::mek_c::enabled() { items.extend_from_slice(GROUP_C); }
+        if crate::mek_group_d::enabled() { items.extend_from_slice(crate::mek_group_d::ITEMS); }
+        items.extend(crate::mek_b_weapons::enabled().then_some(Item::MekBWeapons));
+        items.extend(crate::mek_b_weapons::primitive_ppc_enabled().then_some(Item::MekBPrimitivePpc));
+        items.extend(crate::mek_b_weapons::prototypes_enabled().then_some(Item::MekBPrototypes));
+        items.extend(crate::mek_b_tools::enabled().then_some(Item::MekBTools));
+        items.extend(crate::mek_b_tools::movement_enabled().then_some(Item::MekBMovement));
+        if crate::area6::enabled() { items.extend([Item::ArtilleryCannon, Item::ArrowIV]); }
+        items
+    })
+}
+
 pub fn admitted(item: Item) -> bool {
-    ADMITTED.contains(&item)
+    active_admission().contains(&item)
 }
 
 fn played(class: Class, items: &[Item]) -> bool {
@@ -761,6 +985,9 @@ fn munition_bin(name: &str) -> Option<(Class, Part)> {
 /// 'Mech (Core p.190, E26). No era or faction limit. Core pp.186-193.
 pub fn legal(wtype: WeaponType, clan: bool, torpedo: bool, munition: Munition) -> bool {
     use WeaponType::*;
+    if crate::arrow6::launcher(wtype) {
+        return !torpedo && crate::arrow6::load(munition);
+    }
     if torpedo {
         // Core p.187.
         return matches!(munition, Munition::Standard | Munition::ArtemisIv | Munition::ArtemisV) && legal(wtype, clan, false, munition);
@@ -775,6 +1002,7 @@ pub fn legal(wtype: WeaponType, clan: bool, torpedo: bool, munition: Munition) -
     let proto = matches!(wtype, ProtoAC2 | ProtoAC4 | ProtoAC8);
     match munition {
         Munition::Standard => s.uses_ammo,
+        Munition::FluidCoolant => wtype == FluidGun,
         Munition::ArmorPiercing => slug_gun && (proto || !clan),
         Munition::Flak => slug_gun,
         Munition::Precision => slug_gun && !clan,
@@ -819,6 +1047,7 @@ pub fn header_class(key: &str, val: &str) -> Class {
     match key {
         "config" => match v.as_str() {
             "biped" | "biped omnimek" => Modelled,
+            "biped frankenmek" if crate::mek_c::enabled() => new(Item::DonorSections),
             "quad" | "quad omnimek" => new(Item::Quad),
             _ => Refused("not a biped or quad 'Mech"),
         },
@@ -826,43 +1055,55 @@ pub fn header_class(key: &str, val: &str) -> Class {
             "fusionengine" | "xlengine" | "lightengine" | "compactengine" => Modelled,
             // Core p.204 gives an XXL engine its rules without a limit of size.
             "xxlengine" | "largexxlengine" => new(Item::XxlEngine),
+            "iceengine" | "internalcombustionengine" | "fuelcellengine" | "fissionengine" => new(Item::IndustrialMek),
             _ => Refused("engine type"),
         },
         "myomer" => match word.as_str() {
             "standard" => Modelled,
             "triplestrength" => new(Item::TripleStrengthMyomer),
+            "industrialtriplestrength" if crate::mek_b_tools::movement_enabled() => new(Item::MekBMovement),
             "supercooled" => new(Item::SuperCooledMyomer),
             _ => Refused("myomer"),
         },
+        "hd structure" | "ct structure" | "lt structure" | "rt structure" | "la structure" | "ra structure"
+        | "ll structure" | "rl structure" if crate::mek_c::enabled() => new(Item::DonorSections),
         "armor" => match word.as_str() {
+            "patchwork" if crate::mek_c::enabled() => new(Item::Patchwork),
             "standard" | "standardarmor" | "ferrofibrous" | "lightferrofibrous" | "heavyferrofibrous" | "primitive" => Modelled,
             "ferrofibrousprototype" => new(Item::CarriedOnly),
             "stealth" => new(Item::StealthArmour),
             "reactive" => new(Item::ReactiveArmour),
             _ if armor_kind(&word).is_some() => new(Item::SpecialArmour),
+            "industrial" | "heavyindustrial" | "commercial" => new(Item::IndustrialMek),
             _ if industrial => Refused("IndustrialMech armour"),
             _ => Refused("armour type"),
         },
         "structure" => match word.as_str() {
+            "hybrid" if crate::mek_c::enabled() => new(Item::DonorSections),
             "standard" | "isstandard" | "clanstandard" | "endosteel" | "isendosteel" | "clanendosteel" | "isendocomposite"
             | "clanendocomposite" => Modelled,
             "isendosteelprototype" => new(Item::CarriedOnly),
             "iscomposite" | "isreinforced" | "clanreinforced" => new(Item::SpecialStructure),
+            "isindustrial" | "clanindustrial" | "industrial" => new(Item::IndustrialMek),
             _ if industrial => Refused("IndustrialMech structure"),
             _ => Refused("internal structure"),
         },
         "gyro" => match word.as_str() {
             "standardgyro" | "xlgyro" | "compactgyro" => Modelled,
             "heavydutygyro" => new(Item::HeavyDutyGyro),
+            "none" if crate::mek_c::enabled() => new(Item::InterfaceCockpit),
             _ => Refused("gyro"),
         },
         "cockpit" => match word.as_str() {
             "standardcockpit" | "smallcockpit" | "torsomountedcockpit" | "commandconsole" | "virtualrealitypilotingpod"
             | "primitivecockpit" => Modelled,
+            "interfacecockpit" if crate::mek_c::enabled() => new(Item::InterfaceCockpit),
+            "industrialcockpit" | "primitiveindustrialcockpit" => new(Item::IndustrialMek),
             _ => Refused("cockpit"),
         },
         "heat sinks" => match word.as_str() {
             "single" | "double" | "isdouble" | "clandouble" => Modelled,
+            "laser" | "compact" => new(Item::AdvancedSinks),
             _ => Refused("heat sink type"),
         },
         "mass" => match v.parse::<u16>() {
@@ -872,7 +1113,10 @@ pub fn header_class(key: &str, val: &str) -> Class {
         },
         "walk mp" | "jump mp" | "hd armor" | "ct armor" | "lt armor" | "rt armor" | "la armor" | "ra armor" | "ll armor" | "rl armor"
         | "rtc armor" | "rtl armor" | "rtr armor" | "fll armor" | "frl armor" | "rll armor" | "rrl armor" => {
-            if v.parse::<u8>().is_ok() { Modelled } else { Refused("not a number") }
+            if v.parse::<u8>().is_ok() { Modelled }
+            else if crate::mek_c::enabled() && matches!(key, "hd armor" | "ct armor" | "lt armor" | "rt armor" | "la armor" | "ra armor" | "ll armor" | "rl armor")
+                && v.contains(':') { new(Item::Patchwork) }
+            else { Refused("not a number") }
         }
         "techbase" => match v.as_str() {
             "inner sphere" | "clan" | "mixed (is chassis)" | "mixed (clan chassis)" => Modelled,
@@ -881,6 +1125,7 @@ pub fn header_class(key: &str, val: &str) -> Class {
         "clancaseoptedoutlocs" => {
             if v.split(',').all(|l| location(l).is_some()) { Modelled } else { Refused("location") }
         }
+        "nocrit" if v == "smartroboticcontrolsystem:none" && crate::mek_c::enabled() => new(Item::DroneControl),
         "nocrit" => {
             let (name, loc) = v.split_once(':').unwrap_or((&v, ""));
             match lookup(name) {
@@ -895,6 +1140,7 @@ pub fn header_class(key: &str, val: &str) -> Class {
         | "history" | "manufacturer" | "primaryfactory" | "systemmanufacturer" | "systemmode" | "notes" | "fluffdate"
         | "fluffimage" | "imagefile" | "icon" => Modelled,
         "lam" | "motive" => Refused("not a biped or quad 'Mech"),
+        "heat sink kit" if crate::mek_c::enabled() && word == "rischeatsinkoverridekit" => new(Item::RiscOverride),
         "heat sink kit" => Refused("RISC item or laser insulator (not Core)"),
         "mechanicaljumpbooster" => Refused("non-Core equipment"),
         _ => Refused("unknown header"),
@@ -973,12 +1219,15 @@ fn sections(content: &str) -> (Vec<(String, &str)>, [Vec<&str>; 8]) {
 
 /// The unit, or every reason why it is not played.
 pub fn parse(content: &str, id: u8, team: u8) -> Result<Mech, Vec<String>> {
-    parse_admitting(content, id, team, ADMITTED)
+    parse_admitting(content, id, team, active_admission())
 }
 
 /// `parse` as if `items` were `ADMITTED`: for a proof before an item is admitted.
 pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Result<Mech, Vec<String>> {
     let (lines, slots) = sections(content);
+    let big = crate::big_meks::enabled();
+    let heavy = big && lines.iter().any(|(k,v)| k=="mass" && v.parse::<u8>().is_ok_and(|n| (105..=200).contains(&n) && n%5==0));
+    let tripod = big && lines.iter().any(|(k,v)| k=="config" && matches!(v.to_lowercase().as_str(),"tripod"|"tripod omnimek"));
     let mut head: HashMap<String, String> = HashMap::new();
     let mut cased = [None; 8];
     let mut refused = vec![];
@@ -991,7 +1240,21 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
     };
 
     for (key, val) in lines {
-        admit(header_class(&key, val), format!("{key} '{val}'"));
+        let special = match key.as_str() {
+            "config" => tripod,
+            "cl armor" => tripod && val.parse::<u8>().is_ok(),
+            "center leg" => tripod && val.is_empty(),
+            "mass" => heavy,
+            "gyro" => heavy && header_word(val)=="superheavygyro",
+            "cockpit" => match (heavy,tripod) {
+                (true,true)=>header_word(val)=="superheavytripodcockpit",
+                (true,false)=>header_word(val)=="superheavycockpit",
+                (false,true)=>header_word(val)=="tripodcockpit",
+                _=>false,
+            },
+            _=>false
+        };
+        if !special { admit(header_class(&key, val), format!("{key} '{val}'")); }
         if key == "nocrit" {
             if let Some(loc) = val.split_once(':').and_then(|(_, l)| location(l)) {
                 cased[loc] = Some(true);
@@ -1014,6 +1277,8 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
             admit(Refused("missing in a quad's file"), key.to_string());
         }
     }
+    let weapon_limit = crate::mek_b_records::weapons();
+    let bin_limit = crate::mek_b_records::bins();
     let mut mounted: [Vec<(usize, Line)>; 8] = Default::default();
     for loc in 0..8 {
         let room = if matches!(loc, LOC_HD | LOC_LL | LOC_RL) || quad && matches!(loc, LOC_LA | LOC_RA) { 6 } else { 12 };
@@ -1021,7 +1286,15 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
             if no_item(raw) {
                 continue;
             }
-            let mut item = lookup(raw);
+            let paired = heavy.then(|| raw.split_once('|')).flatten()
+                .filter(|(a,b)| a.trim()==b.trim_end_matches(" (OMNIPOD)").trim());
+            let mut item = lookup_for_admission(paired.map_or(*raw, |(a,_)| a), Some(items));
+            if paired.is_some() {
+                match &mut item.part {
+                    Part::Ammo { shots, .. } => *shots *= 2,
+                    _ => item.class=Refused("unsupported paired slot"),
+                }
+            }
             if k >= room {
                 item.class = Refused("more slots than the location has");
             }
@@ -1046,7 +1319,7 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
     };
     let sinks = word("heat sinks");
     let sink_count: u8 = get("heat sinks").chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(10);
-    let double = sinks.ends_with("double");
+    let double = sinks.ends_with("double") || sinks == "laser";
     let armor = if quad { QUAD_ARMOR_KEYS } else { ["hd", "ct", "lt", "rt", "la", "ra", "ll", "rl", "rtc", "rtl", "rtr"] }
         .map(|l| number(&format!("{l} armor")));
     let has = |arm: usize, wanted: CritSlot| mounted[arm].iter().any(|(_, i)| i.part == Part::Slot(wanted));
@@ -1054,10 +1327,31 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
     let mut m = Mech::new_empty(id, team, 255, name.trim_end(), number("mass"), 1000, is_clan, engine_type, double, number("walk mp"),
         number("jump mp"), sink_count, armor,
         [has(LOC_LA, CritSlot::LowerArm), has(LOC_RA, CritSlot::LowerArm)], [has(LOC_LA, CritSlot::Hand), has(LOC_RA, CritSlot::Hand)]);
+    if heavy || tripod { m.x6_mut().big_version=1; }
+    if tripod {
+        let cl:Vec<_>=content.lines().map(str::trim).skip_while(|l| !l.eq_ignore_ascii_case("Center Leg:"))
+            .skip(1).take_while(|l| !l.is_empty()).collect();
+        let mut open=0u8;
+        if cl.len()<4 || cl.iter().skip(6).any(|l| !no_item(l)) || !head.contains_key("cl armor") { return Err(vec!["missing center leg".into()]); }
+        for (k,line) in cl.iter().take(6).enumerate() {
+            let item=lookup(line);
+            if k<4 {
+                if item.part!=Part::Slot([CritSlot::Hip,CritSlot::UpperLeg,CritSlot::LowerLeg,CritSlot::Foot][k]) {return Err(vec![format!("invalid CL actuator {line}")]);}
+            } else if no_item(line) || item.part.records_nothing() && played(item.class,items) {continue;}
+            else if item.part!=Part::Slot(CritSlot::AntiPersonnelPod) {return Err(vec![format!("unmodelled CL slot {line}")]);}
+            open|=1<<k;
+        }
+        m.x6_mut().entity_kind=crate::big_meks::TRIPOD;
+        let armor=number("cl armor");
+        let structure=m.internal[LOC_LL];
+        m.x6_mut().center_leg=[armor,structure,armor,0,0,0,open];
+    }
     if quad {
         four_legs(&mut m);
     }
     m.has_tsm = word("myomer") == "triplestrength";
+    if word("heat sink kit") == "rischeatsinkoverridekit" { m.x6_mut().mek_c1 |= crate::mek_c::OVERRIDE; }
+    m.x6_mut().industrial_tsm = word("myomer") == "industrialtriplestrength";
     m.x6_mut().scm = (word("myomer") == "supercooled").into();
     m.x6_mut().structure_kind = match word("structure").as_str() {
         "iscomposite" => 1,
@@ -1076,17 +1370,41 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
         "smallcockpit" => COCKPIT_SMALL,
         "torsomountedcockpit" => COCKPIT_TORSO,
         "commandconsole" => COCKPIT_CONSOLE,
+        "interfacecockpit" => COCKPIT_INTERFACE,
         _ => COCKPIT_STANDARD,
     };
     m.vr_pod = m.cockpit == COCKPIT_VR;
     m.clan_sinks = sinks.starts_with("clan") || !sinks.starts_with("is") && clan_mark(get("heat sinks")).unwrap_or(is_clan);
 
+    if items.contains(&Item::IndustrialMek) {
+        let sealed = slots.iter().flatten().any(|line| header_word(line) == "environmentalsealingmech");
+        crate::industrial::configure(&mut m, &word("structure"), &armor_word, &word("cockpit"), &word("engine"), sealed);
+    }
     let mut faults: Vec<String> = vec![];
+    if crate::mek_c::enabled() {
+        if word("config") == "bipedfrankenmek" {
+            if let Err(why) = crate::mek_c::donors(&mut m, &head) { faults.push(why.into()); }
+        } else if word("structure") == "hybrid" || head.keys().any(|k| k.ends_with(" structure")) {
+            faults.push("donor sections without FrankenMek configuration".into());
+        }
+        if armor_word == "patchwork" && !quad {
+            if let Err(why) = crate::mek_c::patchwork(&mut m, &head) { faults.push(why.into()); }
+        } else if armor_word == "patchwork" || head.iter().any(|(k, v)| k.ends_with(" armor") && v.contains(':')) {
+            faults.push("invalid patchwork configuration".into());
+        }
+    }
+    if sinks == "laser" {
+        m.clan_sinks = true;
+        m.x6_mut().set_laser_sinks(true);
+    } else if sinks == "compact" {
+        m.x6_mut().set_compact_sinks(true);
+    }
     let (mut bins, mut defences) = (0, 0);
     // The slots that the suites and probes aboard take.
     let (mut suite, mut probe) = (0, 0);
     for loc in 0..8 {
         let mut leg_sinks = 0;
+        let mut prototype_slots = 0u8;
         // The item whose further slots follow: (what, index, slots to come).
         let mut run: Option<(Part, u8, u8, u16, bool)> = None;
         let mut next = 0;
@@ -1103,7 +1421,8 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                     m.has_case_ii[loc] |= p == Part::CaseII;
                     continue;
                 }
-                Part::ByBase(is, clan) => Part::Weapon(if is_clan { clan } else { is }),
+                // MtfFile.getEquipmentType: a name without a tech base is the Inner Sphere's in every mixed file, on a Clan chassis too.
+                Part::ByBase(is, clan) => Part::Weapon(if base.starts_with("clan") { clan } else { is }),
                 Part::Torpedo(w) => {
                     flags |= MOUNT_TORPEDO;
                     Part::Weapon(w)
@@ -1120,6 +1439,12 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                 _ => {
                     run = None;
                     match part {
+                        Part::Slot(CritSlot::CompactPair) => {
+                            leg_sinks += u8::from(m.is_leg(loc));
+                            // Two physical sinks, one entry in MegaMek's bulk control.
+                            m.active_heat_sinks = m.active_heat_sinks.saturating_sub(1);
+                            CritSlot::CompactPair
+                        }
                         Part::Slot(s) => s,
                         Part::Sink => {
                             leg_sinks += u8::from(m.is_leg(loc));
@@ -1127,8 +1452,8 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                         }
                         Part::Weapon(wtype) => {
                             let i = m.num_weapons;
-                            if i as usize == MAX_WEAPONS {
-                                faults.push(format!("more than {MAX_WEAPONS} weapons"));
+                            if i as usize == weapon_limit {
+                                faults.push(format!("more than {weapon_limit} weapons"));
                                 break;
                             }
                             m.weapons[i as usize] = MountedWeapon {
@@ -1138,7 +1463,7 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                             m.x6_mut().mounts[i as usize].flags = flags;
                             m.num_weapons += 1;
                             m.has_tag |= wtype.is_tag();
-                            let slots = wtype.spec().crit_slots;
+                            let slots = m.slot_width(wtype.spec().crit_slots);
                             run = (slots > 1).then_some((part, i, slots - 1, flags, item.rear));
                             CritSlot::Weapon(i)
                         }
@@ -1160,7 +1485,7 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                             }
                             let i = m.num_ammo;
                             bins += 1;
-                            if i as usize == MAX_AMMO_BINS {
+                            if i as usize == bin_limit {
                                 continue;
                             }
                             m.ammo[i as usize] = AmmoBin {
@@ -1192,6 +1517,25 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                             m.boosters[k].works = true;
                             [CritSlot::MASC, CritSlot::Supercharger][k]
                         }
+                        Part::JumpBooster(mp) => {
+                            if m.base_jump != 0 || m.x6().jump_booster != 0 && mp != m.x6().jump_booster {
+                                faults.push("inconsistent mechanical jump booster".into());
+                            }
+                            m.x6_mut().jump_booster = mp;
+                            CritSlot::JumpBooster
+                        }
+                        Part::PrototypeJet(kind) => {
+                            if m.x6().prototype_jets != 0 && m.x6().prototype_jets != kind {
+                                faults.push("mixed prototype jump jets".into());
+                            }
+                            m.x6_mut().prototype_jets = kind;
+                            CritSlot::JumpJet
+                        }
+                        Part::PrototypeSink => {
+                            let sink = prototype_slots / 3;
+                            prototype_slots += 1;
+                            CritSlot::PrototypeSink(sink)
+                        }
                         Part::ImprovedJet => {
                             m.improved_jets = true;
                             CritSlot::JumpJet
@@ -1208,12 +1552,41 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                             CritSlot::ECM
                         }
                         Part::Probe(range, slots) => {
-                            if m.has_bap && m.probe_range != range || m.probe_in_suite {
+                            if m.has_bap && m.probe_range != range || m.probe_in_suite && !(m.x6().ecm_kind == ECM_NOVA && range == 5) {
                                 faults.push("two active probes".into());
                             }
                             (m.has_bap, m.probe_range) = (true, range);
                             probe = slots;
                             CritSlot::BAP
+                        }
+                        Part::DroneOs => {
+                            // Entity.hasDroneOs tests presence even after a critical.
+                            m.x6_mut().mek_c1 |= crate::mek_c::DRONE;
+                            CritSlot::DroneOs
+                        }
+                        Part::Modular => {
+                            let face = crate::struct6::facing(loc, item.rear);
+                            if loc == LOC_HD || crate::mek_c::remaining(&m, face) != 0 {
+                                faults.push("unsupported modular armour placement".into());
+                            }
+                            m.x6_mut().mek_c1 |= crate::mek_c::PLATES;
+                            crate::mek_c::panel_slot(face, 10)
+                        }
+                        Part::Drape => {
+                            m.x6_mut().mek_c1 |= crate::mek_c::DRAPE;
+                            CritSlot::ChainDrape
+                        }
+                        Part::EwSuite(nova) => {
+                            let kind = if nova { ECM_NOVA } else { ECM_EW };
+                            let same_probe = nova && m.has_bap && !m.has_ecm && m.probe_range == 5;
+                            if (m.has_bap || m.has_ecm) && !same_probe && m.x6().ecm_kind != kind {
+                                faults.push("multiple electronic suites".into());
+                            }
+                            m.x6_mut().ecm_kind = kind;
+                            m.x6_mut().sys_fitted |= SYS_ECM | SYS_PROBE;
+                            (m.has_ecm, m.has_bap, m.probe_range, m.probe_in_suite) = (true, true, if nova { 5 } else { 4 }, true);
+                            suite = if nova { 1 } else { 4 };
+                            CritSlot::ECM
                         }
                         Part::Watchdog => {
                             if m.has_bap && !m.probe_in_suite {
@@ -1232,7 +1605,13 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                         Part::Apollo => CritSlot::Apollo(crate::guidance::UNLINKED),
                         Part::Capacitor => CritSlot::Capacitor(crate::guidance::UNLINKED),
                         Part::Melee(w) => {
-                            wrong_place = !matches!(loc, LOC_LA | LOC_RA) || quad;
+                            let torso = w.is_industrial() && matches!(loc, LOC_LT | LOC_RT);
+                            let arm = usize::from(matches!(loc, LOC_RA | LOC_RT));
+                            wrong_place = !torso && (!matches!(loc, LOC_LA | LOC_RA) || quad);
+                            if torso {
+                                m.x6_mut().torso_tools |= 1 << arm;
+                                if item.rear { m.x6_mut().rear_tools |= 1 << arm; }
+                            }
                             if m.claw[arm] || !matches!(m.melee_weapon[arm], MeleeWeapon::None) && m.melee_weapon[arm] != w {
                                 faults.push(format!("two physical weapons in an arm [{}]", LOC_NAMES[loc]));
                             }
@@ -1284,6 +1663,11 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
                             CritSlot::PartialWing
                         }
                         Part::CooledMyomer => CritSlot::SuperCooledMyomer,
+                        Part::EmergencyCoolant => {
+                            if crate::mek_group_d::coolant_works(&m) { faults.push("two emergency coolant systems".into()); }
+                            crate::mek_group_d::fit_coolant(&mut m);
+                            CritSlot::EmergencyCoolant
+                        }
                         Part::Aes => {
                             m.x6_mut().aes |= 1 << loc;
                             CritSlot::Aes
@@ -1322,11 +1706,32 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
             }
             m.x6_mut().slot_armored[loc] = mask;
         }
+        if prototype_slots % 3 != 0 {
+            faults.push(format!("incomplete prototype double sink in {}", LOC_NAMES[loc]));
+        }
+        if prototype_slots != 0 {
+            // The file's count includes the prototypes. MegaMek's numerical
+            // on/off command can operate only the ordinary sinks.
+            let count = prototype_slots / 3;
+            if count > m.active_heat_sinks { faults.push("too many prototype sinks".into()); }
+            m.active_heat_sinks = m.active_heat_sinks.saturating_sub(count);
+            m.x6_mut().prototype_sinks += count;
+            if m.is_leg(loc) { m.x6_mut().prototype_leg_sinks += count; }
+        }
         m.leg_heat_sinks += leg_sinks / m.slots_per_sink();
+        if sinks == "laser" && m.crits[loc].iter().filter(|&&s| s == CritSlot::HeatSink).count()
+            % if crate::mek_group_d::enabled() { m.slots_per_sink() as usize } else { 2 } != 0 {
+            faults.push(format!("incomplete laser heat sink in {}", LOC_NAMES[loc]));
+        }
     }
     for (loc, on) in cased.into_iter().enumerate() {
         if let Some(on) = on {
             m.has_case[loc] = on;
+        }
+    }
+    if played(new(Item::ExtendedFuelTank), items) {
+        if let Err(why) = crate::mek_coverage_a::link_fuel_tanks(&mut m, get("engine"), &word("engine")) {
+            faults.push(why.into());
         }
     }
 
@@ -1338,7 +1743,7 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
     for w in 0..m.num_weapons as usize {
         let held = m.crits.iter().flatten().filter(|&&c| c == CritSlot::Weapon(w as u8)).count();
         let s = m.weapons[w].wtype.spec();
-        if held != s.crit_slots as usize {
+        if held != m.slot_width(s.crit_slots) as usize {
             faults.push(format!("{}: {held} slots of {}", s.name, s.crit_slots));
         }
     }
@@ -1347,6 +1752,11 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
     for loc in 0..8 {
         link(&mut m, loc);
     }
+    if crate::mek_c::enabled() {
+        crate::mek_c::link_insulators(&mut m, &mut faults);
+        if let Err(why) = crate::mek_turrets::install(&mut m) { faults.push(why.into()); }
+    }
+    crate::mek_group_d::link(&mut m, &mut faults);
     group_arrays(&mut m);
     // Files name one kind of Narc pod for the launchers of both tech bases.
     let narc = |m: &Mech, w| m.weapons[..m.num_weapons as usize].iter().any(|v| v.wtype == w);
@@ -1363,20 +1773,46 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
     }
     m.x6_mut().sys_on = m.x6().sys_fitted & !SYS_START_OFF;
 
-    if bins > MAX_AMMO_BINS {
-        faults.push(format!("{bins} ammunition bins: more than {MAX_AMMO_BINS}"));
+    if bins > bin_limit {
+        faults.push(format!("{bins} ammunition bins: more than {bin_limit}"));
     }
     // One suite and one probe work at a time, the player's choice (Core pp.196, 200): not played.
     let slots = |kind| m.crits.iter().flatten().filter(|&&s| s == kind).count();
+    if crate::mek_c::enabled() {
+        if slots(CritSlot::RamPlate) != 0 && (!quad || slots(CritSlot::RamPlate) != 3
+            || [LOC_CT, LOC_LT, LOC_RT].iter().any(|&l| !m.crits[l].contains(&CritSlot::RamPlate))) {
+            faults.push("ram plate needs one slot in each torso of a quad".into());
+        }
+        if m.x6().drape() && (slots(CritSlot::ChainDrape) != 6 || [LOC_LT, LOC_RT].iter()
+            .any(|&l| m.crits[l].iter().filter(|&&s| s == CritSlot::ChainDrape).count() != 3)) {
+            faults.push("chain drape cape needs three slots in each side torso".into());
+        }
+        if m.cockpit == COCKPIT_INTERFACE || word("gyro") == "none" {
+            if m.cockpit != COCKPIT_INTERFACE || word("gyro") != "none" || slots(CritSlot::Gyro) != 0
+                || slots(CritSlot::Cockpit) != 2 || m.crits[LOC_HD][2..4] != [CritSlot::Cockpit; 2] {
+                faults.push("interface cockpit needs two head slots and no gyro".into());
+            }
+        }
+        if matches!(m.x6().ecm_kind, ECM_NOVA | ECM_EW) {
+            let expected = if m.x6().ecm_kind == ECM_NOVA { 1 } else { 4 };
+            if slots(CritSlot::ECM) != expected || (slots(CritSlot::BAP) != 0
+                && !(m.x6().ecm_kind == ECM_NOVA && m.probe_range == 5 && slots(CritSlot::BAP) == 1)) || m.has_stealth_armor {
+                faults.push("unsupported electronic suite combination".into());
+            }
+        }
+    }
     if slots(CritSlot::ECM) > suite as usize {
         faults.push("two ECM suites".into());
     }
     if slots(CritSlot::BAP) > probe as usize {
         faults.push("two active probes".into());
     }
+    // The Koshi carries a second five-hex probe. Only one operates
+    // (Core p.197). Each can survive loss of the other.
+    if m.x6().ecm_kind == ECM_NOVA && slots(CritSlot::BAP) == 1 { m.probe_in_suite = false; }
     let boost = usize::from(m.boosters[0].works) + usize::from(m.boosters[1].works);
     let run = ((m.base_walk as usize + 2 * usize::from(m.has_tsm)) * [3, 4, 5][boost]).div_ceil(2);
-    let limit = usize::from(crate::movement::RunPath::MAX_MP);
+    let limit = usize::from(crate::mek_b_records::movement());
     if run > limit {
         faults.push(format!("{run} Running MP: more than {limit}"));
     }
@@ -1394,7 +1830,7 @@ fn link(m: &mut Mech, loc: usize) {
         let slot = m.crits[loc][k];
         let fits = |w: &MountedWeapon, free: bool| w.loc as usize == loc && match slot {
             CritSlot::Apollo(crate::guidance::UNLINKED) => w.wtype.spec().is_mrm && !w.has_apollo,
-            CritSlot::Capacitor(crate::guidance::UNLINKED) => matches!(w.wtype, PPC | ERPPC | LightPPC | HeavyPPC | SnubNosePPC | ClanERPPC)
+            CritSlot::Capacitor(crate::guidance::UNLINKED) => matches!(w.wtype, PPC | ERPPC | LightPPC | HeavyPPC | SnubNosePPC | ClanERPPC | EnhancedPPC)
                 && free,
             _ => false,
         };
@@ -1456,14 +1892,6 @@ mod tests {
         out
     }
 
-    /// Designs that `mtf.rs` alone makes a unit of: it drops the weapons beyond the 20th and the bins beyond the 12th without a word, and
-    /// the bot program refuses the design by `unrecorded`.
-    const ONLY_MTF: [&str; 4] = [
-        "3055U/Juggernaut JG-R9T1.mtf",                 // 26 weapons
-        "3058Uu/Sunder SD1-O Samual.mtf",               // 23 weapons
-        "Rec Guides ilClan/Vol 17/Kraken (Bane) 2.mtf", // 15 bins
-        "Rec Guides ilClan/Vol 3/Puma (Adder) S.mtf",   // 21 weapons
-    ];
     /// Designs that both read and make another unit of. The known cause is CASE: `mtf.rs` passes over a CASE without a slot
     /// (`nocrit`) and one that a Clan design leaves out (`clancaseoptedoutlocs`); no stock design that it reads has either to effect.
     const OTHER_UNIT: [&str; 0] = [];
@@ -1494,14 +1922,15 @@ mod tests {
             match (crate::mtf::own_reading(&text), parse(&text, 0, 0)) {
                 (Some(a), Ok(b)) if shown(&a) == shown(&b) => same += 1,
                 (Some(_), Ok(_)) => other.push(short(&name)),
-                (None, Ok(_)) if parse_admitting(&text, 0, 0, &[]).is_err() => {}
+                // Tripods and superheavies are read by this table alone.
+                (None, Ok(m)) if m.is_superheavy() || m.is_tripod() || parse_admitting(&text, 0, 0, &[]).is_err() => {}
                 (None, Ok(_)) => only_new.push(short(&name)),
                 (Some(_), Err(_)) => only_mtf.push(short(&name)),
                 _ => {}
             }
         }
         for list in [&mut other, &mut only_mtf] { list.sort(); }
-        assert_eq!(only_mtf, ONLY_MTF);
+        assert_eq!(only_mtf, [""; 0]);
         assert_eq!(other, OTHER_UNIT);
         assert_eq!(only_new, [""; 0], "without a new item");
         assert!(same > 2600, "{same}");
@@ -1513,12 +1942,12 @@ mod tests {
         let mut refused = vec![];
         for (name, text) in files() {
             if let Some(m) = crate::mtf::own_reading(&text).filter(|m| !unrecorded(&text, m, ADMITTED).is_empty()) {
-                assert!(m.num_weapons as usize == MAX_WEAPONS || m.num_ammo as usize == MAX_AMMO_BINS, "{name}");
+                assert!(m.num_weapons as usize == crate::mek_b_records::weapons() || m.num_ammo as usize == crate::mek_b_records::bins(), "{name}");
                 refused.push(short(&name));
             }
         }
         refused.sort();
-        assert_eq!(refused, ONLY_MTF);
+        assert_eq!(refused, [""; 0]);
         for (item, head, slot) in [
             (Item::TripleStrengthMyomer, ("myomer", "Triple-Strength"), "Triple Strength Myomer"),
             (Item::StealthArmour, ("armor", "Stealth(Inner Sphere)"), "IS Stealth"),
@@ -1549,15 +1978,15 @@ mod tests {
     fn designs_of_each_admission_step() {
         use Item::*;
         let steps: [(&[Item], usize); 14] = [
-            (&[], 2692), (&[TripleStrengthMyomer, XxlEngine, HeavyDutyGyro], 2813), (&[RotaryAutocannon, ProtoMechAutocannon], 2907),
-            (&[StealthArmour, SignatureSystem], 2996),
-            (&[RocketLauncher, OneShotLauncher, Thunderbolt, Torpedo, MachineGunArray, Magshot, ErFlamer, HeavyFlamer, Apollo], 3124),
-            (&[CarriedOnly], 3150),
-            (&[SpecialArmour, ReactiveArmour, CoolantPod, RadicalHeatSinks, PartialWing, SuperCooledMyomer], 3309), (&[AngelEcm], 3352),
-            (&[SpecialStructure], 3401),
-            (&[PpcCapacitor, LaserAms, SilverBulletGauss, BombastLaser, MPod, Rifle, ChemicalLaser, OtherPlasmaRifle], 3500),
-            (&[ActuatorEnhancement, ArmouredComponent, HarJel], 3571), (&[Talons, Lance, Narc, INarc], 3643),
-            (&[Vibroblade, Spikes, Shield, Apds, BlueShield], 3684), (&[Quad, QuadTurret, SpecialMunition], 3787),
+            (&[], 2701), (&[TripleStrengthMyomer, XxlEngine, HeavyDutyGyro], 2823), (&[RotaryAutocannon, ProtoMechAutocannon], 2918),
+            (&[StealthArmour, SignatureSystem], 3007),
+            (&[RocketLauncher, OneShotLauncher, Thunderbolt, Torpedo, MachineGunArray, Magshot, ErFlamer, HeavyFlamer, Apollo], 3139),
+            (&[CarriedOnly], 3166),
+            (&[SpecialArmour, ReactiveArmour, CoolantPod, RadicalHeatSinks, PartialWing, SuperCooledMyomer], 3327), (&[AngelEcm], 3371),
+            (&[SpecialStructure], 3421),
+            (&[PpcCapacitor, LaserAms, SilverBulletGauss, BombastLaser, MPod, Rifle, ChemicalLaser, OtherPlasmaRifle], 3521),
+            (&[ActuatorEnhancement, ArmouredComponent, HarJel], 3592), (&[Talons, Lance, Narc, INarc], 3664),
+            (&[Vibroblade, Spikes, Shield, Apds, BlueShield], 3705), (&[Quad, QuadTurret, SpecialMunition], 3808),
         ];
         let files = files();
         let mut items: Vec<Item> = vec![];
@@ -1567,6 +1996,7 @@ mod tests {
             let plays = files.iter().filter_map(|(name, text)| parse_admitting(text, 0, 0, &items).ok().map(|m| (name, text, m)));
             counted.push(plays.inspect(|(name, text, m)| assert_eq!(unrecorded(text, m, &items), [""; 0], "{name}")).count());
         }
+        // With the switches of 28 December 2026 on, 21 designs more need no item of this list.
         assert_eq!(counted, steps.map(|s| s.1));
 
         let mut released = 0;
@@ -1580,10 +2010,21 @@ mod tests {
             }
             if let Ok(m) = parsed {
                 admitted += 1;
-                assert!(unrecorded(text, &m, ADMITTED).is_empty(), "{name}");
+                assert!(unrecorded(text, &m, active_admission()).is_empty(), "{name}");
             }
         }
-        assert_eq!((released, admitted), (2692, 3787));
+        assert_eq!((released, admitted), (2701, 4258));
+
+        // What stays refused, each design under the first reason that fits.
+        let reasons = [("config 'LAM'", 23), ("config 'QuadVee", 13), ("artillery", 10), ("mismatched legs", 1)];
+        let mut refused = reasons.map(|(name, _)| (name, 0));
+        for (name, text) in &files {
+            let Err(why) = parse(text, 0, 0) else { continue };
+            let why = why.join("\n");
+            let k = reasons.iter().position(|(reason, _)| why.contains(reason)).unwrap_or_else(|| panic!("{name}: {why}"));
+            refused[k].1 += 1;
+        }
+        assert_eq!(refused, reasons);
     }
 
     const HEAD: [(&str, &str); 20] = [
@@ -1823,7 +2264,7 @@ mod tests {
         ] {
             assert_eq!(slot_class(raw), class, "{raw}");
         }
-        assert!(matches!(slot_class("CLIATM9"), Refused(_)));
+        assert!(matches!(slot_class("ISLightBlazer"), Refused(_)));
         assert_eq!((header_class("engine", "300 XXL Engine"), header_class("config", "Quad")), (new(Item::XxlEngine), new(Item::Quad)));
     }
 }

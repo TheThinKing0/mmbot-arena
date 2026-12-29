@@ -1,0 +1,356 @@
+
+BOT2	ACT	queen	4	102	16	17
+HEX	0	0	0	0	0	0	0	0	0	0
+HEX	1	0	0	0	0	0	0	0	0	0
+HEX	2	0	0	0	0	0	0	0	0	0
+HEX	3	0	0	0	0	0	0	0	0	0
+HEX	4	0	0	0	0	0	0	0	0	0
+HEX	5	0	0	0	0	0	0	0	0	0
+HEX	6	0	0	0	0	0	0	0	0	0
+HEX	7	0	1	1	0	0	0	0	0	0
+HEX	8	0	0	0	0	0	0	0	0	0
+HEX	9	0	1	0	0	0	0	0	0	0
+HEX	10	0	0	0	0	0	0	0	0	0
+HEX	11	0	0	0	0	0	0	0	0	0
+HEX	12	0	0	0	0	0	0	0	0	0
+HEX	13	0	0	0	0	0	0	0	0	0
+HEX	14	0	0	0	0	0	0	0	0	0
+HEX	15	0	0	0	0	0	0	0	0	0
+HEX	0	1	0	0	0	0	0	0	0	0
+HEX	1	1	1	0	0	0	0	0	0	0
+HEX	2	1	1	0	0	0	0	0	0	0
+HEX	3	1	1	0	0	0	0	0	0	0
+HEX	4	1	0	0	0	0	0	0	0	0
+HEX	5	1	0	0	0	0	0	0	0	0
+HEX	6	1	0	1	0	0	0	0	0	0
+HEX	7	1	2	0	0	0	0	0	0	0
+HEX	8	1	1	0	0	0	0	0	0	0
+HEX	9	1	0	0	0	0	0	0	0	0
+HEX	10	1	0	0	0	0	0	0	0	0
+HEX	11	1	1	0	0	0	0	0	0	0
+HEX	12	1	1	0	0	0	0	0	0	0
+HEX	13	1	0	0	0	0	0	0	0	0
+HEX	14	1	0	0	0	0	0	0	0	0
+HEX	15	1	0	0	0	0	0	0	0	0
+HEX	0	2	0	0	0	0	0	0	0	0
+HEX	1	2	1	0	0	0	0	0	0	0
+HEX	2	2	2	0	0	0	0	0	0	0
+HEX	3	2	2	0	0	0	0	0	0	0
+HEX	4	2	1	0	0	0	0	0	0	0
+HEX	5	2	0	0	0	0	0	0	0	0
+HEX	6	2	1	0	0	0	0	0	0	0
+HEX	7	2	0	0	0	0	0	0	0	0
+HEX	8	2	1	0	0	0	0	0	0	0
+HEX	9	2	0	0	0	0	0	0	0	0
+HEX	10	2	1	0	0	0	0	0	0	0
+HEX	11	2	2	0	0	0	0	0	0	0
+HEX	12	2	2	0	0	0	0	0	0	0
+HEX	13	2	1	0	0	0	0	0	0	0
+HEX	14	2	0	0	0	0	0	0	0	0
+HEX	15	2	0	0	0	0	0	0	0	0
+HEX	0	3	0	0	0	0	0	0	0	0
+HEX	1	3	1	0	0	0	0	0	0	0
+HEX	2	3	2	0	0	0	0	0	0	0
+HEX	3	3	2	1	0	0	0	0	0	0
+HEX	4	3	0	1	0	0	0	0	0	0
+HEX	5	3	0	1	0	0	0	0	0	0
+HEX	6	3	0	0	0	0	0	0	0	0
+HEX	7	3	0	0	0	0	0	0	0	0
+HEX	8	3	0	0	0	0	0	0	0	0
+HEX	9	3	0	0	0	0	0	0	0	0
+HEX	10	3	1	0	0	0	0	0	0	0
+HEX	11	3	2	1	0	0	0	0	0	0
+HEX	12	3	2	0	0	0	0	0	0	0
+HEX	13	3	1	0	0	0	0	0	0	0
+HEX	14	3	0	0	0	0	0	0	0	0
+HEX	15	3	0	0	0	0	0	0	0	0
+HEX	0	4	0	0	0	0	0	0	0	0
+HEX	1	4	0	1	0	0	0	0	0	0
+HEX	2	4	3	0	0	0	0	0	0	0
+HEX	3	4	3	1	0	0	0	0	0	0
+HEX	4	4	2	1	0	0	0	0	0	0
+HEX	5	4	1	1	0	0	0	0	0	0
+HEX	6	4	0	0	0	0	0	0	0	0
+HEX	7	4	0	0	0	0	0	0	0	0
+HEX	8	4	0	0	0	0	0	0	0	0
+HEX	9	4	0	0	0	0	0	0	0	0
+HEX	10	4	0	0	0	0	0	0	0	0
+HEX	11	4	1	1	0	0	0	0	0	0
+HEX	12	4	1	1	0	0	0	0	0	0
+HEX	13	4	0	0	0	0	0	0	0	0
+HEX	14	4	0	0	0	0	0	0	0	0
+HEX	15	4	0	0	0	0	0	0	0	0
+HEX	0	5	0	0	0	0	0	0	0	0
+HEX	1	5	2	0	0	0	0	0	0	0
+HEX	2	5	3	0	0	0	0	0	0	0
+HEX	3	5	2	0	0	0	0	0	0	0
+HEX	4	5	2	0	0	0	0	0	0	0
+HEX	5	5	0	1	0	0	0	0	0	0
+HEX	6	5	0	0	0	0	0	0	0	0
+HEX	7	5	1	0	0	0	0	0	0	0
+HEX	8	5	1	0	0	0	0	0	0	0
+HEX	9	5	1	1	0	0	0	0	0	0
+HEX	10	5	0	1	0	0	0	0	0	0
+HEX	11	5	0	1	0	0	0	0	0	0
+HEX	12	5	1	1	0	0	0	0	0	0
+HEX	13	5	0	0	0	0	0	0	0	0
+HEX	14	5	0	0	0	0	0	0	0	0
+HEX	15	5	0	0	0	0	0	0	0	0
+HEX	0	6	0	0	0	0	0	0	0	0
+HEX	1	6	2	0	0	0	0	0	0	0
+HEX	2	6	2	0	0	0	0	0	0	0
+HEX	3	6	1	0	0	0	0	0	0	0
+HEX	4	6	0	0	0	0	0	0	0	0
+HEX	5	6	0	0	0	0	0	0	0	0
+HEX	6	6	0	0	0	0	0	0	0	0
+HEX	7	6	1	0	0	0	0	0	0	0
+HEX	8	6	1	0	0	0	0	0	0	0
+HEX	9	6	2	0	0	0	0	0	0	0
+HEX	10	6	1	1	0	0	0	0	0	0
+HEX	11	6	1	0	0	0	0	0	0	0
+HEX	12	6	0	1	0	0	0	0	0	0
+HEX	13	6	0	0	0	0	0	0	0	0
+HEX	14	6	0	0	0	0	0	0	0	0
+HEX	15	6	0	0	0	0	0	0	0	0
+HEX	0	7	0	0	0	0	0	0	0	0
+HEX	1	7	2	0	0	0	0	0	0	0
+HEX	2	7	1	0	0	0	0	0	0	0
+HEX	3	7	0	0	0	0	0	0	0	0
+HEX	4	7	0	0	0	0	0	0	0	0
+HEX	5	7	1	0	0	0	0	0	0	0
+HEX	6	7	0	0	0	0	0	0	0	0
+HEX	7	7	1	0	0	0	0	0	0	0
+HEX	8	7	1	1	0	0	0	0	0	0
+HEX	9	7	2	0	0	0	0	0	0	0
+HEX	10	7	2	0	0	0	0	0	0	0
+HEX	11	7	1	0	0	0	0	0	0	0
+HEX	12	7	0	0	0	0	0	0	0	0
+HEX	13	7	0	0	0	0	0	0	0	0
+HEX	14	7	0	0	0	0	0	0	0	0
+HEX	15	7	0	0	0	0	0	0	0	0
+HEX	0	8	0	0	0	0	0	0	0	0
+HEX	1	8	0	0	0	0	0	0	0	0
+HEX	2	8	0	0	0	0	0	0	0	0
+HEX	3	8	0	0	0	0	0	0	0	0
+HEX	4	8	0	0	0	0	0	0	0	0
+HEX	5	8	1	0	0	0	0	0	0	0
+HEX	6	8	1	0	0	0	0	0	0	0
+HEX	7	8	1	0	0	0	0	0	0	0
+HEX	8	8	1	0	0	0	0	0	0	0
+HEX	9	8	1	0	0	0	0	0	0	0
+HEX	10	8	1	0	0	0	0	0	0	0
+HEX	11	8	0	0	0	0	0	0	0	0
+HEX	12	8	0	0	0	0	0	0	0	0
+HEX	13	8	0	1	0	0	0	0	0	0
+HEX	14	8	0	0	0	0	0	0	0	0
+HEX	15	8	0	0	0	0	0	0	0	0
+HEX	0	9	0	0	0	0	0	0	0	0
+HEX	1	9	0	1	0	0	0	0	0	0
+HEX	2	9	1	1	0	0	0	0	0	0
+HEX	3	9	1	0	0	0	0	0	0	0
+HEX	4	9	0	0	0	0	0	0	0	0
+HEX	5	9	0	0	0	0	0	0	0	0
+HEX	6	9	0	0	0	0	0	0	0	0
+HEX	7	9	0	0	0	0	0	0	0	0
+HEX	8	9	1	0	0	0	0	0	0	0
+HEX	9	9	0	0	0	0	0	0	0	0
+HEX	10	9	0	0	0	0	0	0	0	0
+HEX	11	9	1	0	0	0	0	0	0	0
+HEX	12	9	1	1	0	0	0	0	0	0
+HEX	13	9	1	1	0	0	0	0	0	0
+HEX	14	9	0	0	0	0	0	0	0	0
+HEX	15	9	0	0	0	0	0	0	0	0
+HEX	0	10	0	0	0	0	0	0	0	0
+HEX	1	10	1	0	0	0	0	0	0	0
+HEX	2	10	2	1	0	0	0	0	0	0
+HEX	3	10	1	0	0	0	0	0	0	0
+HEX	4	10	1	0	0	0	0	0	0	0
+HEX	5	10	0	0	0	0	0	0	0	0
+HEX	6	10	0	0	0	0	0	0	0	0
+HEX	7	10	0	0	0	0	0	0	0	0
+HEX	8	10	0	0	0	0	0	0	0	0
+HEX	9	10	0	0	0	0	0	0	0	0
+HEX	10	10	1	0	0	0	0	0	0	0
+HEX	11	10	1	0	0	0	0	0	0	0
+HEX	12	10	2	0	0	0	0	0	0	0
+HEX	13	10	2	0	0	0	0	0	0	0
+HEX	14	10	0	0	0	0	0	0	0	0
+HEX	15	10	0	0	0	0	0	0	0	0
+HEX	0	11	0	0	0	0	0	0	0	0
+HEX	1	11	1	0	0	0	0	0	0	0
+HEX	2	11	2	0	0	0	0	0	0	0
+HEX	3	11	2	0	0	0	0	0	0	0
+HEX	4	11	1	0	0	0	0	0	0	0
+HEX	5	11	1	0	0	0	0	0	0	0
+HEX	6	11	2	0	0	0	0	0	0	0
+HEX	7	11	2	0	0	0	0	0	0	0
+HEX	8	11	0	0	0	0	0	0	0	0
+HEX	9	11	0	0	0	0	0	0	0	0
+HEX	10	11	0	0	0	0	0	0	0	0
+HEX	11	11	1	0	0	0	0	0	0	0
+HEX	12	11	2	0	0	0	0	0	0	0
+HEX	13	11	0	0	0	0	0	0	0	0
+HEX	14	11	0	0	0	0	0	0	0	0
+HEX	15	11	0	0	0	0	0	0	0	0
+HEX	0	12	0	0	0	0	0	0	0	0
+HEX	1	12	1	0	0	0	0	0	0	0
+HEX	2	12	2	0	0	0	0	0	0	0
+HEX	3	12	3	0	0	0	0	0	0	0
+HEX	4	12	2	1	0	0	0	0	0	0
+HEX	5	12	1	1	0	0	0	0	0	0
+HEX	6	12	2	1	0	0	0	0	0	0
+HEX	7	12	2	0	0	0	0	0	0	0
+HEX	8	12	2	0	0	0	0	0	0	0
+HEX	9	12	0	0	0	0	0	0	0	0
+HEX	10	12	0	0	0	0	0	0	0	0
+HEX	11	12	0	1	0	0	0	0	0	0
+HEX	12	12	1	0	0	0	0	0	0	0
+HEX	13	12	1	0	0	0	0	0	0	0
+HEX	14	12	0	0	0	0	0	0	0	0
+HEX	15	12	0	0	0	0	0	0	0	0
+HEX	0	13	0	0	0	0	0	0	0	0
+HEX	1	13	0	0	0	0	0	0	0	0
+HEX	2	13	1	0	0	0	0	0	0	0
+HEX	3	13	1	0	0	0	0	0	0	0
+HEX	4	13	1	1	0	0	0	0	0	0
+HEX	5	13	1	1	0	0	0	0	0	0
+HEX	6	13	2	1	0	0	0	0	0	0
+HEX	7	13	1	1	0	0	0	0	0	0
+HEX	8	13	1	0	0	0	0	0	0	0
+HEX	9	13	1	0	0	0	0	0	0	0
+HEX	10	13	0	0	0	0	0	0	0	0
+HEX	11	13	1	1	0	0	0	0	0	0
+HEX	12	13	1	0	0	0	0	0	0	0
+HEX	13	13	1	0	0	0	0	0	0	0
+HEX	14	13	0	0	0	0	0	0	0	0
+HEX	15	13	0	0	0	0	0	0	0	0
+HEX	0	14	0	0	0	0	0	0	0	0
+HEX	1	14	0	0	0	0	0	0	0	0
+HEX	2	14	1	0	0	0	0	0	0	0
+HEX	3	14	0	0	0	0	0	0	0	0
+HEX	4	14	1	0	0	0	0	0	0	0
+HEX	5	14	2	0	0	0	0	0	0	0
+HEX	6	14	2	0	0	0	0	0	0	0
+HEX	7	14	1	0	0	0	0	0	0	0
+HEX	8	14	1	0	0	0	0	0	0	0
+HEX	9	14	0	0	0	0	0	0	0	0
+HEX	10	14	0	1	0	0	0	0	0	0
+HEX	11	14	1	1	0	0	0	0	0	0
+HEX	12	14	1	1	0	0	0	0	0	0
+HEX	13	14	0	0	0	0	0	0	0	0
+HEX	14	14	0	0	0	0	0	0	0	0
+HEX	15	14	0	0	0	0	0	0	0	0
+HEX	0	15	0	0	0	0	0	0	0	0
+HEX	1	15	0	0	0	0	0	0	0	0
+HEX	2	15	0	0	0	0	0	0	0	0
+HEX	3	15	0	0	0	0	0	0	0	0
+HEX	4	15	2	0	0	0	0	0	0	0
+HEX	5	15	0	0	0	0	0	0	0	0
+HEX	6	15	2	0	0	0	0	0	0	0
+HEX	7	15	1	0	0	0	0	0	0	0
+HEX	8	15	0	0	0	0	0	0	0	0
+HEX	9	15	0	0	0	0	0	0	0	0
+HEX	10	15	0	1	0	0	0	0	0	0
+HEX	11	15	0	0	0	0	0	0	0	0
+HEX	12	15	1	1	0	0	0	0	0	0
+HEX	13	15	0	0	0	0	0	0	0	0
+HEX	14	15	0	0	0	0	0	0	0	0
+HEX	15	15	0	0	0	0	0	0	0	0
+HEX	0	16	0	0	0	0	0	0	0	0
+HEX	1	16	0	0	0	0	0	0	0	0
+HEX	2	16	0	0	0	0	0	0	0	0
+HEX	3	16	0	0	0	0	0	0	0	0
+HEX	4	16	0	0	0	0	0	0	0	0
+HEX	5	16	0	0	0	0	0	0	0	0
+HEX	6	16	0	0	0	0	0	0	0	0
+HEX	7	16	0	0	0	0	0	0	0	0
+HEX	8	16	0	0	0	0	0	0	0	0
+HEX	9	16	0	0	0	0	0	0	0	0
+HEX	10	16	0	0	0	0	0	0	0	0
+HEX	11	16	0	0	0	0	0	0	0	0
+HEX	12	16	0	0	0	0	0	0	0	0
+HEX	13	16	0	0	0	0	0	0	0	0
+HEX	14	16	0	0	0	0	0	0	0	0
+HEX	15	16	0	0	0	0	0	0	0	0
+GONE	101	0	'Battle Tripod' R/H3L-2X	9	3	3	0	0	0	0	0	0	0	0	0	0	0	0,25,17,17,4,4,19,19,15,10,10	0,20,14,14,10,10,14,14	0	0	0	0,0,0,0,0,0,0,0	-	1932	-	168
+UNIT	102	0	Omega SHP-5R	5	5	2	4	5	0	0	0	0	0	0	0	0	0	12,46,26,39,14,20,35,42,16,17,5	4,45,32,32,25,25,32,32	2	3	0	0,0,0,0,0,0,0,0	4:6:16,5:6:18	2313	-	432
+CHECK	102	2	3	0	5	46
+ROUNDS	102	4:6:0,5:6:1
+SHOULDER	102	1	1
+UNIT	201	1	'Battle Tripod' R/H3L-2X	3	4	2	4	5	3	0	0	0	0	0	0	0	0	9,25,15,17,0,4,19,19,15,10,10	3,20,14,14,10,10,14,14	5	8	0	0,0,0,0,0,0,0,0	4:3:11,5:3:15	1948	-	168
+CHECK	201	5	8	0	3	30
+ROUNDS	201	4:3:128,5:3:128
+SHOULDER	201	1	1
+GONE	202	1	Omega SHP-5R	9	4	3	0	0	0	0	0	0	0	0	0	0	0	12,35,35,27,31,0,47,60,0,17,0	4,30,32,26,25,3,32,32	0	0	0	0,0,0,0,0,0,0,0	-	2067	-	432
+MIXED_GAME	1
+UNITS	1	tacops_vehicle_effective=1
+U1	103	ground	owner=1	team=0	design=56656465747465204d656469756d2054616e6b	kg=50000	gun=4	pilot=5	x=7	y=8	face=5	elev=0	height=0	base=5	mp=5	jump=0	travel=MOVE_WALK	spent=4	delta=3	moved=1	drive=TRACKED	turrets=1	loss=0	penalty=0	minor=0	moderate=0	heavy=0	stopping=0	stopped=0	hits=0	stun=0	driver=0	commander=0	casualties=0	killed=0	engine=0	sensors=0	hull=0	weapons=2	bins=2
+L1	103	0	oa=0	a=0	type=0	oi=0	i=0	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	103	1	oa=20	a=20	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	103	2	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	103	3	oa=18	a=13	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	103	4	oa=20	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	103	5	oa=20	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0	face=5	lock=0	jam=0
+W1	103	0	loc=1	design=4d616368696e652047756e	mode=4e6f6e65	mount=-	mask=0	bin=2	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	103	1	loc=5	design=4175746f63616e6e6f6e2f35	mode=4e6f6e65	mount=-	mask=0	bin=3	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+B1	103	2	loc=0	design=495320416d6d6f204d47202d2046756c6c	rounds=197	hits=0	jam=0	disabled=0	dead=0	pending=0
+B1	103	3	loc=0	design=495320416d6d6f2041432f35	rounds=17	hits=0	jam=0	disabled=0	dead=0	pending=0
+U1	104	ba	owner=1	team=0	design=456c656d656e74616c20494920426174746c652041726d6f7220285371643529	kg=5000	gun=4	pilot=5	x=6	y=9	face=0	elev=0	height=0	base=2	mp=4	jump=0	travel=MOVE_NONE	spent=0	delta=0	moved=0	suits=5	strength=5	anti=1	movement=494e465f4c4547	weapons=6	bins=0
+L1	104	1	oa=10	a=10	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	104	2	oa=10	a=1	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	104	3	oa=10	a=4	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	104	4	oa=10	a=6	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	104	5	oa=10	a=8	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+W1	104	0	loc=0	design=434c4241415047617573735269666c65	mode=4e6f6e65	mount=1	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	104	5	loc=0	design=496e66616e74727941737361756c745269666c65	mode=4e6f6e65	mount=2	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	104	8	loc=0	design=537761726d4d656b	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	104	9	loc=0	design=537761726d576561706f6e4d656b	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	104	10	loc=0	design=53746f70537761726d	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	104	11	loc=0	design=4c656741747461636b	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+U1	105	infantry	owner=1	team=0	design=466f6f7420506c61746f6f6e202847656e657269632920285269666c6520323230302b29	kg=1500	gun=4	pilot=5	x=6	y=12	face=3	elev=0	height=0	base=1	mp=1	jump=0	travel=MOVE_NONE	spent=0	delta=0	moved=1	initial=28	men=13	strength=13	armor=312e30	num=1	den=1	mech=0	dug=0	cover=0	weapons=4	bins=0
+W1	105	0	loc=0	design=496e66616e74727941737361756c745269666c65	mode=4e6f6e65	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	105	2	loc=0	design=537761726d4d656b	mode=4e6f6e65	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	105	3	loc=0	design=53746f70537761726d	mode=4e6f6e65	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	105	4	loc=0	design=4c656741747461636b	mode=4e6f6e65	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+U1	203	ground	owner=2	team=1	design=56656465747465204d656469756d2054616e6b	kg=50000	gun=4	pilot=5	x=4	y=3	face=3	elev=0	height=0	base=5	mp=5	jump=0	travel=MOVE_WALK	spent=5	delta=2	moved=1	drive=TRACKED	turrets=1	loss=0	penalty=0	minor=0	moderate=0	heavy=0	stopping=0	stopped=0	hits=0	stun=0	driver=0	commander=0	casualties=0	killed=0	engine=0	sensors=0	hull=0	weapons=2	bins=2
+L1	203	0	oa=0	a=0	type=0	oi=0	i=0	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	203	1	oa=20	a=20	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	203	2	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	203	3	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	203	4	oa=20	a=20	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	203	5	oa=20	a=20	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0	face=3	lock=0	jam=0
+W1	203	0	loc=1	design=4d616368696e652047756e	mode=4e6f6e65	mount=-	mask=0	bin=2	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	203	1	loc=5	design=4175746f63616e6e6f6e2f35	mode=4e6f6e65	mount=-	mask=0	bin=3	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+B1	203	2	loc=0	design=495320416d6d6f204d47202d2046756c6c	rounds=199	hits=0	jam=0	disabled=0	dead=0	pending=0
+B1	203	3	loc=0	design=495320416d6d6f2041432f35	rounds=17	hits=0	jam=0	disabled=0	dead=0	pending=0
+U1	204	ba	owner=2	team=1	design=456c656d656e74616c20494920426174746c652041726d6f7220285371643529	kg=5000	gun=4	pilot=5	x=7	y=8	face=0	elev=0	height=0	base=2	mp=4	jump=0	travel=MOVE_WALK	spent=4	delta=2	moved=1	suits=5	strength=5	anti=1	movement=494e465f4c4547	weapons=6	bins=0
+L1	204	1	oa=10	a=8	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	204	2	oa=10	a=9	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	204	3	oa=10	a=10	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	204	4	oa=10	a=10	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+L1	204	5	oa=10	a=10	type=28	oi=1	i=1	breach=0	fire=0	dead=0	pending=0	stab=0	disabled=0
+W1	204	0	loc=0	design=434c4241415047617573735269666c65	mode=4e6f6e65	mount=1	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	204	5	loc=0	design=496e66616e74727941737361756c745269666c65	mode=4e6f6e65	mount=2	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	204	8	loc=0	design=537761726d4d656b	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	204	9	loc=0	design=537761726d576561706f6e4d656b	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	204	10	loc=0	design=53746f70537761726d	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	204	11	loc=0	design=4c656741747461636b	mode=4e6f6e65	mount=-	mask=31	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+RT1	104	-2	0	14	25	0
+RT1	104	0	3000	0	0	0,0,0,0,2,2,2,4,4,4
+RT1	104	5	520	0	0	-2,0,2,4
+RT1	105	-1	520	0	0	-2,0,2,4
+RT1	204	-2	0	14	25	0
+RT1	204	0	3000	0	0	0,0,0,0,2,2,2,4,4,4
+RT1	204	5	520	0	0	-2,0,2,4
+WIRE6	2
+X6	102	2	big=1	armor_hit_turn=0	sys_on=64
+X6	201	2	big=1,19,14,0,0,0,0,0,0,0,0,0	armor_hit_turn=0	sys_on=64
+SIMFIRE	1
+FOCUS	201	-1
+SLOTS	1
+MOVECTX	0	1
+SEAT	102
+SEED	6119013
+POOL	102
+WAITS	104	10	10
+END

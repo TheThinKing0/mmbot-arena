@@ -53,7 +53,7 @@ fn rolled(b: &Board, ms: &[Mech], d: WeaponDeclaration) -> (f64, f64) {
     let (mut sum, mut squares) = (0.0, 0.0);
     for seed in 0..rolls() {
         let mut after = ms.to_vec();
-        resolve_weapon_phase(b, &mut after, &[d], &mut Rng::new(seed * 7919 + 11));
+        resolve_weapon_phase(&mut b.clone(), &mut after, &[d], &mut Rng::new(seed * 7919 + 11));
         let lost = f64::from(after[0].total_damage_dealt - ms[0].total_damage_dealt);
         sum += lost;
         squares += lost * lost;
@@ -283,7 +283,7 @@ fn twenty_points_as_often_as_calculated() {
         let mut twenty = 0;
         for seed in 0..n {
             let mut after = ms.to_vec();
-            resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed * 7919 + 11));
+            resolve_weapon_phase(&mut b.clone(), &mut after, &[d], &mut Rng::new(seed * 7919 + 11));
             twenty += u64::from(after[0].total_damage_dealt - ms[0].total_damage_dealt >= 20);
         }
         share_is(what, twenty, n, sum.chance());
@@ -357,7 +357,7 @@ fn kills_as_often_as_calculated() {
         let mut why = std::collections::BTreeMap::new();
         for seed in 0..n {
             let mut after = ms.to_vec();
-            resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed * 7919 + 11));
+            resolve_weapon_phase(&mut b.clone(), &mut after, &[d], &mut Rng::new(seed * 7919 + 11));
             let t = &after[1];
             dead += u64::from(!t.alive);
             if !t.alive {

@@ -2,7 +2,7 @@
 //! and each unit enters through a hex of its edge when it moves. The entry hex costs MP as an ordinary step.
 use crate::hex::{Board, Coord};
 use crate::mech::{Mech, MoveMode};
-use crate::movement::{ordinary_step, prepare_occupancy, MoveCandidate, MoveScratch, RunPath};
+use crate::movement::{plain_step, prepare_occupancy, MoveCandidate, MoveScratch, RunPath};
 use crate::rng::Rng;
 use crate::move_window::{ground_search_from, MoveWindow, Seed, NO_DIR};
 
@@ -40,8 +40,13 @@ pub fn edge_hexes(board: &Board, edge: u8) -> Vec<Coord> {
 /// MP to enter hex `c` from off the map (Core pp.37, 224): a step from a hex of its own level and depth. Depth 1 costs 2.
 pub fn entry_cost(board: &Board, m: &Mech, c: Coord) -> Option<u8> {
     let h = board.get(c);
-    let land = crate::hex::Hex { elevation: h.elevation, water: h.water, ..Default::default() };
-    ordinary_step(land, h, if m.has_hip_or_leg_level_restriction() { 1 } else { 2 }, m)
+    let max_elev = if m.has_hip_or_leg_level_restriction() { 1 } else { 2 };
+    if board.has_records() {
+        let to = board.site(c);
+        let land = crate::terrain6::outside(to);
+        return if to.bld.class != 0 { crate::bldmove6::step(land, to, max_elev, m) } else { crate::movement::met_step(land, to, max_elev, m) };
+    }
+    plain_step(crate::hex::Hex { elevation: h.elevation, water: h.water, ..Default::default() }, h, max_elev, m)
 }
 
 /// Every walking or running move through a hex of the unit's home edge, any facing in the entry hex. A unit with no
@@ -102,6 +107,9 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
                     });
                 }
             }
+            if crate::terrain6::offers_ways_round(board) {
+                ways_round(board, m, (mode, seed, heat, boost), &starts, scratch, out);
+            }
             if mode == MoveMode::Run {
                 below = limit;
             }
@@ -141,11 +149,33 @@ fn minimum_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
     }
 }
 
+/// Under the switch `WALK_ON_PATHS`, on a map with sand or mud: the paths onto the map that another path to the same end does not beat,
+/// such as a drier one (`move_paths`; Core pp.122, 124), after the ordinary entries of the mode. One search for each entry hex, whose
+/// own rolls and fire count.
+fn ways_round(board: &Board, m: &Mech, (mode, seed, heat, boost): (MoveMode, Seed, u8, u8), starts: &[(usize, u8, bool)],
+    scratch: &MoveScratch, out: &mut Vec<MoveCandidate>) {
+    let run = mode == MoveMode::Run;
+    let seeds: Vec<_> = starts.iter().map(|&(start_idx, start_mp, _)| (mode, Seed { start_idx, start_mp, ..seed }, 0, heat, boost)).collect();
+    let entries: Vec<_> = starts.iter().map(|&(start_idx, _, water)| {
+        let h = board.hexes[start_idx];
+        let c = Coord::new((start_idx % board.width as usize) as i16, (start_idx / board.width as usize) as i16);
+        crate::move_paths::Entry {
+            rolls: u8::from(water && run) + u8::from(h.rubble) + crate::bldmove6::rolls(board, c),
+            fires: u8::from(h.fire != 0),
+            water,
+        }
+    }).collect();
+    crate::move_paths::append_from(board, m, &scratch.occupied_enemy, &scratch.occupied_any, &seeds, &entries, 0, out, None);
+}
+
 /// Distance from `e` of each hex a jump can land in with `radius` MP after the entry hex is paid (`u8::MAX`: none),
 /// under the ordinary jump rules (Core pp.50-51).
 fn jump_reach(board: &Board, e: Coord, radius: u8, mp: u8) -> Vec<u8> {
-    let ceiling = i32::from(board.get(e).floor_elevation()) + i32::from(mp);
+    let ceiling = i32::from(crate::bldmove6::edge_level(board, e)) + i32::from(mp);
     let mut dist = vec![u8::MAX; board.hexes.len()];
+    if i32::from(board.get(e).floor_elevation()) > ceiling {
+        return dist;
+    }
     dist[board.index(e)] = 0;
     let mut ring = vec![e];
     for r in 1..=radius {
@@ -157,7 +187,8 @@ fn jump_reach(board: &Board, e: Coord, radius: u8, mp: u8) -> Vec<u8> {
                     continue;
                 }
                 let i = board.index(n);
-                if dist[i] == u8::MAX && i32::from(board.get(n).floor_elevation()) <= ceiling {
+                let hex = board.get(n);
+                if dist[i] == u8::MAX && !hex.impassable && i32::from(hex.floor_elevation()) <= ceiling {
                     dist[i] = r;
                     next.push(n);
                 }
@@ -170,7 +201,8 @@ fn jump_reach(board: &Board, e: Coord, radius: u8, mp: u8) -> Vec<u8> {
 
 /// Jumping MP through entry hex `e`: the jets of a unit that comes through water work as they would there (Core pp.50, 224).
 fn jump_mp_from(board: &Board, m: &Mech, e: Coord) -> u8 {
-    crate::movement::launch_mp(m, board.get(e)).min(RunPath::MAX_MP)
+    let hex = board.get(e);
+    if hex.impassable { 0 } else { crate::movement::launch_mp(m, hex).min(RunPath::MAX_MP) }
 }
 
 /// MP, hexes moved and heat of a jump-on that lands `d` hexes from its entry hex, which counts as one more.
@@ -265,6 +297,9 @@ pub fn origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Coord, u8)
 /// `origin` with the units on the board, `others`, whose hexes are no entry. Without them a jump-on may name another hex.
 fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -> Option<(Coord, u8)> {
     if m.walk_on != 0 && mv.mode == MoveMode::Jump && mv.hexes_moved > 0 {
+        if let Some((b, there)) = crate::bldmove6::jump_on_view(board, m, mv, others) {
+            return origin_beside(&b, m, mv, &there);
+        }
         let d = mv.hexes_moved - 1;
         return edge_hexes(board, m.walk_on - 1).into_iter().map(|e| (e, jump_mp_from(board, m, e)))
             .find(|&(e, mp)| e.distance(mv.dest) == i32::from(d) && d < mp && !others.iter().any(|o| o.pos == e && crate::displace::occupies_ground(o)) && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
@@ -275,9 +310,10 @@ fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -
     }
     let f = (0..6u8).find(|&f| mv.run_path.end_facing(f) == mv.facing)?;
     edge_hexes(board, m.walk_on - 1).into_iter().find(|&e| {
+        if board.get(e).impassable { return false; }
         let mut end = e;
         for (p, ..) in mv.run_path.steps(e, f, false) {
-            if !board.in_bounds(p) {
+            if !board.in_bounds(p) || board.get(p).impassable {
                 return false;
             }
             end = p;
@@ -287,7 +323,9 @@ fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -
 }
 
 /// The waiting unit as it stands in the entry hex of `mv`.
+#[inline]
 pub fn at_origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Mech, Coord)> {
+    if m.walk_on == 0 { return None; }
     at_origin_beside(board, m, mv, &[])
 }
 
@@ -308,7 +346,7 @@ pub(crate) fn chooses_again(board: &Board, m: &Mech) -> bool {
 
 /// Execute a walk-on move: enter (a run into water and any step into rubble roll there, Core pp.45, 113, 122), then continue as in an open window.
 /// A unit with no entry is destroyed (p.37).
-pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, rng: &mut Rng, paid: &mut u8) {
+pub fn commit(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, rng: &mut Rng, paid: &mut u8) {
     if chooses_again(board, &mechs[idx]) {
         mechs[idx].run_only = false; // the new choice is made
     }
@@ -321,6 +359,19 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
     };
     crate::game_rules::count(crate::game_rules::C_WALK_ON);
     if mv.mode == MoveMode::Jump {
+        // Core pp.132, 224. The first edge hex is already part of the jump.
+        if board.has_bld() && crate::bldcivil6::is_civilian(board.site(e)) {
+            let top = i32::from(board.get(e).elevation) + i32::from(board.bld(e).levels);
+            let ceiling = i32::from(crate::bldmove6::edge_level(board, e)) + i32::from(jump_mp_from(board, &mechs[idx], e));
+            if mv.dest == e || top > ceiling {
+                crate::bldmove6::come_down(board, mechs, e, rng);
+            }
+        }
+        // The landing surface is now ground if the first hex just collapsed.
+        let mut mv = mv;
+        if board.has_bld() && mv.dest == e && board.bld(e).class == 0 {
+            mv.x6_mut().stand = crate::bld6::GROUND;
+        }
         // a jump-on: its MP and hexes include the entry hex
         let m = &mut mechs[idx];
         m.walk_on = 0;
@@ -329,7 +380,7 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
         crate::combat::apply_move_recorded(board, mechs, idx, mv, rng, paid);
         return;
     }
-    let cost = entry_cost(board, &mechs[idx], e).expect("menu entry hex");
+    let cost = crate::bldmove6::edge_cost(board, &mechs[idx], e, &mv).expect("menu entry hex");
     {
         let m = &mut mechs[idx];
         m.walk_on = 0;
@@ -340,15 +391,19 @@ pub fn commit(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, 
         m.movement_heat = mv.heat;
         m.moved_this_turn = true;
     }
-    let h = board.get(e);
+    let h = crate::bldmove6::set_down(board, &mut mechs[idx], e, &mv);
     let before = crate::quad6::legs_lost(&mechs[idx]);
-    if h.rubble && !crate::combat::roll_psr_at(board, &mechs[idx], e, 0, rng)
-        || mv.mode == MoveMode::Run && h.water > 0 && !crate::ground::roll_into_water(board, &mechs[idx], e, rng)
-        || crate::combat::walk_on_floods(board, &mut mechs[idx])
-    {
+    let fell = h.rubble && !crate::industrial::check(board, &mut mechs[idx], e, 0, rng)
+        || mv.mode == MoveMode::Run && h.water > 0 && !crate::industrial::water_check(board, &mut mechs[idx], e, rng)
+        || crate::combat::walk_on_floods(board, &mut mechs[idx]);
+    if fell {
         *paid = cost;
         if !mechs[idx].alive { return; }
         crate::combat::apply_fall(board, &mut mechs[idx], 0, true, rng);
+        crate::terrain6::settle(board, mechs, idx, true, rng);
+    }
+    if !crate::bldmove6::enter_map(board, mechs, idx, e, &mv, cost, fell, rng) {
+        *paid = cost;
         let m = &mechs[idx];
         // As in `move_window::apply`: a leg lost on the way ends the move
         if m.alive && crate::quad6::legs_lost(m) == before && !m.is_immobile() && cost < crate::move_window::mode_limit(m) {

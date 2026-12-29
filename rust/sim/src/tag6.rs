@@ -284,7 +284,8 @@ pub fn tag_value(board: &Board, mechs: &[Mech], d: &TagShot) -> f32 {
         f != d.unit && mechs[f].team == team && fires_indirectly(&mechs[f])
             && !crate::los::combat_los(board, &mechs[f], &mechs[d.target]).has_los
     });
-    if d.weapons == 0 || !spotted && !mechs.iter().any(|m| m.team == team && seeks(m)) {
+    let guidance = crate::artillery_plan::designation(board, mechs, team, d.target);
+    if d.weapons == 0 || guidance == 0.0 && !spotted && !mechs.iter().any(|m| m.team == team && seeks(m)) {
         return 0.0;
     }
     let miss = d.fired().filter_map(|w| to_hit(board, mechs, d.unit, d.target, w, d.posture))
@@ -294,7 +295,7 @@ pub fn tag_value(board: &Board, mechs: &[Mech], d: &TagShot) -> f32 {
     let missed = side_value(board, &after, team);
     designate(&mut after, d.unit, d.target);
     let own = crate::bot::best_salvo_vs_target_full(board, &after, d.unit, None, d.target, None, 13, None).0;
-    let hit = side_value(board, &after, team) + if spotted { OWN_POINT * own } else { 0.0 };
+    let hit = side_value(board, &after, team) + guidance + if spotted { OWN_POINT * own } else { 0.0 };
     miss * missed + (1.0 - miss) * hit - side_value(board, mechs, team)
 }
 
@@ -318,7 +319,8 @@ pub fn choose(board: &Board, mechs: &[Mech], pool: &[usize]) -> TagShot {
 fn best_shot(board: &Board, mechs: &[Mech], pool: &[usize], live: bool) -> TagShot {
     let mut best = (1e-3, TagShot::pass(pool[0]));
     let team = mechs[pool[0]].team;
-    if mechs.iter().any(|m| m.team == team && (fires_indirectly(m) || seeks(m))) {
+    if crate::artillery_plan::needs_tag(board, mechs, team)
+        || mechs.iter().any(|m| m.team == team && (fires_indirectly(m) || seeks(m))) {
         for mut d in pool.iter().flat_map(|&i| menu(board, mechs, i)) {
             // The live TAG row has twist and arm flip, but no turret turn.
             // A locked turret already bears at its offset without an order.

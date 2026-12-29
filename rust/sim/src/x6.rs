@@ -1,7 +1,7 @@
 //! State of the equipment that release 0.1.3 does not play. It is reached by `x6()` and changed by `x6_mut()`, never by a
 //! field: how a record is kept is private to this file.
 //!
-//! `Mech` and `WeaponDeclaration` keep theirs in a `Kept`, for which there are two stores to choose from; `MoveCandidate`,
+//! Meks keep inline records. Weapon declarations share immutable records by value. MoveCandidate,
 //! `PhysicalDeclaration` and `HexAttack` have 2 to 4 bytes in place, the first two in their padding.
 //!
 //! Every record is at its default for a design without such an item while `board.switches` is empty. A default record is no
@@ -17,35 +17,35 @@ use crate::movement::MoveCandidate;
 
 // ---- how a record is kept ----
 
-/// The store in use: `Inline` or `Shared`. This line is all that changes with it.
+/// Meks change often and stay inline. The rank list would push a declaration over its copy budget.
 pub type Kept<T> = Inline<T>;
+pub type OrderStore = Shared<DeclarationX6>;
 
 pub trait Record: Copy + Eq + std::hash::Hash + Send + Sync + std::fmt::Debug + 'static {
     const EMPTY: &'static Self;
     fn all() -> &'static Mutex<HashSet<&'static Self>>;
 }
 
-/// The record itself, copied with its owner. `some` is false while it is at its default, so that asking for it is cheap.
+/// An empty record is None. Rust can store the tag in a field's unused values, keeping the inline unit compact.
 #[derive(Clone, Copy)]
 pub struct Inline<T: Record> {
-    value: T,
-    some: bool,
+    value: Option<T>,
 }
 impl<T: Record> Inline<T> {
-    pub const NONE: Self = Self { value: *T::EMPTY, some: false };
+    pub const NONE: Self = Self { value: None };
 
     #[inline(always)]
     fn get(&self) -> &T {
-        &self.value
+        self.value.as_ref().unwrap_or(T::EMPTY)
     }
 
     #[inline(always)]
     pub fn is_none(&self) -> bool {
-        !self.some
+        self.value.is_none()
     }
 
     fn of(value: &T) -> Self {
-        Self { value: *value, some: value != T::EMPTY }
+        Self { value: (value != T::EMPTY).then_some(*value) }
     }
 
     pub fn count() -> usize {
@@ -55,7 +55,7 @@ impl<T: Record> Inline<T> {
 impl<T: Record> PartialEq for Inline<T> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.some == other.some && (!self.some || self.value == other.value)
+        self.value == other.value
     }
 }
 
@@ -125,36 +125,49 @@ store!(Inline Shared);
 
 /// How many different records of a kind the program holds in the `Shared` store.
 pub fn kept<T: Record>() -> usize {
-    Kept::<T>::count()
+    Shared::<T>::count()
 }
+
+pub trait Save<T: Record> {
+    fn save(&mut self, value: &T);
+}
+macro_rules! save_record {
+    ($store:ident) => {
+        impl<T: Record> Save<T> for $store<T> {
+            fn save(&mut self, value: &T) {
+                if value != self.get() { *self = Self::of(value); }
+            }
+        }
+    };
+}
+save_record!(Inline);
+save_record!(Shared);
 
 /// A record being changed. It is put back when this is dropped, at the end of the statement for `m.x6_mut().woke = true`.
 /// Several changes in a row: `let mut x = m.x6_mut();`, so that the record is put back once.
-pub struct Change<'a, T: Record> {
-    place: &'a mut Kept<T>,
+pub struct Change<'a, T: Record, S: Save<T> = Kept<T>> {
+    place: &'a mut S,
     value: T,
 }
-impl<T: Record> Deref for Change<'_, T> {
+impl<T: Record, S: Save<T>> Deref for Change<'_, T, S> {
     type Target = T;
     fn deref(&self) -> &T {
         &self.value
     }
 }
-impl<T: Record> DerefMut for Change<'_, T> {
+impl<T: Record, S: Save<T>> DerefMut for Change<'_, T, S> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.value
     }
 }
-impl<T: Record> Drop for Change<'_, T> {
+impl<T: Record, S: Save<T>> Drop for Change<'_, T, S> {
     fn drop(&mut self) {
-        if self.value != *self.place.get() {
-            *self.place = Kept::of(&self.value);
-        }
+        self.place.save(&self.value);
     }
 }
 
 macro_rules! kept_on {
-    ($owner:ident, $record:ident) => {
+    ($owner:ident, $record:ident, $store:ty) => {
         impl Record for $record {
             const EMPTY: &'static Self = &$record::NONE;
             fn all() -> &'static Mutex<HashSet<&'static Self>> {
@@ -167,7 +180,7 @@ macro_rules! kept_on {
             pub fn x6(&self) -> &$record {
                 self.x6.get()
             }
-            pub fn x6_mut(&mut self) -> Change<'_, $record> {
+            pub fn x6_mut(&mut self) -> Change<'_, $record, $store> {
                 Change { value: *self.x6.get(), place: &mut self.x6 }
             }
             /// Has no such state at all.
@@ -178,8 +191,8 @@ macro_rules! kept_on {
         }
     };
 }
-kept_on!(Mech, MechX6);
-kept_on!(WeaponDeclaration, DeclarationX6);
+kept_on!(Mech, MechX6, Kept<MechX6>);
+kept_on!(WeaponDeclaration, DeclarationX6, OrderStore);
 
 macro_rules! in_place_on {
     ($owner:ident, $record:ident) => {
@@ -263,19 +276,269 @@ macro_rules! debug_x6 {
 }
 pub(crate) use debug_x6;
 
+// ---- the board ----
+
+x6! {
+    /// What stands in a hex (Core pp.131-137).
+    Bld {
+        /// 0 none, 1 civilian, 2-5 Light to Hardened, 6 Castle Brian.
+        class: u8,
+        /// `bld6::STANDARD`, `WALL`, `BRIDGE`.
+        kind: u8,
+        levels: u8,
+        /// Bridge level above the hex's `elevation`.
+        deck: u8,
+        /// Index into `Board::spans()`.
+        span: u8,
+        /// Collapses at the end of the attack phase.
+        doomed: u8,
+        heat: u8,
+        /// Hexsides by which a bridge's deck leads on, bit = direction; 0 not known.
+        exits: u8,
+    }
+}
+
+/// The hexes of one bridge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub original: Vec<crate::hex::Coord>,
+    pub destroyed: Vec<crate::hex::Coord>,
+}
+
+/// What a board holds beside its hexes: structures, and under the switches `ROADS` and `AVALANCHE` what only their rules ask. A
+/// board of release 0.1.3 has none: `Board::has_bld()` is false, every record reads as `Bld::NONE`, and no such rule runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoardX6 {
+    /// One record for each hex, in the order of `Board::hexes`; empty without structures.
+    bld: Vec<Bld>,
+    /// Core p.56. Java shares the per-game seed mixed with the current round.
+    pub(crate) sight: Option<(i32, i32)>,
+    spans: Vec<Span>,
+    /// Where the pavement of each hex leads, `Site::exits`; empty without the switch `ROADS`.
+    exits: Vec<u8>,
+    /// Hexes whose heavy growth is jungle and no woods, only under the switch `AVALANCHE` (Core p.125 names woods alone).
+    jungle: Vec<crate::hex::Coord>,
+    /// The copy of a search (`bldmove6::surface`): its records are surfaces to step on, no structures.
+    surfaces: bool,
+}
+
+/// `Site::exits`: pavement that leads nowhere known, so to every neighbour.
+pub const EXITS_UNKNOWN: u8 = 1 << 6;
+/// `Site::exits` on a board that keeps no exits: a road leads to every road, as in release 0.1.3.
+pub const NO_EXITS: u8 = 1 << 7;
+
+/// A hex with its record, for the rules of structures and roads: `site.elevation` reads the hex, `site.bld.class` the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Site {
+    pub hex: crate::hex::Hex,
+    pub bld: Bld,
+    pub at: crate::hex::Coord,
+    /// Hexsides by which its pavement leaves, bit = direction; 0 none; or `EXITS_UNKNOWN`, `NO_EXITS`.
+    pub exits: u8,
+}
+impl Site {
+    /// A hex alone, with no record and no place on a board.
+    #[inline(always)]
+    pub const fn bare(hex: crate::hex::Hex) -> Self {
+        Self { hex, bld: Bld::NONE, at: crate::hex::Coord { x: 0, y: 0 }, exits: NO_EXITS }
+    }
+}
+impl Deref for Site {
+    type Target = crate::hex::Hex;
+    #[inline(always)]
+    fn deref(&self) -> &crate::hex::Hex {
+        &self.hex
+    }
+}
+
+impl crate::hex::Board {
+    /// True on a board with a building, wall or bridge. Every rule of structures asks this first, so that a board without
+    /// them pays one test.
+    #[inline(always)]
+    pub fn has_bld(&self) -> bool {
+        match &self.x6 {
+            None => false,
+            Some(x) => !x.bld.is_empty() && !x.surfaces,
+        }
+    }
+
+    /// True where a step must ask more than the two hexes: structures, the surfaces of a search copy, or a table of the exits of roads.
+    /// Noted jungle alone asks no step. One test of a pointer on a board without any of them.
+    #[inline(always)]
+    pub fn has_records(&self) -> bool {
+        match &self.x6 {
+            None => false,
+            Some(x) => !x.bld.is_empty() || !x.exits.is_empty(),
+        }
+    }
+
+    /// The record of hex `c`; `Bld::NONE` where nothing stands.
+    #[inline]
+    pub fn bld(&self, c: crate::hex::Coord) -> Bld {
+        self.bld_at(self.index(c))
+    }
+
+    /// The same by the hex's place in `hexes`.
+    #[inline]
+    pub fn bld_at(&self, i: usize) -> Bld {
+        match &self.x6 {
+            None => Bld::NONE,
+            Some(x) => x.bld.get(i).copied().unwrap_or(Bld::NONE),
+        }
+    }
+
+    /// The hex and its record.
+    #[inline]
+    pub fn site(&self, c: crate::hex::Coord) -> Site {
+        let exits = self.x6.as_ref().and_then(|x| x.exits.get(self.index(c)).copied()).unwrap_or(NO_EXITS);
+        Site { hex: self.get(c), bld: self.bld(c), at: c, exits }
+    }
+
+    pub fn set_building_sight(&mut self, turn_seed: i32, board_id: i32) {
+        self.structures().sight = Some((turn_seed, board_id));
+    }
+
+    fn structures(&mut self) -> &mut BoardX6 {
+        let hexes = self.hexes.len();
+        let x = std::sync::Arc::make_mut(self.x6.get_or_insert_with(Default::default));
+        if x.bld.is_empty() {
+            x.bld = vec![Bld::NONE; hexes];
+        }
+        x
+    }
+
+    /// Sets where the pavement of `c` leads. The first call makes the table, in which every other road of the board leads
+    /// everywhere: only the reader of a board may call it, under the switch `ROADS`.
+    pub fn set_exits(&mut self, c: crate::hex::Coord, exits: u8) {
+        let i = self.index(c);
+        let hexes = &self.hexes;
+        let x = std::sync::Arc::make_mut(self.x6.get_or_insert_with(Default::default));
+        if x.exits.is_empty() {
+            x.exits = hexes.iter().map(|h| if h.road { EXITS_UNKNOWN } else { 0 }).collect();
+        }
+        x.exits[i] = exits;
+    }
+
+    /// Notes heavy jungle in `c`: only the reader of a board may call it, under the switch `AVALANCHE`.
+    pub fn set_jungle(&mut self, c: crate::hex::Coord) {
+        std::sync::Arc::make_mut(self.x6.get_or_insert_with(Default::default)).jungle.push(c);
+    }
+
+    pub fn is_jungle(&self, c: crate::hex::Coord) -> bool {
+        self.x6.as_ref().is_some_and(|x| x.jungle.contains(&c))
+    }
+
+    /// The board of a search: `surface` says for each hex what a unit would stand on there. `has_bld()` is false on it, so no rule of
+    /// structures runs; steps ask its records.
+    pub(crate) fn on_surfaces(&self, surface: impl Fn(usize, Site) -> Site) -> Self {
+        let mut b = self.clone();
+        let mut x = BoardX6 { surfaces: true, bld: Vec::with_capacity(self.hexes.len()), ..Default::default() };
+        for i in 0..self.hexes.len() {
+            let c = crate::hex::Coord::new((i % self.width as usize) as i16, (i / self.width as usize) as i16);
+            let s = surface(i, self.site(c));
+            b.hexes[i] = s.hex;
+            x.bld.push(s.bld);
+            if s.exits != NO_EXITS {
+                x.exits.push(s.exits);
+            }
+        }
+        b.x6 = Some(std::sync::Arc::new(x));
+        b
+    }
+
+    /// Changes one hex of such a copy.
+    pub(crate) fn put_surface(&mut self, s: Site) {
+        let i = self.index(s.at);
+        self.hexes[i] = s.hex;
+        let x = self.structures();
+        x.bld[i] = s.bld;
+        if let Some(e) = x.exits.get_mut(i) {
+            *e = s.exits;
+        }
+    }
+
+    /// Forgets every structure and keeps the hexes and the exits of roads.
+    pub(crate) fn forget_structures(&mut self) {
+        let Some(x) = &self.x6 else { return };
+        let bare = BoardX6 { bld: Vec::new(), sight: x.sight, spans: Vec::new(), exits: x.exits.clone(), jungle: x.jungle.clone(), surfaces: false };
+        self.x6 = (!bare.exits.is_empty() || !bare.jungle.is_empty()).then(|| std::sync::Arc::new(bare));
+    }
+
+    /// Changes the ground of one hex and where its road leads, on a board without structures. Returns what was there.
+    pub(crate) fn put_ground(&mut self, s: Site) -> Site {
+        let (i, old) = (self.index(s.at), self.site(s.at));
+        debug_assert!(!self.has_bld());
+        if old.hex != s.hex {
+            self.hexes[i] = s.hex;
+        }
+        if old.exits != s.exits && old.exits != NO_EXITS {
+            if let Some(x) = &mut self.x6 { std::sync::Arc::make_mut(x).exits[i] = s.exits; }
+        }
+        old
+    }
+
+    /// The record of hex `c`, to change it. The first call makes the table, after which `has_bld()` is true: only the reader
+    /// of a board that has met a structure, and rules that already asked `has_bld()`, may call it.
+    pub fn bld_mut(&mut self, c: crate::hex::Coord) -> &mut Bld {
+        let i = self.index(c);
+        &mut self.structures().bld[i]
+    }
+
+    /// The whole table, for a key or a print that must tell two boards apart; `None` on a board without structures.
+    #[inline]
+    pub fn structures_of(&self) -> Option<&BoardX6> {
+        self.x6.as_deref()
+    }
+
+    /// The bridges of the board.
+    #[inline]
+    pub fn spans(&self) -> &[Span] {
+        self.x6.as_ref().map_or(&[][..], |x| x.spans.as_slice())
+    }
+
+    /// The same, to change them; as `bld_mut`.
+    pub fn spans_mut(&mut self) -> &mut Vec<Span> {
+        &mut self.structures().spans
+    }
+}
+
 // ---- units ----
 
 x6! {
     MechX6 {
         /// 0 biped, `QUAD`.
         entity_kind: u8,
+        /// Core pp.236-237, 240. Version 1. No fields printed on existing designs.
+        big_version: u8,
+        /// CL current armour, structure, maximum armour, spent slot mask, flooded, fired, hittable slots.
+        center_leg: [u8; 7],
+        /// Pilot, gunner and technical officer. Six hits means dead.
+        crew_hits: [u8; 3],
+        crew_down: u8,
+        crew_pending: u8,
+        crew_new_ko: u8,
+        /// Crew position still at the controls even if everybody loses consciousness.
+        crew_pilot: u8,
+        backup_tech: bool,
+        center_pods: [u8; 2],
         /// A quad's front legs, left and right. Their armour, structure and slots stand in the places of the arms.
         front_leg: [FrontLeg; 2],
         /// Facing of the quad turret relative to the unit's.
         turret_facing: u8,
         turret_locked: u8,
+        /// Where in its hex the unit stands: `bld6::GROUND`, `INSIDE`, `ROOF`, `DECK`, `UNDER`. Not 0 only on a board with structures.
+        stand: u8,
+        /// Levels + 1 of a fall in snow that waits for its avalanche (`terrain6::settle`); 0 outside the resolution of a fall.
+        slide: u8,
+        /// Low 7 bits are the failed target number (0 automatic, at most 99). Bit 7 means rear damage.
+        slide_check: u8,
 
-        /// `ECM_ANGEL`, else 0: `Mech::has_ecm` alone is a Guardian, Clan or Watchdog suite.
+        /// Compact v1 EMP timers and equipment flags. See mek_c::Status.
+        mek_c1: u16,
+        /// Added 28 December 2026: the third bits of its two taser counters, then the emergency coolant system (mek_group_d.rs).
+        /// Older records have none.
+        mek_c2: u8,
+        /// Angel, Nova or EW. Zero is Guardian, Clan or Watchdog.
         ecm_kind: u8,
         /// `SYS_*` bits of systems with a switch. The suite has its bit beside stealth armour; under `ELECTRONICS_OFF` suite and
         /// probe get theirs when they are switched off (`steps6::Question::set`). Without its bit a system is on.
@@ -287,6 +550,8 @@ x6! {
         weap_off: u32,
         /// Heat sinks that are switched off.
         sinks_off: u8,
+        /// Mek A v1. Design, end-phase flags, levels fallen (industrial.rs).
+        mek_a_v1: [u8; 3],
         /// The pilot regained consciousness in this End Phase: no switch in it (Core p.117).
         woke: bool,
 
@@ -301,6 +566,8 @@ x6! {
         structure_half: u8,
         /// `ARMOR_KIND_*`; 0 standard, ferro-fibrous or stealth.
         armor_kind: u8,
+        /// Nonzero on patchwork designs. Only the marked locations use armor_kind.
+        patchwork: u8,
         /// Half a point of armour is used up; bit = armour facing (11).
         armor_half: u16,
         /// Hit this turn; bit = armour facing.
@@ -371,6 +638,17 @@ x6! {
         torpedo_bins: u16,
         /// Core p.37: bins with a half load. Not a design's half-ton bins, whose `shots` say it; bit = bin.
         half_bins: u16,
+        /// Design and surviving equipment reconstructed from the MTF and critical slots.
+        prototype_jets: u8,
+        prototype_sinks: u8,
+        prototype_leg_sinks: u8,
+        /// Bit per side, left then right. An arm mount has no bit.
+        torso_tools: u8,
+        rear_tools: u8,
+        industrial_tsm: bool,
+        jump_booster: u8,
+        tracked: bool,
+        external_cooling: u8,
     }
 }
 pub const QUAD: u8 = 1;
@@ -394,6 +672,8 @@ pub struct PointDefence {
 }
 
 pub const ECM_ANGEL: u8 = 3;
+pub const ECM_EW: u8 = 4;
+pub const ECM_NOVA: u8 = 5;
 
 pub const SYS_STEALTH: u16 = 1;
 pub const SYS_NULL: u16 = 2;
@@ -424,7 +704,7 @@ impl Mech {
     /// A leg, a quad's front legs in the places of the arms included.
     #[inline]
     pub fn is_leg(&self, loc: usize) -> bool {
-        matches!(loc, LOC_LL | LOC_RL) || matches!(loc, LOC_LA | LOC_RA) && self.is_quad()
+        matches!(loc, LOC_LL | LOC_RL) || loc == crate::big_meks::CL && self.is_tripod() || matches!(loc, LOC_LA | LOC_RA) && self.is_quad()
     }
 }
 
@@ -452,6 +732,8 @@ pub const MOUNT_FCS_OFF: u16 = 512;
 /// A launcher with Artemis whose bins were loaded with missiles of more than one kind, whatever is left in them.
 /// Set by `fire6::mark_mixed`; no design of release 0.1.3 has it.
 pub const MOUNT_MIXED_BINS: u16 = 1024;
+/// A standard TSEMP is still spent, but now in its recharge turn.
+pub const MOUNT_RECHARGING: u16 = 128;
 // Bits 11–15 hold the integral munition index (munition6). Keep WeaponX6
 // at four bytes and include the round in the existing state and cache keys.
 pub(crate) const INTEGRAL_SHIFT: u32 = 11;
@@ -461,7 +743,7 @@ impl MountedWeapon {
     /// The outer location of a weapon split between two.
     #[inline]
     pub fn second_loc(&self) -> Option<usize> {
-        self.loc2.map(usize::from)
+        self.loc2.map(|l| usize::from(l.get()))
     }
 }
 impl Mech {
@@ -480,10 +762,13 @@ x6! {
         unjam: bool,
         /// A charge with 1 lances, 2 spikes.
         charge_weapon: u8,
+        /// Where the move ends, as `MechX6::stand`. A careful entry, rolls failed on purpose and ways under bridges are marks of
+        /// the path (`RunPath::careful`, `fails`, `under`).
+        stand: u8,
     }
 }
 impl MoveX6 {
-    /// The end of a move's record: `,u`, `,w<n>`.
+    /// The end of a move's record: `,u`, `,w<n>`; on a board with structures `,p<stand>`.
     pub fn key(&self) -> String {
         let mut k = String::new();
         if self.unjam {
@@ -491,6 +776,9 @@ impl MoveX6 {
         }
         if self.charge_weapon != 0 {
             k.push_str(&format!(",w{}", self.charge_weapon));
+        }
+        if self.stand != 0 {
+            k.push_str(&format!(",p{}", self.stand));
         }
         k
     }
@@ -500,10 +788,25 @@ impl MoveX6 {
 
 x6! {
     DeclarationX6 {
+        /// Visible action outside the Mek projection. An anonymous pass has no declaration.
+        public_action: bool,
+        /// Public indirect fire via a unit outside the Mek roster. Target index + 1 and Core p.70 modifier.
+        outside_target: u8,
+        outside_mod: i8,
+        /// Extended declarations keep the spotter separate from weapons 25 to 28.
+        spotter: u8,
+        /// Core p.64. T1: upper byte is group ordinal, lower byte is target index plus one.
+        targets: [u16; MAX_WEAPONS],
         /// Shots of a rotary autocannon; 0: `single_mask` decides.
         shots: [u8; MAX_WEAPONS],
         /// Bombast laser: 0 not chosen, 1 = 8 points, 2 = 12, 3 = 16.
         level: [u8; MAX_WEAPONS],
+        /// Core p.197. Announced Apollo saturation, one bit per MRM.
+        saturation: u32,
+        /// Arrow launchers already committed in this activation. Their grids are separate.
+        launches: u32,
+        /// Public shot order by mount. Zero for the implicit order, else ranks 1..n.
+        sequence: [u8; MAX_WEAPONS],
         /// Weapons that charge instead of firing.
         charge_mask: u32,
         /// `charge_mask` is the player's choice, 0 included; false = still open.
@@ -515,22 +818,45 @@ x6! {
 impl DeclarationX6 {
     /// Forgets the choices of a weapon that does not fire.
     pub fn clear(&mut self, w: usize) {
-        (self.shots[w], self.level[w]) = (0, 0);
+        let rank = std::mem::take(&mut self.sequence[w]);
+        if rank != 0 {
+            for r in &mut self.sequence {
+                if *r > rank { *r -= 1; }
+            }
+        }
+        self.clear_mode(w);
+    }
+
+    /// A grid shot carries its own rate and level but keeps its rank in the volley.
+    pub fn clear_mode(&mut self, w: usize) {
+        (self.shots[w], self.level[w], self.targets[w]) = (0, 0, 0);
+        self.saturation &= !(1 << w);
     }
 
     /// What stays public when no weapon fires.
     pub const fn without_shots(self) -> Self {
-        Self { charge_mask: self.charge_mask, charge_named: self.charge_named && self.charge_mask != 0, turret: self.turret, ..Self::NONE }
+        Self { public_action:self.public_action, launches:self.launches, sequence:self.sequence, charge_mask: self.charge_mask, charge_named: self.charge_named && self.charge_mask != 0, turret: self.turret, ..Self::NONE }
     }
 
     /// The end of a declaration's record: ` k<weapon>:<shots>,...`, ` g<weapon>:<level>,...`, ` e<mask>`, ` c`, ` q<facing>`.
     pub fn key(&self) -> String {
         let mut k = String::new();
+        if self.public_action { k.push_str(" public1"); }
+        if self.outside_target != 0 { k.push_str(&format!(" spot1:{}:{}", self.outside_target, self.outside_mod)); }
+        if self.spotter != 0 {
+            k.push_str(&format!(" p{}", self.spotter));
+        }
         for (letter, values) in [('k', &self.shots), ('g', &self.level)] {
             let named: Vec<String> = values.iter().enumerate().filter(|(_, &v)| v != 0).map(|(w, v)| format!("{w}:{v}")).collect();
             if !named.is_empty() {
                 k.push_str(&format!(" {letter}{}", named.join(",")));
             }
+        }
+        if self.saturation != 0 { k.push_str(&format!(" sat{:x}", self.saturation)); }
+        if self.launches!=0 { k.push_str(&format!(" a{}",self.launches)); }
+        if self.sequence != [0; MAX_WEAPONS] { k.push_str(&format!(" o{:?}",self.sequence)); }
+        for (w, &group) in self.targets.iter().enumerate().filter(|(_, v)| **v != 0) {
+            k.push_str(&format!(" T1:{w}:{group}"));
         }
         if self.charge_mask != 0 {
             k.push_str(&format!(" e{:x}", self.charge_mask));
@@ -553,12 +879,29 @@ x6! {
         shots: u8,
         /// As `DeclarationX6::level`.
         level: u8,
+        /// What is attacked: 0 the hex, 1 the building or wall in it, 2 the bridge (Core p.135).
+        kind: u8,
+        /// Zero for direct fire, otherwise one plus the public spotter roster index.
+        spotter: u8,
+        /// What the spotter of a structure adds to the target number (Core p.70).
+        spot_mod: i8,
+        /// Clear and ignite are distinct MegaMek targets even at equal coordinates.
+        ignite: bool,
+        /// 0 unsplit, 1 primary side, 2 alternate side, saved at declaration.
+        line: u8,
+        spot_line: u8,
     }
 }
 impl HexAttackX6 {
     /// `+<bin>.<shots>.<level>`, or nothing.
     pub fn key(&self) -> String {
-        if *self == Self::NONE { String::new() } else { format!("+{}.{}.{}", self.bin, self.shots, self.level) }
+        if *self == Self::NONE { return String::new(); }
+        let mut key = format!("+{}.{}.{}", self.bin, self.shots, self.level);
+        if self.kind != 0 { key.push_str(&format!(".{}", self.kind)); }
+        if self.ignite { key.push_str(".ignite"); }
+        if self.line != 0 || self.spot_line != 0 {key.push_str(&format!(".l{}:{}",self.line,self.spot_line));}
+        if self.spotter != 0 { key.push_str(&format!(".s{}", self.spotter-1)); }
+        key
     }
 }
 
@@ -570,10 +913,19 @@ x6! {
         leg: u8,
         /// Location masks for which the blades are extended in a punch, left and right.
         extend: [u8; 2],
+        /// An attack on the structure in an adjacent hex (Core p.135): 1 + the direction to it from the attacker's hex, 0 none.
+        /// One byte, not the hex, so that a declaration stays at 24; `structure` gives the hex.
+        toward: u8,
     }
 }
 impl PhysicalX6 {
-    /// The end of a declaration's record: ` v` active, ` l<leg>`, ` x<left>.<right>`.
+    /// The hex of the structure that a unit at `from` attacks.
+    #[inline]
+    pub fn structure(&self, from: crate::hex::Coord) -> Option<crate::hex::Coord> {
+        (1..=6).contains(&self.toward).then(|| from.neighbor(self.toward - 1))
+    }
+
+    /// The end of a declaration's record: ` v` active, ` l<leg>`, ` x<left>.<right>`, ` h<1-6>` a structure, as `toward`.
     pub fn key(&self) -> String {
         let mut k = String::new();
         if self.active {
@@ -584,6 +936,9 @@ impl PhysicalX6 {
         }
         if self.extend != [0; 2] {
             k.push_str(&format!(" x{}.{}", self.extend[0], self.extend[1]));
+        }
+        if self.toward != 0 {
+            k.push_str(&format!(" h{}", self.toward));
         }
         k
     }
@@ -613,6 +968,31 @@ macro_rules! whole {
     )* };
 }
 whole!(u8 u16 u32);
+
+impl Numbers for i8 {
+    const ZERO: Self = 0;
+    fn put(&self, out: &mut Vec<u64>) {
+        out.push(u64::from(*self as u8));
+    }
+    fn take(&mut self, from: &mut dyn Iterator<Item = u64>) -> bool {
+        from.next().and_then(|v| u8::try_from(v).ok()).map(|v| *self = v as i8).is_some()
+    }
+}
+
+impl Numbers for Option<crate::hex::Coord> {
+    const ZERO: Self = None;
+    fn put(&self, out: &mut Vec<u64>) {
+        if let Some(c) = self {
+            out.extend([c.x as u16 as u64, c.y as u16 as u64]);
+        }
+    }
+    fn take(&mut self, from: &mut dyn Iterator<Item = u64>) -> bool {
+        let xy = (from.next().and_then(|v| u16::try_from(v).ok()), from.next().and_then(|v| u16::try_from(v).ok()));
+        let (Some(x), Some(y)) = xy else { return false };
+        *self = Some(crate::hex::Coord::new(x as i16, y as i16));
+        true
+    }
+}
 
 impl Numbers for bool {
     const ZERO: Self = false;
@@ -681,12 +1061,15 @@ mod tests {
         let size = std::mem::size_of::<Mech>();
         println!("bytes: Mech {size}, its record {}, WeaponDeclaration {}, its record {}, the store in each {} and {}",
             std::mem::size_of::<MechX6>(), std::mem::size_of::<WeaponDeclaration>(), std::mem::size_of::<DeclarationX6>(),
-            std::mem::size_of::<Kept<MechX6>>(), std::mem::size_of::<Kept<DeclarationX6>>());
+            std::mem::size_of::<Kept<MechX6>>(), std::mem::size_of::<OrderStore>());
         // Keep growth of the two hot copies visible on the 64-bit release targets.
         #[cfg(target_pointer_width = "64")]
-        assert!(size <= 1104 && std::mem::size_of::<WeaponDeclaration>() <= 152);
-        // What lies in place fits the padding.
-        assert_eq!((std::mem::size_of::<MoveCandidate>(), std::mem::size_of::<PhysicalDeclaration>()), (32, 24));
+        // FA02 adds eight weapon mounts and four bins, and extends both
+        // declaration arrays and the per-mount rates and levels by eight.
+        // With Group A beside it 1256; measured 28 December 2026: 4% more processor time a move than at 1104 and 152.
+        assert!(size <= 1256 && std::mem::size_of::<WeaponDeclaration>() <= 184);
+        // The route holds 40 MP of actions and backward bits.
+        assert_eq!((std::mem::size_of::<MoveCandidate>(), std::mem::size_of::<PhysicalDeclaration>()), (48, 24));
         assert_eq!(DeclarationX6::NONE.key() + &PhysicalX6::NONE.key() + &MoveX6::NONE.key() + &HexAttackX6::NONE.key(), "");
     }
 

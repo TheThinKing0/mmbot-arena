@@ -76,6 +76,16 @@ pub struct Plan {
     pub quick: u32,
     /// Moves, with `quick`: also the best move into cover, at each range and away from the enemies' backs, for each unit.
     pub extra: bool,
+    /// Quick moves: replace up to two first-cut survivors by neighbours of a strong move.
+    pub refine: bool,
+    /// Quick menu substitutions before the first cut. Scan is the draw size.
+    pub kinds: bool,
+    pub scan: u32,
+    /// Destination pilot (cap, places, parents, variations each). Zero cap visits all.
+    pub hex: Option<[usize; 4]>,
+    /// Fixed movement race. Zero cap means the entire generated legal set.
+    pub sweep: Option<[usize; 3]>,
+    pub sweepmax: u32,
     /// Quick move menu only. Offer one more end per actor for each requested habit.
     pub flank: bool,
     pub arcguard: bool,
@@ -184,7 +194,7 @@ pub const ADD_SPATIAL: u32 = 1024;
 pub const ADD_REACH: u32 = 2048;
 pub const SHIPPED: Plan =
     Plan { vote: false, noroll: false, mirror: false, even: 0, expect: false, luck: 0, ends: 1, keyed: false, moves: None, shots: None, margin: None, deep: 0, quick: 0, extra: false, flank: false, arcguard: false, brawl: false, draft: false, trim: false, settle: false, spread: false, relay: false, heads: false, voice: false, guard: 0, add: 0, scout: 0, muse: 0, reserve: 0, each: 0, volleys: 0, extra_last: false, bare: false, nodrop: false, falls: 0, direct: 0, heat_next: 100,
-           duel: 0, small: 0, final_check: false, swap_hex: 0, redice: false,
+           duel: 0, small: 0, final_check: false, swap_hex: 0, redice: false, refine: false, kinds: false, scan: 0, hex: None, sweep: None, sweepmax: 0,
            network: Network::Off, stage: false, pair: 0, shot: false, turn: false, hole: false, press: 0, out: false, quiet: 0, prone: false, group: false, limit: false };
 
 /// Council's own plan, unless BOT_COUNCIL_PLAN says otherwise. Set to nothing it gives `SHIPPED`, the search of 0.1.2.
@@ -216,6 +226,22 @@ pub fn parse(text: &str) -> Plan {
             "deep" => p.deep = v[0],
             "quick" => p.quick = v[0],
             "extra" => (p.extra, p.extra_last) = (v[0] == 1, v[0] == 2),
+            "refine" => p.refine = v[0] == 1,
+            "kinds" => p.kinds = v[0] == 1,
+            "scan" => p.scan = v[0],
+            "hex" => p.hex = match v.as_slice() {
+                [0] => None,
+                [1] => Some([0, 12, 3, 3]),
+                &[1, cap, take, parents, each] if take > 0 && parents > 0 && each > 0 =>
+                    Some([cap as usize, take as usize, parents as usize, each as usize]),
+                _ => panic!("hex=0, hex=1 or hex=1,cap,places,parents,variations"),
+            },
+            "sweep" => {
+                assert!(v.len() == 3 && v[0] >= v[1] && v[1] >= v[2] && v[2] > 0,
+                        "sweep needs three positive non-increasing widths");
+                p.sweep = Some([v[0] as usize, v[1] as usize, v[2] as usize]);
+            }
+            "sweepmax" => p.sweepmax = v[0],
             "flank" => p.flank = v[0] == 1,
             "arcguard" => p.arcguard = v[0] == 1,
             "brawl" => p.brawl = v[0] == 1,
@@ -275,6 +301,9 @@ pub fn parse(text: &str) -> Plan {
         }
     }
     assert!(p.muse == 0 || p.reserve == 0, "choose one extra proposer");
+    assert!(p.sweep.is_none() || (p.scan == 0 && !p.kinds && !p.refine && p.scout == 0
+        && p.pair == 0 && p.deep == 0 && !p.mirror && !p.draft),
+        "sweep needs its own pilot, cuts and independent dice");
     // The pair grid replaces the candidate list that the proposals' notes index.
     assert!(p.pair == 0 || p.muse == 0 && p.reserve == 0, "pair replaces the list that extra proposers fill");
     assert!(p.keyed || (!p.mirror && p.even == 0 && !p.expect && p.luck == 0 && p.ends == 1 && !p.heads), "matched luck needs dice=1");

@@ -74,47 +74,88 @@ list=$(sed -n 's/^ *"\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manif
 if [ -L "$install_dir/data" ]; then
     fail "$install_dir/data is a link. Remove the link and run this again."
 fi
+number() { sed -n "s/^ *\"$1\": \([0-9]*\),\{0,1\}\$/\1/p" "$manifest"; }
+commit=$(sed -n 's/^ *"commit": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$manifest")
+data_mark=$install_dir/game-data-revision.txt
+pins=$(sed -n 's/^ *"\(data\/[^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manifest" | sed 's#  data/#  #')
+sha256_stdin() {
+    local actual
+    if command -v sha256sum >/dev/null; then actual=$(sha256sum) || return 1
+    else actual=$(shasum -a 256) || return 1
+    fi
+    [ "${actual%% *}" = "$1" ]
+}
+matches_revision() {
+    [ -n "$pins" ] || return 1
+    (
+        cd "$1" || exit 1
+        cr=$(printf '\r')
+        while IFS= read -r pin; do
+            printf '%s\n' "$pin" | sha256_check 2>/dev/null && continue
+            file=${pin#*  }
+            case $file in
+                *.board|*.tileset|*.txt|*.mtf|*.xml)
+                    # A checkout may represent the same text with CRLF.
+                    [ -f "$file" ] &&
+                    (sed "s/$cr\$//" "$file" | sha256_stdin "${pin%% *}") || exit 1 ;;
+                *) exit 1 ;;
+            esac
+        done <<< "$pins"
+    )
+}
 replace_data=0
 if [ -e "$install_dir/data" ] && ! is_game_data "$install_dir/data"; then
     replace_data=1
     [ -n "$game_data" ] ||
     fail "$install_dir/data is not a complete data folder. Move it away and run this again."
 fi
+if is_game_data "$install_dir/data"; then
+    if { [ -f "$data_mark" ] && [ "$(cat "$data_mark")" != "$commit" ]; } ||
+        ! matches_revision "$install_dir/data"; then
+        [ -n "$game_data" ] || [ "$download" = 1 ] || fail "This game data is from a different revision. Choose the data for this kit or download it."
+        replace_data=1
+    fi
+fi
 if [ -n "$game_data" ]; then
     [ -d "$game_data" ] || fail "No such folder: $game_data"
     game_data=$(cd "$game_data" && pwd -P)
     is_game_data "$game_data" || fail "Not an unpacked MegaMek data folder: $game_data"
-elif is_game_data "$install_dir/data"; then
+    matches_revision "$game_data" || fail "This game data is from a different revision. Choose the data for this kit or download it."
+elif [ "$replace_data" = 0 ] && is_game_data "$install_dir/data"; then
     game_data=$install_dir/data
 fi
 
-number() { sed -n "s/^ *\"$1\": \([0-9]*\),\{0,1\}\$/\1/p" "$manifest"; }
-commit=$(sed -n 's/^ *"commit": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$manifest")
 data_files=$(number files) data_bytes=$(number bytes)
 data_url="https://github.com/MegaMek/mm-data/archive/$commit.tar.gz"
 data_size="about $(number download_mb) MB to download, $((data_bytes / 1048576)) MB unpacked"
 
 for bot in queen council; do
-    identity=$(chmod +x "$kit/bots/$platform/$bot" && "$kit/bots/$platform/$bot" --identity) ||
+    program=$kit/bots/$platform/$bot
+    [ -x "$program" ] || chmod +x "$program"
+    identity=$("$program" --identity) ||
         fail "The bot program $bot does not start on this computer."
     echo "  $identity starts"
 done
-
-if [ $check_only = 1 ]; then
-    [ -n "$game_data" ] || fail "Game data not found. Run without --check-only to download it ($data_size), or pass --game-data PATH."
-    echo "CHECK-OK platform=$platform java=$java install_dir=$install_dir"
-    exit 0
-fi
 
 work=
 # Leave interrupted data copies intact, including any previous-data backup.
 trap 'exit 1' INT TERM
 
+swap_data() {
+    if [ "$replace_data" = 1 ]; then mv "$install_dir/data" "$work/previous-data"; fi
+    if ! mv "$1" "$install_dir/data"; then
+        if [ "$replace_data" = 1 ]; then mv "$work/previous-data" "$install_dir/data"; fi
+        exit 1
+    fi
+}
+
 get_game_data() {
+    local base=$install_dir
+    if [ "$check_only" = 1 ]; then base=${TMPDIR:-/tmp}; fi
     command -v curl >/dev/null || fail "curl is needed to download the game data. Install it, or pass --game-data PATH."
-    free=$(df -Pk "$install_dir" | awk 'NR == 2 { print $4 }')
+    free=$(df -Pk "$base" | awk 'NR == 2 { print $4 }')
     [ "$free" -ge $((data_bytes / 1024 * 2)) ] || fail "Not enough free space for the game data ($data_size)."
-    work=$(mktemp -d "$install_dir/get-XXXXXX")
+    work=$(mktemp -d "$base/get-XXXXXX")
     try=1
     # GitHub cannot continue a broken download of this file, so each try starts again.
     until curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 30 \
@@ -130,13 +171,28 @@ get_game_data() {
     bytes=$(find "$new" -type f -exec cat {} + | wc -c | tr -d ' ')
     [ "$count" = "$data_files" ] && [ "$bytes" = "$data_bytes" ] ||
         fail "The game data is incomplete: $count files with $bytes bytes, expected $data_files with $data_bytes."
-    (cd "$new/.." && sed -n 's/^ *"\(data\/[^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\2  \1/p' "$manifest" | sha256_check) ||
-        fail "The game data is not the expected version."
+    matches_revision "$new" ||
+        fail "This game data is from a different revision. Choose the data for this kit or download it."
     is_game_data "$new" || fail "The game data is incomplete."
-    mv "$new" "$install_dir/data"
-    rm -rf "$work"
+    if [ "$check_only" = 0 ]; then swap_data "$new"; fi
+    if [ "$replace_data" = 1 ] && [ "$check_only" = 0 ]; then
+        rm -f "$work/mm-data.tar.gz"
+        rmdir "$work/mm-data-$commit"
+    else
+        rm -rf "$work"
+    fi
     work=
 }
+
+if [ $check_only = 1 ]; then
+    if [ -z "$game_data" ] && [ "$download" = 1 ]; then
+        get_game_data
+    elif [ -z "$game_data" ]; then
+        fail "Game data not found. Run without --check-only to download it ($data_size), or pass --game-data PATH."
+    fi
+    echo "CHECK-OK platform=$platform java=$java install_dir=$install_dir"
+    exit 0
+fi
 
 if [ -z "$game_data" ]; then
     echo "Game data not found. It can be downloaded from MegaMek's public repository:"
@@ -167,15 +223,16 @@ if [ "$game_data" != "$install_dir/data" ]; then
         work=$(mktemp -d "$install_dir/get-XXXXXX")
         cp -RL "$game_data" "$work/data"
         is_game_data "$work/data" || fail "The game data is incomplete."
-        if [ "$replace_data" = 1 ]; then mv "$install_dir/data" "$work/previous-data"; fi
-        if ! mv "$work/data" "$install_dir/data"; then
-            if [ "$replace_data" = 1 ]; then mv "$work/previous-data" "$install_dir/data"; fi
-            exit 1
-        fi
+        matches_revision "$work/data" || fail "This game data is from a different revision. Choose the data for this kit or download it."
+        swap_data "$work/data"
         if [ "$replace_data" = 0 ]; then rmdir "$work"; fi
         work=
     fi
 fi
+[ ! -d "$data_mark" ] || fail "This game data is from a different revision. Choose the data for this kit or download it."
+mark_tmp=$(mktemp "$install_dir/.data-revision-XXXXXX")
+printf '%s\n' "$commit" > "$mark_tmp"
+mv -f "$mark_tmp" "$data_mark"
 # MegaMek reads again only the unit files newer than its list of units, so after an update it would keep the values that
 # the old version worked out. Without the list it makes a new one at the next start.
 # One that came with --game-data goes too: it names the files of the folder it was made in, and every unit would be there twice.

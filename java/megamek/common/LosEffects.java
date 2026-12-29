@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 import jakarta.annotation.Nullable;
+import megamek.common.rules.core.CoreWeather;
 import megamek.client.ui.Messages;
 import megamek.common.board.Board;
 import megamek.common.board.BoardHelper;
@@ -52,6 +53,7 @@ import megamek.common.game.Game;
 import megamek.common.game.IGame;
 import megamek.common.options.OptionsConstants;
 import megamek.common.rolls.TargetRoll;
+import megamek.common.rules.core.CoreBuildings;
 import megamek.common.units.Dropship;
 import megamek.common.units.Entity;
 import megamek.common.units.IBuilding;
@@ -102,7 +104,11 @@ public class LosEffects {
         public boolean targetEntity = true;
         public boolean targetInfantry;
         public boolean targetIsMek;
+        boolean targetIsCoreStructure;
+        private boolean anonymousHex;
         public boolean attackerIsMek;
+        private boolean noAttackerCover;
+        private boolean noTargetCover;
         public boolean attOffBoard;
         public Coords attackPos;
         public Coords targetPos;
@@ -719,6 +725,16 @@ public class LosEffects {
             return los;
         }
 
+        // Core p.135
+        if ((target instanceof Entity other) && CoreBipedBuildings.blocks(game, attacker, other,
+              attackerPosition, targetPosition, boardId)) {
+            LosEffects inside = new LosEffects();
+            inside.blocked = true;
+            inside.hasLoS = false;
+            inside.targetLoc = targetPosition;
+            return inside;
+        }
+
         // Handle Low Atmosphere maps separately
         if (game.getBoard(boardId).isLowAltitude()) {
             return calculateLowAtmosphereLOS(game, attacker, target, attackerPosition, targetPosition, boardId);
@@ -740,6 +756,13 @@ public class LosEffects {
         ai.targetPos = targetPosition;
         ai.targetEntity = target.getTargetType() == Targetable.TYPE_ENTITY;
         ai.targetIsMek = target instanceof Mek;
+        ai.anonymousHex = target.getTargetType() == Targetable.TYPE_HEX_CLEAR
+              || target.getTargetType() == Targetable.TYPE_HEX_IGNITE;
+        ai.noAttackerCover = attacker instanceof Mek a && a.isProne()
+              && Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0;
+        ai.noTargetCover = target instanceof Mek t && t.isProne()
+              && Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0;
+        ai.targetIsCoreStructure = ai.attackerIsMek && CoreBuildingAttacks.isStructureTarget(game, target);
         if (ai.targetEntity) {
             ai.targetId = target.getId();
         }
@@ -873,6 +896,16 @@ public class LosEffects {
             return los;
         }
 
+        // Core p.135
+        if ((target instanceof Entity other) && CoreBipedBuildings.blocks(game, attacker, other,
+              attackerPosition, targetPosition, boardId)) {
+            LosEffects inside = new LosEffects();
+            inside.blocked = true;
+            inside.hasLoS = false;
+            inside.targetLoc = targetPosition;
+            return inside;
+        }
+
         // Handle Low Atmosphere maps separately
         if (game.getBoard(boardId).isLowAltitude()) {
             return calculateLowAtmosphereLOS(game, attacker, target, attackerPosition, targetPosition, boardId);
@@ -894,6 +927,13 @@ public class LosEffects {
         ai.targetPos = targetPosition;
         ai.targetEntity = target.getTargetType() == Targetable.TYPE_ENTITY;
         ai.targetIsMek = target instanceof Mek;
+        ai.anonymousHex = target.getTargetType() == Targetable.TYPE_HEX_CLEAR
+              || target.getTargetType() == Targetable.TYPE_HEX_IGNITE;
+        ai.noAttackerCover = attacker instanceof Mek a && a.isProne()
+              && Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0;
+        ai.noTargetCover = target instanceof Mek t && t.isProne()
+              && Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0;
+        ai.targetIsCoreStructure = ai.attackerIsMek && CoreBuildingAttacks.isStructureTarget(game, target);
         if (ai.targetEntity) {
             ai.targetId = target.getId();
         }
@@ -1375,7 +1415,9 @@ public class LosEffects {
         if (targetInBuilding &&
               Compute.isInBuilding(game,
                     ai.attackAbsHeight - game.getHex(ai.attackPos, ai.boardId).getLevel(),
-                    ai.attackPos, ai.boardId)) {
+                    ai.attackPos, ai.boardId)
+              && !CoreBuildingAttacks.hexesOfOneBuildingBlock(game, game.getEntity(ai.attackerId),
+              game.getEntity(ai.targetId), ai.attackPos, ai.targetPos, ai.boardId)) {
             los.setThruBldg(game.getBoard(ai.boardId).getBuildingAt(in.getFirst()));
             // elevation differences count as building hexes passed through
             los.buildingLevelsOrHexes += (Math.abs((ai.attackAbsHeight - ai.attackHeight) -
@@ -1423,6 +1465,27 @@ public class LosEffects {
         return (attackerAboveWater && ai.targetUnderWater) || (ai.attUnderWater && targetAboveWater);
     }
 
+    /** Core p.56. One keyed bit shared by preview, clients, saves and server. 0 means no choice. */
+    public static int anonymousSide(Game game, int actor, int board, Coords from, Coords at) {
+        if (from.equals(at) || (from.degree(at) % 60 != 30)) {
+            return 0;
+        }
+        var path = Coords.intervening(from, at, true);
+        for (int i = 1; i < path.size() - 2; i += 3) {
+            if (!game.hasBoardLocation(path.get(i), board) || !game.hasBoardLocation(path.get(i + 1), board)) {
+                return 0;
+            }
+        }
+        long key = 0;
+        for (int n : new int[] { game.getCurrentRound(), actor, board, at.getX(), at.getY() }) {
+            key += n + 0x9E3779B97F4A7C15L;
+            key = (key ^ (key >>> 30)) * 0xBF58476D1CE4E5B9L;
+            key = (key ^ (key >>> 27)) * 0x94D049BB133111EBL;
+            key ^= key >>> 31;
+        }
+        return 1 + (int) (key & 1);
+    }
+
     /**
      * Returns LosEffects for a line that passes between two hexes at least once. The rules say that this situation is
      * resolved in favor of the defender.
@@ -1453,7 +1516,9 @@ public class LosEffects {
         if (targetInBuilding &&
               Compute.isInBuilding(game,
                     ai.attackAbsHeight - game.getHex(ai.attackPos, ai.boardId).getLevel(),
-                    ai.attackPos, ai.boardId)) {
+                    ai.attackPos, ai.boardId)
+              && !CoreBuildingAttacks.hexesOfOneBuildingBlock(game, game.getEntity(ai.attackerId),
+              game.getEntity(ai.targetId), ai.attackPos, ai.targetPos, ai.boardId)) {
             los.setThruBldg(game.getBoard(ai.boardId).getBuildingAt(in.getFirst()));
             // elevation differences count as building hexes passed through
             los.buildingLevelsOrHexes += (Math.abs((ai.attackAbsHeight - ai.attackHeight) -
@@ -1644,15 +1709,18 @@ public class LosEffects {
                 long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
                 long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
                 useLeftPath = (left > right) || ((left == right) && (ai.attackerId < ai.targetId));
-                for (int i = 1; i < in.size() - 2; i += 3) {
-                    if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
-                        useLeftPath = false;
-                    } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
-                        useLeftPath = true;
-                    }
-                }
+                useLeftPath = staysOnBoard(game, ai, in, useLeftPath);
                 oneRoute = true;
             }
+        } else if (ai.targetIsCoreStructure) {
+            useLeftPath = staysOnBoard(game, ai, in, CoreBuildingAttacks.isLeftOfBorder(
+                  game.getRoundCount() ^ game.getBuildingSightSeed(), ai.attackerId, ai.targetPos, ai.boardId));
+        }
+        if (ai.attackerIsMek && ai.anonymousHex && !ai.lowAltitude && megamek.common.compute.Compute.hasCannon(game)
+              && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager) {
+            int side = anonymousSide(game, ai.attackerId, ai.boardId, ai.attackPos, ai.targetPos);
+            useLeftPath = side == 1 || (side == 0 && game.hasBoardLocation(in.get(1), ai.boardId));
+            oneRoute = true;
         }
         if (useLeftPath) {
             los.add(totalLeftLos);
@@ -1697,6 +1765,18 @@ public class LosEffects {
             }
         }
         return true;
+    }
+
+    /** Core p.56: sight never passes through a partial hex */
+    private static boolean staysOnBoard(Game game, AttackInfo ai, List<Coords> in, boolean useLeftPath) {
+        for (int i = 1; i < in.size() - 2; i += 3) {
+            if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
+                useLeftPath = false;
+            } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
+                useLeftPath = true;
+            }
+        }
+        return useLeftPath;
     }
 
     /**
@@ -1905,7 +1985,13 @@ public class LosEffects {
             int foliageElev = Terrains.getTerrainElevation(Terrains.FOLIAGE_ELEV,
                   hex.terrainLevel(Terrains.FOLIAGE_ELEV),
                   false);
-            int smokeLevel = Compute.smokeLevelForSight(hex);
+            // Core p.121: no smoke in Wind
+            int smokeLevel = CoreWeather.windy(game.getPlanetaryConditions())
+                  ? Terrain.LEVEL_NONE : Compute.smokeLevelForSight(hex);
+            int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, coords, ai.boardId);
+            if (fireSmokeLevels > 0) {
+                smokeLevel = CoreBuildingAttacks.addLightSmoke(smokeLevel);
+            }
             boolean hasFoliage = (woodsLevel != Terrain.LEVEL_NONE) || (jungleLevel != Terrain.LEVEL_NONE);
 
             if (hasFoliage || smokeLevel != Terrain.LEVEL_NONE) {
@@ -1990,21 +2076,30 @@ public class LosEffects {
                     if (smokeModifier > 0) {
                         los.addInterveningSmoke(coords, smokeModifier);
                     }
-                    Entity attacker = game.getEntity(ai.attackerId);
-                    if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {
-                        los.bapReduceSmoke += smokeModifier;
-                    }
-                    // Check woods/jungle
-                    if ((woodsLevel == 1) || (jungleLevel == 1)) {
-                        los.lightWoods++;
-                        logger.debug("    -> {} counted as LIGHT WOODS (2-level foliage)", coords);
-                    } else if ((woodsLevel == 2) || (jungleLevel == 2)) {
-                        los.heavyWoods++;
-                        logger.debug("    -> {} counted as HEAVY WOODS (2-level foliage)", coords);
+                    los.bapReduceSmoke += probeSmokeReduction(game, ai, coords, smokeModifier);
+                    // Core pp.122, 124. Smoke reaches level two independently.
+                    // Low foliage was already tested at its own elevation above.
+                    if (!smokeCap || (foliageElev != 1)) {
+                        // Check woods/jungle
+                        if ((woodsLevel == 1) || (jungleLevel == 1)) {
+                            los.lightWoods++;
+                            logger.debug("    -> {} counted as LIGHT WOODS (2-level foliage)", coords);
+                        } else if ((woodsLevel == 2) || (jungleLevel == 2)) {
+                            los.heavyWoods++;
+                            logger.debug("    -> {} counted as HEAVY WOODS (2-level foliage)", coords);
+                        }
                     }
                 } else {
                     if (smokeLevel != Terrain.LEVEL_NONE || hasFoliage) {
                         logger.debug("    -> {} 2-level smoke/foliage does NOT affect LOS (below line)", coords);
+                    }
+                    int smokeTop = hexEl + fireSmokeLevels;
+                    if ((fireSmokeLevels > 0) && ((smokeTop > maxUnitHeight)
+                          || ((smokeTop > ai.attackAbsHeight) && attackerAdjacent)
+                          || ((smokeTop > ai.targetAbsHeight) && targetAdjacent))) {
+                        los.lightSmoke++;
+                        los.addInterveningSmoke(coords, 1);
+                        los.bapReduceSmoke += probeSmokeReduction(game, ai, coords, 1);
                     }
                 }
 
@@ -2044,8 +2139,11 @@ public class LosEffects {
 
         // Partial Cover related code
         boolean potentialCover = false;
+        // Core p.135: no cover from the levels of a civilian building; the ground below still covers
+        boolean coreCivilianOnly = (bldg != null) && (bldgEl > 0) && CoreBipedBuildings.active(game)
+              && (CoreBipedBuildings.kind(game, coords, ai.boardId) == CoreBuildings.CIVILIAN);
         // check for target partial cover
-        if (targetAdjacent && ai.targetIsMek) {
+        if (targetAdjacent && ai.targetIsMek && !ai.noTargetCover && !(coreCivilianOnly && (hexEl < ai.targetAbsHeight))) {
             if (los.blocked && partialCover) {
                 los.targetCover = COVER_FULL;
                 potentialCover = true;
@@ -2057,7 +2155,7 @@ public class LosEffects {
             }
         }
         // check for attacker partial (horizontal) cover
-        if (attackerAdjacent && ai.attackerIsMek) {
+        if (attackerAdjacent && ai.attackerIsMek && !ai.noAttackerCover && !(coreCivilianOnly && (hexEl < ai.attackAbsHeight))) {
             if (los.blocked && partialCover) {
                 los.attackerCover = COVER_FULL;
                 potentialCover = true;
@@ -2086,6 +2184,13 @@ public class LosEffects {
         }
 
         return los;
+    }
+
+    /** @return the part of the smoke modifier of this hex that the attacker's active probe ignores */
+    private static int probeSmokeReduction(Game game, AttackInfo ai, Coords coords, int smokeModifier) {
+        Entity attacker = game.getEntity(ai.attackerId);
+        return (attacker != null) && attacker.hasBAP(true)
+              && (ai.attackPos.distance(coords) <= attacker.getBAPRange()) ? smokeModifier : 0;
     }
 
     /**

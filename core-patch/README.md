@@ -1,6 +1,6 @@
 # Core patch: changes to MegaMek's Core Rules
 
-The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 253 small changes. MMBot Arena
+The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 367 small changes. MMBot Arena
 contains all of them, and each is a separate patch file in `fixes/`. They apply under the rules system **Core Rules**.
 Total Warfare games play as before, except for the corrections that say "every rules system".
 
@@ -31,7 +31,7 @@ and `make-patched.sh` do this.
 - 0088: A Mek walking onto the map may enter by a Depth 1 water hex (p. 224)
 - 0101: Ordinary ice costs no extra MP and needs no roll. It adds +1 to rolls made there for other reasons
   (pp. 48, 124, errata v0.2)
-- 0102: Ordinary ice does not break under Meks or melt (p. 124)
+- 0102: Ordinary ice does not break or melt, whatever unit is on it or shoots at it (p. 124)
 - 0104: A failed backward climb keeps the distance moved before it (pp. 63, 115)
 - 0112: A Mek whose gyro is destroyed during its move may still turn one hexside (pp. 46, 98)
 - 0200: A Mek whose MASC or supercharger roll failed is still running this turn (pp. 44-45, 204; new in 0.1.1)
@@ -95,6 +95,12 @@ and `make-patched.sh` do this.
   (pp. 90, 238; new in 0.1.4)
 - 0456: A Mek rolls for its boosters before walking onto the map. If a roll fails, the player plots the run again
   from off the map (pp. 37, 49, 204, 224; new in 0.1.4)
+- 0206: A Mek may walk or jump onto the map through a hex that a friend or an immobile enemy Mek stands in
+  (pp. 48-50, 224; new in 0.2)
+- 0991: The movement window lets the player choose such a hex and move on from it (pp. 48-50, 224; new in 0.2)
+- 0560: A Mek that falls in snow beside a lower hex slides down. Snow also cools a Mek on a roof, but not one inside a
+  building (pp. 103, 121, 125, errata v0.2; new in 0.2)
+- 0968: A swamp costs a tripod 1 more MP, not 2 (p. 127; new in 0.2)
 
 ### Falls and displacement
 
@@ -208,8 +214,10 @@ and `make-patched.sh` do this.
   (p. 238; new in 0.1.4)
 - 0428: On landing after a successful death from above, the total penalty for a damaged heavy-duty gyro is +2
   (pp. 80, 111, 204; new in 0.1.4)
-- 0439: If the target of a death from above is destroyed, a pilot hurt on landing rolls for consciousness before
-  the Physical Attack Phase (pp. 80, 117; new in 0.1.4)
+- 0439: If the target of a death from above is destroyed, the landing belongs to the Ranged Attack Phase. A pilot hurt in
+  both makes one Consciousness Roll, at the end of that phase (pp. 80, 117; new in 0.1.4, changed in 0.2)
+- 0590: A charge or death from above fails if its target has been moved out of its hex. The charger stays where it is.
+  The jumper falls 2 levels in the hex it aimed at (pp. 78, 80, 114; new in 0.2)
 - 0450: A death from above ignores the cover penalty for Depth 1 water but does no damage on a hit to a standing
   quad's leg (pp. 80, 238; new in 0.1.4)
 - 0453: On a quad's Kick Location Table, 1-3 hits a right leg from the front or rear and a front leg from either
@@ -218,11 +226,17 @@ and `make-patched.sh` do this.
   own damage on the raised shield arm before checking spikes (pp. 78, 89, 194-196; new in 0.1.4)
 - 0465: Spikes cannot break twice or on a hit reduced to zero. Half a pip of damage counts for spikes and lance
   checks (pp. 90, 194, 196, 201-202, 205; new in 0.1.4)
+- 0962: Tripod crews and superheavy targets modify charges, deaths from above and other physical attacks as Core says
+  (pp. 236, 240; new in 0.2)
+- 0964: Physical attacks at a superheavy Mek use its own table for different levels. A superheavy attacker reaches as
+  far as any Mek (pp. 77, 240; new in 0.2)
+- 0840: A successful death from above adds its +2 to the separate roll for unusual gravity (pp. 79-80, 121; new in 0.2)
 
 ### Ranged attacks
 
 - 0005: Indirect fire ignores the target's partial cover, except cover from water or a building (p. 66)
-- 0006: The spotter is named together with the indirect attack and no longer has to act first (pp. 62, 70)
+- 0006: The spotter is named together with the indirect attack and no longer has to act first. Any
+  unit of the same player that MegaMek lets spot can be named (pp. 62, 70, 145)
 - 0054: An Ultra autocannon with one round left may make an aimed shot (pp. 70, 182-183)
 - 0060: A round allotted to an anti-missile system counts as fired at once, also if its bin then explodes (pp. 95, 206)
 - 0090: An anti-missile system needs a round for each missile attack it engages (pp. 72, 206)
@@ -248,6 +262,10 @@ and `make-patched.sh` do this.
 - 0229: The expected damage of guided missiles looks for ECM at their target, not at an unrelated unit. Anti-missile
   systems choose their targets by it, under every rules system (pp. 192, 200, 206; new in 0.1.1)
 - 0194: Night has no effect on Meks: no modifier, no MP, no rolls (p. 121; new in 0.1.2)
+- 0591: At night conventional infantry cannot attack at long range or spot past its medium range, unless it has the
+  implant "Sensory Implants (IR/EM Optical)" (p. 121; new in 0.2)
+- 0592: All players see a minefield that is laid during play. Only fields placed before the game are hidden
+  (p. 156; new in 0.2)
 - 0195: Fog and blowing sand add 1 to every ranged attack and do nothing else. At the start of the Ranged Attack Phase each
   Mek makes a sensor check to ignore this for the turn. An active probe ignores it within its range (pp. 113, 121; new in
   0.1.2)
@@ -284,6 +302,44 @@ and `make-patched.sh` do this.
   once (p. 194; new in 0.1.4)
 - 0575: The nearest visible friendly Mek with an enemy Nemesis pod on the line of fire draws the missiles. Ties are
   random. A miss ends the attack (p. 194; new in 0.1.4)
+- 0960: A prone superheavy Mek is two levels tall (p. 240; new in 0.2)
+- 0961: A prone superheavy Mek gets no partial cover (p. 240; new in 0.2)
+- 0965: Woods, jungle and smoke of two levels cover a superheavy Mek (p. 240; new in 0.2)
+- 0966: A superheavy tripod's technical officer spots without a modifier (pp. 203, 236; new in 0.2)
+
+### Artillery
+
+- 0470: A cannon miss scatters half its margin of failure, stopping at the edge of the firing arc (pp.
+  155, 181-182; new in 0.2)
+- 0471: A blast reaches Meks at the level struck, one level above or tall enough to reach it. Use the normal hit table
+  (pp. 73, 181-182, 197; new in 0.2)
+- 0473: A cannon clears mines in the hit hex on 5 or more. Roll once per player who laid mines there (p. 156; new in 0.2)
+- 0572: Artillery cannons follow the ordinary rules for indirect fire and cannot make aimed shots (pp. 62, 70, 183, 200,
+  248; new in 0.2)
+- 0474: A missed Arrow IV scatters by the range it was launched from and stops at the edge of the firing arc (pp. 156,
+  182; new in 0.2)
+- 0573: An artillery cannon keeps the target, line of sight and spotter it was declared with (pp. 56-57, 62, 64, 66, 70,
+  72-74, 122-123, 181, 183, 238-239; new in 0.2)
+- 0475: A homing Arrow IV deals its blast to the target's hex, also on a miss. Anti-missile systems cannot engage it
+  (pp. 182, 190; new in 0.2)
+- 0476: A Nemesis pod beside the target can draw a homing Arrow IV (p. 194; new in 0.2)
+- 0477: Meks launch Arrow IV with every type of ammunition in the Ranged Attack Phase. At 18 hexes or more the missile
+  lands a turn later, and the target hex stays secret until then. A refused launch gives its player the reason (p. 182;
+  new in 0.2)
+- 0478: The cannon's attack announcement omits the ammunition bin (pp. 56, 61-62, 72; new in 0.2)
+- 0479: Every attack is resolved in a method of its own, so that a test can watch it. It changes no rule (pp. 72-74,
+  181-183, 190-191; new in 0.2)
+- 0480: A spotter for a distant Arrow IV no longer gives the target hex away (p. 182; new in 0.2)
+- 0481: Arrow IV takes the ordinary modifiers for a prone or spotting attacker (pp. 67, 70, 182; new in 0.2)
+- 0482: A blast damages a building once. A shot at the hex hits units inside. A shot at a rooftop unit hits those
+  on the roof (pp. 135-136, 181-183, 190; new in 0.2)
+- 1230: Smoke and Inferno Arrow IV change the terrain after all attacks of the phase. Heavy smoke thins in the End Phase
+  of the next turn and is gone a turn later (pp. 86, 121, 124, 182, 190-191; new in 0.2)
+- 1231: The player chooses the spotter for an Arrow IV at a hex out of sight (pp. 62, 70, 182; new in 0.2)
+- 1233: The blast of a homing Arrow IV is centered on the hex of the designated target (pp. 182, 190, 194; new in 0.2)
+- 1234: An Arrow IV's target hex and a unit always count as two targets for the penalty on a second target (pp. 64, 182;
+  new in 0.2)
+- 1232: Tests of every Arrow IV ammunition. It changes no rule (pp. 182, 190-191; new in 0.2)
 
 ### Damage and critical hits
 
@@ -318,6 +374,11 @@ and `make-patched.sh` do this.
   (pp. 90, 191-192, 204-205, 207; new in 0.1.4)
 - 0468: With a torso-mounted cockpit, reroll hits on a missing head. Rear kicks on quads transfer to rear armor.
   Shields cannot stop fall damage (pp. 77-81, 86-90, 115, 195-196, 203, 238-239; new in 0.1.4)
+- 0963: Ammunition that shares one critical slot explodes once (pp. 96, 107, 240; new in 0.2)
+- 0841: With Floating Criticals the second roll chooses the location, and a 2 there means the torso. A raised shield
+  takes the critical hit for what it covers (pp. 95, 196; new in 0.2)
+- 1000: A weapon split between the center and one side torso keeps working when damage from the other, destroyed side
+  torso passes into the center (pp. 88-89, 99, 184; new in 0.2)
 
 ### Heat
 
@@ -363,6 +424,127 @@ and `make-patched.sh` do this.
   (pp. 70, 124; new in 0.1.1)
 - 0407: The map menu lets a Mek fire at woods or jungle to set the hex on fire without the Tactical Operations fire
   option (p. 123; new in 0.1.4)
+- 1002: Low foliage and heavy smoke in one hex between attacker and target count together once, not the foliage twice
+  (pp. 57, 122, 124; new in 0.2)
+
+### Weather and temperature
+
+- 1006: Core rain, snowfall, wind and extreme temperatures add no attack modifier. At setup, rain turns open ground to mud
+  and snowfall covers it with snow. Both prevent fires. Wind from a light gale through a storm adds 1 to
+  piloting rolls outside buildings, requires a roll after each jump and clears smoke. Each level of heat or cold
+  changes a Mek's heat by 2 and its rolls against heat by 1. Fire, extreme heat and weapon hits together add at most 15
+  heat a turn. Heat dries up water and clears ice and snow; cold freezes water.
+  The lobby shows Normal, Cold 1-3 or Heat 1-3 beside the temperature
+  (pp. 79-80, 103-107, 120-125; new in 0.2)
+
+### Buildings and bridges
+
+- 0500: A building follows its Core class, Light to Hardened: its Threshold, Destroy Check, roof support, and the forced
+  or careful entry of a Mek. Before, Total Warfare's construction factor counted (pp. 66, 130-137; new in 0.2)
+- 0501: Castle Brian buildings: no Mek forces its way in, and only 21 points or more from one attacker can bring one
+  down (pp. 130-135; new in 0.2)
+- 0502: Any entry or damage destroys a civilian building (pp. 130, 132, 135-136; new in 0.2)
+- 0503: A civilian building gives no partial cover. A shot that hits a leg through it destroys it (p. 135; new in 0.2)
+- 0504: A jump may end in a civilian building or go through one that is too high to clear. It destroys that building
+  (pp. 79, 132, 224; new in 0.2)
+- 0505: A building is attacked and destroyed hex by hex (pp. 135, 137; new in 0.2)
+- 0506: A Mek pushed or charged into a wall makes the wall take a Destroy Check. If the wall holds, the Mek stays and
+  may fall one level more (pp. 114, 131, 134; new in 0.2)
+- 0507: A Mek can walk between a roof and the top of a wall (pp. 131, 134; new in 0.2)
+- 0508: A bridge carries weight classes, not tons. A Mek too heavy for it makes it take a Destroy Check (pp. 53, 131,
+  134-135, 137; new in 0.2)
+- 1224: Vehicles and infantry never overload a bridge (p. 131; new in 0.2)
+- 0509: Prepares the later building fixes. It changes no rule by itself (pp. 53, 131, 135-136; new in 0.2)
+- 0510: The collapse of a burning building puts the fire out (p. 136; new in 0.2)
+- 0511: Each hex of a bridge is attacked like a building of its class (pp. 53, 131, 135; new in 0.2)
+- 0512: A bridge falls as a whole once more than half of its hexes are gone. A Mek below it takes the damage of one
+  level (pp. 53, 58, 66, 131, 137; new in 0.2)
+- 0513: Only a Mek that moves or is moved onto a roof or bridge tests its support, not one that stands or falls there
+  (pp. 131, 134-135; new in 0.2)
+- 0514: Gravity changes the damage of a collapse. The damage counts as a fall and as physical (pp. 121, 136-137; new in
+  0.2)
+- 0515: At phase end, piloting rolls come before collapses. A Mek rolls once per phase for 20 points of damage (pp. 78, 110, 113-114, 131, 136-137; new in 0.2)
+- 0516: A Mek displaced into a building lands at ground level. A fall inside one is a fall of no levels (pp. 113-116,
+  132-133, 137; new in 0.2)
+- 0517: Deaths from above, domino effects and falls follow the wall rule of 0506 too (pp. 80, 114, 116, 131; new in 0.2)
+- 0518: A Mek inside a building can be charged if the charger may enter the hex (pp. 66, 78, 132-136; new in 0.2)
+- 0519: A Mek in a Level 1 building can be the target of a death from above. After an attack at a Mek on a roof the
+  attacker lands on the roof (pp. 50, 76, 79-80, 135-136; new in 0.2)
+- 0520: Buildings have no basements for Meks (pp. 130-137; new in 0.2)
+- 0521: A Mek may start the game inside a building or on its roof, whatever its weight class. A civilian building is
+  destroyed (pp. 131-134; new in 0.2)
+- 0522: A Mek inside a building can be pushed. The pusher follows it in by a forced entry (pp. 83, 132-134, 136; new in
+  0.2)
+- 0523: A club that hits the legs of a Mek in a Level 1 building strikes the building (p. 136; new in 0.2)
+- 0524: Meks cross level roofs and wall tops as pavement. They can go down one level moving forward. They cannot climb
+  onto a roof from the ground (pp. 46-47, 131, 134-135; new in 0.2)
+- 0525: Ground movement into a building ends inside, whatever the climb mode (pp. 46, 132; new in 0.2)
+- 0526: New buttons for a careful entry, and for failing an entry roll on purpose (p. 133; new in 0.2)
+- 0527: A Mek that falls on its way in fails the entry roll. One that survives a collapse may go on with the MP it has
+  left (pp. 46, 133; new in 0.2)
+- 0528: Crossing the roof of a burning building gives 2 heat (pp. 102, 124, 136; new in 0.2)
+- 0529: A Mek can walk between a roof and the deck of a bridge (pp. 53, 131, 134; new in 0.2)
+- 0530: A jump out of a building cannot start through a wall or bridge, or end inside a civilian building (pp. 131-132;
+  new in 0.2)
+- 0531: No basement is rolled when a Mek enters a building (pp. 130-137; new in 0.2)
+- 0532: A building burns once the heat dealt to it in a phase reaches the value of its class for each level. No option
+  and no roll are needed (pp. 73, 121, 123, 131, 135-136, 184, 192, errata v0.2; new in 0.2)
+- 0533: Plasma weapons deal buildings the damage and heat they deal Meks (pp. 135-136, 189; new in 0.2)
+- 0534: Heat destroys a civilian building (pp. 130, 135-136; new in 0.2)
+- 0535: A burning building heats Meks inside and on the roof in the turn the fire starts (pp. 102-103, 124, 136; new in
+  0.2)
+- 0536: Fire does not weaken a building (pp. 123-124, 135-136; new in 0.2)
+- 0537: Cluster and rapid-fire weapons score their largest result against a building at any range (pp. 73, 135; new in
+  0.2)
+- 0538: A building hex between two Meks in the same building blocks their line of sight (pp. 58, 135; new in 0.2)
+- 0539: The side of a line of sight to a building along a hex border is random, and the same for the whole turn (p. 56;
+  new in 0.2)
+- 0540: A burning building holds light smoke up to two levels above its roof (pp. 124, 135-136; new in 0.2)
+- 0541: An attack to ignite a building also damages it (pp. 123, 135; new in 0.2)
+- 0542: Swarm and improved ATM missiles at a Mek inside lose no damage to the building (p. 136; new in 0.2)
+- 0543: Damage from any unit counts towards a Destroy Check, except from infantry, which never damages a building. Walls
+  follow their class (pp. 131, 135, 146; new in 0.2)
+- 0544: A bridge without a class is Medium (p. 53; new in 0.2)
+- 0545: Walking onto the map into a building needs a forced entry (pp. 131-133, 224; new in 0.2)
+- 0546: Charges, pushes, deaths from above and displacement treat roofs, wall tops and bridges alike (pp. 78, 83, 131,
+  134-135; new in 0.2)
+- 0547: A careful entry may use the Running MP of MASC and a supercharger (pp. 133, 204; new in 0.2)
+- 0548: The building rules cover quads, which count as one weight class lighter on a roof or bridge (pp. 130-137,
+  238-239, errata v0.2; new in 0.2)
+- 0549: Indirect fire uses building cover. The building absorbs no damage meant for the Mek (pp. 70, 136, 193; new in 0.2)
+- 0561: Tests of sand and a building in one hex. It changes no rule (pp. 47, 122, 133; new in 0.2)
+- 0562: A burning bridge heats Meks on it and below it, and smokes (pp. 47, 53, 124, 136, 192; new in 0.2)
+- 0563: A Mek that fails a backward climb into a building stays outside, and the building makes no Destroy Check (pp.
+  46, 113, 133; new in 0.2)
+- 0564: A death from above cannot reach a Mek under a bridge (pp. 53, 79, 131, 136; new in 0.2)
+- 0565: Hangars and fortresses follow their printed class, and gun emplacements the wall rules (pp. 130-131; new in 0.2)
+- 0566: Rough, rubble or woods in a building hex add their cost and their rolls to those of the entry (pp. 47, 113,
+  132-134, errata v0.2; new in 0.2)
+- 0567: For punches and kicks, a Level 1 building gives +1 only if the hit table includes legs (pp. 66, 76, 136, 239;
+  new in 0.2)
+- 0568: The class of a bridge is read from the map before MegaMek converts it (p. 53; new in 0.2)
+- 0569: Tests of where a Mek lands that falls with a roof and misses the one below. It changes no rule (pp. 113-116,
+  137; new in 0.2)
+- 0570: Units other than Meks keep MegaMek's basements (pp. 131-137; new in 0.2)
+- 0571: Entering a burning bridge gives 2 heat at any height (pp. 53, 102, 136; new in 0.2)
+- 0578: A Mek that lands on a bridge in a death from above or follows a push tests its support once, after the target
+  has left (pp. 53, 80, 131, 134-135; new in 0.2)
+- 0579: A direct hit on a leg behind a civilian building destroys it even without damage. A hit on a quad's leg in a
+  Level 1 building strikes the building (pp. 50-51, 66, 70, 80, 125, 135-136, 239; new in 0.2)
+- 0580: Wind does not affect a Mek inside a building (pp. 111, 121, 133; new in 0.2)
+- 0581: Tests that count the dice of charges, deaths from above and wall entries. It changes no rule (pp. 78, 80,
+  131-136; new in 0.2)
+- 0582: A Mek cannot punch or kick the building it stands in (pp. 76, 135, 146; new in 0.2)
+- 0583: A Mek can turn before it jumps out of a building that is taller than its Jumping MP (p. 132; new in 0.2)
+- 0584: Armor that a map gives a building does not keep a Mek out (pp. 130-133; new in 0.2)
+- 0585: A destroyed building leaves only rubble in its hex (p. 135; new in 0.2)
+- 0586: A jump onto the map over a building counts as coming from outside (pp. 132, 224; new in 0.2)
+- 0587: A unit on top of a wall cannot see into the building beside it (pp. 131, 135; new in 0.2)
+- 0967: Tripods and superheavy Meks follow the building rules. A superheavy always fails a forced entry, and only a
+  building as tall as the Mek hides it (pp. 236, 240-241; new in 0.2)
+- 0588: A Narc or iNarc beacon can be fired at a Mek inside a building (pp. 188, 193; new in 0.2)
+- 0589: A Mek that fails the roll of a domino effect falls before the building or wall it is pushed into collapses
+  (pp. 114, 137; new in 0.2)
 
 ### Equipment
 
@@ -400,6 +582,8 @@ and `make-patched.sh` do this.
   can still shoot at torpedoes (pp. 127, 206; new in 0.1.4)
 - 0576: While a charge or death from above is pending, the attacker cannot start charging a PPC capacitor or bombast
   laser (pp. 61, 78-79, 185, 188; new in 0.1.4)
+- 1004: The critical hits of a failed MASC or supercharger survive saving and loading before the Mek has moved
+  (p. 204; new in 0.2)
 
 ### Turns and the server
 
@@ -430,12 +614,19 @@ and `make-patched.sh` do this.
 
 ## Known limits
 
-Buildings keep MegaMek's rules.
+With a non-Mek in either possible blast, MegaMek handles the whole cannon shot, including mine clearance.
+
+Units other than Meks keep MegaMek's rules at buildings, except that their damage counts by class. The choice of a hex for a
+missed fall and the order of a collapse after a displacement follow our reading where the book is silent (0515, 0516).
 
 MegaMek can still show an ECM range while a Null-Signature or Void-Signature System is on (0403).
 
 The questions about sight lines and displacement after a death from above are off by default (0440-0442).
 Even when enabled, the sight line question is skipped with simultaneous fire, double-blind play or the Tactical
 Operations sight and cover options.
+
+Without board setup, weather leaves the ground unchanged. Sleet, hail, ice storms, lightning storms and
+tornadoes keep MegaMek's own effects. Core temperature and wind through storm strength still count. Hover vehicles
+and VTOLs keep MegaMek's movement in wind (1006).
 
 The lobby checks special ammunition when choosing a loadout. A Mek loaded from a file keeps its ammunition (0457).

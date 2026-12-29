@@ -1,7 +1,8 @@
 // Public layout 9 movement input. Unit, pair and board encoders from w2-judge;
 // movement rows follow layout 9 of the training data.
 use super::*;
-use bot_sim::{los, mech::{Mech, MoveMode, MAX_AMMO_BINS, MAX_WEAPONS}};
+use bot_sim::{los, mech::{Mech, MoveMode}};
+use bot_sim::mek_b_records::{OLD_BINS, OLD_WEAPONS};
 use std::sync::Arc;
 
 pub const BASE: usize = 130;
@@ -29,7 +30,7 @@ pub fn set_roster(r: impl Into<Arc<Roster>>) { ROSTER.with(|x| *x.borrow_mut() =
 /// Expected damage at each of RANGES against a target that gives +3, all weapons and as many as the unit can cool.
 fn profile(m: &Mech) -> Profile {
     let mut out = [[0f32; 10]; 2];
-    let cooling = (f32::from(m.base_cooling()) - 5.0 * f32::from(m.engine_hits)).max(0.0);
+    let cooling = (f32::from(m.base_cooling()) - f32::from(m.engine_heat())).max(0.0);
     for (k, &d) in RANGES.iter().enumerate() {
         let mut guns: Vec<(f32, f32)> = (0..m.num_weapons as usize).filter(|&w| m.weapon_ready(w)).filter_map(|w| {
             let t = m.weapons[w].wtype;
@@ -100,13 +101,13 @@ fn unit(r: &Roster, s: &PublicState, i: usize, v: &mut Vec<f32>) {
     v.push(b(s.order.contains(&i)));
     assert!(v.len() - start <= UNIT);
     v.resize(start + UNIT, 0.0);
-    for w in 0..MAX_WEAPONS {
+    for w in 0..OLD_WEAPONS {
         if w >= m.num_weapons as usize { v.extend([0.0; GUN]); continue; }
         let x = &m.weapons[w];
         v.extend([1.0 + x.wtype as u8 as f32, x.loc.into(), b(x.rear_mounted), b(m.weapon_ready(w)), b(x.destroyed), b(x.ac_damaged), b(x.has_artemis_iv), b(x.has_apollo),
             if x.wtype.spec().uses_ammo { m.ammo_for(x.wtype).min(200).into() } else { -1.0 }, 0.0]);
     }
-    for k in 0..MAX_AMMO_BINS {
+    for k in 0..OLD_BINS {
         if k >= m.num_ammo as usize { v.extend([0.0; BIN]); continue; }
         let a = &m.ammo[k];
         v.extend([1.0 + a.wtype as u8 as f32, a.munition as u8 as f32, a.loc.into(), a.shots.into(), b(a.destroyed)]);
@@ -137,7 +138,7 @@ pub fn hexes(b: &bot_sim::hex::Board) -> Vec<u8> {
     let mut v = Vec::with_capacity(b.hexes.len() * HEX);
     for h in &b.hexes {
         v.extend([(i16::from(h.elevation) + 100) as u8, h.woods, h.water, h.ice.map_or(255, |x| x), h.rough.into(), h.road.into(), h.building_class, h.building_height, h.fire,
-            h.smoke, h.haze, h.rubble.into(), h.swamp.into(), h.sand.into(), h.mud.into(), h.low.into(), h.pit.into(), h.magma, h.acid.into()]);
+            h.smoke, h.haze, h.rubble.into(), h.swamp.into(), h.sand.into(), h.mud.into(), h.low.into(), h.recorded_flags(b.floating_crits), h.magma, h.acid.into()]);
     }
     v
 }
@@ -146,6 +147,9 @@ pub fn hexes(b: &bot_sim::hex::Board) -> Vec<u8> {
 // data9 groups the two sides contiguously. Preserve the simulator's indices for
 // all combat calculations and translate only the rows and links on the wire.
 pub fn encode(v: &PublicState, menu: &[(usize, MoveCandidate)]) -> Result<Vec<f32>, &'static str> {
+    if v.mechs.iter().any(|m| m.num_weapons as usize > OLD_WEAPONS || m.num_ammo as usize > OLD_BINS) {
+        return Err("wide Mek requires a wider movement model input");
+    }
     let r = ROSTER.with(|x| x.borrow().clone()).ok_or("muse needs BOT_MUSE and a public roster")?;
     let mut order: Vec<_> = (0..v.mechs.len()).collect();
     order.sort_by_key(|&i| v.mechs[i].team);

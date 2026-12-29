@@ -1,0 +1,117 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3851,9 +3851,9 @@ class MovePathHandler extends AbstractTWRuleHandler {
+             Hex curHex = getGame().getBoard(curBoardId).getHex(curPos);
+ 
+             // when first entering a building, we need to roll what type
+-            // of basement it has
++            // of basement it has. Only Meks skip this roll under Core.
+             if (isOnGround && curHex.containsTerrain(Terrains.BUILDING)
+-                  && (EntryRules.type(getGame(), entity, curPos) == 0)) {
++                  && (!(entity instanceof Mek) || !CoreStructureDamage.covers(getGame(), curPos, curBoardId))) {
+                 IBuilding bldg = getGame().getBoard(curBoardId).getBuildingAt(curPos);
+                 if (bldg.rollBasement(curPos, getGame().getBoard(curBoardId), gameManager.getMainPhaseReport())) {
+                     gameManager.sendChangedHex(curPos);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreEntryWithoutBasementTest.java
+@@ -0,0 +1,100 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.MMRandom;
++import megamek.common.compute.Compute;
++import megamek.common.enums.MoveStepType;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.130-137 know no basements: a Mek entering a building skips the roll */
++class CoreEntryWithoutBasementTest {
++
++    private static final int BASEMENT_ROLL = 2111;
++    /** A QuadVee of 60 tons, Running 6 */
++    private static final String BOREAS = "Boreas C";
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private boolean rollsForABasement(String rules, String unit) {
++        h = new CoreBuildingsHarness(rules, CoreBuildingsHarness.CLEAR, CoreBuildingsHarness.building(4, 2),
++              CoreBuildingsHarness.CLEAR);
++        Entity entity = h.unit(unit, 1, 0, 3, 0, 0);
++        // The other rolls of MegaMek's building rules do not matter here
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        h.move(entity, MoveStepType.FORWARDS);
++        return h.gameManager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == BASEMENT_ROLL);
++    }
++
++    @Test
++    void aTankStillNeedsTheBasementRoll() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CoreBuildingsHarness.CLEAR,
++              CoreBuildingsHarness.building(4, 2), CoreBuildingsHarness.CLEAR);
++        Entity tank = megamek.testUtilities.MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        tank.setId(1);
++        tank.setOwner(h.game.getPlayer(0));
++        h.game.addEntity(tank);
++        tank.setPosition(CoreBuildingsHarness.hex(3));
++        tank.setFacing(0);
++        tank.setSecondaryFacing(0);
++        tank.setDeployed(true);
++        tank.setClimbMode(false);
++        h.game.setupTeams();
++        Compute.setRNG(MMRandom.R_DEFAULT);
++        h.move(tank, MoveStepType.FORWARDS);
++        assertTrue(h.gameManager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == BASEMENT_ROLL));
++    }
++
++    @Test
++    void aQuadVeeUnderCoreRules() {
++        assertFalse(rollsForABasement(OptionsConstants.RULES_CORE, BOREAS));
++    }
++
++    @Test
++    void totalWarfareKeepsTheRoll() {
++        assertTrue(rollsForABasement(OptionsConstants.RULES_TW, BOREAS));
++        h.close();
++        assertTrue(rollsForABasement(OptionsConstants.RULES_TW, CoreBuildingsHarness.WOLVERINE));
++    }
++}

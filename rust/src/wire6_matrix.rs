@@ -197,7 +197,7 @@ fn roundtrip_all_24_items() {
                 let history = reply.replacen("PHYS", "PDECL", 1);
                 let row = history.split('\t').collect::<Vec<_>>();
                 if !wire6_take(&row, &mut s.meta, &mut s.six).unwrap() { s.meta.push(fields(&history)); }
-                d.x6 = wire6_struck(&s, 0, &s.units[0]);
+                d.x6 = wire6_struck(&s, 0, &s.units[0]).unwrap();
                 assert_eq!(d.x6.active, active);
                 assert_eq!(write(&s, d), reply);
             }
@@ -240,7 +240,7 @@ fn admit5_charge_menu_and_answer() {
         let choice = mv.x6().charge_weapon;
         kinds.insert(choice);
         let expected = if choice != 0 { format!("\tV6 w={choice}") } else { String::new() };
-        assert_eq!(wire6_move(mv), expected);
+        assert_eq!(wire6_move(&snap("MOVE", ms.clone(), &[], &[]), 0, mv), Ok(expected));
         assert!(!routes(&b, &ms, 0, mv).is_empty());
         assert!(charge_dfa::forecast(&b, &ms, 0, mv).is_some());
     }

@@ -11,7 +11,7 @@ use crate::{fire6::HexShot, x6::HexAttackX6};
 /// May this weapon attack a hex?
 #[inline]
 pub fn hex_weapon(sw: EquipmentSwitches, w: WeaponType) -> bool {
-    crate::special6::igniter(sw, w) || sw.on(HEX_SHOTS) && !w.is_tag()
+    crate::area6::cannon(w) || crate::special6::igniter(sw, w) || sw.on(HEX_SHOTS) && !w.is_tag() && !crate::arrow6::launcher(w) && w != WeaponType::MekTaser
 }
 
 /// Rounds of a shot at a hex, its own bin first and all of one munition; returns how many there were.
@@ -53,7 +53,7 @@ pub fn order(m: &Mech, a: &HexAttack, all: &mut WeaponDeclaration) -> Result<Hex
 
 /// Resolves the shot of a weapon that heats nothing: its heat, ammunition, arm or leg and attack roll. `before`: the unit as
 /// the phase began, since the shot may already have emptied its capacitor.
-pub fn fire(m: &mut Mech, before: &Mech, a: &HexAttack, tn: i32, rng: &mut Rng) {
+pub fn fire_on(board: &Board, m: &mut Mech, before: &Mech, a: &HexAttack, tn: i32, rng: &mut Rng) {
     let w = a.w_idx;
     let weapon = m.weapons[w];
     let spec = crate::special6::declared(before, w, a.x6().level);
@@ -75,6 +75,7 @@ pub fn fire(m: &mut Mech, before: &Mech, a: &HexAttack, tn: i32, rng: &mut Rng) 
         }
     }
     spend(m, w);
+    crate::mek_b_weapons::extra_heat(m, w, rng);
     crate::special6::discharge(m, w);
     m.weapon_heat_this_turn = m.weapon_heat_this_turn.saturating_add(spec.heat.saturating_mul(shots));
     crate::cooling6::note_shot(m);
@@ -86,6 +87,8 @@ pub fn fire(m: &mut Mech, before: &Mech, a: &HexAttack, tn: i32, rng: &mut Rng) 
     }
     if !spec.is_streak {
         let roll = i32::from(rng.roll_2d6());
+        crate::mek_c::check_shot(board, m, w, roll, rng);
+        if crate::mek_b_weapons::misfire(board, m, w, roll, rng) { return; }
         if crate::ac6::rolls_for_jam(m, w, shots) {
             crate::ac6::jam(m, w, roll, shots);
         }
@@ -107,7 +110,8 @@ pub(crate) fn end_heat(board: &Board, m: &Mech, d: &WeaponDeclaration) -> i32 {
             .filter(|&w| d.x6().charge_mask >> w & 1 != 0 && m.mount(w).flags & crate::mech::MOUNT_CAPACITOR != 0)
             .count() as i32 * 5;
     let rhs = i32::from(m.x6().rhs == crate::cooling6::RHS_DESTROYED && (d.weapon_mask | d.secondary_weapon_mask) != 0);
-    crate::cooling6::balance(board, m, crate::fire_smoke::outside(board, m).0, fired + held + rhs)
+    let leak = i32::from(crate::mek_group_d::coolant_damaged(m) && (d.weapon_mask | d.secondary_weapon_mask) != 0);
+    crate::cooling6::balance(board, m, crate::fire_smoke::outside(board, m).0, fired + held + rhs + leak)
 }
 
 /// One way to fire a weapon at a hex.
@@ -143,7 +147,7 @@ fn ways(m: &Mech, k: usize, w: usize) -> Vec<Way> {
         for shots in rates {
             let n = if shots == 0 { rapid_fire_shots(m, w, false) } else { shots };
             for level in levels.clone() {
-                let x6 = HexAttackX6 { bin, shots, level };
+                let x6 = HexAttackX6 { bin, shots, level, ..Default::default() };
                 let heat = usize::from(spec.heat + 3 * level.saturating_sub(1)) * usize::from(n);
                 out.push(Way { k, x6, heat, gain: dump_gain(m, w, bin, n) });
             }
@@ -233,14 +237,15 @@ fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, spotter: boo
     let mask = taken.iter().fold(mask, |b, a| b | 1 << a.w_idx);
     let warm = if m.has_tsm && end < TSM_HEAT { tsm_gain(mechs, m) } else { 0.0 };
     let free: Vec<usize> = (0..m.num_weapons as usize)
-        .filter(|&w| (mask | d.x6().charge_mask) & (1u32 << w) == 0 && hex_weapon(board.switches, m.weapons[w].wtype) && m.weapon_ready(w))
+        .filter(|&w| (mask | d.x6().charge_mask) & (1u32 << w) == 0 && !crate::area6::cannon(m.weapons[w].wtype)
+            && hex_weapon(board.switches, m.weapons[w].wtype) && m.weapon_ready(w))
         .collect();
     let all: Vec<Way> = free.iter().enumerate().flat_map(|(k, &w)| ways(m, k, w)).collect();
     if warm <= 0.0 && all.iter().all(|x| x.gain <= 0.0) {
         return Vec::new();
     }
 
-    let front = |c: Coord| crate::quad6::in_forward_arc(m, d.posture(), c);
+    let front = |c: Coord| crate::mek_turrets::front(m, d, c);
     // One of the targets is in the forward arc already, or it must be the primary one (Core p.64).
     let led = d.weapon_mask != 0 && front(mechs[d.target_idx].pos) || d.secondary_target_idx.is_some_and(|t| front(mechs[t].pos))
         || d.weapon_mask == 0 && taken.first().is_some_and(|a| front(a.hex));
@@ -250,7 +255,7 @@ fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, spotter: boo
     for dx in -3i16..=3 {
         for dy in -3i16..=3 {
             let c = Coord::new(m.pos.x + dx, m.pos.y + dy);
-            if !board.in_bounds(c) || !(1..=3).contains(&m.pos.distance(c)) || ignitable(board.get(c))
+            if !board.in_bounds(c) || !(1..=3).contains(&m.pos.distance(c)) || ignitable(board.get(c)) || crate::bldburn6::owns_hex(board, c)
                 || mechs.iter().any(|u| u.alive && u.pos == c)
                 || taken.iter().any(|a| a.hex == c) || mask != 0 && front(c) && !led
             {

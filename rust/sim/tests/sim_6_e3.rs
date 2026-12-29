@@ -111,13 +111,13 @@ fn the_second_launcher_takes_the_other_bin() {
         &[(WeaponType::LRM10, Munition::ArtemisIv, 1), (WeaponType::LRM10, Munition::Standard, 12)]);
     a.weapons[..2].iter_mut().for_each(|w| w.has_artemis_iv = true);
     fire6::mark_mixed(&mut a);
-    let (b, mut ms) = field(a, 10);
+    let (mut b, mut ms) = field(a, 10);
     let mut d = shoot(3);
     fire6::settle(&b, &ms, &mut d);
     assert_eq!((d.weapon_mask, d.bin[0], d.bin[1]), (3, 0, 1));
     assert_eq!(fire6::announced(&ms[0], &d)[..2], [0, 1]);
     assert_eq!([0, 1].map(|w| fire6::altered(&ms[0], w, d.bin[w]).is_some()), [false, true], "the second is not guided");
-    combat::resolve_weapon_phase(&b, &mut ms, &[d], &mut Rng::new(1));
+    combat::resolve_weapon_phase(&mut b, &mut ms, &[d], &mut Rng::new(1));
     assert_eq!((ms[0].ammo[0].shots, ms[0].ammo[1].shots), (0, 11));
 }
 
@@ -201,10 +201,10 @@ fn a_settled_volley_can_be_paid() {
 #[test]
 fn two_guns_fire_two_munitions() {
     for seed in 0..50 {
-        let (b, mut ms) = field(two_guns(10, 10), 7);
+        let (mut b, mut ms) = field(two_guns(10, 10), 7);
         let mut d = shoot(3);
         (d.bin[0], d.bin[1]) = (0, 1);
-        combat::resolve_weapon_phase(&b, &mut ms, &[d], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[d], &mut Rng::new(seed));
         assert_eq!((ms[0].ammo[0].shots, ms[0].ammo[1].shots), (9, 9));
         assert_eq!(ms[0].weapon_heat_this_turn, 6);
     }

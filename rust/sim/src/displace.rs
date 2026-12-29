@@ -1,6 +1,8 @@
 //! Displacement (Core p.113), domino effects (p.114), accidental falls from above (p.116) and pushes (p.83).
 use crate::armour6::{HitClass, Source};
-use crate::combat::{apply_fall, apply_fall_arc, prob_2d6, roll_psr_at, PhysTable};
+use crate::bld6::{self, Place};
+use crate::bldhit6::{aloft, arrival, put, target_mod};
+use crate::combat::{apply_fall, apply_fall_arc, prob_2d6, PhysTable};
 use crate::hex::{opposite_facing, Board, Coord};
 use crate::los::Arc;
 use crate::mech::{Mech, MoveMode, LOC_LA, LOC_RA};
@@ -13,8 +15,11 @@ use crate::move_rules::{count, C_DODGE, C_DOMINO, C_FALL_ABOVE, C_OFF_MAP, C_TRA
 pub enum Displaced {
     /// The unit is in the new hex (it may have fallen there).
     Moved,
-    /// The hex is prohibited (three or more levels up): nothing moved.
+    /// The hex is prohibited: nothing moved.
     Prohibited,
+    /// A wall or Castle Brian did not let it in (Core pp.131, 134): nothing moved. If the unit stays where it is, a
+    /// fall by the roll of the action that displaced it counts one level more; if it leaves by another hex, not (BLD-C2).
+    Held,
     /// The unit was destroyed (off the map, or at the trapped end of a chain).
     Destroyed,
 }
@@ -24,15 +29,32 @@ fn level(board: &Board, c: Coord) -> i32 {
     i32::from(board.get(c).floor_elevation())
 }
 
+/// The level the unit stands on.
 #[inline]
-fn occupant(mechs: &[Mech], c: Coord, except: usize) -> Option<usize> {
-    (0..mechs.len()).find(|&j| j != except && mechs[j].pos == c && occupies_ground(&mechs[j]))
+fn stands(board: &Board, m: &Mech) -> i32 {
+    i32::from(bld6::floor(board, m))
+}
+
+/// Falls in snow are held for the avalanche (Core p.125).
+#[inline]
+fn slides(board: &Board) -> bool {
+    board.switches.on(crate::equipment_switches::AVALANCHE)
+}
+
+#[inline]
+pub(crate) fn occupant(board: &Board, mechs: &[Mech], at: Place, except: usize) -> Option<usize> {
+    (0..mechs.len()).find(|&j| j != except && occupies_ground(&mechs[j]) && bld6::same_place(board, bld6::place(&mechs[j]), at))
 }
 
 /// Core p.79: a DFA attacker in the air occupies no hex until it lands.
 #[inline]
 pub fn occupies_ground(m: &Mech) -> bool {
-    m.alive && m.walk_on == 0 && !(m.charge.is_some() && crate::attack_rules::on(crate::attack_rules::AIRBORNE_HOLDS_NO_HEX)
+    m.alive && m.walk_on == 0 && !in_air(m)
+}
+
+#[inline]
+pub(crate) fn in_air(m: &Mech) -> bool {
+    (m.charge.is_some() && crate::attack_rules::on(crate::attack_rules::AIRBORNE_HOLDS_NO_HEX)
         && crate::charge_dfa::airborne(m))
 }
 
@@ -42,7 +64,7 @@ pub fn remaining_points(m: &Mech) -> f32 {
     (m.armor.iter().map(|&x| u32::from(x)).sum::<u32>() + m.internal.iter().map(|&x| u32::from(x)).sum::<u32>()) as f32
 }
 
-fn destroy(m: &mut Mech, off_map: bool) {
+pub(crate) fn destroy(m: &mut Mech, off_map: bool) {
     m.alive = false;
     count(if off_map { C_OFF_MAP } else { C_TRAPPED });
 }
@@ -51,49 +73,73 @@ fn destroy(m: &mut Mech, off_map: bool) {
 /// the new hex, `None` for no roll. `chain`: part of a domino chain, so a prohibited hex destroys it (p.114).
 /// `immediate`: roll consciousness now, not at the end of the phase.
 #[allow(clippy::too_many_arguments)]
-pub fn displace(board: &Board, mechs: &mut [Mech], unit: usize, dir: u8, psr: Option<i32>, chain: bool, immediate: bool, rng: &mut Rng) -> Displaced {
+pub fn displace(board: &mut Board, mechs: &mut [Mech], unit: usize, dir: u8, psr: Option<i32>, chain: bool, immediate: bool, rng: &mut Rng) -> Displaced {
     let from = mechs[unit].pos;
     let to = from.neighbor(dir);
-    if crate::ground::lost(board, to) {
+    let impassable = board.in_bounds(to) && board.get(to).impassable;
+    if !impassable && crate::ground::lost(board, to) {
         destroy(&mut mechs[unit], true);
         return Displaced::Destroyed;
     }
-    let drop = level(board, from) - level(board, to);
-    if drop <= -3 {
+    let stand = arrival(board, &mechs[unit], to);
+    let drop = stands(board, &mechs[unit]) - i32::from(bld6::floor_at(board, to, stand));
+    let high = impassable || drop <= -3;
+    if high || crate::bldhit6::withstands(board, to, stand, rng) {
         if chain {
             destroy(&mut mechs[unit], false);
             return Displaced::Destroyed;
         }
-        return Displaced::Prohibited;
+        return if high { Displaced::Prohibited } else { Displaced::Held };
     }
-    if let Some(v) = occupant(mechs, to, unit) {
+    if let Some(v) = occupant(board, mechs, (to, stand), unit) {
         if drop >= 2 {
             fall_from_above(board, mechs, unit, v, from, immediate, rng);
+            crate::bldhit6::settle(board, mechs, to, immediate, rng);
             return if mechs[unit].alive { Displaced::Moved } else { Displaced::Destroyed };
         }
         domino(board, mechs, unit, v, dir, immediate, rng);
     }
-    mechs[unit].pos = to;
+    put(&mut mechs[unit], (to, stand));
     (mechs[unit].stuck, mechs[unit].held_prone) = (false, false);
     if drop < 2 {
-        crate::ground::shoved(board, &mut mechs[unit], false, immediate, rng);
+        // BLD-C4: a deck or roof that gives way takes the unit down at once, and no other roll follows (Core pp.134-135).
+        if crate::bldfall6::support(board, mechs, unit, immediate, rng) {
+            return if mechs[unit].alive { Displaced::Moved } else { Displaced::Destroyed };
+        }
+        if !aloft(board, &mechs[unit]) {
+            crate::ground::shoved(board, &mut mechs[unit], false, immediate, rng);
+        }
     }
     if drop >= 2 {
+        if slides(board) {
+            crate::terrain6::blame(&mechs[unit], 0, rng); // p.114: automatic
+        }
         apply_fall(board, &mut mechs[unit], drop as u8, immediate, rng);
+        // The fall comes first (p.137), then what the unit fell onto is weighed.
+        if !crate::terrain6::settle(board, mechs, unit, immediate, rng) {
+            crate::bldfall6::support(board, mechs, unit, immediate, rng);
+        }
     } else if wet_leg(board, &mut mechs[unit], immediate, rng) {
         // a bare leg flooded in the Movement Phase: the unit fell at once
     } else if let Some(modifier) = psr {
-        let m = mechs[unit];
-        if m.alive && !m.prone && !roll_psr_at(board, &m, to, modifier, rng) {
-            apply_fall(board, &mut mechs[unit], 0, immediate, rng);
+        if !bld6::READ.rolls_before_collapse {
+            crate::bldhit6::settle(board, mechs, to, immediate, rng);
         }
+        let m = mechs[unit];
+        if m.alive && !m.prone && !crate::industrial::check(board, &mut mechs[unit], to, modifier, rng) {
+            apply_fall(board, &mut mechs[unit], 0, immediate, rng);
+            crate::terrain6::settle(board, mechs, unit, immediate, rng);
+        }
+    }
+    if psr.is_some() {
+        crate::bldhit6::settle(board, mechs, to, immediate, rng);
     }
     Displaced::Moved
 }
 
 /// Domino effect (Core p.114): `intruder` enters, or lies in, `target`'s hex, travelling in direction `dir`. Moves
 /// the target out or destroys it; the caller then places the intruder.
-pub fn domino(board: &Board, mechs: &mut [Mech], intruder: usize, target: usize, dir: u8, immediate: bool, rng: &mut Rng) {
+pub fn domino(board: &mut Board, mechs: &mut [Mech], intruder: usize, target: usize, dir: u8, immediate: bool, rng: &mut Rng) {
     count(C_DOMINO);
     let _ = intruder;
     let t = mechs[target];
@@ -101,12 +147,28 @@ pub fn domino(board: &Board, mechs: &mut [Mech], intruder: usize, target: usize,
     let origin = here.neighbor(opposite_facing(dir));
     // A prone unit does not roll to avoid a fall (p.51) and cannot dodge (p.114).
     let standing = !t.prone;
-    let passed = standing && roll_psr_at(board, &t, here, 0, rng);
+    let passed = standing && crate::industrial::check(board, &mut mechs[target], here, 0, rng);
+    let cause = if slides(board) { crate::terrain6::failed_roll(&t, rng) } else { 0 };
     if passed {
         let options = dodge_options(board, mechs, target, origin);
         if let Some(x) = dodge_choice(board, mechs, target, dir, &options) {
-            mechs[target].pos = x;
-            crate::ground::shoved(board, &mut mechs[target], false, immediate, rng);
+            let stand = crate::bldhit6::dodge_stand(board, &mechs[target], x).unwrap_or(bld6::GROUND);
+            put(&mut mechs[target], (x, stand));
+            if stand == bld6::INSIDE {
+                let b = board.bld(x);
+                if b.class == bld6::CIVILIAN || !crate::industrial::check(board, &mut mechs[target], x, 1, rng)
+                    && crate::bldfall6::destroy_check(b, 0, rng) {
+                    if immediate { crate::bldfall6::come_down(board, mechs, x, rng); }
+                    else { crate::bldfall6::collapse(board, mechs, x, false, rng); }
+                }
+            }
+            if crate::bldfall6::support(board, mechs, target, immediate, rng) {
+                count(C_DODGE);
+                return;
+            }
+            if !aloft(board, &mechs[target]) {
+                crate::ground::shoved(board, &mut mechs[target], false, immediate, rng);
+            }
             wet_leg(board, &mut mechs[target], immediate, rng);
             count(C_DODGE);
             return;
@@ -114,8 +176,14 @@ pub fn domino(board: &Board, mechs: &mut [Mech], intruder: usize, target: usize,
     }
     let r = displace(board, mechs, target, dir, None, true, immediate, rng);
     if r == Displaced::Moved && standing && !passed && mechs[target].alive && !mechs[target].prone {
+        if slides(board) {
+            crate::terrain6::blame(&mechs[target], cause, rng);
+        }
         apply_fall(board, &mut mechs[target], 0, immediate, rng);
+        crate::terrain6::settle(board, mechs, target, immediate, rng);
     }
+    let there = mechs[target].pos;
+    crate::bldhit6::settle(board, mechs, there, immediate, rng);
 }
 
 /// Hexes a domino target may dodge into (Core p.114): directly forward or backward; standing and mobile; legal, empty
@@ -133,14 +201,25 @@ pub fn dodge_options(board: &Board, mechs: &[Mech], target: usize, origin: Coord
             continue;
         }
         let x = t.pos.neighbor(if back { opposite_facing(t.facing) } else { t.facing });
-        if !board.in_bounds(x) || x == origin || occupant(mechs, x, target).is_some() {
+        if !board.in_bounds(x) || x == origin {
+            continue;
+        }
+        let Some(stand) = crate::bldhit6::dodge_stand(board, t, x) else { continue };
+        if occupant(board, mechs, (x, stand), target).is_some() {
+            continue;
+        }
+        if stand != bld6::GROUND || t.x6().stand != bld6::GROUND {
+            // `dodge_stand` has asked for the step
+            if !back || crate::bldhit6::dodges_back(board, t, (x, stand), restricted) {
+                out.push(x);
+            }
             continue;
         }
         let (a, b) = (board.get(t.pos), board.get(x));
-        if back && !reverse_allowed(a, b, restricted) {
+        if back && !reverse_allowed(board, (t.pos, a), (x, b), restricted) {
             continue;
         }
-        if ordinary_step(a, b, max_elev, t).is_none() {
+        if ordinary_step(board, (t.pos, a), (x, b), max_elev, t).is_none() {
             continue;
         }
         out.push(x);
@@ -156,22 +235,30 @@ pub fn dodge_choice(board: &Board, mechs: &[Mech], target: usize, dir: u8, optio
     }
     let t = &mechs[target];
     let pts = remaining_points(t);
-    let loss_at = |x: Coord| {
+    let loss_at = |at: Place| {
         let mut h = *t;
-        h.pos = x;
+        put(&mut h, at);
         pts * push_off_danger(board, mechs, target, &h)
     };
     let y = t.pos.neighbor(dir);
-    let forced = if crate::ground::lost(board, y) || level(board, y) - level(board, t.pos) >= 3 {
+    let there = if board.has_bld() && board.in_bounds(y) { arrival(board, t, y) } else { bld6::GROUND };
+    let forced = if crate::ground::lost(board, y) || board.get(y).impassable || i32::from(bld6::floor_at(board, y, there)) - stands(board, t) >= 3 {
         pts
     } else {
-        let drop = level(board, t.pos) - level(board, y);
+        let drop = stands(board, t) - i32::from(bld6::floor_at(board, y, there));
         let fall = if drop >= 2 { crate::armour6::fall(t, f32::from(t.fall_damage())) * (drop + 1) as f32 } else { 0.0 };
-        fall + if occupant(mechs, y, target).is_some() { 0.0 } else { loss_at(y) }
+        fall + if occupant(board, mechs, (y, there), target).is_some() { 0.0 } else { loss_at((y, there)) } + crate::bldhit6::displaced_loss(board, t, dir)
     };
     let mut best: Option<(f32, Coord)> = None;
     for &x in options {
-        let l = loss_at(x);
+        let stand = crate::bldhit6::dodge_stand(board, t, x).unwrap_or(bld6::GROUND);
+        let mut l = loss_at((x, stand));
+        if stand == bld6::INSIDE {
+            let mut entering = *t;
+            put(&mut entering, (x, stand));
+            let failed = 1.0 - prob_2d6(i32::from(t.piloting) + entering.psr_forecast_mod() + 1);
+            l += failed * crate::bldcalc6::p_check(board.bld(x), 0) * crate::bldcalc6::crash_loss(board, mechs, &entering);
+        }
         if l < forced && best.is_none_or(|b| l < b.0) {
             best = Some((l, x));
         }
@@ -181,17 +268,25 @@ pub fn dodge_choice(board: &Board, mechs: &[Mech], target: usize, dir: u8, optio
 
 /// Accidental fall from above (Core p.116): `faller` drops two or more levels from `from` onto `target`, at base 7
 /// modified by the target's movement and its hex's terrain.
-fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usize, from: Coord, immediate: bool, rng: &mut Rng) {
+fn fall_from_above(board: &mut Board, mechs: &mut [Mech], faller: usize, target: usize, from: Coord, immediate: bool, rng: &mut Rng) {
     count(C_FALL_ABOVE);
     let here = mechs[target].pos;
-    let levels = (level(board, from) - level(board, here)).max(0) as u8;
     let t = mechs[target];
-    let tn = 7 + t.earned_tmm() + i32::from(board.get(here).shelter(t.prone));
+    let high = stands(board, &mechs[faller]);
+    let low = stands(board, &t);
+    let levels = (high - low).max(0) as u8;
+    // Core p.136: the building around a unit is a terrain modifier.
+    let cover = if board.has_bld() {
+        i32::from(crate::bldsight6::target_cover(board.site(here), t.x6().stand, t.prone)) + crate::bldsight6::hidden_mod(board, &t)
+    } else {
+        i32::from(board.get(here).shelter(t.prone))
+    };
+    let tn = 7 + t.earned_tmm() + cover;
     if i32::from(rng.roll_2d6()) >= tn {
-        let hex = board.get(here);
+        let depth = crate::bldsight6::water(board, &t);
         let height = if t.prone { 1 } else { 2 };
         let mut dmg = u32::from(mechs[faller].tonnage).div_ceil(10) * (i32::from(levels) - height).max(1) as u32;
-        let submerged = hex.water >= 2 || (hex.water >= 1 && t.prone);
+        let submerged = depth >= 2 || (depth >= 1 && t.prone);
         if submerged {
             dmg /= 2;
         }
@@ -200,11 +295,27 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
         while rem > 0 && mechs[target].alive {
             let grp = rem.min(5);
             rem -= grp;
-            let (loc, rear, tac) = crate::quad6::physical_location(&mechs[target], table, Arc::Front, rng);
+            let (loc, rear, tac) = crate::quad6::physical_location(board, &mechs[target], table, Arc::Front, rng);
             crate::melee6::dropped_on(board, &mut mechs[target], loc, rear, grp, HitClass::of(Source::Fall), tac, immediate, rng);
         }
-        mechs[faller].pos = here;
+        let slid = crate::terrain6::settle(board, mechs, target, immediate, rng);
+        put(&mut mechs[faller], (here, t.x6().stand));
         apply_fall_arc(board, &mut mechs[faller], levels, immediate, rng, Some(Arc::Rear));
+        let gone = crate::terrain6::settle(board, mechs, faller, immediate, rng);
+        if board.has_bld() {
+            // Core p.114: a destroyed unit is not displaced; p.135: the other one is out of the hex before a roof is weighed.
+            if mechs[target].alive && !slid {
+                let ways = crate::bldfall6::legal_ways(board, mechs, target, here);
+                crate::bldfall6::push_out(board, mechs, target, ways, immediate, rng);
+            }
+            if !gone {
+                crate::bldfall6::support(board, mechs, faller, immediate, rng);
+            }
+            return;
+        }
+        if slid {
+            return; // an avalanche has taken the target out of the hex
+        }
         // The target moves to a random neighbouring legal hex, even if prone, and rolls at +2.
         if crate::attack_rules::on(crate::attack_rules::DESTROYED_NOT_DISPLACED) && !mechs[target].alive {
             // Core p.114: a destroyed unit is not displaced
@@ -227,7 +338,7 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
         }
         let legal: Vec<Coord> = (0..6u8)
             .map(|d| here.neighbor(d))
-            .filter(|&n| board.in_bounds(n) && level(board, n) - level(board, here) < 3 && occupant(mechs, n, target).is_none()
+            .filter(|&n| board.in_bounds(n) && !board.get(n).impassable && level(board, n) - low < 3 && occupant(board, mechs, (n, bld6::GROUND), target).is_none()
                 && !crate::equipment_rules::advance_excluded(n))
             .collect();
         if legal.is_empty() {
@@ -237,21 +348,27 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
             return;
         }
         let n = legal[rng.gen_range(legal.len())];
-        let drop = level(board, here) - level(board, n);
+        let drop = low - level(board, n);
         mechs[target].pos = n;
         if drop >= 2 {
             apply_fall(board, &mut mechs[target], drop as u8, immediate, rng);
+            crate::terrain6::settle(board, mechs, target, immediate, rng);
         } else {
             let tm = mechs[target];
-            if tm.alive && !tm.prone && !roll_psr_at(board, &tm, n, 2, rng) {
+            if tm.alive && !tm.prone && !crate::industrial::check(board, &mut mechs[target], n, 2, rng) {
                 apply_fall(board, &mut mechs[target], 0, immediate, rng);
+                crate::terrain6::settle(board, mechs, target, immediate, rng);
             }
         }
     } else {
+        if board.has_bld() {
+            crate::bldhit6::fall_beside(board, mechs, faller, here, from, high, immediate, rng);
+            return;
+        }
         // Miss: an adjacent hex as close as possible to the hex it fell from, empty ones first.
         let mut near: Vec<Coord> = (0..6u8)
             .map(|d| here.neighbor(d))
-            .filter(|&n| board.in_bounds(n) && n != from)
+            .filter(|&n| board.in_bounds(n) && !board.get(n).impassable && n != from)
             .collect();
         if crate::game_rules::on(crate::game_rules::PLAYER_CHOICES) {
             // At most 2 levels up, an occupied hex only if its occupant can be displaced on, never the hex fallen
@@ -276,19 +393,20 @@ fn fall_from_above(board: &Board, mechs: &mut [Mech], faller: usize, target: usi
             return;
         };
         let closest: Vec<Coord> = near.into_iter().filter(|n| n.distance(from) == best).collect();
-        let empty: Vec<Coord> = closest.iter().copied().filter(|&n| occupant(mechs, n, faller).is_none()).collect();
+        let empty: Vec<Coord> = closest.iter().copied().filter(|&n| occupant(board, mechs, (n, bld6::GROUND), faller).is_none()).collect();
         let pool = if empty.is_empty() { closest } else { empty };
         let n = pool[rng.gen_range(pool.len())];
         if board.get(n).pit {
             destroy(&mut mechs[faller], true);
             return;
         }
-        let levels = (level(board, from) - level(board, n)).max(0) as u8;
-        if let Some(v) = occupant(mechs, n, faller) {
+        let levels = (high - level(board, n)).max(0) as u8;
+        if let Some(v) = occupant(board, mechs, (n, bld6::GROUND), faller) {
             domino(board, mechs, faller, v, here.direction_to(n), immediate, rng);
         }
         mechs[faller].pos = n;
         apply_fall(board, &mut mechs[faller], levels, immediate, rng);
+        crate::terrain6::settle(board, mechs, faller, immediate, rng);
     }
 }
 
@@ -305,7 +423,7 @@ pub(crate) fn wet_leg(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rn
 /// True if `m`, standing, would have a bare leg flooded in hex `at` (Core p.127).
 pub fn bare_leg_floods_at(board: &Board, m: &Mech, at: Coord) -> bool {
     crate::attack_rules::on(crate::attack_rules::SUBMERSION_FLOODS) && !m.prone && board.in_bounds(at) && board.get(at).water > 0
-        && crate::quad6::bare_leg(m)
+        && !(board.has_bld() && crate::bldhit6::upper(arrival(board, m, at))) && crate::quad6::bare_leg(m)
 }
 
 /// Target number of a push, or `None` if it is not legal (Core pp.77, 83): both arms present and unfired, a standing
@@ -329,18 +447,19 @@ pub fn push_to_hit(board: &Board, attacker: &Mech, target: &Mech) -> Option<i32>
             return None;
         }
     }
-    if attacker.pos.neighbor(attacker.facing) != target.pos {
+    if attacker.pos.neighbor(attacker.facing) != target.pos || attacker.is_tripod() && !crate::quad6::in_forward_arc(attacker,attacker.torso_twist,target.pos) {
         return None;
     }
-    if board.get(attacker.pos).floor_elevation() != board.get(target.pos).floor_elevation() {
+    if bld6::floor(board, attacker) != bld6::floor(board, target) {
         return None;
     }
-    let tn = i32::from(attacker.piloting) - 1 + attacker.sensor_physical_mod()
+    let tn = i32::from(attacker.piloting) - 1 + attacker.sensor_physical_mod() + attacker.industrial_attack_mod() + attacker.physical_mod(target)
         + attacker.attacker_move_mod()
         + i32::from(attacker.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + target.tmm()
         + crate::probe::target_cover(board, attacker, target)
-        + i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && board.get(target.pos).water == 1)
+        + target_mod(board, target, false)
+        + i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && crate::bldsight6::water(board, target) == 1)
         + 2 * shoulders_out(attacker)
         + crate::gear6::both_arms_mod(attacker);
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }
@@ -352,28 +471,37 @@ fn shoulders_out(m: &Mech) -> i32 {
     [(0usize, LOC_LA), (1, LOC_RA)].iter().filter(|&&(arm, loc)| m.arm_shoulder_hit[arm] || (hb && m.hull_breached(loc))).count() as i32
 }
 
-/// Resolve a push that hit (Core p.83): the target moves away, the attacker enters the vacated hex without spending
-/// MP. If the displacement is prohibited nobody moves, but the target still rolls.
-pub fn resolve_push(board: &Board, mechs: &mut [Mech], attacker: usize, target: usize, rng: &mut Rng) {
+/// Resolve a push that hit (Core p.83): the target is displaced away from the attacker, rolls a PSR
+/// (modifier 0) or falls in the hex it was forced into; the attacker moves into the vacated hex
+/// without spending MP. Prohibited displacement: nobody moves, the target still rolls in place. True: a wall held it.
+pub fn resolve_push(board: &mut Board, mechs: &mut [Mech], attacker: usize, target: usize, rng: &mut Rng) -> bool {
     let from = mechs[target].pos;
+    let held = bld6::place(&mechs[target]);
     let dir = mechs[attacker].pos.direction_to(from);
     // Core pp.83, 113: the pushed 'Mech rolls at the end of the phase, with the modifiers of the phase's damage. A
     // domino roll is immediate.
     let at_end = crate::attack_rules::on(crate::attack_rules::PUSH_ROLL_AT_END);
     // the pusher's advance hex is left out of a fallen-on 'Mech's draw
     match crate::equipment_rules::with_advance(from, || displace(board, mechs, target, dir, if at_end { None } else { Some(0) }, false, false, rng)) {
-        Displaced::Prohibited => {
+        r @ (Displaced::Prohibited | Displaced::Held) => {
             let t = mechs[target];
-            if !at_end && t.alive && !t.prone && !roll_psr_at(board, &t, t.pos, 0, rng) {
-                apply_fall(board, &mut mechs[target], 0, false, rng);
+            let held = r == Displaced::Held;
+            if !at_end && t.alive && !t.prone && !crate::industrial::check(board, &mut mechs[target], t.pos, 0, rng) {
+                apply_fall(board, &mut mechs[target], held.into(), false, rng);
+                crate::terrain6::settle(board, mechs, target, false, rng);
             }
+            held
         }
         Displaced::Moved | Displaced::Destroyed => {
-            if mechs[attacker].alive && occupant(mechs, from, attacker).is_none() {
+            let there = mechs[target].pos;
+            crate::bldhit6::conclude(board, mechs, there, !at_end || bld6::READ.rolls_before_collapse, rng);
+            if mechs[attacker].alive && occupant(board, mechs, held, attacker).is_none()
+                && !crate::bldhit6::follow(board, mechs, attacker, held, rng) {
                 mechs[attacker].pos = from;
                 crate::ground::shoved(board, &mut mechs[attacker], false, false, rng);
                 crate::combat::immerse(board, &mut mechs[attacker]);
             }
+            false
         }
     }
 }
@@ -392,7 +520,7 @@ pub fn push_off_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> 
             continue;
         }
         let h = pos.neighbor(opposite_facing(dir));
-        if !board.in_bounds(h) || board.get(h).floor_elevation() != board.get(pos).floor_elevation() {
+        if !board.in_bounds(h) || !crate::bldhit6::has_level(board, h, bld6::floor(board, hyp)) {
             continue;
         }
         for (e_idx, e) in mechs.iter().enumerate() {
@@ -420,7 +548,7 @@ pub fn push_off_danger(board: &Board, mechs: &[Mech], me: usize, hyp: &Mech) -> 
                     continue;
                 }
             };
-            let tn = i32::from(e.piloting) - 1 + amm + hyp.tmm() + crate::probe::target_cover(board, e, hyp)
+            let tn = i32::from(e.piloting) - 1 + amm + hyp.tmm() + crate::probe::target_cover(board, e, hyp) + target_mod(board, hyp, false)
                 + 2 * shoulders_out(e)
                 + crate::gear6::both_arms_mod(e);
             best = best.max(prob_2d6(tn));
@@ -437,21 +565,27 @@ pub fn push_value(board: &Board, mechs: &[Mech], attacker: usize, target: usize)
     let dest = t.pos.neighbor(a.facing);
     let fall_pts = |levels: i32| crate::armour6::fall(t, f32::from(t.fall_damage())) * (levels + 1) as f32 + 2.5;
     let p_fail = 1.0 - prob_2d6(i32::from(t.piloting) + t.psr_forecast_mod());
+    if board.in_bounds(dest) && board.get(dest).impassable {
+        return p_fail * fall_pts(0);
+    }
     let gain = if crate::ground::lost(board, dest) {
         remaining_points(t)
     } else {
-        let drop = i32::from(board.get(t.pos).floor_elevation()) - i32::from(board.get(dest).floor_elevation());
+        let drop = stands(board, t) - i32::from(bld6::floor_at(board, dest, arrival(board, t, dest)));
         let p_fail = if bare_leg_floods_at(board, t, dest) { 1.0 } else { p_fail };
-        crate::ground::entry_damage(board.get(dest), false) + if drop >= 2 { fall_pts(drop) } else { p_fail * fall_pts(0) }
+        let slide = if slides(board) { (if drop >= 2 { 1.0 } else { p_fail }) * crate::terrain6::slide_loss_in(board, t, dest) } else { 0.0 };
+        let plain = crate::ground::entry_damage(board.get(dest), false) + if drop >= 2 { fall_pts(drop) } else { p_fail * fall_pts(0) };
+        plain + slide + crate::bldhit6::push_gain(board, a, t)
     };
     // The target in its new hex, the attacker in the old one.
     let mut after = mechs.to_vec();
     if !crate::ground::lost(board, dest) {
-        after[target].pos = dest;
+        let stand = arrival(board, t, dest);
+        put(&mut after[target], (dest, stand));
     } else {
         after[target].alive = false;
     }
-    after[attacker].pos = t.pos;
+    put(&mut after[attacker], bld6::place(t));
     let own = remaining_points(a) * (push_off_danger(board, &after, attacker, &after[attacker]) - push_off_danger(board, mechs, attacker, a)).max(0.0);
     // p.127: advancing into water with a bare leg is a certain fall
     let own_fall = if crate::game_rules::on(crate::game_rules::PUSH_OWN_FALL_COST) && bare_leg_floods_at(board, a, t.pos) {

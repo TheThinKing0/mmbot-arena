@@ -22,12 +22,17 @@ impl WeaponType {
             LB2X | LB2XSlug => &[LB2XSlug, LB2X],
             LB5X | LB5XSlug => &[LB5XSlug, LB5X],
             LB10X | LB10XSlug => &[LB10XSlug, LB10X],
+            PrototypeLB10X | PrototypeLB10XSlug => &[PrototypeLB10XSlug, PrototypeLB10X],
             LB20X | LB20XSlug => &[LB20XSlug, LB20X],
             ClanLB2X | ClanLB2XSlug => &[ClanLB2XSlug, ClanLB2X],
             ClanLB5X | ClanLB5XSlug => &[ClanLB5XSlug, ClanLB5X],
             ClanLB10X | ClanLB10XSlug => &[ClanLB10XSlug, ClanLB10X],
             ClanLB20X | ClanLB20XSlug => &[ClanLB20XSlug, ClanLB20X],
             ATM3 | ATM3ER | ATM3HE => &[ATM3, ATM3ER, ATM3HE],
+            IATM3 | IATM3ER | IATM3HE => &[IATM3, IATM3ER, IATM3HE],
+            IATM6 | IATM6ER | IATM6HE => &[IATM6, IATM6ER, IATM6HE],
+            IATM9 | IATM9ER | IATM9HE => &[IATM9, IATM9ER, IATM9HE],
+            IATM12 | IATM12ER | IATM12HE => &[IATM12, IATM12ER, IATM12HE],
             ATM6 | ATM6ER | ATM6HE => &[ATM6, ATM6ER, ATM6HE],
             ATM9 | ATM9ER | ATM9HE => &[ATM9, ATM9ER, ATM9HE],
             ATM12 | ATM12ER | ATM12HE => &[ATM12, ATM12ER, ATM12HE],
@@ -233,10 +238,9 @@ pub struct Loads {
 pub fn other_loads(a: &Mech, target: &Mech, arc: Arc) -> Option<Loads> {
     let n = a.num_weapons as usize;
     let most = a.weapons[..n].iter().map(|w| w.wtype.loads().len()).max().unwrap_or(0);
+    if most < 2 { return None; }
     let choice = CHOICE.with(|c| c.get());
-    if most < 2 || choice == Choice::Slugs {
-        return None;
-    }
+    if choice == Choice::Slugs { return None; }
     let mut units = vec![];
     for steps in 1..most {
         // The guns are found on `a` as it is; the copy with the other loads is made only if there is such a gun.

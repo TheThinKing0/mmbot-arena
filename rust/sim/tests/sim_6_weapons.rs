@@ -14,7 +14,8 @@ fn doc(name: &str) -> String {
 
 /// The weapons that release 0.1.3 does not play, and the rotary autocannons, whose rate goes to six.
 fn new_rows() -> impl Iterator<Item = WeaponType> {
-    WeaponType::all().filter(|&w| w as u8 >= ProtoAC2 as u8 || matches!(w, RAC2 | RAC5))
+    // This is the 0.1.4 Core table. Later, non-Core profiles have their own Java comparisons.
+    WeaponType::all().filter(|&w| (ProtoAC2 as u8..=APDSAmmo as u8).contains(&(w as u8)) || matches!(w, RAC2 | RAC5 | ThumperCannon | SniperCannon | LongTomCannon))
 }
 
 /// (tech base, item) -> the row's cells.
@@ -53,6 +54,9 @@ fn item(w: WeaponType) -> Vec<(char, String)> {
     let c = |s: &str| vec![(CLAN, s.to_string())];
     let both = |s: &str| vec![(IS, s.to_string()), (CLAN, s.to_string())];
     match w {
+        ThumperCannon => i("Artillery Cannon, Thumper"),
+        SniperCannon => i("Artillery Cannon, Sniper"),
+        LongTomCannon => i("Artillery Cannon, Long Tom"),
         MGArray => i("Machine Gun"),
         LightMGArray => both("Light Machine Gun"),
         HeavyMGArray => both("Heavy Machine Gun"),
@@ -172,7 +176,7 @@ fn every_new_row_is_the_books() {
             assert!(bad.is_empty(), "{w:?} against {key:?}: {}", bad.join("; "));
         }
     }
-    assert_eq!(checked, 37, "33 types, four of them in both tech bases");
+    assert_eq!(checked, 40, "36 types, four of them in both tech bases");
 }
 
 /// The text under a heading of rules.md, up to the next heading of the same or a higher level.
@@ -245,12 +249,14 @@ fn every_modifier_is_the_books() {
 
 #[test]
 fn computer_and_autocannon_lists() {
+    let rows = table();
     for w in new_rows() {
         let s = w.spec();
         let gun = matches!(s.class, WeaponClass::Energy | WeaponClass::Ballistic);
         let array = matches!(w, LightMGArray | MGArray | HeavyMGArray);
-        // pp.200-201: not flamers, machine guns or cluster weapons
-        assert_eq!(w.uses_targeting_computer(), gun && !array && !s.is_flamer && s.cluster_rack == 0, "{w:?}");
+        // Core pp.200,248. Type F bars the computer even with standard shells.
+        let flak = rows[&item(w)[0]][1].split(", ").any(|t| t == "F");
+        assert_eq!(w.uses_targeting_computer(), gun && !flak && !array && !s.is_flamer && s.cluster_rack == 0, "{w:?}");
         let name = &item(w)[0].1;
         assert_eq!(w.is_autocannon(), name.contains("AC/"), "{w:?}");
     }

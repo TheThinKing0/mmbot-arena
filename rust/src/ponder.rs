@@ -8,18 +8,27 @@ thread_local! {
     pub static START: Cell<Option<Instant>> = const { Cell::new(None) };
     static END: Cell<Option<Instant>> = const { Cell::new(None) };
 }
+// Asked for every candidate: see thread_number.rs.
+bot_sim::thread_number! {
+    /// `END` holds a time.
+    static TIMED: bool = false;
+}
+fn set_end(until: Option<Instant>) -> Option<Instant> {
+    TIMED.set(until.is_some());
+    END.with(|x| x.replace(until))
+}
 
 pub struct Deadline(Option<Instant>);
 impl Deadline {
-    pub fn set(until: Option<Instant>) -> Self { Self(END.with(|x| x.replace(until))) }
+    pub fn set(until: Option<Instant>) -> Self { Self(set_end(until)) }
 }
 impl Drop for Deadline {
-    fn drop(&mut self) { END.with(|x| x.set(self.0)); }
+    fn drop(&mut self) { set_end(self.0); }
 }
 pub fn expired(until: Option<Instant>) -> bool {
     until.is_some_and(|t| Instant::now() >= t)
 }
-pub fn cancelled() -> bool { END.with(|x| expired(x.get())) }
+pub fn cancelled() -> bool { TIMED.get() && END.with(|x| expired(x.get())) }
 pub fn check() -> Result<(), &'static str> {
     if cancelled() { Err("out of time") } else { Ok(()) }
 }

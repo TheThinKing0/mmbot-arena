@@ -62,13 +62,13 @@ fn hyper_assault_gauss_rifles() {
     assert_eq!((m.num_weapons, m.ammo[0].wtype, m.ammo[0].shots), (1, HAG30, 4));
     m.gunnery = 2;
     for (dist, tn, cluster) in [(8, 1, 2), (9, 3, 0), (16, 3, 0), (17, 5, -2), (24, 5, -2)] {
-        let (b, ms) = duel(m, plain(), dist);
+        let (mut b, ms) = duel(m, plain(), dist);
         let shot = weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap();
         assert_eq!(shot.0, tn, "{dist}: the computer helps");
         assert_eq!(declared_aim(&b, &ms[0], &ms[1], 0, LOC_LT as u8, 1, shot.0, false, false), AimedShot::None);
         let want = expected_cluster_hits(30, cluster);
         assert_eq!(HAG30.expected_damage_on_hit_with_mod(i32::from(dist), 0), want);
-        assert_eq!(cluster_mod_of(&b, &ms, 0), cluster, "{dist}");
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), cluster, "{dist}");
     }
     // The rifle explodes, its ammunition does not.
     let mut hit = m;
@@ -173,11 +173,11 @@ fn advanced_tactical_missiles() {
     let m = atm9(&ATM9_BINS);
     assert_eq!(m.ammo[..3].iter().map(|b| (b.wtype, b.shots)).collect::<Vec<_>>(), [(ATM9, 7), (ATM9ER, 7), (ATM9HE, 7)]);
     for (load, w, ranges) in [(0, ATM9, 15), (1, ATM9ER, 27), (2, ATM9HE, 9)] {
-        let (b, mut ms) = duel(m, plain(), 5);
+        let (mut b, mut ms) = duel(m, plain(), 5);
         assert!(ms[0].set_load(0, load) && ms[0].weapons[0].wtype == w && !ms[0].set_load(0, 3));
-        assert_eq!(cluster_mod_of(&b, &ms, 0), 2);
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), 2);
         ms[1].has_ecm = true;
-        assert_eq!(cluster_mod_of(&b, &ms, 0), 0, "hostile ECM");
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), 0, "hostile ECM");
         for (dist, reached) in [(ranges, true), (ranges + 1, false)] {
             let (b, mut ms) = duel(m, plain(), dist);
             ms[0].set_load(0, load);
@@ -254,9 +254,9 @@ fn artemis_iv_on_a_multi_missile_launcher() {
     let guided = |bins: [&'static str; 2]| read(&[], &[(LOC_RT, "ISMML7", 4), (LOC_RT, "ISArtemisIV", 1), (LOC_LT, bins[0], 1), (LOC_LT, bins[1], 1)]);
     let m = guided(["IS Ammo MML-7 LRM Artemis-capable", "IS Ammo MML-7 SRM Artemis-capable"]).unwrap();
     for load in 0..2 {
-        let (b, mut ms) = duel(m, plain(), 7);
+        let (mut b, mut ms) = duel(m, plain(), 7);
         ms[0].set_load(0, load);
-        assert_eq!(cluster_mod_of(&b, &ms, 0), 2);
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), 2);
     }
     assert!(guided(["IS Ammo MML-7 LRM Artemis-capable", MML7_BINS[1]]).is_err());
     assert!(!guided(MML7_BINS).unwrap().weapons[0].has_artemis_iv);
@@ -275,10 +275,10 @@ fn plasma_weapons() {
         assert!(!m.has_live_ammo());
         let mut seen = std::collections::BTreeSet::new();
         for seed in 0..600 {
-            let (b, mut ms) = duel(m, plain(), 5);
+            let (mut b, mut ms) = duel(m, plain(), 5);
             let mut d = WeaponDeclaration::hold(0);
             (d.target_idx, d.weapon_mask) = (1, 1);
-            resolve_weapon_phase(&b, &mut ms, &[d], &mut Rng::new(seed));
+            resolve_weapon_phase(&mut b, &mut ms, &[d], &mut Rng::new(seed));
             assert_eq!(ms[0].ammo[0].shots, 9);
             assert_eq!(ms[0].total_damage_dealt > 0, ms[1].outside_heat > 0 && damage > 0);
             if ms[1].outside_heat > 0 {
@@ -312,7 +312,7 @@ fn a_flamer_hit_on_cover_does_not_heat() {
             assert!(cover);
             let mut d = WeaponDeclaration::hold(0);
             (d.target_idx, d.weapon_mask) = (1, 1);
-            resolve_weapon_phase(&b, &mut ms, &[d], &mut Rng::new(seed));
+            resolve_weapon_phase(&mut b, &mut ms, &[d], &mut Rng::new(seed));
             assert_eq!(ms[1].outside_heat > 0, ms[1].alive && ms[0].total_damage_dealt > 0, "seed {seed}");
             heated += i32::from(ms[1].outside_heat == crate::fire_smoke::FLAMER_HEAT);
             covered += i32::from(ms[1].outside_heat == 0);
@@ -381,11 +381,11 @@ fn physical_weapons() {
     ] {
         let m = arm(name, 4);
         assert_eq!((m.melee_weapon, m.melee_damage(1), m.piloting), ([MeleeWeapon::None, w, MeleeWeapon::None], damage, 5), "{name}");
-        let (b, ms) = beside(m, 0);
+        let (mut b, ms) = beside(m, 0);
         let hit = |ms: &[Mech], b: &Board, table| melee_to_hit_on(b, &ms[0], &ms[1], 1, 0, table);
         assert_eq!([Full, Punch, Kick].map(|t| hit(&ms, &b, t)), [Some(tn), Some(tn + 4), Some(tn + 4)], "{name}");
         for up in [-1, 1] {
-            let (b, ms) = beside(m, up);
+            let (mut b, ms) = beside(m, up);
             assert_eq!([Full, Punch, Kick].map(|t| hit(&ms, &b, t)), [Some(tn), None, None], "{name}: the level gives the table");
         }
         let (high, mut down) = beside(m, 1);
@@ -418,7 +418,7 @@ fn physical_weapons() {
             for seed in 0..500 {
                 let mut after = ms.clone();
                 after[1].armor = [60; 11];
-                resolve_physical_phase(&b, &mut after, &[swing(PhysicalKind::MeleeRight, table)], &mut Rng::new(seed));
+                resolve_physical_phase(&mut b, &mut after, &[swing(PhysicalKind::MeleeRight, table)], &mut Rng::new(seed));
                 assert!(!after[1].prone && !after[0].prone, "{name}: neither a hit nor a miss forces a roll");
                 (0..8).filter(|&l| after[1].armor[l] < 60).for_each(|l| struck[l] += u32::from(60 - after[1].armor[l] == damage));
             }
@@ -522,8 +522,8 @@ fn artemis_v() {
     let m = carrier("Clan Ammo LRM-10 (Clan) Artemis V-capable").unwrap();
     assert!(m.weapons[0].artemis_v && !m.weapons[0].has_artemis_iv);
     assert_eq!(m.crits[LOC_RT][1..3], [CritSlot::ArtemisV(0); 2]);
-    let (b, ms) = duel(m, plain(), 7);
-    assert_eq!((weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&b, &ms, 0)), (3, 3));
+    let (mut b, ms) = duel(m, plain(), 7);
+    assert_eq!((weapon_to_hit_full(&mut b, &ms, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&mut b, &ms, 0)), (3, 3));
     // Hostile ECM at the target or at the shooter takes both.
     for (who, x) in [(1, 0), (2, 1)] {
         let mut ms = ms.clone();
@@ -531,13 +531,13 @@ fn artemis_v() {
         (e.id, e.team, e.pos) = (12, 1, crate::hex::Coord::new(6 + x, 28));
         ms.push(e);
         ms[who].has_ecm = true;
-        let got = (weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&b, &ms, 0));
+        let got = (weapon_to_hit_full(&mut b, &ms, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&mut b, &ms, 0));
         assert_eq!(got, (4, 0), "suite on {who}");
     }
     // One critical hit on either slot ends it. Other missiles gain nothing.
     let mut hit = ms.clone();
     apply_single_crit(&b, &mut hit[0], LOC_RT, 2, false, &mut Rng::new(1));
-    assert_eq!((weapon_to_hit_full(&b, &hit, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&b, &hit, 0)), (4, 0));
+    assert_eq!((weapon_to_hit_full(&mut b, &hit, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&mut b, &hit, 0)), (4, 0));
     let standard = carrier("Clan Ammo LRM-10").unwrap();
     assert!(!standard.weapons[0].artemis_v);
     // Its missiles are ordinary ones for a launcher with Artemis IV or none.

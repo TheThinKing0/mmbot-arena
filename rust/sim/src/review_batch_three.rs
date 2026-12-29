@@ -33,7 +33,7 @@ fn a_called_kick_table_strikes_legs_in_water() {
         let tn = melee_to_hit_on(&b, &ms[0], &ms[1], 1, 0, PhysTable::Kick).unwrap();
         hits += i32::from(i32::from(Rng::new(seed).roll_2d6()) >= tn);
         let mut after = ms.clone();
-        resolve_physical_phase(&b, &mut after, &[swing(PhysicalKind::MeleeRight, PhysTable::Kick)], &mut Rng::new(seed));
+        resolve_physical_phase(&mut b, &mut after, &[swing(PhysicalKind::MeleeRight, PhysTable::Kick)], &mut Rng::new(seed));
         lost += after[0].total_damage_dealt;
     }
     assert!(hits > 0 && lost > 0, "{hits} hits, {lost} points");

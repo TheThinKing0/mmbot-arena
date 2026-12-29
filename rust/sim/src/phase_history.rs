@@ -45,7 +45,7 @@ pub fn publish(board: &Board, mechs: &mut [Mech], proposal: Shot, plan: &[Shot],
     alternating_turns::commit_extras(board, mechs, &mut d, plan);
     // A bot proposal that loses its last shot keeps no target or twist, unless a hex shot still needs the twist.
     if d.weapon_mask | d.secondary_weapon_mask == 0 {
-        let twist=if alternating_turns::hex_attacks().iter().any(|h|h.attacker==i) {d.posture()} else {0};
+        let twist=if alternating_turns::hex_attacks().iter().any(|h|h.attacker==i) || d.posture()!=0 && !crate::artillery_plan::arrows(board,mechs,&d).is_empty() {d.posture()} else {0};
         let kept=d.x6().without_shots();
         d = Shot::hold(i);
         *d.x6_mut() = kept;
@@ -56,6 +56,11 @@ pub fn publish(board: &Board, mechs: &mut [Mech], proposal: Shot, plan: &[Shot],
     equipment_rules::declare_bins(mechs, &mut d, bins);
     crate::fire6::keep_munitions(&mechs[i], &mut d, &named);
     assert_eq!(prefix, alternating_turns::declared(), "earlier declarations changed");
+    if crate::multi_fire::enabled() && !alternating_turns::hex_attacks().iter().any(|h| h.attacker == i) {
+        let spots = spotter_plan::plan_with_hex(board, mechs, &side, &alternating_turns::hex_attacks(),
+            &alternating_turns::spot_orders());
+        crate::multi_fire::refine(board, mechs, &mut d, &spots);
+    }
     alternating_turns::declare(d);
     d
 }
@@ -75,6 +80,7 @@ pub fn settled(board:&Board, ms:&[Mech], mut d:Shot) -> Shot {
     let a=&ms[d.attacker_idx];
     if check_posture(a,d.posture()).is_err() {d.set_posture(0);}
     crate::tag6::pose(a,&mut d);
+    crate::mek_turrets::settle(ms, &mut d);
     crate::stealth6::settle_split(ms,&mut d);
     crate::fire6::settle(board,ms,&mut d);
     crate::tag6::pose(a,&mut d); // a volley withdrawn whole has lost it
@@ -87,17 +93,55 @@ pub fn settled(board:&Board, ms:&[Mech], mut d:Shot) -> Shot {
 
 /// Of two targets, whether the second one is primary: only it is in the forward arc (Core p.64).
 fn second_is_primary(a:&Mech, ms:&[Mech], d:&Shot) -> bool {
-    let front=|t:usize| crate::quad6::in_forward_arc(a,d.posture(),ms[t].pos);
+    if a.gunner() {return false;}
+    let front=|t:usize| crate::mek_turrets::front(a,d,ms[t].pos);
     d.secondary_target_idx.is_some_and(|t|!front(d.target_idx)&&front(t))
 }
 
-/// The hex that `d`'s unit attacks is its primary target, and the unit it fires at a secondary one: only the hex is in the forward
-/// arc (Core p.64). A hex and two units are taken together only under `HEX_SHOTS`.
 pub(crate) fn hex_is_primary(a:&Mech, ms:&[Mech], d:&Shot, hex:&[fire_smoke::HexAttack]) -> bool {
-    if d.weapon_mask==0 || !hex.iter().any(|x|x.attacker==d.attacker_idx) {return false;}
-    let front=|p| crate::quad6::in_forward_arc(a,d.posture(),p);
+    if a.gunner() || d.weapon_mask==0 || !hex.iter().any(|x|x.attacker==d.attacker_idx) {return false;}
+    let front=|p| crate::mek_turrets::front(a,d,p);
     let second=d.secondary_target_idx.filter(|_|d.secondary_weapon_mask & !d.weapon_mask != 0);
-    !front(ms[d.target_idx].pos) && !second.is_some_and(|t|front(ms[t].pos)) && hex.iter().any(|x|x.attacker==d.attacker_idx && front(x.hex))
+    !front(ms[d.target_idx].pos) && !second.is_some_and(|t|front(ms[t].pos))
+        && !(d.has_more() && d.groups(ms).iter().any(|g|front(ms[g.0].pos))) && hex.iter().any(|x|x.attacker==d.attacker_idx && front(x.hex))
+}
+
+/// Core p.64. The same target roles are used at import and when the
+/// committed dice are rolled. A hex and its occupant are distinct targets.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Roles {
+    primary_hex: Option<crate::target6::Target>,
+    swapped: bool,
+}
+impl Roles {
+    pub(crate) fn unit_secondary(self, second: bool) -> bool {
+        self.primary_hex.is_some() || second != self.swapped
+    }
+}
+
+pub(crate) fn roles(_board:&Board, a:&Mech, ms:&[Mech], d:&Shot, hex:&[fire_smoke::HexAttack])
+    -> Result<Roles,&'static str> {
+    let owns = || hex.iter().filter(|h| h.attacker == d.attacker_idx);
+    let first = owns().next();
+    let units = d.weapon_mask != 0;
+    let swapped = units && d.secondary_weapon_mask != 0 && second_is_primary(a, ms, d);
+    let Some(first) = first else { return Ok(Roles { primary_hex:None, swapped }); };
+    let front = |p| crate::mek_turrets::front(a,d,p);
+    let one = units && front(ms[d.target_idx].pos);
+    let two = d.secondary_target_idx.is_some_and(|i| d.secondary_weapon_mask != 0 && front(ms[i].pos));
+    let any = owns().any(|h| front(h.hex));
+    let explicit = crate::area6::armed(a);
+    // Keep the original single-ignition policy for the unextended game.
+    if !explicit {
+        return Ok(Roles { primary_hex: (!units || d.secondary_target_idx.is_none() && hex_is_primary(a,ms,d,hex)).then_some(first.target()), swapped });
+    }
+    let primary_hex = owns().find(|h| !h.secondary).map(|h| h.target());
+    if primary_hex.is_none() && !units
+        || owns().any(|h| h.secondary == (primary_hex == Some(h.target())))
+        || (one || two || any) && !primary_hex.and_then(|t|t.hex()).map_or(one || two, front) {
+        return Err("invalid hex role or target");
+    }
+    Ok(Roles { primary_hex, swapped })
 }
 
 /// Withdraws the shots of `side[n]`, a proposal after its side's declarations, that need more than 12. The planners do
@@ -114,10 +158,11 @@ fn without_impossible(board:&Board, ms:&[Mech], side:&mut [Shot], n:usize) {
             let bit=1u32<<w;
             let secondary=d.secondary_weapon_mask&bit!=0;
             if !secondary && d.weapon_mask&bit==0 {continue;}
-            let t=if secondary {d.secondary_target_idx.expect("missing target")} else {d.target_idx};
+            let t=if secondary {d.secondary_for(w).expect("missing target")} else {d.target_idx};
+            let penalized = if d.has_more() { crate::stealth6::is_secondary(ms, &d, t) } else { secondary != swapped };
             let shots=crate::ac6::shots(a,w,&d);
             let units=crate::fire6::firing(ms,i,w,d.bin[w]);
-            match combat::weapon_to_hit_planned(board,&units,i,t,w,d.posture(),secondary!=swapped,&plan) {
+            match combat::weapon_to_hit_planned(board,&units,i,t,w,d.posture(),penalized,&plan) {
                 Some((tn,_,_)) if tn<=12 && tn+crate::special6::level_mod(a,w,d.x6().level[w])>12 => {
                     // A Bombast laser below the level that the spotting unit cannot hit with.
                     let level=(1..d.x6().level[w]).rev().find(|&l|tn+crate::special6::level_mod(a,w,l)<=12).unwrap_or(1);
@@ -145,23 +190,31 @@ pub fn extras(actor: usize) -> (Vec<fire_smoke::HexAttack>, bool) {
      alternating_turns::club_finders().contains(&actor))
 }
 
-pub fn resolve(board: &Board, mechs: &mut [Mech], declared: &[Shot], rng: &mut Rng) {
+pub fn resolve(board: &mut Board, mechs: &mut [Mech], declared: &[Shot], rng: &mut Rng) {
+    resolve_with_targets(board, mechs, declared, rng);
+}
+
+pub fn resolve_with_targets(board: &mut Board, mechs: &mut [Mech], declared: &[Shot], rng: &mut Rng)
+    -> crate::other_targets::round::Charges {
     assert!(active(false), "only alternating declarations can be resolved here");
     check_cd_state(board,mechs).expect("invalid displacement state");
     assert!(declared.iter().all(|d|mechs[d.attacker_idx].charge.is_none()),"displacement actor firing");
-    combat::resolve_declared_weapon_phase(board, mechs, declared, rng);
+    combat::resolve_declared_weapon_phase(board, mechs, declared, rng)
 }
 
 /// Policy input, separate from the authority's record. Capture once before scoring and pass the same value to all
 /// workers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefix {
+    flights: Vec<crate::arrow6::Announcement>,
+    /// Our own units bound to a hex for an Arrow IV. The other side does not learn the hex (Core p.182).
+    arrow_spots: Vec<crate::target6::SpotOrder>,
     observer: u8,
     loser: Option<u8>,
     shots: Vec<Shot>,
     hex: Vec<fire_smoke::HexAttack>,
     clubs: Vec<usize>,
-    standalone: Vec<(usize,usize)>,
+    standalone: Vec<crate::target6::SpotOrder>,
     turns: [usize; 2],
     dealt: Option<alternating_turns::Dealt>,
     options: game_rules::RulesOptions,
@@ -169,11 +222,25 @@ pub struct Prefix {
 }
 
 impl Prefix {
+    pub fn flights(&self) -> &[crate::arrow6::Announcement] { &self.flights }
+    pub fn with_flights(mut self, rows: Vec<crate::arrow6::Announcement>) -> Self {
+        assert!(rows.iter().all(|row| match row {
+            crate::arrow6::Announcement::Own(f) | crate::arrow6::Announcement::Launching(f) => f.team == self.observer,
+            crate::arrow6::Announcement::Public { .. } => true,
+            crate::arrow6::Announcement::Incoming { .. } => true,
+        }), "foreign flight solution");
+        self.flights = rows;
+        self
+    }
+    pub fn with_arrow_spots(mut self, rows: Vec<crate::target6::SpotOrder>) -> Self {
+        self.arrow_spots = rows;
+        self
+    }
     pub fn observer(&self) -> u8 { self.observer }
     pub fn declared(&self) -> &[Shot] { &self.shots }
     pub fn hex_attacks(&self) -> &[fire_smoke::HexAttack] { &self.hex }
     pub fn club_finders(&self) -> &[usize] { &self.clubs }
-    pub fn standalone_spotters(&self) -> &[(usize,usize)] { &self.standalone }
+    pub fn standalone_spotters(&self) -> &[crate::target6::SpotOrder] { &self.standalone }
     pub fn turns_used(&self) -> [usize; 2] { self.turns }
     pub fn dealt(&self) -> Option<alternating_turns::Dealt> { self.dealt }
     pub fn options(&self) -> game_rules::RulesOptions { self.options }
@@ -181,12 +248,12 @@ impl Prefix {
 
 /// Opponent actions carry only public shots and bindings; ammunition links and hidden holds are left out.
 pub fn capture_prefix(mechs: &[Mech], observer: u8) -> Prefix {
-    capture_with_spots(mechs, observer, &[])
+    capture_with_spots(mechs, observer, &alternating_turns::spot_orders())
 }
 
 /// `standalone`: units with a public spot action of their own, each with its target. A zero mask alone does not
 /// identify one.
-pub fn capture_with_spots(mechs:&[Mech], observer:u8, standalone:&[(usize,usize)]) -> Prefix {
+pub fn capture_with_spots(mechs:&[Mech], observer:u8, standalone:&[crate::target6::SpotOrder]) -> Prefix {
     assert!(observer < 2);
     let mut hex=alternating_turns::hex_attacks();
     for h in &mut hex {
@@ -223,7 +290,7 @@ pub fn capture_with_spots(mechs:&[Mech], observer:u8, standalone:&[(usize,usize)
                 if !d.x6_empty() {
                     let mut x=d.x6_mut();
                     for w in 0..crate::mech::MAX_WEAPONS {
-                        if mask & (1<<w)==0 { x.clear(w); }
+                        if mask & (1<<w)==0 { x.clear_mode(w); }
                     }
                 }
                 let name=spotter_plan::named(&d);
@@ -242,7 +309,25 @@ pub fn capture_with_spots(mechs:&[Mech], observer:u8, standalone:&[(usize,usize)
     let stages=(crate::move_rules::current_mask(),crate::attack_rules::current_mask(),game_rules::mask());
     let actors: Vec<_> = shots.iter().filter_map(|d|standalone.iter().find(|s|s.0==d.attacker_idx).copied()).collect();
     assert_eq!(actors.len(),standalone.len(),"missing or duplicate standalone spotter");
-    Prefix {observer, loser:None, shots, hex, clubs, standalone:actors, turns, dealt:None, options:game_rules::options(), stages}
+    let dealt = alternating_turns::blind::schedule(mechs, observer);
+    if dealt.is_some() {
+        assert_eq!(turns[1-observer as usize], 0, "mixed histories in a private firing turn");
+    }
+    let mut arrow_spots = alternating_turns::arrow_spots();
+    arrow_spots.retain(|s| mechs[s.0].team == observer);
+    Prefix {flights:vec![], arrow_spots, observer, loser:None, shots, hex, clubs, standalone:actors, turns, dealt, options:game_rules::options(), stages}
+}
+
+/// Start a forecast in the Movement Phase with no attack declarations. An outstanding charge or DFA can
+/// still be cancelled or become an automatic miss after the Ranged Attack Phase.
+pub fn movement_prefix(board: &Board, mechs: &[Mech], observer: u8, loser: u8) -> Result<Prefix, &'static str> {
+    check_boundary(mechs)?;
+    if observer > 1 || loser > 1 || !active(history_off()?) {
+        return Err("invalid movement context");
+    }
+    check_cd_state(board, mechs)?;
+    let _registry = alternating_turns::scoped(&[], &[], &[], &[]);
+    Ok(capture_prefix(mechs, observer).for_initiative(loser))
 }
 
 /// Installs observer-safe state for a policy call. Nested guards restore the earlier thread-local values, also on
@@ -257,8 +342,8 @@ fn enter_prefix(board:&Board, prefix:&Prefix) -> impl Sized + 'static {
     let _attack_scope=crate::attack_rules::scoped(prefix.stages.1);
     let _game_scope=game_rules::scoped(prefix.stages.2,prefix.options);
     let _model=crate::los::scoped(board);
-    let _heat=fire_smoke::scoped();
-    let _registry=alternating_turns::scoped(&prefix.shots,&prefix.hex,&prefix.clubs,&prefix.standalone);
+    let _heat=fire_smoke::scoped(board);
+    let _registry=alternating_turns::scoped_with_arrows(&prefix.shots,&prefix.hex,&prefix.clubs,&prefix.standalone,&prefix.arrow_spots);
     // Tuple fields drop in order.
     (_registry, _heat, _model, _game_scope, _attack_scope, _rules)
 }
@@ -316,7 +401,7 @@ fn first_volley(board:&mut Board, mechs:&mut [Mech], prefix:&Prefix, proposals:&
                 crate::fire6::keep_munitions(&mechs[d.attacker_idx],d,&named);
             }
         }
-        let _assigned=alternating_turns::scoped(&known,&prefix.hex,&prefix.clubs,&prefix.standalone);
+        let _assigned=alternating_turns::scoped_with_arrows(&known,&prefix.hex,&prefix.clubs,&prefix.standalone,&prefix.arrow_spots);
         let mut pending=Vec::new();
         for &d in proposals {
             let i=d.attacker_idx;
@@ -343,13 +428,21 @@ fn first_volley(board:&mut Board, mechs:&mut [Mech], prefix:&Prefix, proposals:&
         let finders = alternating_turns::club_finders();
         assert!(final_shots.starts_with(&known) && hex.starts_with(&prefix.hex)
                 && finders.starts_with(&prefix.clubs), "first volley changed a commitment");
-        resolve(board,mechs,&final_shots,rng);
+        if prefix.flights.is_empty() {
+            resolve(board,mechs,&final_shots,rng);
+        } else {
+            // The authority alone has the opposing grid. Forecast only own
+            // known arrivals, cloned anew for each branch of this volley.
+            let mut state = crate::arrow6::State::forecast(&prefix.flights);
+            let targets=mechs.to_vec();
+            state.committed(board,mechs,&[],rng,&mut |_,eligible| crate::artillery_plan::home(&targets,eligible)).expect("invalid flight forecast");
+        }
         let ignited = fire_smoke::end_ranged_phase(board);
         FirstVolley { shots:final_shots, hex, finders, ignited }
 }
 
 /// Import a history seen on the wire. Public counts come from the client's turn list; own orders include holds.
-pub fn capture_wire(mechs:&[Mech], observer:u8, standalone:&[(usize,usize)],
+pub fn capture_wire(mechs:&[Mech], observer:u8, standalone:&[crate::target6::SpotOrder],
                     used:[usize;2]) -> Result<Prefix,&'static str> {
     if observer>1 { return Err("observer out of range"); }
     let shots=alternating_turns::declared();
@@ -405,7 +498,7 @@ pub struct PublicHistory<'a> {
     pub hex: &'a [fire_smoke::HexAttack],
     pub finders: &'a [Finder],
     /// Units that spot by an order of their own, with or without shots, each with its target.
-    pub standalone: &'a [(usize,usize)],
+    pub standalone: &'a [crate::target6::SpotOrder],
 }
 
 /// Equality witness for validation. Sample it from the current client, never from the incoming request.
@@ -415,18 +508,21 @@ pub struct PublicBinding {
     phase: PublicPhase,
     ids: Vec<u32>,
     roster: Vec<String>,
-    board: (i16, i16, Vec<crate::hex::Hex>, crate::equipment_switches::EquipmentSwitches),
+    board: (i16, i16, crate::hex::Hexes, crate::equipment_switches::EquipmentSwitches),
+    /// The structures of the board; `None` where it has none.
+    structures: Option<crate::x6::BoardX6>,
+    lines: Vec<(u8,crate::hex::Coord,u8)>,
     rules: game_rules::RulesOptions,
     masks: (u16,u32,u32),
     shots: Vec<Shot>,
     hex: Vec<fire_smoke::HexAttack>,
     finders: Vec<Finder>,
-    standalone: Vec<(usize,usize)>,
+    standalone: Vec<crate::target6::SpotOrder>,
 }
 
 fn public_roster(m: &Mech) -> String {
-    // Client-visible fields only.
-    format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+    // Keep the original key for records without weather.
+    let mut key = format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         (m.id, m.team, m.template_id, m.name_buf, m.name_len, m.tonnage, m.bv, m.is_clan),
         (m.pos,m.facing,m.prone,m.shutdown,m.alive,m.move_mode,m.hexes_moved,m.movement_heat,m.heat),
         (m.gunnery,m.piloting,m.pilot_hits,m.pilot_unconscious,m.cockpit,m.engine_hits,m.gyro_hits,m.sensor_hits),
@@ -441,7 +537,11 @@ fn public_roster(m: &Mech) -> String {
           m.has_stealth_armor,m.stealth_active,m.has_targeting_computer,m.narc_attached,m.has_tag),
          (m.engine_type,m.double_heat_sinks,m.has_case,m.has_case_ii,m.vr_pod,m.console_seat,
           m.leg_fired_this_turn,m.arm_fired_this_turn,m.weapon_heat_this_turn,m.damage_taken_this_phase))),
-        m.x6())
+        m.x6());
+    if m.weather != Default::default() {
+        key.push_str(&format!("|{:?}", m.weather));
+    }
+    key
 }
 
 fn names_munitions_only(ms:&[Mech], d:&Shot) -> bool {
@@ -470,6 +570,8 @@ pub fn bind_public(board:&Board, mechs:&[Mech], h:PublicHistory<'_>) -> Result<P
             return Err("invalid public roster or actor mapping");
         }
     }
+    // The public hex row never contains the owner's physical bin.
+    if !crate::target6::representable(h.hex) { return Err("conflicting public spotters"); }
     // A bin may stand for the munition of the shot, which is announced (Core p.56), and for nothing else.
     if h.shots.iter().any(|s|s.bin!=combat::NO_BIN && !names_munitions_only(mechs,s)) {return Err("private bin in public declaration");}
     for h in h.hex {
@@ -483,7 +585,8 @@ pub fn bind_public(board:&Board, mechs:&[Mech], h:PublicHistory<'_>) -> Result<P
     Ok(PublicBinding {
         orders:ordered_cd(mechs),
         phase:h.phase, ids:h.actor_ids.to_vec(), roster:mechs.iter().map(public_roster).collect(),
-        board:(board.width,board.height,board.hexes.clone(),board.switches), rules:game_rules::options(),
+        lines:board.hex_lines.clone(),
+        board:(board.width,board.height,board.hexes.clone(),board.switches), structures:board.structures_of().cloned(), rules:game_rules::options(),
         masks:(crate::move_rules::current_mask(),crate::attack_rules::current_mask(),game_rules::mask()),
         shots:h.shots.to_vec(), hex:h.hex.to_vec(), finders:h.finders.to_vec(), standalone:h.standalone.to_vec(),
     })
@@ -491,6 +594,8 @@ pub fn bind_public(board:&Board, mechs:&[Mech], h:PublicHistory<'_>) -> Result<P
 
 fn validate_order(ms:&[Mech], h:PublicHistory<'_>) -> Result<(),&'static str> {
     let p=h.phase;
+    if alternating_turns::blind::on() && (p.dealt != alternating_turns::blind::schedule(ms,p.observer)
+        || p.used[1-p.observer as usize] != 0) { return Err("foreign blind declaration"); }
     let turns=alternating_turns::fire_turns_as(p.dealt,ms,p.loser);
     if p.dealt.is_some() && (0..2).any(|t|turns.iter().filter(|&&k|k==t).count()
         !=ms.iter().filter(|m|m.team==t && alternating_turns::fire_turn_taker(m)).count()) {
@@ -516,7 +621,7 @@ fn validate_order(ms:&[Mech], h:PublicHistory<'_>) -> Result<(),&'static str> {
     Ok(())
 }
 
-fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smoke::HexAttack], orders:&[(usize,usize)])
+fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smoke::HexAttack], orders:&[crate::target6::SpotOrder])
     -> Result<(),&'static str> {
     let d=prior.last().ok_or("missing declaration")?;
     let i=d.attacker_idx;
@@ -524,10 +629,13 @@ fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smok
     let mask=d.weapon_mask|d.secondary_weapon_mask;
     let twist=d.posture();
     if check_posture(a,twist).is_err() || mask >> a.num_weapons !=0 || d.weapon_mask&d.secondary_weapon_mask!=0
-        || (d.single_mask & !((63<<24)|mask))!=0 {
+        || (d.single_mask & !(mask | if crate::mek_b_records::wide() { 0 } else { 63 << 24 })) != 0 {
         return Err("invalid public firing fields");
     }
     let enemy=|t:usize| ms.get(t).is_some_and(|u|u.alive && u.team!=a.team);
+    if !d.valid_groups(ms.len()) || d.has_more() && d.groups(ms).iter().any(|g| !enemy(g.0) || (g.2 && crate::stealth6::no_secondary(&ms[g.0]))) {
+        return Err("invalid extra target");
+    }
     if (mask==0 && d.target_idx!=i) || (mask!=0 && (d.weapon_mask==0 || !enemy(d.target_idx)))
         || d.secondary_target_idx.is_some()!=(d.secondary_weapon_mask!=0)
         || d.secondary_target_idx.is_some_and(|t|t==d.target_idx || !enemy(t)) {
@@ -535,49 +643,84 @@ fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smok
     }
     let mut mounts=mask;
     let own_hex:Vec<_>=hex.iter().filter(|x|x.attacker==i).collect();
-    let hex_first=hex_is_primary(a,ms,d,hex);
+    if !crate::target6::representable(hex) { return Err("conflicting spotters for one shooter and target"); }
+    let roles=roles(board,a,ms,d,hex)?;
+    let legacy = !crate::area6::armed(a);
     for x in &own_hex {
+        if legacy && !board.switches.on(crate::equipment_switches::HEX_SHOTS) && !board.has_bld() && (d.secondary_target_idx.is_some() || x.target() != own_hex[0].target() ||
+                      x.secondary == (roles.primary_hex == Some(x.target()))) {
+            return Err("invalid hex role or target");
+        }
         if x.w_idx>=a.num_weapons as usize || mounts&(1<<x.w_idx)!=0 ||
             x.twist!=twist || !a.weapon_ready(x.w_idx)
             // Inferno missiles may be fired at a hex to light it, whatever the switch (Core pp.123, 192).
-            || !(crate::heat6::hex_weapon(board.switches, a.weapons[x.w_idx].wtype) || crate::munition6::burns_hex(a, x))
-            || !board.in_bounds(x.hex)
-            || !board.switches.on(crate::equipment_switches::HEX_SHOTS) && (d.secondary_target_idx.is_some() || x.hex!=own_hex[0].hex) {
+            || !(if x.x6().kind==crate::bldfire6::AT_GROUND {crate::heat6::hex_weapon(board.switches, a.weapons[x.w_idx].wtype) || crate::munition6::burns_hex(a, x)}
+                else {crate::bldfire6::may_attack(a.weapons[x.w_idx].wtype)})
+            || !board.in_bounds(x.hex) {
             return Err("invalid repeated or unsupported hex commitment");
         }
-        // Core p.64: of several hexes the first leads, one in the forward arc if there is any.
-        let (first,led)=(own_hex[0].hex,mask!=0 && !hex_first);
-        if !led && crate::quad6::in_forward_arc(a,twist,x.hex) && !crate::quad6::in_forward_arc(a,twist,first) {
-            return Err("primary hex outside the forward arc");
+        let structure = x.x6().kind!=crate::bldfire6::AT_GROUND;
+        if (x.binding().is_none() || structure) && x.x6().spot_line!=0 || structure && (x.x6().line!=0 || x.x6().ignite) {
+            return Err("spotter line without spotter");
         }
-        if x.secondary!=(led || x.hex!=first) || fire_smoke::hex_to_hit(board,a,x.w_idx,x.hex,twist,x.secondary).is_none() {
-            return Err("invalid hex role or target");
+        if legacy {
+            // Core p.64: of several hexes the first leads, one in the forward arc if there is any.
+            let first = own_hex[0].hex;
+            let led = mask != 0 && !hex_is_primary(a,ms,d,hex);
+            if !led && crate::mek_turrets::front(a,d,x.hex) && !crate::mek_turrets::front(a,d,first) {
+                return Err("primary hex outside the forward arc");
+            }
+            if x.secondary != (led || x.hex != first) {return Err("invalid hex role or target");}
+        } else if !structure {
+            for (viewer,line) in std::iter::once((a,x.x6().line)).chain(x.binding()
+                .and_then(|k|ms.get(k.spotter)).map(|m|(m,x.x6().spot_line))) {
+                if line!=board.hex_side(viewer,x.hex) || (line!=0)!=crate::target6::split(board,viewer.pos,x.hex) {
+                    return Err("missing or changed anonymous sight line");
+                }
+            }
+        }
+        if x.x6().spotter!=0 && x.x6().kind!=crate::bldfire6::AT_GROUND {
+            let s=usize::from(x.x6().spotter)-1;
+            if crate::bldfire6::spotter_mod(board,ms,i,s,x.hex).is_none()
+                || hex.iter().any(|y|y.x6().spotter==x.x6().spotter && y.hex!=x.hex) {
+                return Err("invalid spotter of a structure");
+            }
         }
         mounts |= 1<<x.w_idx;
     }
-    // MegaMek lets a player declare more shots than there are rounds; those without a round are not resolved.
+    if !crate::target6::valid_sequence(d,mounts) { return Err("invalid public mount order"); }
+    // Core cannon packets are grouped before reservation on the server.
+    // Legacy equipment history still permits an oversubscribed burst.
     match check_volley(a,d,hex) {
-        Err(e) if e!=OVERCOMMITTED => return Err(e),
+        Err(e) if e!=OVERCOMMITTED || !legacy => return Err(e),
         _ => {}
     }
+    if !legacy && !crate::target6::grouped(d,hex) {return Err("noncontiguous accepted targets");}
     let indirect=spotter_plan::indirect_volleys(board,ms,d);
     let plan=spotter_plan::plan_with_hex(board,ms,prior,hex,orders);
     // Earlier spotting affects admission. Later naming affects only execution; the committed attack, heat and arm use
     // stay.
     for h in &own_hex {
-        let tn=fire_smoke::hex_to_hit(board,a,h.w_idx,h.hex,h.twist,h.secondary)
-            .ok_or("illegal hex attack")?;
-        if tn + fire_smoke::hex_spot_penalty(a,i,&plan) + crate::special6::level_mod(a,h.w_idx,h.x6().level)>12 {
-            return Err("hex attack already above twelve");
+        if h.x6().spotter!=0 && plan.spots.get(usize::from(h.x6().spotter)-1).copied().flatten()!=Some(h.target()) {
+            return Err("the spotter of a hex spots another target");
         }
+        // Core p.72: an announced shot above twelve misses. Check geometry
+        // and binding without the planner's cutoff, just as for unit shots.
+        crate::attack_rules::uncapped(|| fire_smoke::planned_hex(board,a,h,Some(&plan)))
+            .ok_or("illegal hex attack or missing spotter")?;
     }
-    if let Some(s)=spotter_plan::named(d) {
-        if s>=ms.len() || indirect.len()!=1 || plan.spots[s]!=Some(indirect[0].0)
+    if d.x6().outside_target != 0 {
+        let t = usize::from(d.x6().outside_target) - 1;
+        if spotter_plan::named(d).is_some() || !d.groups(ms).iter().any(|g| g.0 == t)
+            || indirect.iter().any(|&(other, _)| other != t) {
+            return Err("invalid outside spotter binding");
+        }
+    } else if let Some(s)=spotter_plan::named(d) {
+        if s>=ms.len() || indirect.len()!=1 || plan.spots[s]!=Some(crate::target6::Target::Unit(indirect[0].0))
             || plan.indirect_mod(i,indirect[0].0).is_none() {
             return Err("invalid or conflicting named spotter");
         }
-    } else if !indirect.is_empty() {return Err("missing spotter");}
-    let swapped=second_is_primary(a,ms,d) || hex_first;
+    } else if indirect.iter().any(|&(_, mask)| crate::mek_mortars::required(a, mask) != 0) {return Err("missing spotter");}
     for w in 0..crate::mech::MAX_WEAPONS {
         let bit=1u32<<w;
         if mask&bit==0 {
@@ -589,14 +732,16 @@ fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smok
             return Err("unavailable weapon or invalid rate");
         }
         let secondary=d.secondary_weapon_mask&bit!=0;
-        let t=if secondary {d.secondary_target_idx.ok_or("missing target")?} else {d.target_idx};
+        let t=if secondary {d.secondary_for(w).ok_or("missing target")?} else {d.target_idx};
+        let is_secondary = if d.has_more() { roles.primary_hex.is_some() || crate::stealth6::is_secondary(ms,d,t) } else { roles.unit_secondary(secondary) };
         // A shot that needs more than 12 may be declared. It misses (Core p.72).
         // Validate the announced munition, as resolve_fire does (Core pp.70,191-193).
         let view=crate::fire6::firing(ms,i,w,d.bin[w]);
         let (tn,cover,ind)=crate::attack_rules::uncapped(||
-                combat::weapon_to_hit_planned(board,&view,i,t,w,twist,secondary!=swapped,&plan))
+                combat::weapon_to_hit_planned(board,&view,i,t,w,twist,is_secondary,&plan))
             .ok_or("illegal target at declaration")?;
-        let tn=tn+crate::special6::level_mod(a,w,d.x6().level[w]);
+        let tn=tn+crate::special6::level_mod(a,w,d.x6().level[w])
+            +4*i32::from(d.x6().saturation>>w&1!=0 && ms[t].is_immobile());
         if d.aim[w]!=combat::AIM_NONE && (d.aim[w]>=8 || combat::declared_aim(board,&view[i],&ms[t],w,d.aim[w],
                 crate::ac6::shots(a,w,d),tn,cover,ind)==combat::AimedShot::None) {
             return Err("invalid aim at declaration");
@@ -610,8 +755,9 @@ pub fn import_public(board:&Board, mechs:&mut [Mech], expected:&PublicBinding, h
     if !active(history_off()?) {return Err("committed fire is inactive");}
     if &bind_public(board,mechs,h)?!=expected {return Err("public history is stale or belongs to another view");}
     validate_order(mechs,h)?;
+    let _arrows = alternating_turns::arrow_spots_scoped(&[]);
     let _model=crate::los::scoped(board);
-    let _heat=fire_smoke::scoped();
+    let _heat=fire_smoke::scoped(board);
     let mut scratch=mechs.to_vec();
     let mut end=0;
     let mut ns=0;
@@ -623,9 +769,9 @@ pub fn import_public(board:&Board, mechs:&mut [Mech], expected:&PublicBinding, h
         let order=h.standalone.get(ns).copied().filter(|s|s.0==i);
         let spot=order.is_some();
         if let Some((_,target))=order {
-            if target>=mechs.len() && target!=spotter_plan::NO_UNIT {return Err("unknown spot target");}
+            if !target.valid(board,mechs) {return Err("unknown spot target");}
             // One target per turn (Core p.62), also for a unit that an earlier volley named.
-            let plan=spotter_plan::plan_with_hex(board,&scratch,&h.shots[..ordinal],&h.hex[..end],&h.standalone[..ns]);
+            let plan=spotter_plan::plan_with_hex(board,&scratch,&h.shots[..ordinal],&h.hex[..begin],&h.standalone[..ns]);
             if plan.spots[i].is_some_and(|t|t!=target) {return Err("spotter already has another target");}
             ns+=1;
         }
@@ -643,7 +789,8 @@ pub fn import_public(board:&Board, mechs:&mut [Mech], expected:&PublicBinding, h
             // MegaMek takes a limb before a girder, and a girder before a tree. It also let a 'Mech that lost an arm take one, against Core p.79; no
             // swing is possible with it.
             let limb=equipment_rules::limb_in_hex(&scratch,scratch[i].pos);
-            let ground=equipment_rules::terrain_club(board,scratch[i].pos);
+            // A unit on a roof or a deck reaches neither a tree nor a girder on the ground.
+            let ground=(!crate::bldhit6::aloft(board,&scratch[i])).then(||equipment_rules::terrain_club(board,scratch[i].pos)).flatten();
             scratch[i].melee_weapon[crate::mech::HELD]=match (source,limb) {
                 _ if scratch[i].melee_weapon[crate::mech::HELD]!=Unarmed => return Err("the unit already has a club"),
                 (Finder::Limb(_),Some((unit,k))) => {
@@ -657,6 +804,9 @@ pub fn import_public(board:&Board, mechs:&mut [Mech], expected:&PublicBinding, h
             clubs.push(i);
         }
         validate_public_shot(board,&scratch,&h.shots[..=ordinal],&h.hex[..end],&h.standalone[..ns])?;
+    }
+    if h.hex.iter().any(|x| x.x6().spotter != 0 && clubs.contains(&(usize::from(x.x6().spotter)-1))) {
+        return Err("a unit cannot spot a hex and pick up a club");
     }
     if end!=h.hex.len() || ns!=h.standalone.len() || clubs.len()!=h.finders.len() {
         return Err("unknown, duplicate or out-of-order extra");
@@ -707,6 +857,10 @@ pub fn restore_own_bins_with_hex(import: &Imported, ms: &[Mech], own: &[Shot], l
         d.bin=exact.bin;
         for (w,&bin) in exact.bin.iter().enumerate() {
             let fired=(d.weapon_mask|d.secondary_weapon_mask)&(1<<w)!=0;
+            if fired && crate::area6::ambiguous(m,w) {
+                if bin >= m.num_ammo || !crate::fire6::bin_feeds(m,w,usize::from(bin)) {return Err("missing or invalid own cannon bin");}
+                continue;
+            }
             let options=if fired {equipment_rules::bin_options(m,w)} else {vec![]};
             // Core pp.56,72. The chooser groups equivalent bins. A real commitment
             // may link any of them, even if the menu would have named another slot.
@@ -731,6 +885,13 @@ pub fn restore_own_bins_with_hex(import: &Imported, ms: &[Mech], own: &[Shot], l
             return Err("invalid private hex link");
         }
         h.x6_mut().bin = bin + 1;
+    }
+    for h in &result.hex {
+        let m = &ms[h.attacker];
+        if m.team == prefix.observer && crate::area6::ambiguous(m,h.w_idx)
+            && !links.iter().any(|&(i,w,_)| i == h.attacker && w == h.w_idx) {
+            return Err("missing own cannon bin");
+        }
     }
     Ok(result)
 }
@@ -768,7 +929,7 @@ pub fn check_proposal(ms:&[Mech], d:&Shot) -> Result<(),&'static str> {
     let actor=ms.get(d.attacker_idx).ok_or("unknown proposal actor")?;
     if actor.charge.is_some() {return Err("displacement actor cannot propose fire");}
     check_posture(actor,d.posture())?;
-    if d.attacker_idx>=ms.len() || d.target_idx>=ms.len()
+    if !d.valid_groups(ms.len()) || d.attacker_idx>=ms.len() || d.target_idx>=ms.len()
         || d.secondary_target_idx.is_some_and(|t|t>=ms.len()) {
         return Err("invalid proposal index");
     }
@@ -858,6 +1019,7 @@ pub fn check_volley(a:&Mech, d:&Shot, hex:&[fire_smoke::HexAttack]) -> Result<()
         || mounts>>a.num_weapons!=0 || d.weapon_mask&d.secondary_weapon_mask!=0 {
         return Err("invalid aggregate mount mask");
     }
+    if !crate::target6::representable(hex) {return Err("conflicting hex spotters");}
     let mut hex_shots=vec![];
     // The volley with the rates and loads of the hex shots.
     let mut all=*d;
@@ -868,6 +1030,12 @@ pub fn check_volley(a:&Mech, d:&Shot, hex:&[fire_smoke::HexAttack]) -> Result<()
         mounts|=1<<h.w_idx;
         hex_shots.push(crate::heat6::order(a,h,&mut all)?);
     }
+    let launches=d.x6().launches;
+    if launches!=0 && (launches>>a.num_weapons!=0 || launches&mounts!=0 ||
+        (0..a.num_weapons as usize).any(|w|launches>>w&1!=0 && !crate::arrow6::launcher(a.weapons[w].wtype))) {
+        return Err("invalid committed launcher");
+    }
+    if !crate::target6::valid_sequence(d,mounts) {return Err("invalid mount order");}
     crate::tag6::check(a,mounts,d.posture())?;
     let mut arm=None;
     for w in 0..a.num_weapons as usize {
@@ -916,8 +1084,8 @@ pub fn without_losses(board:&Board, ms:&[Mech], d:Shot, lost:u32) -> Option<Shot
     Some(kept)
 }
 
-fn check_posture(m:&Mech,twist:i8) -> Result<(),&'static str> {
-    if m.is_quad() && twist!=0 {return if crate::quad6::twists(m).contains(&twist) {Ok(())} else {Err("invalid posture")};}
+pub(crate) fn check_posture(m:&Mech,twist:i8) -> Result<(),&'static str> {
+    if (m.is_quad() || m.is_tripod()) && twist!=0 {return if crate::quad6::twists(m).contains(&twist) {Ok(())} else {Err("invalid posture")};}
     if twist==0 || (!m.prone && (matches!(twist,-1|1)
         || (twist==combat::ARMS_REVERSED && m.can_reverse_arms()))) {Ok(())}
     else {Err("invalid posture")}
@@ -967,7 +1135,7 @@ fn check_plan_side(board:&Board, ms:&[Mech], p:&Prefix, team:u8) -> Result<(),&'
 
 /// One physical phase on the caller's branch: units declare in turn order, then all attacks resolve once. The scoped
 /// registry is discarded even on error.
-pub fn physical_continuation(board:&Board, mechs:&mut [Mech], loser:u8, rng:&mut Rng)
+pub fn physical_continuation(board:&mut Board, mechs:&mut [Mech], loser:u8, rng:&mut Rng)
     -> Result<Vec<combat::PhysicalDeclaration>,&'static str> {
     use combat::PhysicalKind as Kind;
     if game_rules::physical_no_cap() || crate::attack_rules::no_cap() {
@@ -1085,13 +1253,14 @@ pub fn push_to_hit_after(board:&Board,ms:&[Mech],p:&PhysicalPrefix,i:usize,t:usi
     cd_push_hit(board,ms,i,t)
 }
 
-/// A swing with a club found on the field, a tree or a limb (Core pp.77, 79). Not in or at a building.
+/// A swing with a club found on the field, a tree or a limb (Core pp.77, 79). Not in or at a building where the board has no
+/// structures to tell the levels by; with them p.136 bars no physical attack.
 pub fn found_club_tn(board:&Board, a:&Mech, b:&Mech, twist:i8)->Option<i32>{
     use crate::mech::MeleeWeapon::{Club, TreeClub};
     if a.team==b.team || crate::charge_dfa::airborne(b)
         || !a.alive || !b.alive || !board.in_bounds(a.pos) || !board.in_bounds(b.pos)
         || !matches!(a.melee_weapon[crate::mech::HELD],TreeClub|Club)
-        || board.get(a.pos).building_class!=0 || board.get(b.pos).building_class!=0 {return None;}
+        || !board.has_bld() && (board.get(a.pos).building_class!=0 || board.get(b.pos).building_class!=0) {return None;}
     combat::melee_to_hit(board,a,b,crate::mech::HELD,twist)
 }
 
@@ -1107,7 +1276,7 @@ fn check_action(board:&Board,ms:&[Mech],prior:&[Phys],d:Phys,posture:bool)->Resu
     if prior.iter().any(|p|p.attacker_idx==i) || !physical_turn_eligible(board,ms,i) {
         return Err("duplicate or ineligible physical actor");
     }
-    if !(-1..=1).contains(&tw) || ((a.twisted_in_weapon_phase || a.arms_reversed || a.is_quad()) && tw!=a.torso_twist) {
+    if a.twist_limit(tw)!=tw || ((a.twisted_in_weapon_phase || a.arms_reversed || a.is_quad()) && tw!=a.torso_twist) {
         return Err("illegal physical orientation");
     }
     if arm_attack(d.kind) && posture!=(tw!=a.torso_twist) {
@@ -1124,12 +1293,20 @@ fn check_action(board:&Board,ms:&[Mech],prior:&[Phys],d:Phys,posture:bool)->Resu
         }
         return Ok(());
     }
+    if d.x6().toward!=0 {
+        if d.kind==Kind::Kick && !posture && tw!=a.torso_twist {return Err("illegal physical declaration");}
+        return crate::bldhit6::check(board,i,a,&d);
+    }
     if a.team==b.team || !b.alive || crate::charge_dfa::airborne(b) {return Err("invalid physical target or event");}
-    crate::melee6::check(board,a,b,&d)?;
+    // Core p.236. Check a named leg in the same torso facing as the
+    // attack, including the other seat's already accepted twist and kick.
+    let mut turned=*a;
+    if a.is_tripod() && posture {turned.torso_twist=tw;}
+    crate::melee6::check(board,&turned,b,&d)?;
     let punch=|arm|combat::punch_to_hit_with_twist(board,a,b,arm,tw).is_some();
     let valid=match d.kind {
         Kind::Push=>tw==a.torso_twist && push_open(prior,i,t) && cd_push_hit(board,ms,i,t).is_some(),
-        Kind::Kick|Kind::MuleKick=>(posture || tw==a.torso_twist) && crate::quad6::declared_kick(board,a,b,d.kind).is_some(),
+        Kind::Kick|Kind::MuleKick=>(posture || tw==a.torso_twist) && crate::quad6::declared_kick(board,&turned,b,d.kind).is_some(),
         Kind::PunchLeft=>punch(0),
         Kind::PunchRight=>punch(1),
         Kind::PunchBoth=>punch(0)&&punch(1),
@@ -1139,6 +1316,28 @@ fn check_action(board:&Board,ms:&[Mech],prior:&[Phys],d:Phys,posture:bool)->Resu
     };
     if !valid {return Err("illegal physical declaration");}
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_tripod_kick_replays_the_twist_before_checking_the_named_leg() {
+    let board=Board::new_flat(16,17);
+    let mut ms=[Mech::from_template(0,0,0),Mech::from_template(1,1,0)];
+    ms[0].pos=crate::hex::Coord::new(6,8);
+    ms[0].facing=3;
+    ms[0].x6_mut().entity_kind=crate::big_meks::TRIPOD;
+    ms[0].x6_mut().big_version=1;
+    ms[0].x6_mut().center_leg=[56,28,56,0,0,0,63];
+    ms[1].pos=crate::hex::Coord::new(7,7);
+    let mut kick=Phys{attacker_idx:0,target_idx:1,kind:Kind::Kick,physical_twist:-1,
+        table:combat::PhysTable::Full,x6:Default::default()};
+    kick.x6_mut().leg=1;
+    assert_eq!(check_action(&board,&ms,&[],kick,true),Ok(()));
+    assert!(check_action(&board,&ms,&[],kick,false).is_err());
+    ms[0].leg_fired_this_turn[0]=true;
+    assert!(check_action(&board,&ms,&[],kick,true).is_err());
+    kick.x6_mut().leg=2;
+    assert_eq!(check_action(&board,&ms,&[],kick,true),Ok(()));
 }
 
 pub fn project_physical(board:&Board,ms:&[Mech],observer:u8,loser:u8,accepted:&[Phys])
@@ -1190,7 +1389,9 @@ pub fn import_physical_with_postures(board:&Board,ms:&[Mech],observer:u8,loser:u
                 if d.kind==Kind::None && !posture && team!=observer {return Err("private enemy hold");}
                 // An enemy's push of another enemy is not judged, but nobody else may push either of them.
                 let among=d.kind==Kind::Push && team!=observer && ms.get(d.target_idx).is_some_and(|t|t.team==team);
-                if !among {check_action(board,ms,&visible[..at],d,posture)?;}
+                // MegaMek lets a player declare a blow that needs more than 12, such as the second of two punches.
+                let judge=||check_action(board,ms,&visible[..at],d,posture);
+                if !among {if team==observer {judge()} else {game_rules::physical_uncapped(judge)}?;}
                 marker+=usize::from(posture);
                 at+=1;
                 continue;
@@ -1241,12 +1442,12 @@ pub fn import_physical_bound(board:&Board,ms:&[Mech],expected:&PhysicalBinding,p
 }
 
 /// Validate a complete phase before any debit, damage or die. An invalid packet is not a request to choose again.
-pub fn resolve_physical_accepted(board:&Board,ms:&mut[Mech],loser:u8,accepted:&[Phys],rng:&mut Rng)
+pub fn resolve_physical_accepted(board:&mut Board,ms:&mut[Mech],loser:u8,accepted:&[Phys],rng:&mut Rng)
     ->Result<(),&'static str>{
     resolve_physical_with_postures(board,ms,loser,accepted,&[],rng)
 }
 
-pub fn resolve_physical_with_postures(board:&Board,ms:&mut[Mech],loser:u8,accepted:&[Phys],
+pub fn resolve_physical_with_postures(board:&mut Board,ms:&mut[Mech],loser:u8,accepted:&[Phys],
                                        postures:&[usize],rng:&mut Rng)->Result<(),&'static str>{
     let schedule=physical_frame(board,ms,loser,loser)?;
     if accepted.len()!=schedule.len() {return Err("incomplete physical phase");}
@@ -1300,7 +1501,7 @@ pub fn fire_view(ms:&[Mech])->Result<Vec<Mech>,&'static str>{
 
 /// Only for the attack this side has chosen. Recorded histories need their own ordered event markers.
 pub fn selected_twist(ms:&[Mech],d:&Phys)->bool {
-    arm_attack(d.kind)
+    (arm_attack(d.kind) || d.kind==Kind::Kick && ms.get(d.attacker_idx).is_some_and(Mech::is_tripod))
         && ms.get(d.attacker_idx).is_some_and(|a|a.torso_twist!=d.physical_twist)
 }
 
@@ -1357,7 +1558,7 @@ fn check_cd_geometry(board:&Board,ms:&[Mech])->Result<(),&'static str>{
         let t=&ms[o.target_idx];
         if live_cd(a) {
             // A domino effect (Core p.114) can move the attacker or its target after the declaration. The order then stands until
-            // the Ranged Attack Phase ends, where `settle_before_physical` cancels it.
+            // the Ranged Attack Phase ends; with only the target moved, until it misses (`charge_dfa::target_left`).
             let displaced=crate::attack_rules::on(crate::attack_rules::CANCEL_IF_MOVED) && (a.pos!=o.from || t.pos!=o.target_pos);
             if !displaced && (a.pos!=o.from || t.pos!=o.target_pos || (a.pos.neighbor(a.facing)!=t.pos && !charger_down(a))) {
                 return Err("a charge or DFA no longer matches the movement");
@@ -1378,7 +1579,7 @@ pub fn retain_movers(ms: &mut [Mech], order: &mut Vec<usize>) {
 }
 
 /// The caller has already selected the acting unit. None is a failed approach after real movement.
-pub fn apply_cd_move(board:&Board,ms:&mut [Mech],order:&mut Vec<usize>,actor:usize,
+pub fn apply_cd_move(board:&mut Board,ms:&mut [Mech],order:&mut Vec<usize>,actor:usize,
                      mv:crate::movement::MoveCandidate,rng:&mut Rng)
     ->Result<Option<crate::charge::ChargeOrder>,&'static str>{
     check_cd_state(board,ms)?;
@@ -1408,16 +1609,22 @@ pub fn apply_cd_move(board:&Board,ms:&mut [Mech],order:&mut Vec<usize>,actor:usi
     let mut units=ms.to_vec();
     let mut dice=*rng;
     let mut slots=order.clone();
+    let undo=board.has_bld().then(||board.clone());
     combat::apply_move(board,&mut units,actor,mv,&mut dice);
     if !units[actor].mid_move(){slots.remove(0);}
     retain_movers(&mut units, &mut slots);
     check_cd_state(board,&units)?;
     let result=units[actor].charge;
-    if let Some(o)=result {
+    let mut fault=check_cd_state(board,&units).err();
+    if let (None,Some(o))=(fault,result) {
         if o.dfa!=(kind==crate::charge_dfa::DFA) || o.target_idx!=t || o.from!=mv.dest
             || o.mp_spent!=mv.mp_spent || o.seq as usize!=1+ms.iter().filter(|m|m.moved_this_turn).count() {
-            return Err("unexpected displacement result");
+            fault=Some("unexpected displacement result");
         }
+    }
+    if let Some(e)=fault {
+        if let Some(b)=undo {*board=b;}
+        return Err(e);
     }
     ms.copy_from_slice(&units);*rng=dice;*order=slots;
     Ok(result)
@@ -1517,13 +1724,17 @@ pub fn physical_turn_eligible(board:&Board,ms:&[Mech],actor:usize)->bool {
     }
     let mut a=ms[actor];
     if !live_cd(&a){a.charge=None;}
+    if a.charge.is_none() && crate::bldhit6::reaches_structure(board,&a){return true;}
+    if a.alive && !a.shutdown && !a.pilot_unconscious && a.charge.is_none() && a.saw_turn(board) {
+        return true;
+    }
     ms.iter().enumerate().any(|(t,target)|{
         let mut b=*target;
         if !live_cd(&b){b.charge=None;}
         if !ordinary_pair(&a,&b){return false;}
         if combat::kick_to_hit(board,&a,&b).is_some() || (allows_push(ms,actor,t)
             && crate::displace::push_to_hit(board,&a,&b).is_some()){return true;}
-        [0,-1,1].iter().copied().any(|twist|{
+        a.physical_twists().iter().copied().any(|twist|{
             (!a.twisted_in_weapon_phase || a.torso_twist==twist) && ((0..2).any(|arm|
                 combat::punch_to_hit_with_twist(board,&a,&b,arm,twist).is_some())
                 || (0..3).any(|k|combat::melee_to_hit(board,&a,&b,k,twist).is_some()))
@@ -1570,6 +1781,22 @@ mod spot_order_checks;
 #[cfg(test)]
 #[path = "fallen_charge_checks.rs"]
 mod fallen_charge_checks;
+
+#[test]
+fn cannon_foreign_hex_bin_is_private() {
+    let mut a = crate::mech::Mech::from_template(0,0,0);
+    a.weapons[0].wtype = crate::mech::WeaponType::ThumperCannon;
+    let mut h = fire_smoke::HexAttack { attacker:0, w_idx:0, hex:crate::hex::Coord::new(1,1),
+        secondary:false, twist:0, x6: Default::default() };
+    h.x6_mut().bin = 2;
+    let _guard = alternating_turns::scoped(&[Shot::hold(0)], &[h], &[], &[]);
+    assert_eq!(capture_with_spots(&[a],0,&[]).hex_attacks()[0].x6().bin, 2);
+    assert_eq!(capture_with_spots(&[a],1,&[]).hex_attacks()[0].x6().bin, 0);
+}
+
+#[cfg(test)]
+#[path="cannon_checks.rs"]
+mod cannon_checks;
 
 /// Core pp.56, 190, 192, 224. Announce the kind fired at woods, not the private link.
 #[cfg(test)]

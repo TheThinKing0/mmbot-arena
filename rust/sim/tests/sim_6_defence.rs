@@ -35,9 +35,9 @@ fn guard(id: u8, y: i16) -> Mech {
 }
 
 fn play(ms: &[Mech], seed: u64) -> Vec<Mech> {
-    let (b, mut out) = (Board::new_flat(12, 24), ms.to_vec());
+    let (mut b, mut out) = (Board::new_flat(12, 24), ms.to_vec());
     let d = Shot { target_idx: 1, weapon_mask: 1, ..Shot::hold(0) };
-    combat::resolve_weapon_phase(&b, &mut out, &[d], &mut Rng::new(seed));
+    combat::resolve_weapon_phase(&mut b, &mut out, &[d], &mut Rng::new(seed));
     out
 }
 
@@ -192,7 +192,7 @@ fn submerged_apds_keeps_its_round_and_heat() {
     ms[0].x6_mut().torpedo_bins = 1;
     let before = ms[1];
     let d = Shot { target_idx: 1, weapon_mask: 1, ..Shot::hold(0) };
-    combat::resolve_weapon_phase(&b, &mut ms, &[d], &mut Rng::new(1));
+    combat::resolve_weapon_phase(&mut b, &mut ms, &[d], &mut Rng::new(1));
     assert_eq!((ms[1].ammo[0].shots, ms[1].weapon_heat_this_turn, ms[1].x6().pd[0].used), (12, 0, 0));
     assert!(damage(&before, &ms[1]) > 0);
 }
@@ -280,7 +280,7 @@ fn fix25_angel_default_missile_resolution() {
             b.get_mut(ms[2].pos).water = depth;
             let mut out = ms;
             let d = Shot { target_idx: 1, weapon_mask: 1, ..Shot::hold(0) };
-            combat::resolve_weapon_phase(&b, &mut out, &[d], &mut dice.clone());
+            combat::resolve_weapon_phase(&mut b, &mut out, &[d], &mut dice.clone());
             assert_eq!(ms[0].ammo[0].shots - out[0].ammo[0].shots, 1);
             damage(&ms[1], &out[1]) / 2
         });

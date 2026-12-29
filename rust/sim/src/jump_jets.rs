@@ -6,6 +6,8 @@ impl Mech {
     /// Heat of a jump of `hexes` (Core p.45): one a hex, with improved jets half of that rounded up; at least 3.
     #[inline]
     pub fn jump_heat(&self, hexes: u8) -> u8 {
+        if self.has_mechanical_jump() { return 0; }
+        if self.x6().prototype_jets == 2 { return hexes.saturating_mul(2).max(6); }
         (if self.improved_jets { hexes.div_ceil(2) } else { hexes }).max(3)
     }
 

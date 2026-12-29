@@ -128,7 +128,7 @@ fn tns(b: &Board, ms: &[Mech], target: usize, laser: bool) -> (Option<i32>, Opti
 
 #[test]
 fn spotting_by_tag() {
-    let (b, ms) = ridge();
+    let (mut b, ms) = ridge();
     assert_eq!(tns(&b, &ms, 1, true), (Some(8), Some(5)), "ordinary spotting: +1 on both");
     let hit = until(&b, &ms, shot(2, 0, 1), true);
     assert_eq!(tns(&b, &hit, 1, true), (Some(7), Some(4)), "E05: no Spotter Attacking modifier");
@@ -145,7 +145,7 @@ fn spotting_by_tag() {
     assert_eq!(combat::find_indirect_spotter_mod(&b, &ms, 0, 1), Some(1));
     assert_eq!(combat::find_indirect_spotter_mod(&b, &hit, 0, 3), None);
     let mut after = hit.clone();
-    combat::resolve_weapon_phase(&b, &mut after, &volley(1, true), &mut Rng::new(1));
+    combat::resolve_weapon_phase(&mut b, &mut after, &volley(1, true), &mut Rng::new(1));
     assert!(!after[2].spotting && after[0].ammo[0].shots < hit[0].ammo[0].shots);
 }
 
@@ -169,7 +169,7 @@ fn without_the_switch_the_spotters_are_those_of_the_release() {
 
 #[test]
 fn the_posture_stands_for_the_turn() {
-    let b = board();
+    let mut b = board();
     let ms = vec![tagger(0, 0, 8, 20), unit(1, 1, 8, 19)];
     let postures: Vec<i8> = tag6::menu(&b, &ms, 0).iter().map(|d| d.posture).collect();
     assert_eq!(postures, [0, 0, -1, 1], "the pass, then each posture that keeps the target in arc");
@@ -183,7 +183,7 @@ fn the_posture_stands_for_the_turn() {
     // A forecast with another twist is turned back and holds no TAG; the twist lasts into the Physical Attack Phase.
     let mut fired = after.clone();
     let d = WeaponDeclaration { target_idx: 1, weapon_mask: 3, torso_twist: -1, ..WeaponDeclaration::hold(0) };
-    combat::resolve_weapon_phase(&b, &mut fired, &[d], &mut Rng::new(1));
+    combat::resolve_weapon_phase(&mut b, &mut fired, &[d], &mut Rng::new(1));
     assert!(fired[0].torso_twist == 1 && fired[0].twisted_in_weapon_phase);
     assert_eq!(fired[0].arm_fired_this_turn, [true, false], "the laser alone");
     // without a posture the later twist is free
@@ -193,11 +193,11 @@ fn the_posture_stands_for_the_turn() {
 
 #[test]
 fn physical_attacks_stay_open() {
-    let b = board();
+    let mut b = board();
     let mut ms = vec![tagger(0, 0, 8, 20), unit(1, 1, 8, 19)];
     ms[0].melee_weapon[1] = MeleeWeapon::Hatchet;
     let mut after = until(&b, &ms, shot(0, 0, 1), true);
-    combat::resolve_weapon_phase(&b, &mut after, &[WeaponDeclaration::hold(0)], &mut Rng::new(1));
+    combat::resolve_weapon_phase(&mut b, &mut after, &[WeaponDeclaration::hold(0)], &mut Rng::new(1));
     assert!(combat::punch_to_hit(&b, &after[0], &after[1], 1).is_some());
     assert!(combat::melee_to_hit(&b, &after[0], &after[1], 1, 0).is_some());
 }
@@ -254,7 +254,7 @@ fn off_or_without_tag_nothing_happens() {
 /// A policy's answer that is no legal turn is a pass, never a panic.
 #[test]
 fn a_wrong_answer_is_a_pass() {
-    let b = board();
+    let mut b = board();
     let ms = vec![tagger(0, 0, 8, 20), unit(1, 1, 8, 15)];
     for d in [shot(0, 9, 1), shot(0, 0, 0), shot(1, 0, 0), shot(77, 0, 1), TagShot { weapons: 2, ..shot(0, 0, 1) }] {
         struct Always(TagShot);
@@ -264,7 +264,7 @@ fn a_wrong_answer_is_a_pass() {
             }
         }
         let (mut after, mut rng) = (ms.clone(), Rng::new(3));
-        steps6::before_fire(&b, &mut after, 0, &mut Always(d), &mut rng);
+        steps6::before_fire(&mut b, &mut after, 0, &mut Always(d), &mut rng);
         assert!(after == ms, "{d:?}");
         assert_eq!(rng.next_u64(), Rng::new(3).next_u64(), "no dice");
     }
@@ -290,7 +290,7 @@ fn thunderbolts_are_spotted_for() {
     ms[0].add_weapon(WeaponType::Thunderbolt10, LOC_LT, false).unwrap();
     ms[0].add_ammo(WeaponType::Thunderbolt10, LOC_LT, 1);
     let d = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
-    assert_eq!(combat::plan_spotters(&b, &ms, &[d]).spots[2], Some(1));
+    assert_eq!(combat::plan_spotters(&b, &ms, &[d]).spots[2], Some(bot_sim::target6::Target::Unit(1)));
 }
 
 /// The live TAG row can twist or flip, but cannot turn a quad turret (Core pp.53,200,205).

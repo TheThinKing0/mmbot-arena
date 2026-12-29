@@ -292,7 +292,7 @@ fn a_mule_kick_strikes() {
     let d = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::MuleKick, physical_twist: 0, table: PhysTable::Full, x6: Default::default() };
     // 12 to hit, face 1 of the Kick Location Table from the front, a piloting roll that succeeds.
     let mut rng = dice(&[6, 6, 1, 6, 6]);
-    combat::resolve_physical_phase(&b, &mut mechs, &[d], &mut rng);
+    combat::resolve_physical_phase(&mut b, &mut mechs, &[d], &mut rng);
     assert_eq!(mechs[1].armor[RR], 24, "the target shows its front");
     assert_eq!(mechs[1].armor[FR], 22 - 11);
 }
@@ -373,7 +373,7 @@ fn punches_and_kicks_in_shallow_water() {
     assert_eq!(combat::kick_to_hit(&b, &hands, &t), Some(4), "under water on the Kick Location Table");
     let mut mechs = vec![hands, t];
     let d = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::PunchLeft, physical_twist: 0, table: PhysTable::Full, x6: Default::default() };
-    combat::resolve_physical_phase(&b, &mut mechs, &[d], &mut dice(&[6, 6, 6, 6, 1]));
+    combat::resolve_physical_phase(&mut b, &mut mechs, &[d], &mut dice(&[6, 6, 6, 6, 1]));
     assert_eq!(mechs[1].armor, mechs[1].max_armor, "a leg result behind the water");
 }
 
@@ -478,7 +478,7 @@ fn a_shift_is_walked() {
         let c = menu(&b, &mechs[0]).into_iter()
             .find(|c| c.mode == MoveMode::Walk && c.dest == HERE.neighbor(side) && c.facing == 0 && c.mp_spent == 2 && !c.end_prone)
             .unwrap();
-        combat::apply_move(&b, &mut mechs, 0, c, &mut Rng::new(3));
+        combat::apply_move(&mut b, &mut mechs, 0, c, &mut Rng::new(3));
         assert_eq!((mechs[0].pos, mechs[0].facing, mechs[0].hexes_moved), (HERE.neighbor(side), 0, 1));
     }
     // To the rear and up a level: a piloting roll (3+ for a whole quad), failed.
@@ -490,7 +490,7 @@ fn a_shift_is_walked() {
         .unwrap();
     assert_eq!(c.mp_spent, 3);
     let mut paid = 0;
-    combat::apply_move_recorded(&b, &mut mechs, 0, c, &mut dice(&[1, 1]), &mut paid);
+    combat::apply_move_recorded(&mut b, &mut mechs, 0, c, &mut dice(&[1, 1]), &mut paid);
     assert_eq!((mechs[0].pos, mechs[0].prone, paid), (HERE, true, 3));
 }
 
@@ -501,7 +501,7 @@ fn four_legs_stand_without_a_roll() {
         let mut mechs = vec![m];
         let c = menu(&b, &m).into_iter().find(|c| c.attempt_stand && c.hexes_moved == 0).unwrap();
         assert_eq!(c.mp_spent, 2);
-        combat::apply_move(&b, &mut mechs, 0, c, rng);
+        combat::apply_move(&mut b, &mut mechs, 0, c, rng);
         mechs[0].prone
     };
     let mut m = quad();
@@ -563,7 +563,7 @@ fn a_turret_hit_locks_it() {
     mechs[0] = with(TURRET, 0);
     let mut d = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
     d.set_posture(quad6::TURRET + 2);
-    combat::resolve_weapon_phase(&b, &mut mechs, &[d], &mut Rng::new(1));
+    combat::resolve_weapon_phase(&mut b, &mut mechs, &[d], &mut Rng::new(1));
     assert_eq!((mechs[0].x6().turret_facing, mechs[0].weapon_heat_this_turn), (2, 3));
 
     let m = &mut mechs[0];
@@ -611,17 +611,17 @@ fn the_parser_waits_for_the_item() {
 
 #[test]
 fn a_failed_masc_hits_one_of_four_legs() {
-    let b = board();
+    let mut b = board();
     // MASC fails on 2, its check gives one hit on 8; then the side by the Kick table, 1-3 right (p.81), and front or rear (Q-R3).
     for (side, end, leg) in [(6, 1, FL), (6, 6, RL), (1, 1, FR), (1, 6, RR)] {
         let mut mechs = vec![quad()];
         mechs[0].boosters[0].works = true;
         let boosted = menu(&b, &mechs[0]).into_iter().find(|c| c.boost != 0 && !c.end_prone).unwrap();
         let mut rng = dice(&[1, 1, 4, 4, side, end]);
-        combat::apply_move(&b, &mut mechs, 0, boosted, &mut rng);
+        combat::apply_move(&mut b, &mut mechs, 0, boosted, &mut rng);
         assert!(mechs[0].run_only);
         let stay = menu(&b, &mechs[0])[0];
-        combat::apply_move(&b, &mut mechs, 0, stay, &mut rng);
+        combat::apply_move(&mut b, &mut mechs, 0, stay, &mut rng);
         assert_eq!(LEGS.map(|l| mechs[0].crit_hit[l].contains(&true)), LEGS.map(|l| l == leg), "{side} {end}");
     }
 }
@@ -639,13 +639,13 @@ fn muddy() -> (Board, Mech, Mech) {
 
 #[test]
 fn mud_does_not_trip_a_quad() {
-    let (b, m, biped) = muddy();
+    let (mut b, m, biped) = muddy();
     let turning = menu(&b, &m).into_iter()
         .find(|c| c.mode == MoveMode::Run && !c.end_prone && c.hexes_moved > 0 && ground::mud_turns(&b, &biped, c) > 0)
         .expect("a run with a turn, which trips a biped (p.124)");
     assert_eq!((ground::mud_turns(&b, &m, &turning), move_paths::path_psrs(&b, &m, &turning)), (0, 0), "p.239");
     let mut mechs = vec![m];
-    combat::apply_move(&b, &mut mechs, 0, turning, &mut dice(&[1, 1]));
+    combat::apply_move(&mut b, &mut mechs, 0, turning, &mut dice(&[1, 1]));
     assert_eq!((mechs[0].pos, mechs[0].prone), (turning.dest, false));
 }
 

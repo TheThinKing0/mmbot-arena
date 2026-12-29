@@ -39,6 +39,18 @@ public final class X6 {
     /** On in every kit. -Dqueen.x6=false for a comparison. */
     public static boolean on() { return !"false".equals(System.getProperty("queen.x6")); }
 
+    static boolean localTurrets(Entity m) {
+        return BigMeks.group("BOT_MEKS_C") && m.getMisc().stream()
+              .anyMatch(t -> is(t, MiscType.F_SHOULDER_TURRET) || is(t, MiscType.F_HEAD_TURRET));
+    }
+
+    // Same-location test in ServerHelper.isTurretTurnRefused. Phase and
+    // shutdown restrictions affect orders, not the persistent lock.
+    static boolean turretLocked(Entity m, WeaponMounted gun) {
+        return m.getMisc().stream().anyMatch(t -> t.getLocation() == gun.getLocation()
+              && megamek.common.compute.TurretFacing.isMekTurretItem(t) && (t.isHit() || t.isInoperable()));
+    }
+
     static boolean off(Mounted<?> m) {
         String now = m.curMode().getName();
         return now.equalsIgnoreCase("Off") || now.equals("Powered Down");
@@ -80,6 +92,14 @@ public final class X6 {
     static final int CLUSTER = 5, EXTENDED_RANGE = 12, HIGH_EXPLOSIVE = 13;
     static int munition(AmmoType type) {
         var set = type.getMunitionType();
+        if (type.getAmmoType() == AmmoType.AmmoTypeEnum.FLUID_GUN && set.contains(AmmoType.Munitions.M_COOLANT)) return 26;
+        if (type.getAmmoType() == AmmoType.AmmoTypeEnum.MEK_MORTAR && BigMeks.group("BOT_MEKS_C")) {
+            if (set.contains(AmmoType.Munitions.M_AIRBURST)) return 27;
+            if (set.contains(AmmoType.Munitions.M_ANTI_PERSONNEL)) return 28;
+            if (set.contains(AmmoType.Munitions.M_FLARE)) return 29;
+            if (set.contains(AmmoType.Munitions.M_SEMIGUIDED)) return 30;
+            if (set.contains(AmmoType.Munitions.M_SMOKE_WARHEAD)) return 31;
+        }
         // Core p.193. Ordinary Narc uses M_NARC_EX. Only iNarc uses this flag for explosive pods.
         if (set.contains(AmmoType.Munitions.M_EXPLOSIVE)) return type.getAmmoType() == AmmoType.AmmoTypeEnum.INARC ? 15 : -1;
         AmmoType.Munitions[] known = { AmmoType.Munitions.M_ARMOR_PIERCING, AmmoType.Munitions.M_CASELESS, AmmoType.Munitions.M_FLAK,
@@ -135,10 +155,72 @@ public final class X6 {
         };
     }
 
+    // Mek.isShutDown() includes stalls. These two serialised flags have no
+    // public accessors in the pinned build. Read them only for a stalled ICE.
+    private static boolean driveFlag(Mek mek, Class<?> owner, String name) { return (Boolean) hidden(mek, owner, name); }
+
+    private static Object hidden(Mek mek, Class<?> owner, String name) {
+        try {
+            var field = owner.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(mek);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Missing state " + name, e);
+        }
+    }
+
+    /** The RISC laser pulse module of a weapon that still works, or null. */
+    static MiscMounted pulseModule(Mounted<?> weapon) {
+        if (!BigMeks.group("BOT_MEKS_D") || !(weapon instanceof WeaponMounted laser)) return null;
+        var module = laser.getEnhancement(MiscType.F_RISC_LASER_PULSE_MODULE);
+        return module == null || module.isInoperable() ? null : module;
+    }
+
     /** All members of {@code m} that are not at their default; */
     public static String row(Game g, Entity m) {
         var r = new Row();
+        boolean emp = BigMeks.group("BOT_MEKS_C");
+        if (emp) {
+            // Joined Nova networks need network ranges as well as the local
+            // suite. Keep them on fallback until the network reader is ready.
+            if (m.hasNovaCEWS() && g.getEntitiesVector().stream().anyMatch(e -> e.getId() != m.getId() && e.hasNovaCEWS()
+                  && !e.isEnemyOf(m) && java.util.Objects.equals(e.getC3NetId(), m.getC3NetId()))) {
+                r.add("nova_network", 1);
+            }
+            // The victim need not carry any of these weapons. A capability
+            // marker on the shooter keeps older bridges from losing recharge.
+            if (m.getWeaponList().stream().anyMatch(w -> w.getType().hasAnyFlag(WeaponType.F_TSEMP, WeaponType.F_TASER))) {
+                r.add("emp_version", 1);
+            }
+            // A taser stops an IndustrialMek for four turns (TaserEffects). The row's first version ends at three.
+            boolean longer = m.getTaserShutdownRounds() > 3 || m.getTaserInterferenceRounds() > 3;
+            r.add(longer ? "emp2" : "emp1", m.getTsempEffect(), m.getTsempHitsThisTurn(), m.isFiredTsempThisTurn() ? 1 : 0,
+                  m.getTaserShutdownRounds(), m.getTaserInterferenceRounds(), m.getTaserInterference(),
+                  m.getTaserInterferenceHeat() ? 1 : 0);
+        }
         if (m instanceof Mek mek) {
+            r.add("big", BigMeks.state(m));
+            if (BigMeks.enabled() && m.isTripodMek()) {
+                // The normal PENDING row covers only the first eight locations.
+                int cl = Mek.LOC_CENTER_LEG;
+                int pending = 0;
+                for (int k = 0; k < mek.getNumberOfCriticalSlots(cl); k++) {
+                    var slot = mek.getCritical(cl, k);
+                    if (slot != null && slot.isHit() && !slot.isDestroyed()) pending |= 1 << k;
+                }
+                r.add("cl_pending", mek.isLocationDoomed(cl) && !mek.isLocationBad(cl) ? 1 : 0, pending);
+            }
+            if (mek.isStalled()) {
+                r.add("stalled", 1);
+                r.add("stall_new", driveFlag(mek, Mek.class, "stalledThisTurn") ? 1 : 0);
+                r.add("thermal_shutdown", driveFlag(mek, Entity.class, "shutDown") ? 1 : 0);
+            }
+            if (mek.isIndustrial()) {
+                r.add("industrial_crit", mek.isCheckForCrit() ? 1 : 0);
+                r.add("levels_fallen", mek.getLevelsFallen());
+                r.add("water_entry", mek.isJustMovedIntoIndustrialKillingWater() ? 1 : 0);
+                r.add("water_due", mek.shouldDieAtEndOfTurnBecauseOfWater() ? 1 : 0);
+            }
             r.add("woke", m.getCrew().isWokenThisRound() ? 1 : 0);
             // Core pp. 90, 224. The slot remains operational after absorbing a hit.
             // Send the empty mask too, so the last expended layer stays gone.
@@ -171,11 +253,13 @@ public final class X6 {
         }
         // systems with a switch (E2, E9, E11)
         int fitted = 0, on = 0, pending = 0;
+        boolean separateProbe = emp && m.getMisc().stream().anyMatch(t -> is(t, MiscType.F_NOVA))
+              && m.getMisc().stream().anyMatch(t -> is(t, MiscType.F_BAP) && !is(t, MiscType.F_ECM));
         for (var misc : m.getMisc()) {
             int bit = is(misc, MiscType.F_STEALTH) ? STEALTH : is(misc, MiscType.F_NULL_SIG) ? NULL : is(misc, MiscType.F_VOID_SIG) ? VOID
                   : is(misc, MiscType.F_CHAMELEON_SHIELD) ? CHAMELEON : is(misc, MiscType.F_BLUE_SHIELD) ? BLUE_SHIELD : 0;
             if (is(misc, MiscType.F_ECM)) bit |= ECM;
-            if (is(misc, MiscType.F_BAP)) bit |= PROBE;
+            if (is(misc, MiscType.F_BAP) && !(separateProbe && is(misc, MiscType.F_NOVA))) bit |= PROBE;
             fitted |= bit;
             // a system that is lost has its bit cleared (E2, E11); one that starts off has "Off" for its first mode
             if (!misc.isInoperable() && !off(misc)) on |= bit;
@@ -223,7 +307,29 @@ public final class X6 {
             }
         }
         r.add("sinks_off", sinks);
+        if (m instanceof Mek carrier && carrier.hasTracks() && carrier.getMovementMode().isTracked()) r.add("tracked", 1);
+        r.add("external_cooling", Math.min(9, m.coolFromExternal));
+        if (sinks > 0 && m instanceof Mek mek && (mek.hasLaserHeatSinks() || mek.hasCompactHeatSinks())) {
+            int[] disabled = new int[LOC.length];
+            for (int l = 0; l < LOC.length; l++) {
+                for (int k = 0; k < m.getNumberOfCriticalSlots(LOC[l]); k++) {
+                    CriticalSlot slot = m.getCritical(LOC[l], k);
+                    if (slot != null && slot.getMount() instanceof MiscMounted sink
+                          && (is(sink, MiscType.F_HEAT_SINK) || is(sink, MiscType.F_DOUBLE_HEAT_SINK))
+                          && !sink.isDestroyed() && !sink.isBreached() && off(sink)) disabled[l] |= 1 << k;
+                }
+            }
+            r.add("sink_slots_off", disabled);
+        }
         r.add("rhs_uses", m.getConsecutiveRHSUses());
+        if (BigMeks.group("BOT_MEKS_D") && m instanceof Mek mek) for (var misc : m.getMisc()) if (is(misc, MiscType.F_EMERGENCY_COOLANT_SYSTEM)) {
+            // Works, turns of use that still count, used in the turn before, used in this End Phase, leaks. MegaMek starts it by itself.
+            r.text.add("coolant1=" + (misc.isInoperable() || misc.isHit() ? 0 : 1) + "," + hidden(mek, Mek.class, "nCoolantSystemLevel")
+                  + "," + (driveFlag(mek, Mek.class, "bCoolantWentUp") ? 1 : 0) + "," + (driveFlag(mek, Mek.class, "bUsedCoolantSystem") ? 1 : 0)
+                  + "," + (mek.hasDamagedCoolantSystem() ? 1 : 0));
+            if (mek.hasDamagedCoolantSystem() && !m.hasWorkingMisc(MiscType.F_RADICAL_HEATSINK) && m.getMisc().stream().noneMatch(x -> is(x, MiscType.F_RADICAL_HEATSINK)))
+                r.add("fired", m.getWeaponList().stream().anyMatch(Mounted::isUsedThisRound) ? 1 : 0);
+        }
         int fittedPods = 0, livePods = 0;
         for (var a : m.getAmmo()) {
             if (a.getType().getAmmoType() != AmmoType.AmmoTypeEnum.COOLANT_POD) continue;
@@ -270,24 +376,46 @@ public final class X6 {
         if (shield) { r.text.add("shield_da=" + da[0] + "," + da[1]); r.text.add("shield_dc=" + dc[0] + "," + dc[1]); }
         r.add("shield_raised", raised);
         var hex = m.getPosition() == null ? null : g.getBoard(m).getHex(m.getPosition());
-        if (hex != null) {
+        if (Wire6.structuresOn()) r.add("wind_psr", g.getPlanetaryConditions().getWindPilotPenalty(m));
+        if (hex != null && m.isDeployed() && Wire6.structuresOn()) {  // a unit still to walk on may have a place in name
             int up = m.getElevation();
             if (hex.containsTerrain(Terrains.BUILDING) && !hex.containsTerrain(Terrains.BRIDGE)) {
                 r.add("stand", up >= hex.terrainLevel(Terrains.BLDG_ELEV) ? 2 : 1);
-            } else if (hex.containsTerrain(Terrains.BRIDGE)) {
+            } else if (Wire6.deck(hex)) {
                 r.add("stand", up >= hex.terrainLevel(Terrains.BRIDGE_ELEV) ? 3 : 4);
             }
         }
+        if (emp && m instanceof Mek) {
+            int[] panels = new int[11];
+            boolean fittedPanels = false;
+            for (var plate : m.getMisc()) if (is(plate, MiscType.F_MODULAR_ARMOR)) {
+                int[] at = place(m, plate);
+                if (at == null) continue;
+                int face = at[0];
+                if (plate.isRearMounted() && face >= 1 && face <= 3) face += 7;
+                fittedPanels = true;
+                if (!plate.isDestroyed()) panels[face] += Math.max(0, plate.getBaseDamageCapacity() - plate.getDamageTaken());
+            }
+            if (fittedPanels) {
+                var remaining = new StringJoiner(",");
+                for (int value : panels) remaining.add(Integer.toString(value));
+                r.text.add("modular1=" + remaining);
+            }
+        }
         boolean sentTurret = false;
+        boolean local = localTurrets(m);
         // weapons
         for (WeaponMounted w : m.getWeaponList()) {
             int[] at = place(m, w);
-            if (at == null || pointDefence(w) != 0 || w.getType().hasFlag(WeaponType.F_B_POD)) continue;
+            if (at == null || pointDefence(w) != 0 || w.getType().hasAnyFlag(WeaponType.F_B_POD, WeaponType.F_VGL)) continue;
             String p = "w@" + at[0] + "." + at[1] + ".";
             r.add(p + "jammed", w.isJammed() ? 1 : 0);
             if (w.isOneShot() && w.getLinkedAmmo() != null)
                 r.add(p + "round", Wire6.integralLoad(m, w, w.getLinkedAmmo()));
             r.add(p + "spent", w.getType().hasFlag(WeaponType.F_ONE_SHOT) && w.isFired() ? 1 : 0);
+            if (emp && w.getType().hasFlag(WeaponType.F_TSEMP) && !w.getType().hasFlag(WeaponType.F_ONE_SHOT)) {
+                r.add(p + "pulse", w.isTSEMPDowntime() ? 2 : w.isFired() ? 1 : 0);
+            }
             r.add(p + "off", off(w) ? 1 : 0);
             int charge = w.getChargeState() == ChargeLevel.CHARGED ? 2 : w.getChargeState() == ChargeLevel.CHARGING ? 1 : 0;
             if (w.getLinkedBy() instanceof MiscMounted c && is(c, MiscType.F_PPC_CAPACITOR)) {
@@ -296,7 +424,9 @@ public final class X6 {
             r.add(p + "charge", charge);
             // the Artemis system of a launcher is switched off (`Question::Guidance`, Core pp.180, 197)
             if (w.getLinkedBy() instanceof MiscMounted c && (is(c, MiscType.F_ARTEMIS) || is(c, MiscType.F_ARTEMIS_V))) r.add(p + "guide_off", off(c) ? 1 : 0);
-            if (w.isMekTurretMounted() && !sentTurret) {
+            if (w.isMekTurretMounted() && local) {
+                r.text.add(p + "turret1=" + Math.floorMod(w.getFacing(), 6) + "," + (turretLocked(m, w) ? 1 : 0));
+            } else if (w.isMekTurretMounted() && !sentTurret) {
                 r.add("turret_facing", Math.floorMod(w.getFacing(), 6));
                 sentTurret = true;
             }

@@ -390,14 +390,20 @@ impl Design {
         // Heat sinks in the engine
         let sinks = lower("heat sinks");
         let total: usize = sinks.split_whitespace().next().and_then(|n| n.parse().ok()).ok_or("heat sinks")?;
-        if sinks.contains("compact") { return Err("compact heat sinks".into()); }
-        let mounted = d.mounts.iter().filter(|m| t.kinds[m.kind].any(&["F_HEAT_SINK", "F_DOUBLE_HEAT_SINK", "F_IS_DOUBLE_HEAT_SINK_PROTOTYPE"])).count();
-        let name = if sinks.contains("laser") { "Laser Heat Sink" } else if !sinks.contains("double") { "Heat Sink" }
+        let compact = sinks.contains("compact");
+        if compact && !crate::unit_file::admitted(crate::unit_file::Item::AdvancedSinks) { return Err("compact heat sinks".into()); }
+        let mounted: usize = d.mounts.iter().map(|m| {
+            let kind = &t.kinds[m.kind];
+            if kind.is("F_COMPACT_HEAT_SINK") && kind.is("F_DOUBLE_HEAT_SINK") { 2 }
+            else { usize::from(kind.any(&["F_HEAT_SINK", "F_DOUBLE_HEAT_SINK", "F_IS_DOUBLE_HEAT_SINK_PROTOTYPE"])) }
+        }).sum();
+        let name = if compact { "1 Compact Heat Sink" }
+            else if sinks.contains("laser") { "Laser Heat Sink" } else if !sinks.contains("double") { "Heat Sink" }
             else if sinks.contains("clan") || (clan && !sinks.contains("is ") && !sinks.contains("inner sphere")) { "CLDoubleHeatSink" }
             else { "ISDoubleHeatSink" };
         if engine != Engine::None {
             let kind = t.kinds.iter().position(|k| k.name == name).unwrap();
-            for _ in 0..total.saturating_sub(mounted).min(rating as usize / 25) {
+            for _ in 0..total.saturating_sub(mounted).min((rating as usize / 25) * if compact { 2 } else { 1 }) {
                 d.mounts.push(Mount { kind, loc: None, loc2: None, rear: false, armored: false, slots: vec![], linked: None, guns: vec![] });
             }
         }

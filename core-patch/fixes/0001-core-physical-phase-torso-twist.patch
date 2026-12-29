@@ -43,7 +43,7 @@
              EntityAction action = i.nextElement();
              if (action.getEntityId() != entityId) {
                  toKeep.addElement(action);
-+            } else if ((action instanceof TorsoTwistAction twist)
++            } else if ((action instanceof TorsoTwistAction twist) && (en instanceof Mek)
 +                  && Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase()) {
 +                // Core p.61: the twist precedes the attacks, which use the new arc
 +                applyPhysicalPhaseTorsoTwist(en, twist);
@@ -69,7 +69,7 @@
      /**
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/PhysicalPhaseTorsoTwistTest.java
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,248 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -297,5 +297,24 @@
 +
 +        assertEquals(NORTH, attacker.getSecondaryFacing(), "Only the Core rule set is changed");
 +        assertEquals(0, damage, "Only the Core rule set is changed");
++    }
++
++    @Test
++    void coreAProtoMeksTwistStillCountsAsItsAction() {
++        placeUnits(new CoreRulesManager(), SOUTH_EAST);
++        Entity proto = MMTestUtilities.getEntityForUnitTesting("Minotaur", true);
++        assertNotNull(proto);
++        proto.setId(3);
++        proto.setOwner(attacker.getOwner());
++        game.addEntity(proto);
++        proto.setPosition(new Coords(1, 1));
++        proto.setDeployed(true);
++        assertTrue(proto.isValidSecondaryFacing(NORTH_EAST), "Control: the ProtoMek can turn its torso");
++        game.setPhase(GamePhase.PHYSICAL);
++        game.addAction(new TorsoTwistAction(3, NORTH_EAST));
++
++        gameManager.resolvePhysicalAttacks();
++
++        assertEquals(NORTH, proto.getSecondaryFacing(), "Only a Mek twists with its physical attack");
 +    }
 +}

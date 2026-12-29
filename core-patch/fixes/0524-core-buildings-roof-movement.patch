@@ -1,0 +1,539 @@
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -32,6 +32,8 @@ package megamek.common;
+  * affiliated with Microsoft.
+  */
+ 
++import java.util.OptionalInt;
++
+ import megamek.common.board.Coords;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+@@ -61,41 +63,79 @@ public final class EntryRules {
+         return CoreBipedBuildings.kind(game, coords, entity.getBoardId());
+     }
+ 
+-    /** Core pp.131-134. Steps that touch no building are left to the ordinary movement rules. */
++    /** @return the Core class of the building or wall if the Core building rules cover this unit, or 0 */
++    public static int structure(Game game, Entity entity, Coords coords) {
++        int kind = type(game, entity, coords);
++        return (kind > 0) || !CoreBipedBuildings.biped(entity) ? kind
++              : CoreBipedBuildings.wallKind(game, coords, entity.getBoardId());
++    }
++
++    private static int top(Game game, Entity entity, Coords coords) {
++        return game.getHex(coords, entity.getBoardId()).terrainLevel(Terrains.BLDG_ELEV);
++    }
++
++    public static boolean onRoof(Game game, Entity entity, Coords coords, int elevation) {
++        return (structure(game, entity, coords) > 0) && (elevation == top(game, entity, coords));
++    }
++
++    /** @return the elevation in which a ground step ends, or empty if the ordinary movement rules decide it */
++    public static OptionalInt arrival(Game game, Entity entity, Coords source, int sourceElevation,
++          Coords destination) {
++        if ((source == null) || source.equals(destination) || (structure(game, entity, destination) == 0)) {
++            return OptionalInt.empty();
++        }
++        // Core pp.131, 134
++        if (onRoof(game, entity, source, sourceElevation)) {
++            return OptionalInt.of(top(game, entity, destination));
++        }
++        return OptionalInt.empty();
++    }
++
++    /** Core p.134: a roof is crossed like pavement. @return the MP of a step between roofs, or 0 if it is none */
++    public static int roofCost(Game game, Entity entity, Coords source, int sourceElevation, Coords destination,
++          int elevation) {
++        if (source.equals(destination) || !onRoof(game, entity, source, sourceElevation)
++              || !onRoof(game, entity, destination, elevation)) {
++            return 0;
++        }
++        int boardId = entity.getBoardId();
++        int change = game.getHex(destination, boardId).getLevel() + elevation
++              - (game.getHex(source, boardId).getLevel() + sourceElevation);
++        return change == 0 ? 1 : (change == -1 ? CoreBuildings.roofDescentCost() : 0);
++    }
++
++    /** Core pp.131-134. Steps that touch no building or wall are left to the ordinary movement rules. */
+     public static boolean permitted(Game game, Entity entity, Coords source, int sourceElevation, MoveStep step,
+           boolean careful, boolean unable) {
+         if (!CoreBipedBuildings.biped(entity)) {
+             return true;
+         }
+         Coords destination = step.getPosition();
+-        int to = type(game, entity, destination);
+-        int from = type(game, entity, source);
+-        if (((to == 0) && (from == 0)) || source.equals(destination)) {
++        if (source.equals(destination)) {
++            return !careful;
++        }
++        int to = structure(game, entity, destination);
++        if ((to == 0) && (structure(game, entity, source) == 0)) {
+             return !careful;
+         }
+-        int boardId = entity.getBoardId();
+-        Hex sourceHex = game.getHex(source, boardId);
+-        Hex destinationHex = game.getHex(destination, boardId);
+-        // Core p.131. Steps between two walls, or a wall and open ground, keep the ordinary movement rules.
+-        boolean onRoof = ((from > 0) || (CoreBipedBuildings.wallKind(game, source, boardId) > 0))
+-              && (sourceElevation == sourceHex.terrainLevel(Terrains.BLDG_ELEV));
+         if (step.isJumping()) {
+-            return !careful && !((from > 0) && (sourceElevation == 0) && source.equals(entity.getPosition())
+-                  && (to > 0));
++            // Core p.132
++            return !careful && !((type(game, entity, source) > 0) && (sourceElevation == 0)
++                  && source.equals(entity.getPosition()) && (type(game, entity, destination) > 0));
+         }
+-        if (onRoof) {
+-            // Core p.134
+-            int change = destinationHex.getLevel() + step.getElevation() - (sourceHex.getLevel() + sourceElevation);
++        if (onRoof(game, entity, source, sourceElevation)) {
+             // Core pp.131, 134: civilian roofs support nothing
+-            boolean walkable = ((to > 0) && (to != CoreBuildings.CIVILIAN))
+-                  || ((to == 0) && (CoreBipedBuildings.wallKind(game, destination, boardId) > 0));
+-            return !careful && walkable && (step.getElevation() == destinationHex.terrainLevel(Terrains.BLDG_ELEV))
+-                  && ((change == 0) || ((change == -1) && !step.isThisStepBackwards()));
++            int cost = roofCost(game, entity, source, sourceElevation, destination, step.getElevation());
++            boolean down = (cost > 0) && (game.getHex(destination, entity.getBoardId()).getLevel()
++                  + step.getElevation() < game.getHex(source, entity.getBoardId()).getLevel() + sourceElevation);
++            return !careful && (cost > 0) && (to != CoreBuildings.CIVILIAN)
++                  && !(down && step.isThisStepBackwards());
+         }
+         if (to == 0) {
+             return !careful;
+         }
+-        if (step.getElevation() != 0) {
++        // Core pp.131, 132: no way up from the ground, and none into a wall
++        if ((type(game, entity, destination) == 0) || (step.getElevation() != 0)) {
+             return false;
+         }
+         if (careful) {
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -41,6 +41,7 @@ import java.util.HashMap;
+ import java.util.Iterator;
+ import java.util.Map;
+ import java.util.Optional;
++import java.util.OptionalInt;
+ import java.util.TreeMap;
+ import java.util.Vector;
+ 
+@@ -740,8 +741,12 @@ public class MoveStep implements Serializable {
+             }
+         } else {
+             IBuilding bld = game.getBoard(boardId).getBuildingAt(getPosition());
++            OptionalInt arrival = EntryRules.arrival(game, entity, prev.getPosition(), prev.getElevation(),
++                  getPosition());
+ 
+-            if (bld != null) {
++            if (arrival.isPresent()) {
++                setElevation(arrival.getAsInt());
++            } else if (bld != null) {
+                 Hex hex = game.getBoard(boardId).getHex(getPosition());
+                 int maxElevation = (entity.getElevation() + game.getBoard(boardId)
+                                                                 .getHex(entity.getPosition())
+@@ -3735,6 +3740,12 @@ public class MoveStep implements Serializable {
+             return;
+         }
+ 
++        int roofCost = EntryRules.roofCost(game, en, prev, prevEl, getPosition(), elevation);
++        if (roofCost > 0) {
++            mp += roofCost - 1;
++            return;
++        }
++
+         // Be careful on pavement during cold weather, there may be black ice.
+         boolean useBlackIce = game.getOptions().booleanOption(OptionsConstants.ADVANCED_BLACK_ICE);
+         boolean goodTemp = conditions.getTemperature() <= PlanetaryConditions.BLACK_ICE_TEMP;
+@@ -4157,6 +4168,7 @@ public class MoveStep implements Serializable {
+                                           && ClimbingHelper.canClimb(entity, isProne());
+         if (bld != null && getEntity().getElevation() == 0 && climbMode
+             && !destHex.containsTerrain(Terrains.BRIDGE)
++            && (EntryRules.structure(game, entity, dest) == 0)
+             && !tacOpsClimbingAvailable) {
+             destAlt = destHex.floor();
+         } else {
+@@ -4178,7 +4190,9 @@ public class MoveStep implements Serializable {
+                                                                 .getLevel()) -
+                                hex.getLevel();
+ 
+-            if ((bld.getBuildingType() == BuildingType.WALL) && (maxElevation < hex.terrainLevel(Terrains.BLDG_ELEV))) {
++            // Core p.131: a wall is a roof for a jump too
++            if ((bld.getBuildingType() == BuildingType.WALL) && (maxElevation < hex.terrainLevel(Terrains.BLDG_ELEV))
++                  && (EntryRules.structure(game, entity, dest) == 0)) {
+                 return false;
+             }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -62,7 +62,7 @@ final class EntryResolver {
+     static Coords destroy(TWGameManager gameManager, Entity mover, Coords destination, int bonus,
+           Vector<Report> reports) {
+         Game game = gameManager.getGame();
+-        int kind = EntryRules.type(game, mover, destination);
++        int kind = EntryRules.structure(game, mover, destination);
+         if (kind == 0) {
+             return null;
+         }
+@@ -72,8 +72,7 @@ final class EntryResolver {
+         }
+         Coords original = mover.getPosition();
+         mover.setPosition(destination);
+-        gameManager.collapseBuilding(game.getBoard(mover).getBuildingAt(destination), game.getPositionMapMulti(),
+-              destination, reports);
++        gameManager.collapseCoreHex(game.getBoard(mover).getBuildingAt(destination), destination, kind, reports);
+         if (!destination.equals(mover.getPosition())) {
+             return mover.getPosition();
+         }
+@@ -171,9 +170,9 @@ final class EntryResolver {
+         return true;
+     }
+ 
+-    /** Core pp.134-135 */
++    /** Core pp.131, 134-135: also the top of a wall */
+     static void roof(TWGameManager gameManager, Entity mover, Coords destination) {
+-        int kind = EntryRules.type(gameManager.getGame(), mover, destination);
++        int kind = EntryRules.structure(gameManager.getGame(), mover, destination);
+         if (kind == 0) {
+             return;
+         }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1793,7 +1793,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
+             EntryResolver.jumpThroughCivilian(gameManager, entity, md, movementStart, curPos, jumpTop);
+             // check for building collapse
+             IBuilding bldg = getGame().getBoard(curBoardId).getBuildingAt(curPos);
+-            if (EntryRules.type(getGame(), entity, curPos) > 0) {
++            if (EntryRules.structure(getGame(), entity, curPos) > 0) {
+                 EntryResolver.roof(gameManager, entity, curPos);
+             } else if ((bldg != null)
+                   && !EntryResolver.bridge(gameManager, entity, curPos, entity.getElevation(), true)) {
+@@ -5106,6 +5106,11 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                         break;
+                     }
+                 }
++            } else if (EntryRules.structure(getGame(), entity, curPos) > 0) {
++                // Core pp.131, 134
++                if ((stepMoveType != EntityMovementType.MOVE_JUMP) && !lastPos.equals(curPos)) {
++                    EntryResolver.roof(gameManager, entity, curPos);
++                }
+             } else if (buildingMove > 0) {
+                 // Get the building being exited.
+                 IBuilding bldgExited = null;
+@@ -5166,7 +5171,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                     || curElevation == curHex.terrainLevel(Terrains.BRIDGE_ELEV))) {
+                 IBuilding bldg = getGame().getBoard(curBoardId).getBuildingAt(curPos);
+                 if ((bldg != null) && (entity.getElevation() >= 0)
+-                      && (EntryRules.type(getGame(), entity, curPos) == 0)
++                      && (EntryRules.structure(getGame(), entity, curPos) == 0)
+                       // Tactical Operations climbing keeps the check by construction factor
+                       && (step.isClimbing() || !EntryResolver.bridge(gameManager, entity, curPos, curElevation,
+                             !lastPos.equals(curPos)))) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreRoofMovementTest.java
+@@ -0,0 +1,185 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.CLEAR;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.WOLVERINE;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.armorAndStructure;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.building;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.damageTaken;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.hex;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.enums.MoveStepType;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Core p.134: a Wolverine on a roof at 0103 steps to 0102 */
++class CoreRoofMovementTest {
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity onRoof(String from, int levels, String to, int facing) {
++        return onRoof(OptionsConstants.RULES_CORE, WOLVERINE, from, levels, to, facing);
++    }
++
++    private Entity onRoof(String rules, String name, String from, int levels, String to, int facing) {
++        h = new CoreBuildingsHarness(rules, CLEAR, to, from, CLEAR);
++        return h.unit(name, 1, 0, 3, levels, facing);
++    }
++
++    private static String onLevel(int ground, String hex) {
++        return hex.replaceFirst("^0", String.valueOf(ground));
++    }
++
++    private static String with(String hex, String terrain) {
++        return hex.replaceFirst("\"$", ";" + terrain + "\"");
++    }
++
++    @ParameterizedTest
++    @ValueSource(booleans = { false, true })
++    void sameLevelCostsOne(boolean climbMode) {
++        Entity unit = onRoof(building(3, 2), 2, building(3, 2), 0);
++        unit.setClimbMode(climbMode);
++        MovePath path = h.move(unit, MoveStepType.FORWARDS);
++        assertEquals(1, path.getMpUsed());
++        assertEquals(2, unit.getElevation());
++        assertEquals(hex(2), unit.getPosition());
++        assertTrue(h.hasBuilding(2), "a Heavy roof carries a Medium Mek");
++    }
++
++    @ParameterizedTest
++    @ValueSource(booleans = { false, true })
++    void oneLevelDownCostsTwo(boolean climbMode) {
++        Entity unit = onRoof(building(3, 2), 2, building(3, 1), 0);
++        unit.setClimbMode(climbMode);
++        MovePath path = h.move(unit, MoveStepType.FORWARDS);
++        assertEquals(2, path.getMpUsed(), "p.134: one level down");
++        assertEquals(1, unit.getElevation());
++    }
++
++    @ParameterizedTest
++    @ValueSource(booleans = { false, true })
++    void illegalSteps(boolean climbMode) {
++        assertIllegal(onRoof(building(3, 3), 3, building(3, 1), 0), climbMode, MoveStepType.FORWARDS, "down two");
++        assertIllegal(onRoof(building(3, 2), 2, building(3, 3), 0), climbMode, MoveStepType.FORWARDS, "up one");
++        assertIllegal(onRoof(building(3, 2), 2, building(3, 1), 3), climbMode, MoveStepType.BACKWARDS,
++              "backward down one");
++        assertIllegal(onRoof(building(3, 1), 1, CLEAR, 0), climbMode, MoveStepType.FORWARDS, "to the ground");
++        assertIllegal(onRoof(building(3, 1), 1, onLevel(1, CLEAR), 0), climbMode, MoveStepType.FORWARDS,
++              "to a hill of the same level");
++    }
++
++    private void assertIllegal(Entity unit, boolean climbMode, MoveStepType step, String what) {
++        unit.setClimbMode(climbMode);
++        assertFalse(h.path(unit, step).isMoveLegal(), what);
++        h.close();
++    }
++
++    @Test
++    void backwardOnTheLevelIsLegal() {
++        Entity unit = onRoof(building(3, 2), 2, building(3, 2), 3);
++        MovePath path = h.move(unit, MoveStepType.BACKWARDS);
++        assertEquals(1, path.getMpUsed());
++        assertEquals(2, unit.getElevation());
++    }
++
++    @ParameterizedTest
++    @ValueSource(booleans = { false, true })
++    void sameLevelOverDifferentGround(boolean climbMode) {
++        Entity unit = onRoof(onLevel(1, building(3, 2)), 2, building(3, 3), 0);
++        unit.setClimbMode(climbMode);
++        MovePath path = h.move(unit, MoveStepType.FORWARDS);
++        assertEquals(1, path.getMpUsed());
++        assertEquals(3, unit.getElevation(), "on the roof of 0102");
++        assertEquals(hex(2), unit.getPosition());
++    }
++
++    @Test
++    void terrainUnderTheBuildingCostsNothingOnTheRoof() {
++        Entity unit = onRoof(building(3, 2), 2, with(building(3, 2), "rough:1"), 0);
++        MovePath path = h.path(unit, MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        assertEquals(1, path.getMpUsed(), "as if the hex was pavement");
++    }
++
++    @Test
++    void roofHolds() {
++        Entity unit = onRoof(building(2, 2), 2, building(1, 2), 0);
++        h.dice.totals(4);
++        h.move(unit, MoveStepType.FORWARDS);
++        assertTrue(h.hasBuilding(2), "4 + 2 against 7");
++        assertEquals(2, unit.getElevation());
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void roofGivesWay() {
++        Entity unit = onRoof(building(2, 2), 2, building(1, 2), 0);
++        int before = armorAndStructure(unit);
++        // the check, the side, four groups of damage and the pilot's roll
++        h.dice.totals(5);
++        h.dice.faces(2);
++        h.dice.totals(6, 7, 8, 9, 12);
++        h.move(unit, MoveStepType.FORWARDS);
++        assertTrue(h.hasRubble(2), "5 + 2 against 7");
++        assertEquals(18, damageTaken(unit, before));
++        assertTrue(unit.isProne());
++        assertEquals(0, unit.getElevation());
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void totalWarfareStillStepsOffTheRoof() {
++        Entity unit = onRoof(OptionsConstants.RULES_TW, WOLVERINE, building(3, 1), 1, CLEAR, 0);
++        assertTrue(h.path(unit, MoveStepType.FORWARDS).isMoveLegal());
++    }
++
++    @Test
++    void quadStillStepsOffTheRoof() {
++        Entity unit = onRoof(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", building(3, 1), 1, CLEAR, 0);
++        assertTrue(h.path(unit, MoveStepType.FORWARDS).isMoveLegal());
++    }
++}
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreWallTopMovementTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWallTopMovementTest.java
+@@ -118,4 +118,116 @@ class CoreWallTopMovementTest {
+         assertTrue(harness.path(wolverine, MoveStepType.FORWARDS).isMoveLegal(),
+               "Control: the Core building code covers biped Meks only");
+     }
++
++    private MovePath wallSteps(String from, int elevation, String to, int facing, MoveStepType... steps) {
++        harness = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CoreBuildingsHarness.CLEAR, to, from,
++              CoreBuildingsHarness.CLEAR);
++        wolverine = harness.unit(CoreBuildingsHarness.WOLVERINE, 1, 0, 3, elevation, facing);
++        return harness.path(wolverine, steps);
++    }
++
++    @Test
++    void noStepFromTheGroundOntoALevelOneWall() {
++        assertFalse(wallSteps(CoreBuildingsHarness.CLEAR, 0, wall(1), 0, MoveStepType.FORWARDS).isMoveLegal());
++    }
++
++    @Test
++    void noStepFromAHillOntoAWallOfTheSameLevel() {
++        assertFalse(wallSteps("1 \"\"", 0, wall(1), 0, MoveStepType.FORWARDS).isMoveLegal());
++    }
++
++    @Test
++    void noStepFromAWallToTheGround() {
++        assertFalse(wallSteps(wall(1), 1, CoreBuildingsHarness.CLEAR, 0, MoveStepType.FORWARDS).isMoveLegal());
++    }
++
++    @Test
++    void fromWallToWall() {
++        MovePath path = wallSteps(wall(4), 4, wall(4), 0, MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        assertEquals(1, path.getMpUsed());
++        assertEquals(4, path.getLastStep().getElevation());
++    }
++
++    @Test
++    void oneLevelDownForwardOnly() {
++        MovePath path = wallSteps(wall(2), 2, wall(1), 0, MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        assertEquals(2, path.getMpUsed(), "p.134: one level down");
++        assertEquals(1, path.getLastStep().getElevation());
++        harness.close();
++        assertFalse(wallSteps(wall(2), 2, wall(1), 3, MoveStepType.BACKWARDS).isMoveLegal(), "backward");
++        harness.close();
++        assertFalse(wallSteps(wall(1), 1, wall(2), 0, MoveStepType.FORWARDS).isMoveLegal(), "up");
++        harness.close();
++        assertFalse(wallSteps(wall(3), 3, wall(1), 0, MoveStepType.FORWARDS).isMoveLegal(), "two down");
++    }
++
++    @Test
++    void jumpOntoAndOffATallWall() {
++        wallSteps(CoreBuildingsHarness.CLEAR, 0, wall(4), 0);
++        harness.move(wolverine, MoveStepType.START_JUMP, MoveStepType.FORWARDS);
++        assertEquals(CoreBuildingsHarness.hex(2), wolverine.getPosition());
++        assertEquals(4, wolverine.getElevation());
++        harness.close();
++        wallSteps(wall(4), 4, CoreBuildingsHarness.CLEAR, 0);
++        harness.move(wolverine, MoveStepType.START_JUMP, MoveStepType.FORWARDS);
++        assertEquals(CoreBuildingsHarness.hex(2), wolverine.getPosition());
++        assertEquals(0, wolverine.getElevation());
++    }
++
++    @Test
++    void noJumpOntoAWallAboveTheJumpingMp() {
++        assertFalse(wallSteps(CoreBuildingsHarness.CLEAR, 0, wall(6), 0, MoveStepType.START_JUMP,
++              MoveStepType.FORWARDS).isMoveLegal());
++    }
++
++    @Test
++    void aWallTopCarriesAWeightClass() {
++        harness = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CoreBuildingsHarness.CLEAR, wall(2),
++              CoreBuildingsHarness.building(4, 2), CoreBuildingsHarness.CLEAR);
++        Entity atlas = harness.unit(CoreBuildingsHarness.ATLAS, 1, 0, 3, 2, 0);
++        harness.dice.totals(7);
++        harness.move(atlas, MoveStepType.FORWARDS);
++        assertTrue(harness.hasBuilding(2), "Assault on a Heavy wall: 7 + 2 against 10");
++        assertEquals(2, atlas.getElevation());
++        assertEquals(0, harness.dice.left());
++    }
++
++    /** On a Hardened roof beside a wall that its construction factor of 40 makes Medium */
++    private Entity besideAMediumWall(String unit) {
++        harness = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CoreBuildingsHarness.CLEAR,
++              CoreBuildingsHarness.wall(40, 2), CoreBuildingsHarness.building(4, 2), CoreBuildingsHarness.CLEAR);
++        return harness.unit(unit, 1, 0, 3, 2, 0);
++    }
++
++    @Test
++    void tonnageAboveTheConstructionFactorIsNoOverload() {
++        Entity unit = besideAMediumWall(CoreBuildingsHarness.WOLVERINE);
++        harness.move(unit, MoveStepType.FORWARDS);
++        assertTrue(harness.hasBuilding(2), "55 tons on 40 points: Medium on Medium, no check");
++        assertEquals(2, unit.getElevation());
++        harness.close();
++        unit = besideAMediumWall(CoreBuildingsHarness.WOLVERINE);
++        harness.move(unit, MoveStepType.START_JUMP, MoveStepType.FORWARDS);
++        assertTrue(harness.hasBuilding(2), "a landing");
++        assertEquals(2, unit.getElevation());
++        assertEquals(0, harness.dice.used.size());
++    }
++
++    @Test
++    void anOverloadedWallGivesWay() {
++        Entity atlas = besideAMediumWall(CoreBuildingsHarness.ATLAS);
++        int before = CoreBuildingsHarness.armorAndStructure(atlas);
++        // the check, the side, six groups of damage and the pilot's roll
++        harness.dice.totals(5);
++        harness.dice.faces(2);
++        harness.dice.totals(6, 7, 8, 9, 5, 6, 12);
++        harness.move(atlas, MoveStepType.FORWARDS);
++        assertTrue(harness.hasRubble(2), "Assault on Medium: 5 + 4 against 9");
++        assertEquals(30, CoreBuildingsHarness.damageTaken(atlas, before), "a fall of two levels");
++        assertTrue(atlas.isProne());
++        assertEquals(0, atlas.getElevation());
++        assertEquals(0, harness.dice.left());
++    }
+ }

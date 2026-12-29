@@ -1,0 +1,130 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -215,6 +215,11 @@
+         return false;
+     }
+ 
++    /** Do all players see a minefield that is laid during play? If false, units may have to notice it. */
++    public boolean isMinefieldLaidInPlaySeenByAll() {
++        return false;
++    }
++
+     /** Whether the terrain on the bottom of a water hex costs a Mek that walks there MP and calls for its rolls. */
+     public boolean isTerrainCountedUnderWater() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -208,6 +208,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.156 */
++    @Override
++    public boolean isMinefieldLaidInPlaySeenByAll() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.47, 123 */
+     @Override
+     public boolean isTerrainCountedUnderWater() {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9139,6 +9139,10 @@
+      * checks whether a newly set mine should be revealed to players based on LOS. If so, then it reveals the mine
+      */
+     void checkForRevealMinefield(Minefield mf, Entity layer) {
++        if (Game.rulesManager.getRulesTerrain().isMinefieldLaidInPlaySeenByAll()) {
++            revealMinefield(mf); // Core p.156
++            return;
++        }
+         // loop through each team and determine if they can see the mine, then
+         // loop through players on team
+         // and reveal the mine
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ThunderFieldSeenByAllTest.java
+@@ -0,0 +1,85 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.equipment.Minefield;
++import megamek.common.options.OptionsConstants;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.156: only a minefield placed before the game is hidden information. The enemy has no unit that could see the hex. */
++class ThunderFieldSeenByAllTest {
++
++    private CoreBuildingsHarnessC h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private boolean isSeenByTheEnemy(String rules) {
++        h = new CoreBuildingsHarnessC(rules, CoreBuildingsHarness.CLEAR, CoreBuildingsHarness.CLEAR,
++              CoreBuildingsHarness.CLEAR);
++        h.unit(CoreBuildingsHarness.ARCHER, 1, 0, 3, 0, 0);
++        h.game.setupTeams();
++        h.roll(new CoreBuildingsHarnessC.DiceByMethod());
++        Coords hidden = CoreBuildingsHarness.hex(1);
++        Coords laid = CoreBuildingsHarness.hex(2);
++        Minefield before = Minefield.createMinefield(hidden, 0, Minefield.TYPE_CONVENTIONAL, 10);
++        h.game.addMinefield(before);
++        h.gameManager.deliverThunderMinefield(laid, 0, 10, 1);
++
++        Player enemy = h.game.getPlayer(1);
++        assertFalse(enemy.containsMinefield(before), "placed before the game");
++        Minefield field = h.game.getMinefields(laid).firstElement();
++        assertEquals(10, field.getDensity());
++        assertTrue(h.game.getPlayer(0).containsMinefield(field), "its own player always sees it");
++        return enemy.containsMinefield(field);
++    }
++
++    @Test
++    void coreAFieldLaidInPlayIsSeenByAll() {
++        assertTrue(isSeenByTheEnemy(OptionsConstants.RULES_CORE));
++    }
++
++    @Test
++    void totalWarfareAsksWhetherAUnitNoticesIt() {
++        assertFalse(isSeenByTheEnemy(OptionsConstants.RULES_TW));
++    }
++}

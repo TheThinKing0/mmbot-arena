@@ -25,6 +25,7 @@ import megamek.common.actions.RepairWeaponMalfunctionAction;
 import megamek.common.actions.SpotAction;
 import megamek.common.actions.TorsoTwistAction;
 import megamek.common.actions.WeaponAttackAction;
+import megamek.common.board.Board;
 import megamek.common.board.Coords;
 import megamek.common.enums.AimingMode;
 import megamek.common.enums.GamePhase;
@@ -67,7 +68,8 @@ import megamek.common.units.UnitLocation;
  *     number), name, mode, ammo, ammoName, and for aimed shots aim (location) and aimMode.</li>
  * <li>state: id, and those of prone, hullDown, shutdown, shutdownChosen, searchlight, destroyed, unconscious that
  *     changed outside a move</li>
- * <li>terrain: hexes that changed, as in session.json: [x, y, level, terrain], at the start of the phase after the change</li>
+ * <li>terrain: hexes that changed, as in session.json: [x, y, level, terrain], at the start of the phase after the change. A standing building,
+ *     wall or bridge adds its construction factor and armor of that moment; the terrain has those it began with</li>
  * <li>end: finished, winningTeam, winningPlayer (neither in a draw). finished false: the recording
  *     ended first, because the player had no Mek left. noMeksLeft: the teams without a Mek. No such row: the recording stopped otherwise</li>
  * <li>removed: id, condition (MegaMek's IEntityRemovalConditions)</li>
@@ -97,11 +99,15 @@ public final class GameLogEvents extends GameListenerAdapter {
     private static final java.util.Set<Game> loading = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private final Map<Integer, ObjectNode> sentMoves = new ConcurrentHashMap<>();
     private Runnable onLoad;
+    private Game attached;
     private java.util.UUID match;
 
     public static synchronized void phase(Game game, Object id) {
         loading.remove(game);
-        if (id instanceof String value) keys.put(game, java.util.UUID.fromString(value));
+        if (id instanceof String value) {
+            try { keys.put(game, java.util.UUID.fromString(value)); }
+            catch (IllegalArgumentException invalid) { keys.remove(game); }
+        }
     }
 
     static synchronized java.util.UUID key(Game game) {
@@ -119,11 +125,14 @@ public final class GameLogEvents extends GameListenerAdapter {
             events = active.get(game);
             keys.remove(game);
         }
-        if (events != null) events.onLoad.run();
+        if (events != null) {
+            try { events.onLoad.run(); } catch (Throwable failure) { events.failRecording(); }
+        }
     }
 
     void attach(Game game, Runnable stop) {
         synchronized (GameLogEvents.class) {
+            attached = game;
             match = key(game);
             onLoad = stop;
             active.put(game, this);
@@ -134,6 +143,8 @@ public final class GameLogEvents extends GameListenerAdapter {
 
     void detach(Game game) {
         game.removeGameListener(this);
+        attached = null;
+        BlindFire.release(game, false);
         synchronized (GameLogEvents.class) {
             active.remove(game, this);
             BotDecisionLog.stop(match);
@@ -194,7 +205,7 @@ public final class GameLogEvents extends GameListenerAdapter {
         if (path == null || active.isEmpty() || loading(game)) return;
         var key = key(game);
         for (var events : active.values()) {
-            if (events.match.equals(key)) events.remember(id, path);
+            if (events.match != null && events.match.equals(key)) events.remember(id, path);
         }
     }
 
@@ -217,7 +228,7 @@ public final class GameLogEvents extends GameListenerAdapter {
             row.put("moveType", path.getLastStepMovementType().name());
             row.put("masc", masc).put("supercharger", supercharger);
             sentMoves.put(id, row);
-        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal ignored) {
+        } catch (Throwable ignored) {
             // Recording must never disturb play.
         }
     }
@@ -226,15 +237,21 @@ public final class GameLogEvents extends GameListenerAdapter {
         ObjectNode make();
     }
 
+    private void failRecording() {
+        try { failed.run(); } catch (Throwable ignored) { /* No failure callback may interrupt play. */ }
+    }
+
     private void write(Row row) {
         try {
             ObjectNode made = row.make();
             if (made != null) {
                 made.put("round", round(made.path("phase").asText(), made.path("round").asInt()));
-                out.accept(made);
+                BlindFire.after(attached, () -> {
+                    try { out.accept(made); } catch (Throwable failure) { failRecording(); }
+                });
             }
-        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
-            failed.run();
+        } catch (Throwable failure) {
+            failRecording();
         }
     }
 
@@ -257,12 +274,14 @@ public final class GameLogEvents extends GameListenerAdapter {
     public void gamePhaseChange(GamePhaseChangeEvent event) {
         try {
             phaseChanged(event);
-        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
-            failed.run();
+        } catch (Throwable failure) {
+            failRecording();
         }
     }
 
     private void phaseChanged(GamePhaseChangeEvent event) {
+        if (event.getOldPhase().isFiring() && event.getSource() instanceof Game g)
+            BlindFire.release(g, BlindFire.resolved(event.getNewPhase()));
         ordered = "";
         begun = event.getSource() instanceof Game game ? new Begun(event.getNewPhase(), game.getCurrentRound()) : null;
         surroundings(event.getSource());
@@ -304,7 +323,13 @@ public final class GameLogEvents extends GameListenerAdapter {
         return none.isEmpty() ? null : row;
     }
 
-    /** Hexes that are not as they were, as [x, y, level, terrain], or null. The first call only looks. */
+    /** What damage has left of a structure, as [construction factor, armor], or null where none stands. */
+    private static int[] standing(Board board, Coords at) {
+        var building = board.getBuildingAt(at);
+        return building == null ? null : new int[] {building.getCurrentCF(at), building.getArmor(at)};
+    }
+
+    /** Hexes that are not as they were, as [x, y, level, terrain] and what is left of a structure, or null. The first call only looks. */
     private ObjectNode terrain(Game game) {
         var board = game.getBoard();
         int width = board.getWidth();
@@ -313,9 +338,13 @@ public final class GameLogEvents extends GameListenerAdapter {
         ArrayNode hexes = row.putArray("hexes");
         for (int i = 0; i < now.length; i++) {
             var hex = board.getHex(i % width, i / width);
-            now[i] = hex == null ? "" : hex.getLevel() + "/" + GameLogCapture.formatTerrain(hex);
+            int[] left = hex == null ? null : standing(board, new Coords(i % width, i / width));
+            now[i] = hex == null ? "" : hex.getLevel() + "/" + GameLogCapture.formatTerrain(hex) + (left == null ? "" : "/" + left[0] + "/" + left[1]);
             if (hex != null && terrain.length == now.length && !now[i].equals(terrain[i])) {
-                hexes.addArray().add(i % width).add(i / width).add(hex.getLevel()).add(GameLogCapture.formatTerrain(hex));
+                var changed = hexes.addArray().add(i % width).add(i / width).add(hex.getLevel()).add(GameLogCapture.formatTerrain(hex));
+                if (left != null) {
+                    changed.add(left[0]).add(left[1]);
+                }
             }
         }
         terrain = now;
@@ -372,8 +401,8 @@ public final class GameLogEvents extends GameListenerAdapter {
                     break;
                 }
             }
-        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
-            failed.run();
+        } catch (Throwable failure) {
+            failRecording();
         }
     }
 
@@ -517,6 +546,19 @@ public final class GameLogEvents extends GameListenerAdapter {
         write(() -> event.getSource() instanceof Game game ? action(game, event.getAction()) : null);
     }
 
+    static boolean artillery(Game game, EntityAction action) {
+        if (action instanceof megamek.common.actions.ArtilleryAttackAction) return true;
+        if (action instanceof SpotAction spot) return spot.getTargetType() != megamek.common.units.Targetable.TYPE_ENTITY;
+        if (!(action instanceof WeaponAttackAction shot)) return false;
+        var unit = game.getEntity(shot.getEntityId());
+        return shot.getTargetType() == megamek.common.units.Targetable.TYPE_HEX_ARTILLERY
+              || unit != null && Wire6.cannon(unit.getEquipment(shot.getWeaponId()));
+    }
+
+    static boolean hasArtillery(Game game) {
+        return java.util.Collections.list(game.getActions()).stream().anyMatch(a -> artillery(game, a));
+    }
+
     private static ObjectNode action(Game game, EntityAction action) {
         if (action == null) {
             return null;
@@ -525,13 +567,33 @@ public final class GameLogEvents extends GameListenerAdapter {
         ObjectNode row = row(game, "action")
             .put("kind", kind.substring(0, 1).toLowerCase(Locale.ROOT) + kind.substring(1)).put("id", action.getEntityId());
         Entity unit = game.getEntity(action.getEntityId());
-        if (action instanceof AbstractAttackAction attack) {
+        boolean privateAim = artillery(game, action);
+        if (!privateAim && action instanceof AbstractAttackAction attack) {
             target(row, attack.getTargetType(), attack.getTargetId(), attack.getTarget(game));
-        } else if (action instanceof SpotAction spot) {
+        } else if (!privateAim && action instanceof SpotAction spot) {
             target(row, spot.getTargetType(), spot.getTargetId(), spot.getTarget(game));
         }
         if (action instanceof WeaponAttackAction shot && unit != null) {
             weapon(row, unit, shot);
+            if (Wire6.artilleryEnabled()) {
+                var mount = unit.getEquipment(shot.getWeaponId());
+                if (Wire6.cannon(mount) || shot instanceof megamek.common.actions.ArtilleryAttackAction
+                      && mount != null && mount.getType() instanceof megamek.common.weapons.artillery.ArrowIV) {
+                    row.put("artilleryVersion", 1);
+                    var aim = shot.getTarget(game);
+                    if (aim != null) {
+                        row.put("spotter", BotWire.namedSpotter(unit, aim));
+                        if (!Wire6.cannon(mount) && unit.getPosition() != null && aim.getPosition() != null) {
+                            row.put("due", game.getCurrentRound() + (unit.getPosition().distance(aim.getPosition()) >= 18 ? 1 : 0));
+                        }
+                    }
+                }
+            }
+        } else if (Wire6.artilleryEnabled() && action.getClass().getName().endsWith("ArtilleryAttackAction$Notice")) {
+            // The opposing log receives only the announcement, never the launch solution.
+            row.put("artilleryVersion", 1).put("due", game.getCurrentRound() + 1)
+                  .put("weapon", (int) Wire6.flight(action, "mount"))
+                  .put("payload", (String) Wire6.flight(action, "payload"));
         } else if (action instanceof PunchAttackAction punch) {
             row.put("limb", side(punch.getArm()));
         } else if (action instanceof KickAttackAction kick) {
@@ -545,12 +607,15 @@ public final class GameLogEvents extends GameListenerAdapter {
         } else if (action instanceof RepairWeaponMalfunctionAction repair) {
             row.put("weapon", repair.getWeaponId());
         }
-        targetNumber(row, game, action);
+        if (!privateAim) targetNumber(row, game, action);
         return row;
     }
 
     private static void target(ObjectNode row, int type, int id, megamek.common.units.Targetable target) {
         row.put("targetType", type).put("target", id);
+        if (type == megamek.common.units.Targetable.TYPE_HEX_IGNITE) {
+            row.put("targetKind", "igniteHex");
+        }
         if (target != null && target.getPosition() != null) {
             row.put("x", target.getPosition().getX()).put("y", target.getPosition().getY());
         }
@@ -565,7 +630,8 @@ public final class GameLogEvents extends GameListenerAdapter {
                 row.put("mode", weapon.curMode().getName());
             }
             Mounted<?> ammo = shot.getAmmoId() >= 0 ? unit.getEquipment(shot.getAmmoId()) : weapon.getLinked();
-            if (ammo instanceof AmmoMounted) {
+            if (ammo instanceof AmmoMounted
+                  && !(Wire6.artilleryEnabled() && Wire6.cannon(weapon) && shot.getAmmoId() < 0)) {
                 row.put("ammo", unit.getEquipmentNum(ammo)).put("ammoName", ammo.getType().getShortName());
             }
         }

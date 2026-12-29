@@ -118,7 +118,7 @@ fn minimum_range_and_water() {
 
 #[test]
 fn never_a_secondary_target() {
-    let b = Board::new_flat(16, 30);
+    let mut b = Board::new_flat(16, 30);
     for (s, legal) in [(SYS_STEALTH, false), (SYS_NULL, true), (SYS_VOID, true), (SYS_CHAMELEON, true)] {
         let ms = vec![laser(laser(unit(0, 0, 20))), unit(1, 1, 17), hidden(2, 1, 16, s)];
         assert_eq!(combat::weapon_to_hit_full(&b, &ms, 0, 2, 1, 0, true).is_some(), legal);
@@ -128,7 +128,7 @@ fn never_a_secondary_target() {
         assert!(!stealth6::split_refused(&ms, &split, 1));
         assert_eq!(spotter_plan::value(&b, &ms, &[split]) > spotter_plan::value(&b, &ms, &[one]), legal);
         let mut after = ms.clone();
-        combat::resolve_weapon_phase(&b, &mut after, &[split], &mut Rng::new(1));
+        combat::resolve_weapon_phase(&mut b, &mut after, &[split], &mut Rng::new(1));
         assert_eq!(after[0].weapon_heat_this_turn, if legal { 6 } else { 3 });
     }
 }

@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/compute/Compute.java
 +++ b/megamek/src/megamek/common/compute/Compute.java
-@@ -1226,7 +1226,9 @@ public class Compute {
+@@ -1226,7 +1226,9 @@
          // Core p.62: a Mek's attack keeps the spotter bound to it
          if ((attacker instanceof Mek) && Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()) {
              Entity bound = game.getEntity(attacker.getNamedSpotter(target));
@@ -11,7 +11,7 @@
                    && !attacker.isEnemyOf(bound)) {
                  return bound;
              }
-@@ -1238,6 +1240,7 @@ public class Compute {
+@@ -1238,6 +1240,7 @@
              if (((other.isSpotting() && (other.getSpotTargetId() == target.getId())
                    && Targetable.isSameTarget(other.getSpotTarget(game), target))
                    || isCameraSpotter || (taggedBy == other.getId()))
@@ -19,8 +19,8 @@
                    && !attacker.isEnemyOf(other)) {
                  // what are this guy's mods to the attack?
                  ToHitData mods = isCameraSpotter && ReconCameraRules.isAerospaceCamera(other)
-@@ -1276,6 +1279,7 @@ public class Compute {
-         if (!(other instanceof Mek) || (other.getId() == attacker.getId()) || attacker.isEnemyOf(other)
+@@ -1276,6 +1279,7 @@
+         if ((other == null) || (other.getId() == attacker.getId()) || attacker.isEnemyOf(other)
                || !other.isDeployed()
                || (other.getPosition() == null) || other.isHidden() || !other.canSpot()
 +              || Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)

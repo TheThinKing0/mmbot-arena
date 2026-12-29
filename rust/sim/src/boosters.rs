@@ -216,6 +216,24 @@ pub(crate) fn fall_loss_beside_damage(m: &Mech, worth: f32) -> f32 {
 /// kills, and the unit is lost. Not counted: the second MechWarrior of a command console, and a head hit by the fall's own damage groups,
 /// 1 in 36 each.
 pub(crate) fn fall_loss_from(m: &Mech, worth: f32, levels: u8) -> f32 {
+    if m.is_tripod() {
+        // Core p.237. Each active crewmember makes a separate roll. A failed
+        // consciousness check matters most when no other pilot can take over.
+        let hurt=if m.is_immobile() {1.0} else {1.0-prob_2d6(i32::from(m.piloting)+i32::from(levels))};
+        let mut all_down=1.0;
+        let mut all_dead=1.0;
+        for seat in 0..3 {
+            if crate::big_meks::seats(m)&!m.x6().crew_down&(1<<seat)!=0 {
+                let hits=m.x6().crew_hits[seat]+1;
+                all_dead*=if hits>=6 {hurt} else {0.0};
+                all_down*=hurt*if hits>=6 {1.0} else {1.0-prob_2d6(i32::from(escalating_failure_tn(hits)))};
+            } else if crate::big_meks::seats(m)&(1<<seat)!=0 && m.x6().crew_hits[seat]<5 {
+                all_dead=0.0;
+            }
+        }
+        // Price unconsciousness at half the unit, death at the whole unit.
+        return PRONE+0.5*(all_down+all_dead)*worth;
+    }
     let hurt = 1.0 - prob_2d6(i32::from(m.piloting) + i32::from(levels));
     let hits = m.pilot_hits.saturating_add(1);
     let lost = if hits >= 6 { 1.0 } else { 0.5 * (1.0 - prob_2d6(i32::from(escalating_failure_tn(hits)))) };
@@ -269,6 +287,7 @@ pub fn failure_cost(m: &Mech, k: usize) -> f32 {
     let mut loss = 0.0;
     let legs = crate::quad6::legs(m);
     for &leg in legs {
+        if leg==crate::big_meks::CL {continue;}
         let open: Vec<usize> = (0..m.crit_counts[leg] as usize).filter(|&s| !m.crit_hit[leg][s] && m.crits[leg][s] != CritSlot::Empty).collect();
         if m.leg_unusable(leg) || open.is_empty() {
             continue;

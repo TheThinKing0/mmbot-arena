@@ -10,6 +10,7 @@ pub const COCKPIT_SMALL: u8 = 1;
 pub const COCKPIT_CONSOLE: u8 = 2;
 pub const COCKPIT_TORSO: u8 = 3;
 pub const COCKPIT_VR: u8 = 4;
+pub const COCKPIT_INTERFACE: u8 = 5;
 pub const LOC_CT: usize = 1;
 pub const LOC_LT: usize = 2;
 pub const LOC_RT: usize = 3;
@@ -24,8 +25,8 @@ pub const ARMOR_LTR: usize = 9;
 pub const ARMOR_RTR: usize = 10;
 
 pub const NUM_TEMPLATES: usize = 12;
-pub const MAX_WEAPONS: usize = 20;
-pub const MAX_AMMO_BINS: usize = 12;
+pub const MAX_WEAPONS: usize = 28;
+pub const MAX_AMMO_BINS: usize = 16;
 /// The largest game the bots play, both sides together.
 pub const MOST_UNITS: usize = 48;
 
@@ -35,7 +36,7 @@ pub const fn inward_location(loc: usize) -> Option<usize> {
     match loc {
         LOC_LA | LOC_LL => Some(LOC_LT),
         LOC_RA | LOC_RL => Some(LOC_RT),
-        LOC_LT | LOC_RT => Some(LOC_CT),
+        LOC_LT | LOC_RT | crate::big_meks::CL => Some(LOC_CT),
         _ => None,
     }
 }
@@ -62,6 +63,26 @@ pub const fn internal_structure_for_tonnage(tonnage: u8) -> [u8; 8] {
         90 => [3, 29, 19, 19, 15, 15, 19, 19],
         95 => [3, 30, 20, 20, 16, 16, 20, 20],
         100 => [3, 31, 21, 21, 17, 17, 21, 21],
+        105 => [4, 32, 22, 22, 17, 17, 22, 22],
+        110 => [4, 33, 23, 23, 18, 18, 23, 23],
+        115 => [4, 35, 24, 24, 19, 19, 24, 24],
+        120 => [4, 36, 25, 25, 20, 20, 25, 25],
+        125 => [4, 38, 26, 26, 21, 21, 26, 26],
+        130 => [4, 39, 27, 27, 21, 21, 27, 27],
+        135 => [4, 41, 28, 28, 22, 22, 28, 28],
+        140 => [4, 42, 29, 29, 23, 23, 29, 29],
+        145 => [4, 44, 31, 31, 24, 24, 31, 31],
+        150 => [4, 45, 32, 32, 25, 25, 32, 32],
+        155 => [4, 47, 33, 33, 26, 26, 33, 33],
+        160 => [4, 48, 34, 34, 26, 26, 34, 34],
+        165 => [4, 50, 35, 35, 27, 27, 35, 35],
+        170 => [4, 51, 36, 36, 28, 28, 36, 36],
+        175 => [4, 53, 37, 37, 29, 29, 37, 37],
+        180 => [4, 54, 38, 38, 30, 30, 38, 38],
+        185 => [4, 56, 39, 39, 31, 31, 39, 39],
+        190 => [4, 57, 40, 40, 31, 31, 40, 40],
+        195 => [4, 59, 41, 41, 32, 32, 41, 41],
+        200 => [4, 60, 42, 42, 33, 33, 42, 42],
         _ => [3, 16, 12, 12, 8, 8, 12, 12],
     }
 }
@@ -105,6 +126,17 @@ pub enum MeleeWeapon {
     VibroSmall = 8,
     VibroMedium = 9,
     VibroLarge = 10,
+    Chainsaw = 11,
+    DualSaw = 12,
+    MiningDrill = 13,
+    SpotWelder = 14,
+    RockCutter = 15,
+    Combine = 16,
+    PileDriver = 17,
+    Backhoe = 18,
+    WreckingBall = 19,
+    Flail = 20,
+    ChainWhip = 21,
 }
 
 /// An anti-missile system (Core p.206).
@@ -325,20 +357,89 @@ pub enum WeaponType {
     INarcBeacon = 181,
     MPod = 182,
     APDSAmmo = 183,
+    ImprovedLargeLaser = 184,
+    LightBlazer = 185,
+    EnhancedPPC = 186,
+    ImprovedLRM15 = 187,
+    ImprovedLRM20 = 188,
+    ImprovedSRM6 = 189,
+    PrimitivePPC = 190,
+    ImprovedAC5 = 191,
+    ImprovedGauss = 192,
+    Hvac10 = 193,
+    PrimitiveAC10 = 194,
+    PrototypeGauss = 195,
+    PrototypeLB10X = 196,
+    PrototypeLB10XSlug = 197,
+    PrototypeUltra10 = 198,
+    PrototypeStreak4 = 199,
+    PrototypeStreak6 = 200,
+    PrototypeClanERMedium = 201,
+    PrototypeClanERSmall = 202,
+    PrototypeERLarge = 203,
+    PrototypeMediumPulse = 204,
+    PrototypeRL10 = 205,
+    PrototypeRL15 = 206,
+    PrototypeRL20 = 207,
+    FluidGun = 208,
+    NailRivet = 209,
+    Tsemp = 210,
+    TsempOneShot = 211,
+    TsempRepeating = 212,
+    MekTaser = 213,
+    VehicleFlamer = 214,
+    C3RemoteSensor = 215,
+    RiscHyperLaser = 216,
+    ClanMortar4 = 217,
+    ClanMortar8 = 218,
+    IATM3 = 219,
+    IATM3ER = 220,
+    IATM3HE = 221,
+    IATM6 = 222,
+    IATM6ER = 223,
+    IATM6HE = 224,
+    IATM9 = 225,
+    IATM9ER = 226,
+    IATM9HE = 227,
+    IATM12 = 228,
+    IATM12ER = 229,
+    IATM12HE = 230,
+    ThumperCannon = 231,
+    SniperCannon = 232,
+    LongTomCannon = 233,
+    ArrowIV = 234,
+    ClanArrowIV = 235,
 }
 
 /// What rain, snow, wind and extreme temperatures do to every unit alike. The numbers are MegaMek's own and come with the
 /// request: Core gives rain, snow and wind no attack modifier (p.121), MegaMek plays them by Tactical Operations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Weather {
     /// Modifier of a weapon attack, by `WeaponType::wind_class`.
     pub shots: [i8; 4],
     /// Modifier of every piloting roll.
     pub balance: i8,
+    /// Wind part of the outdoor modifier, excluded indoors (Core p.121).
+    pub wind_psr: u8,
     /// Heat that the cold takes off each turn; less than 0 is heat added.
     pub cooling: i8,
     /// Gravity in tenths of a G above Terran standard, less than 0 below it (Core p.121).
     pub gravity: i8,
+    /// Core pp.120-121. Only the host's versioned WEATHER extension sets these.
+    pub core_wind: bool,
+    pub extreme: i8,
+}
+impl std::fmt::Debug for Weather {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Weather");
+        d.field("shots", &self.shots).field("balance", &self.balance);
+        if self.wind_psr != 0 { d.field("wind_psr", &self.wind_psr); }
+        d.field("cooling", &self.cooling).field("gravity", &self.gravity);
+        // This is a key of the public history: without the extension it stays as it was, byte for byte.
+        if self.core_wind { d.field("core_wind", &true); }
+        if self.extreme != 0 { d.field("extreme", &self.extreme); }
+        d.finish()
+    }
 }
 impl Weather {
     /// Damage of a fall that would be `points` on Terra, rounded up (Core p.121).
@@ -513,6 +614,16 @@ const fn atm(name: &'static str, heat: u8, rack: u8, slots: u8, shots: u16) -> W
     s
 }
 
+/// CLIATMHandler inherits Core's grouping but never the ATM's Artemis bonus.
+/// Indirect mode spends on a miss and rolls a normal cluster.
+const fn iatm(name: &'static str, heat: u8, rack: u8, slots: u8, shots: u16) -> WeaponSpec {
+    let mut s = atm(name, heat, rack, slots, shots);
+    s.cluster_mod = 0;
+    s.indirect = true;
+    s.is_streak = true;
+    s
+}
+
 /// The launcher `s` with extended-range missiles.
 const fn atm_er(mut s: WeaponSpec, name: &'static str) -> WeaponSpec {
     (s.name, s.damage) = (name, 1);
@@ -562,7 +673,7 @@ const fn improved_heavy(mut s: WeaponSpec, name: &'static str) -> WeaponSpec {
 }
 
 /// The weapon types 0 to 152. A larger number here does not build: the table would name a type that does not exist.
-const WEAPON_TYPES: usize = 184;
+const WEAPON_TYPES: usize = WeaponType::ClanArrowIV as usize + 1;
 static SPECS: [WeaponSpec; WEAPON_TYPES] = {
     let mut table = [WeaponType::SmallLaser.spec_made(); WEAPON_TYPES];
     let mut i = 0;
@@ -583,6 +694,10 @@ pub(crate) static LOADS: [&[WeaponType]; WEAPON_TYPES] = {
 };
 
 impl WeaponType {
+    pub const fn improved_atm(self) -> bool {
+        self as u8 >= Self::IATM3 as u8 && self as u8 <= Self::IATM12HE as u8
+    }
+
     pub const fn is_ams_ammo(self) -> bool {
         matches!(self, Self::ISAMSAmmo | Self::ClanAMSAmmo)
     }
@@ -1304,6 +1419,41 @@ impl WeaponType {
                 s.is_clan = true;
                 s
             }
+            Tsemp | TsempOneShot | TsempRepeating | MekTaser => crate::mek_c::row(self),
+            C3RemoteSensor => {
+                // ISC3RemoteSensorLauncher uses the ordinary missile handler,
+                // with zero damage and no sensor deployment in this build.
+                let mut s = base_spec("C3 Remote Sensor Launcher", Missile, 0, 0, 0, 3, 6, 9, 3);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 4;
+                s
+            }
+            RiscHyperLaser => {
+                let mut s = base_spec("RISC Hyper Laser", Energy, 24, 20, 0, 8, 15, 25, 6);
+                s.explosive = true;
+                s
+            }
+            ClanMortar4 | ClanMortar8 => crate::mek_mortars::row(self),
+            IATM3 => iatm("Improved ATM 3", 2, 3, 2, 20),
+            IATM3ER => atm_er(IATM3.row(), "Improved ATM 3 ER"),
+            IATM3HE => atm_he(IATM3.row(), "Improved ATM 3 HE"),
+            IATM6 => iatm("Improved ATM 6", 4, 6, 3, 10),
+            IATM6ER => atm_er(IATM6.row(), "Improved ATM 6 ER"),
+            IATM6HE => atm_he(IATM6.row(), "Improved ATM 6 HE"),
+            IATM9 => iatm("Improved ATM 9", 6, 9, 4, 7),
+            IATM9ER => atm_er(IATM9.row(), "Improved ATM 9 ER"),
+            IATM9HE => atm_he(IATM9.row(), "Improved ATM 9 HE"),
+            IATM12 => iatm("Improved ATM 12", 8, 12, 5, 5),
+            IATM12ER => atm_er(IATM12.row(), "Improved ATM 12 ER"),
+            IATM12HE => atm_he(IATM12.row(), "Improved ATM 12 HE"),
+            VehicleFlamer => {
+                let mut s = base_spec("Flamer (Vehicle)", Energy, 3, 2, 0, 1, 2, 3, 1);
+                s.uses_ammo = true;
+                s.ammo_per_ton = 20;
+                s.is_flamer = true;
+                s.target_heat = 2;
+                s
+            }
             _ => crate::equipment_rows::row(self),
         }
     }
@@ -1318,7 +1468,8 @@ impl WeaponType {
         use WeaponType::*;
         matches!(
             self,
-            AC2 | AC5 | AC10 | AC20 | LightAC2 | LightAC5
+            AC2 | AC5 | AC10 | AC20 | LightAC2 | LightAC5 | ImprovedAC5 | Hvac10
+                | PrimitiveAC10 | PrototypeLB10X | PrototypeLB10XSlug | PrototypeUltra10
                 | UAC2 | UAC5 | UAC10 | UAC20
                 | LB2X | LB5X | LB10X | LB20X
                 | RAC2 | RAC5
@@ -1352,13 +1503,14 @@ impl WeaponType {
         self.is_energy() && self.spec().to_hit_mod < 0
     }
 
-    /// The entry of `Weather::shots`: energy, ballistic, missile, others. Wind spares machine guns, which are no direct-fire
-    /// weapons in MegaMek.
+    /// The entry of `Weather::shots`: energy, direct-fire ballistic, missile, others.
     #[inline]
     pub const fn wind_class(self) -> usize {
         match self {
             WeaponType::MachineGun | WeaponType::LightMG | WeaponType::HeavyMG | WeaponType::ClanMG
-                | WeaponType::LightMGArray | WeaponType::MGArray | WeaponType::HeavyMGArray => 3,
+                | WeaponType::LightMGArray | WeaponType::MGArray | WeaponType::HeavyMGArray
+                | WeaponType::SilverBulletGauss | WeaponType::FluidGun => 3,
+            WeaponType::NarcBeacon | WeaponType::ClanNarcBeacon | WeaponType::INarcBeacon => 2,
             _ => self.spec().class as usize,
         }
     }
@@ -1368,10 +1520,13 @@ impl WeaponType {
     pub const fn uses_targeting_computer(self) -> bool {
         let s = self.spec();
         matches!(s.class, WeaponClass::Energy | WeaponClass::Ballistic)
+            && !matches!(self, WeaponType::MekTaser)
             && !s.is_lbx
+            && !crate::area6::cannon(self) // Type F, Core pp.200, 248
             && !s.is_flamer
             && !matches!(self, WeaponType::MachineGun | WeaponType::LightMG | WeaponType::HeavyMG | WeaponType::ClanMG
-                | WeaponType::LightMGArray | WeaponType::MGArray | WeaponType::HeavyMGArray | WeaponType::SilverBulletGauss)
+                | WeaponType::LightMGArray | WeaponType::MGArray | WeaponType::HeavyMGArray | WeaponType::SilverBulletGauss
+                | WeaponType::FluidGun | WeaponType::NailRivet)
     }
 
     /// Damage per hit at range `dist`.
@@ -1473,12 +1628,13 @@ impl WeaponType {
     /// Damage per shot in an ammunition explosion: the full rack.
     pub const fn ammo_explosion_dmg_per_shot(self) -> u32 {
         let s = self.spec();
-        if s.is_gauss || self.is_plasma() {
+        if s.is_gauss || self.is_plasma() || matches!(self, WeaponType::FluidGun | WeaponType::NailRivet) {
             // Gauss and plasma ammunition is inert (Core pp.96, 189)
             return 0;
         }
         match self {
             WeaponType::HeavyFlamer => return 5, // Core p.184
+            WeaponType::MekTaser => return 6,
             WeaponType::INarcBeacon => return 3, // Core p.188
             WeaponType::LightPlasmaRifle | WeaponType::HeavyPlasmaRifle => return 0,
             _ => {}
@@ -1630,6 +1786,9 @@ pub enum CritSlot {
     LowerLeg,
     Foot,
     HeatSink,
+    PrototypeSink(u8),
+    Track,
+    JumpBooster,
     JumpJet,
     Weapon(u8),
     ArtemisIV(u8),
@@ -1670,6 +1829,21 @@ pub enum CritSlot {
     PointDefence(u8),
     BlueShield,
     QuadTurret,
+    HeadTurret,
+    ShoulderTurret,
+    DroneOs,
+    Modular(u8),
+    ChainDrape,
+    Insulator(u8),
+    /// RISC laser pulse module, and the laser it belongs to.
+    PulseModule(u8),
+    EmergencyCoolant,
+    RamPlate,
+    /// Extended fuel tank, identified by its first slot in this location.
+    ExtendedFuelTank(u8),
+    CompactPair,
+    DisabledSink,
+    DisabledPair,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1686,7 +1860,9 @@ pub struct MountedWeapon {
     /// Linked Apollo (Core p.197).
     pub has_apollo: bool,
     /// The outer location of a weapon split between two.
-    pub loc2: Option<u8>,
+    // Only an arm or side torso can be the outer location. Zero is the head,
+    // so None needs no extra byte on any of the twenty mounts.
+    pub loc2: Option<std::num::NonZeroU8>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1744,6 +1920,13 @@ pub enum Munition {
     InfernoIv,
     SmokeIv,
     ThunderIv,
+    FluidCoolant = 26,
+    /// Non-shaped-charge mortar shells are carried only.
+    MortarAirburst = 27,
+    MortarPersonnel,
+    MortarFlare,
+    MortarGuided,
+    MortarSmoke,
 }
 
 impl Munition {
@@ -1953,6 +2136,7 @@ impl Mech {
 
     pub fn leg_flooded(&self, location: usize) -> bool {
         match location {
+            crate::big_meks::CL => self.x6().center_leg[4]!=0,
             LOC_LL => self.leg_breached[0],
             LOC_RL => self.leg_breached[1],
             _ => crate::quad6::front_leg_flooded(self, location),
@@ -1965,7 +2149,16 @@ impl Mech {
     }
 
     pub fn leg_unusable(&self, location: usize) -> bool {
+        if location==crate::big_meks::CL {return self.x6().center_leg[1]==0 || self.leg_flooded(location);}
         self.internal[location] == 0 || self.leg_flooded(location)
+    }
+
+    pub fn structure_at(&self,loc:usize)->u8 {
+        if loc==crate::big_meks::CL {self.x6().center_leg[1]} else {self.internal[loc]}
+    }
+
+    pub fn leg_armor(&self,loc:usize)->u8 {
+        if loc==crate::big_meks::CL {self.x6().center_leg[0]} else {self.armor[loc]}
     }
 
     #[inline]
@@ -1975,22 +2168,22 @@ impl Mech {
 
     #[inline]
     pub fn total_armor(&self) -> u32 {
-        self.armor.iter().map(|&v| v as u32).sum()
+        self.armor.iter().map(|&v| v as u32).sum::<u32>() + u32::from(self.x6().center_leg[0])
     }
 
     #[inline]
     pub fn total_max_armor(&self) -> u32 {
-        self.max_armor.iter().map(|&v| v as u32).sum()
+        self.max_armor.iter().map(|&v| v as u32).sum::<u32>() + u32::from(self.x6().center_leg[2])
     }
 
     #[inline]
     pub fn total_internal(&self) -> u32 {
-        self.internal.iter().map(|&v| v as u32).sum()
+        self.internal.iter().map(|&v| v as u32).sum::<u32>() + u32::from(self.x6().center_leg[1])
     }
 
     #[inline]
     pub fn total_max_internal(&self) -> u32 {
-        self.max_internal.iter().map(|&v| v as u32).sum()
+        self.max_internal.iter().map(|&v| v as u32).sum::<u32>() + if self.is_tripod() {u32::from(self.max_internal[LOC_LL])} else {0}
     }
 
     #[inline]
@@ -2047,17 +2240,30 @@ impl Mech {
     #[inline]
     pub fn sink_cooling(&self) -> u8 {
         let x = self.x6();
-        let on = self.active_heat_sinks.saturating_sub(x.sinks_off);
+        let on = crate::sinks6::physical_on(self, x.sinks_off);
         // Core p.204
         let wing = if x.wing != 0 { 3u8.saturating_sub(x.wing_hits) } else { 0 };
-        (if self.double_heat_sinks { on.saturating_mul(2) } else { on }).saturating_add(wing)
+        (if self.double_heat_sinks { on.saturating_mul(2) } else { on }).saturating_add(wing).saturating_add(x.prototype_sinks * 2)
+    }
+
+    /// Fully submerged cooling in the shot and move forecasts (Core p.103).
+    #[inline]
+    pub fn deep_water_cooling(&self) -> u8 {
+        if self.x6().laser_sinks() || self.x6().compact_sinks() {
+            self.sink_cooling().min(6)
+        } else {
+            self.active_heat_sinks.min(6)
+        }
     }
 
     /// What the leg heat sinks add under water, for a unit standing in Depth 1 (Core p.103): 1 a single sink, 2 a double one, 6 at most.
     #[inline]
-    pub const fn submerged_leg_sink_cooling(&self) -> u8 {
+    pub fn submerged_leg_sink_cooling(&self) -> u8 {
+        if self.x6().compact_sinks() || self.x6().laser_sinks() {
+            return crate::sinks6::advanced_water(self, 1, false);
+        }
         let points = if self.double_heat_sinks { 2 } else { 1 };
-        let all = self.leg_heat_sinks.saturating_mul(points);
+        let all = self.leg_heat_sinks.saturating_mul(points).saturating_add(self.x6().prototype_leg_sinks * 2);
         if all < 6 { all } else { 6 }
     }
 
@@ -2071,7 +2277,8 @@ impl Mech {
     #[inline]
     pub fn has_hip_or_leg_level_restriction(&self) -> bool {
         if self.is_quad() { return crate::quad6::level_restricted(self); }
-        self.leg_unusable(LOC_LL)
+        self.is_tripod() && (self.leg_unusable(crate::big_meks::CL) || self.center_damage().hip)
+            || self.leg_unusable(LOC_LL)
             || self.leg_unusable(LOC_RL)
             || self.leg_hip_hit[0]
             || self.leg_hip_hit[1]
@@ -2089,6 +2296,7 @@ impl Mech {
     /// Core pp.90, 238.
     #[inline]
     pub fn all_legs_lost(&self) -> bool {
+        if self.is_tripod() {return crate::quad6::legs_lost(self)>=2;}
         self.leg_unusable(LOC_LL) && self.leg_unusable(LOC_RL) && (!self.is_quad() || self.leg_unusable(LOC_LA) && self.leg_unusable(LOC_RA))
     }
 
@@ -2107,7 +2315,7 @@ impl Mech {
     #[inline]
     pub fn legs_forcing_running_psr(&self) -> u8 {
         if self.is_quad() { return crate::quad6::running_checks(self); }
-        let mut n = 0u8;
+        let mut n = u8::from(self.is_tripod() && (self.leg_unusable(crate::big_meks::CL)||self.center_damage().hip));
         if self.leg_unusable(LOC_LL) || self.leg_hip_hit[0] {
             n += 1;
         }
@@ -2120,7 +2328,7 @@ impl Mech {
     #[inline]
     pub fn legs_forcing_landing_psr(&self) -> u8 {
         if self.is_quad() { return crate::quad6::landing_checks(self); }
-        let mut n = 0u8;
+        let mut n = u8::from(self.is_tripod() && (self.leg_unusable(crate::big_meks::CL)||self.x6().center_leg[3]&15!=0));
         if self.leg_unusable(LOC_LL)
             || self.leg_hip_hit[0]
             || self.leg_upper_lower_hits[0] > 0
@@ -2143,18 +2351,20 @@ impl Mech {
         if self.is_immobile() {
             return 0;
         }
+        if self.x6().tracked { return self.tracked_walk(); }
         if self.is_quad() { return crate::quad6::walk_mp(self); }
-        if self.leg_unusable(LOC_LL) || self.leg_unusable(LOC_RL) {
+        if self.leg_unusable(LOC_LL) || self.leg_unusable(LOC_RL) || self.is_tripod() && self.leg_unusable(crate::big_meks::CL) {
             return crate::build6::one_leg_walk(self);
         }
         let mut mp = self.base_walk as i32 - i32::from(crate::melee6::walk_loss(self));
+        if self.is_tripod() {let l=self.center_damage(); mp-=i32::from(l.hip)+i32::from(l.actuators)+i32::from(l.foot);}
         if self.leg_hip_hit[0] { mp -= 1; }
         if self.leg_hip_hit[1] { mp -= 1; }
         mp -= (self.leg_upper_lower_hits[0] + self.leg_upper_lower_hits[1]) as i32;
         if self.leg_foot_hit[0] { mp -= 1; }
         if self.leg_foot_hit[1] { mp -= 1; }
         mp = mp.max(1);
-        mp -= self.heat_mp_penalty() as i32;
+        mp -= self.heat_mp_penalty() as i32 + crate::mek_c::walk_loss(self);
         if self.tsm_active() {
             mp += 2;
         }
@@ -2171,7 +2381,10 @@ impl Mech {
         if self.is_immobile() || self.prone {
             return 0;
         }
-        crate::melee6::jump_mp(self, crate::cooling6::jump_mp(self))
+        if self.has_mechanical_jump() {
+            return crate::melee6::jump_mp(self, self.x6().jump_booster).saturating_sub(u8::from(crate::mek_c::modular(self)));
+        }
+        crate::melee6::jump_mp(self, crate::cooling6::jump_mp(self)).saturating_sub(u8::from(crate::mek_c::modular(self)))
     }
 
     #[inline]
@@ -2225,15 +2438,16 @@ impl Mech {
             MoveMode::Run => 2,
             MoveMode::Jump => 3,
         };
-        movement + if self.prone && !crate::quad6::prone_free(self) { 2 } else { 0 }
+        movement + if self.prone && self.tripod_props() { 1 } else if self.prone && !crate::quad6::prone_free(self) { 2 } else { 0 }
     }
 
     #[inline]
     pub fn ammo_for(&self, wtype: WeaponType) -> u16 {
+        let wtype = wtype.ammunition();
         let mut total = 0u16;
         for i in 0..(self.num_ammo as usize) {
             let b = self.ammo[i];
-            if !b.destroyed && b.wtype == wtype && !self.bins_flooded(b.loc as usize) {
+            if !b.destroyed && b.wtype == wtype && !crate::mek_mortars::carried(b.munition) && !self.bins_flooded(b.loc as usize) {
                 total = total.saturating_add(b.shots);
             }
         }
@@ -2243,11 +2457,12 @@ impl Mech {
     /// The bin MegaMek draws from: the first usable one in equipment order (LL, RL, LA, RA, LT, RT, CT, HD; slots
     /// ascending).
     pub fn megamek_ammo_bin(&self, wtype: WeaponType) -> Option<usize> {
+        let wtype = wtype.ammunition();
         const JAVA_INDEX: [u8; 8] = [0, 1, 3, 2, 5, 4, 7, 6]; // simulator location -> MegaMek location index
         let mut best: Option<((u8, usize), usize)> = None;
         for i in 0..(self.num_ammo as usize) {
             let b = self.ammo[i];
-            if b.destroyed || b.wtype != wtype || b.shots == 0 || self.bins_flooded(b.loc as usize) {
+            if b.destroyed || b.wtype != wtype || b.shots == 0 || crate::mek_mortars::carried(b.munition) || self.bins_flooded(b.loc as usize) {
                 continue;
             }
             let loc = b.loc as usize;
@@ -2270,6 +2485,7 @@ impl Mech {
     }
 
     pub fn consume_ammo(&mut self, wtype: WeaponType) -> bool {
+        let wtype = wtype.ammunition();
         if let Some(pick) = crate::equipment_rules::choose_bin(self, wtype) { // Core p.72: the player's choice
             return match pick {
                 Some(i) => {
@@ -2291,7 +2507,7 @@ impl Mech {
         for i in 0..(self.num_ammo as usize) {
             if self.bins_flooded(self.ammo[i].loc as usize) { continue; }
             let b = &mut self.ammo[i];
-            if !b.destroyed && b.wtype == wtype && b.shots > 0 {
+            if !b.destroyed && b.wtype == wtype && b.shots > 0 && !crate::mek_mortars::carried(b.munition) {
                 b.shots -= 1;
                 return true;
             }
@@ -2366,9 +2582,22 @@ impl Mech {
         vr + k + self.sensor_physical_mod() // Core p.203
     }
 
+    /// Out in Core's Wind (p.121).
+    #[inline]
+    pub fn in_wind(&self) -> bool {
+        self.weather.core_wind && self.x6().stand != crate::bld6::INSIDE
+    }
+
+    /// The current surface matters when an entry or collapse changes shelter (Core p.121).
+    #[inline]
+    pub fn weather_psr(&self) -> i32 {
+        let wind = if self.x6().stand == crate::bld6::INSIDE { self.weather.wind_psr } else { 0 };
+        i32::from(self.weather.balance) - i32::from(wind)
+    }
+
     /// Every piloting modifier the unit itself carries: damage and cockpit.
     pub fn psr_forecast_mod(&self) -> i32 {
-        self.psr_damage_mod() + self.weather.balance as i32 + if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) { self.cockpit_psr_mod() } else { 0 }
+        self.psr_damage_mod() + self.weather_psr() + if crate::attack_rules::on(crate::attack_rules::COCKPIT_TYPES) { self.cockpit_psr_mod() } else { 0 }
     }
 
     /// Core p.62: neither arm was built with a lower arm or hand actuator, no weapon is split between a torso and an
@@ -2386,8 +2615,14 @@ impl Mech {
     }
 
     pub fn psr_damage_mod(&self) -> i32 {
-        let mut m = crate::armour6::psr_mod(self) + crate::gear6::psr_mod(self) + if self.x6().gyro_kind == 1 { i32::from(self.gyro_hits) } else if self.gyro_hits > 0 { 2 } else { 0 };
+        let mut m = i32::from(crate::mek_c::modular(self)) + i32::from(self.x6().status().taser_penalty) + crate::armour6::psr_mod(self) + crate::gear6::psr_mod(self) + if self.x6().gyro_kind == 1 { i32::from(self.gyro_hits) } else if self.gyro_hits > 0 { 2 } else { 0 };
+        m += i32::from(self.x6().industrial_tsm);
         if self.is_quad() { return m + crate::quad6::psr_mod(self); }
+        if self.is_tripod() {
+            let l=self.center_damage();
+            m += self.pilot_bonus() - i32::from(self.tripod_stable())
+                + if self.leg_unusable(crate::big_meks::CL) {4} else {i32::from(l.hip)+i32::from(l.actuators)};
+        }
         if self.leg_unusable(LOC_LL) {
             m += 4;
         } else {
@@ -2476,9 +2711,9 @@ impl Mech {
     pub fn kick_damage(&self) -> u8 {
         if self.x6().talon != [0; 2] { return (0..2).map(|leg| crate::melee6::kick_damage(self, leg)).max().unwrap_or(0) as u8; }
         let mut base=self.tonnage/5;
-        if self.tsm_active(){base=base.saturating_mul(2)}
-        if self.leg_hip_hit[0] || self.leg_hip_hit[1] {return 0}
-        let mut losses=self.leg_upper_lower_hits[0]+self.leg_upper_lower_hits[1];
+        if self.physical_tsm(){base=base.saturating_mul(2)}
+        if self.leg_hip_hit[0] || self.leg_hip_hit[1] || self.center_damage().hip {return 0}
+        let mut losses=self.leg_upper_lower_hits[0]+self.leg_upper_lower_hits[1]+self.center_damage().actuators;
         while losses>0 {base/=2; losses-=1}
         if base==0 {1} else {base}
     }
@@ -2491,7 +2726,7 @@ impl Mech {
             return 0;
         }
         let mut base = crate::melee6::punch_base(self, arm);
-        if self.tsm_active() {
+        if self.physical_tsm() {
             base = base.saturating_mul(2);
         }
         if self.arm_shoulder_hit[arm]{return 0}
@@ -2515,9 +2750,10 @@ impl Mech {
             // Core pp.194, 196. An active vibroblade has a damage of its own.
             MeleeWeapon::Lance => (self.tonnage + 4) / 5,
             MeleeWeapon::VibroSmall | MeleeWeapon::VibroMedium | MeleeWeapon::VibroLarge => (self.tonnage + 9) / 10 + 1,
+            tool => return tool.tool_damage(self.physical_tsm()),
         };
         // Core p.82: actuator damage changes the target number, never the damage.
-        if self.tsm_active() { base.saturating_mul(2) } else { base }
+        if self.physical_tsm() { base.saturating_mul(2) } else { base }
     }
 
     /// Damage of a fall by one level or less, before the world's gravity.
@@ -2588,7 +2824,7 @@ impl Mech {
             let side = usize::from(loc == LOC_RT);
             let previous = self.side_engine_hits[side];
             let count = if location_lost {
-                self.engine_type.side_torso_engine_hits().saturating_sub(previous)
+                self.slot_width(self.engine_type.side_torso_engine_hits()).saturating_sub(previous)
             } else {
                 1
             };
@@ -2599,24 +2835,33 @@ impl Mech {
             1
         };
         self.engine_hits = self.engine_hits.saturating_add(added);
-        if self.engine_hits >= 3 {
+        if self.engine_hits >= self.engine_limit() {
             self.alive = false;
         }
     }
 
-    pub(crate) const fn slots_per_sink(&self) -> u8 {
-        if !self.double_heat_sinks { 1 } else if self.clan_sinks { 2 } else { 3 }
+    pub(crate) fn slots_per_sink(&self) -> u8 {
+        self.slot_width(if !self.double_heat_sinks { 1 } else if self.clan_sinks { 2 } else { 3 })
     }
 
     /// Core pp.95, 98. Mark only the struck slot. Other slots of the same sink still absorb critical hits without a
     /// further loss of cooling.
     pub(crate) fn hit_sink_slot(&mut self, loc: usize, slot: usize) {
-        debug_assert_eq!(self.crits[loc][slot], CritSlot::HeatSink);
+        if matches!(self.crits[loc][slot], CritSlot::CompactPair | CritSlot::DisabledPair) {
+            if !self.crit_hit[loc][slot] {
+                crate::sinks6::lost(self, loc, slot);
+                self.crit_hit[loc][slot] = true;
+                self.active_heat_sinks = self.active_heat_sinks.saturating_sub(1);
+                if self.is_leg(loc) { self.leg_heat_sinks = self.leg_heat_sinks.saturating_sub(1); }
+            }
+            return;
+        }
+        debug_assert!(self.crits[loc][slot].ordinary_sink());
         let width = self.slots_per_sink() as usize;
         let slots = &self.crits[loc][..self.crit_counts[loc] as usize];
-        let ordinal = slots[..slot].iter().filter(|&&s| s == CritSlot::HeatSink).count();
+        let ordinal = slots[..slot].iter().filter(|&&s| s.ordinary_sink()).count();
         let already_lost = slots.iter().enumerate()
-            .filter(|&(_, &s)| s == CritSlot::HeatSink)
+            .filter(|&(_, &s)| s.ordinary_sink())
             .skip(ordinal / width * width)
             .take(width)
             .any(|(i, _)| self.crit_hit[loc][i]);

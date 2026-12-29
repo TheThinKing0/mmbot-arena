@@ -127,8 +127,8 @@ fn flak_is_a_cluster_round() {
     assert_eq!(fire6::explosion_per_shot(&ms[0].ammo[0]), 10);
     let mut most = 0;
     for seed in 0..300 {
-        let (b, mut ms) = field(ac10("flak"), target());
-        combat::resolve_weapon_phase(&b, &mut ms, &[shoot()], &mut Rng::new(seed));
+        let (mut b, mut ms) = field(ac10("flak"), target());
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[shoot()], &mut Rng::new(seed));
         most = most.max(ms[0].total_damage_dealt);
     }
     assert_eq!(most, 10);
@@ -164,9 +164,9 @@ fn caseless_feed_breaks_on_a_two() {
 fn a_broken_feed_misses_even_at_target_number_two() {
     let mut broken = 0;
     for seed in 0..400 {
-        let (b, mut ms) = field(ac10("caseless"), target());
+        let (mut b, mut ms) = field(ac10("caseless"), target());
         ms[1].shutdown = true;
-        combat::resolve_weapon_phase(&b, &mut ms, &[shoot()], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[shoot()], &mut Rng::new(seed));
         let two = Rng::new(seed).roll_2d6() == 2;
         assert_eq!(ms[0].total_damage_dealt == 0, two);
         assert_eq!(ms[0].weapon_ready(0), !two);
@@ -202,7 +202,7 @@ fn a_caseless_feed_breaks_at_a_hex() {
 fn a_shot_has_the_munition_of_its_bin() {
     let text = design("Inner Sphere", &[(LOC_RT, &["ISAC10"; 7]), (LOC_LT, &["IS Ammo AC/10", "IS Ammo AC/10", "IS Ammo AC/10"])]);
     let a = munition6::parse(ON, &text, "LT.1=precision,LT.2=ap", 0, 0).unwrap();
-    let (b, mut ms) = field(a, target());
+    let (mut b, mut ms) = field(a, target());
     (ms[1].hexes_moved, ms[1].move_mode, ms[1].moved_this_turn) = (9, MoveMode::Run, true);
     assert_eq!(fire6::munitions(&ms[0], 0).len(), 3);
     let plain = combat::weapon_to_hit_full(&b, &fire6::firing(&ms, 0, 0, 0), 0, 1, 0, 0, false).unwrap().0;
@@ -211,7 +211,7 @@ fn a_shot_has_the_munition_of_its_bin() {
         let units = fire6::firing(&ms, 0, 0, bin);
         assert_eq!(combat::weapon_to_hit_full(&b, &units, 0, 1, 0, 0, false).unwrap().0, plain - less, "{munition:?}");
         let mut after = ms.clone();
-        combat::resolve_weapon_phase(&b, &mut after, &[WeaponDeclaration { bin: { let mut n = combat::NO_BIN; n[0] = bin; n }, ..shoot() }], &mut Rng::new(1));
+        combat::resolve_weapon_phase(&mut b, &mut after, &[WeaponDeclaration { bin: { let mut n = combat::NO_BIN; n[0] = bin; n }, ..shoot() }], &mut Rng::new(1));
         let spent: Vec<usize> = (0..3).filter(|&k| after[0].ammo[k].shots < ms[0].ammo[k].shots).collect();
         assert_eq!(spent, [bin as usize]);
     }

@@ -26,6 +26,16 @@ pub fn step_rolls(from: Hex, to: Hex) -> u8 {
     u8::from(to.rubble) + u8::from(to.sand && from.floor_elevation() != to.floor_elevation())
 }
 
+/// `step_rolls` from the hex `a` to its neighbour `b`, each at its ground level: with the exits of the roads (Core p.53), if the
+/// board knows them.
+#[inline]
+pub fn step_rolls_on(board: &Board, a: Coord, b: Coord) -> u8 {
+    if board.has_records() {
+        return crate::terrain6::entry_rolls(board.site(a), board.site(b));
+    }
+    step_rolls(board.get(a), board.get(b))
+}
+
 /// Extra MP to enter a swamp, also under water (Core p.127), or liquid magma; none along a road.
 #[inline]
 pub fn swamp_mp(from: Hex, to: Hex) -> i32 {
@@ -55,7 +65,7 @@ pub fn snow_cooling(h: Hex, m: &Mech) -> u8 {
     } else if m.prone {
         4
     } else {
-        crate::quad6::legs(m).iter().map(|&l| u8::from(m.internal[l] > 0)).sum()
+        crate::quad6::legs(m).iter().map(|&l| u8::from(m.structure_at(l) > 0)).sum()
     }
 }
 
@@ -76,8 +86,8 @@ pub const STRANGE_GRAVITY_ROLL: i32 = -1;
 
 /// `m`, which has just landed from a jump, falls for that roll.
 #[inline]
-pub(crate) fn falls_in_strange_gravity(board: &Board, m: &Mech, rng: &mut Rng) -> bool {
-    m.weather.gravity != 0 && !roll_psr_at(board, m, m.pos, STRANGE_GRAVITY_ROLL, rng)
+pub(crate) fn falls_in_strange_gravity(board: &Board, m: &mut Mech, attack_modifier: i32, rng: &mut Rng) -> bool {
+    m.weather.gravity != 0 && !crate::industrial::check(board, m, m.pos, STRANGE_GRAVITY_ROLL + attack_modifier, rng)
 }
 
 /// Modifier of the roll for a change of facing in mud (Core p.124).
@@ -93,8 +103,11 @@ pub fn muddy(h: Hex) -> bool {
 /// Changes of facing in mud that need a roll, `m` being the unit before the move: only when it runs (Core p.124), and never for a
 /// quad (p.239).
 pub fn mud_turns(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
-    if mv.mode != MoveMode::Run || m.prone && !mv.attempt_stand || m.is_quad() {
+    if mv.mode != MoveMode::Run || m.prone && !mv.attempt_stand || m.is_quad() || m.is_tripod() {
         return 0;
+    }
+    if let Some(n) = crate::bldmove6::along(board, m, mv, |b, u| mud_turns(b, u, mv)) {
+        return n;
     }
     mv.run_path.turns(m.pos, m.facing, mv.attempt_stand).filter(|t| board.in_bounds(t.0) && muddy(board.get(t.0))).count() as u8
 }
@@ -107,26 +120,38 @@ pub fn lost(board: &Board, c: Coord) -> bool {
 
 /// Rubble, sand and mud rolls of a move, `m` being the unit before it, also one that waits at the edge.
 pub fn count(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
+    if let Some(n) = crate::bldmove6::along(board, m, mv, |b, u| count(b, u, mv)) {
+        return n;
+    }
     if let Some((u, e)) = crate::map_entry::at_origin(board, m, mv) {
         let h = board.get(e);
         return u8::from(mv.mode != MoveMode::Jump && h.rubble).saturating_add(count(board, &u, mv));
     }
     match mv.mode {
         MoveMode::Jump if mv.run_path.attack().is_some() => 0,
-        MoveMode::Jump => u8::from(landing_rolls(board.get(mv.dest), mv.hexes_moved)) + u8::from(m.weather.gravity != 0),
+        MoveMode::Jump => u8::from(landing_rolls(board.get(mv.dest), mv.hexes_moved))
+            + u8::from(m.weather.gravity != 0) + u8::from(m.x6().prototype_jets == 1) + u8::from(m.weather.core_wind),
         MoveMode::Walk | MoveMode::Run => {
             if m.prone && !mv.attempt_stand {
                 return 0;
             }
-            let mut prior = board.get(m.pos);
+            let mut prior = m.pos;
             let mut n = 0u8;
+            let records = board.has_records();
+            let mut previous = None;
             for (next, ..) in mv.run_path.steps(m.pos, m.facing, mv.attempt_stand) {
                 if !board.in_bounds(next) {
                     break;
                 }
-                let to = board.get(next);
-                n = n.saturating_add(step_rolls(prior, to));
-                prior = to;
+                let rolls = if records {
+                    step_rolls_on(board, prior, next)
+                } else {
+                    let to = board.get(next);
+                    let from = previous.replace(to).unwrap_or_else(|| board.get(prior));
+                    step_rolls(from, to)
+                };
+                n = n.saturating_add(rolls);
+                prior = next;
             }
             n.saturating_add(mud_turns(board, m, mv))
         }
@@ -143,9 +168,18 @@ pub fn count(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
 //
 // Crust that broke is liquid only for the unit that broke it (`Mech::sunk`) until the server sends the board again.
 
-/// What `m` meets at `c`: 0 no magma, 1 crust, 2 liquid.
+/// `m` stands on a roof or a deck of its hex, above the ground.
+#[inline]
+fn above(m: &Mech) -> bool {
+    matches!(m.x6().stand, crate::bld6::ROOF | crate::bld6::DECK)
+}
+
+/// What `m` meets at `c`: 0 no magma, 1 crust, 2 liquid. None in its own hex if it stands on a bridge over it.
 #[inline]
 pub fn magma(board: &Board, m: &Mech, c: Coord) -> u8 {
+    if board.get(c).magma != 0 && c == m.pos && above(m) {
+        return 0;
+    }
     match board.get(c).magma {
         1 if m.sunk == Some(c) => 2,
         n => n,
@@ -180,7 +214,7 @@ fn corrode(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
     while points > 0 {
         let group = points.min(5);
         points -= group;
-        let (loc, rear, tac) = if legs { (crate::quad6::kick_location(m, arc, rng), false, false) } else { roll_on(m, arc, rng) };
+        let (loc, rear, tac) = if legs { (crate::quad6::kick_location(m, arc, rng), false, false) } else { roll_on(board, m, arc, rng) };
         apply_damage(board, m, loc, rear, group, tac, false, immediate, rng);
     }
 }
@@ -188,7 +222,7 @@ fn corrode(board: &Board, m: &mut Mech, immediate: bool, rng: &mut Rng) {
 /// `m` enters `at`; crust breaks on `breaks` or more. Leaves `m.pos` as it was unless the unit is destroyed.
 pub(crate) fn enter(board: &Board, m: &mut Mech, at: Coord, breaks: u8, immediate: bool, rng: &mut Rng) {
     let h = board.get(at);
-    if h.magma == 0 && !h.acid || !m.alive {
+    if h.magma == 0 && !h.acid || !m.alive || at == m.pos && above(m) {
         return;
     }
     let from = m.pos;
@@ -216,7 +250,7 @@ pub(crate) fn start(board: &Board, m: &mut Mech, rng: &mut Rng) -> bool {
     if liquid {
         burn(board, m, true, rng);
     }
-    if board.get(m.pos).acid {
+    if board.get(m.pos).acid && !above(m) {
         corrode(board, m, true, rng);
     }
     liquid
@@ -273,6 +307,9 @@ pub fn step_harm(h: Hex, jump: bool) -> u8 {
 
 /// `step_harm` of every hex that `mv` enters.
 pub fn harm(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
+    if let Some(n) = crate::bldmove6::along(board, m, mv, |b, u| harm(b, u, mv)) {
+        return n;
+    }
     if let Some((u, e)) = crate::map_entry::at_origin(board, m, mv) {
         return if mv.mode == MoveMode::Jump { 0 } else { step_harm(board.get(e), false) }.saturating_add(harm(board, &u, mv));
     }
@@ -287,8 +324,24 @@ pub fn harm(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
 
 /// `harm`, and that of ending a move in liquid magma that started in it, which is the same for every way to one place.
 pub fn price(board: &Board, m: &Mech, mv: &MoveCandidate) -> u8 {
+    price_known(board, m, mv, true)
+}
+
+/// `price`, where `hurts` is false if `move_paths::path_look` found the way harmless.
+pub(crate) fn price_known(board: &Board, m: &Mech, mv: &MoveCandidate, hurts: bool) -> u8 {
     let stays = m.walk_on == 0 && magma(board, m, m.pos) == 2 && magma(board, m, mv.dest) == 2;
-    harm(board, m, mv).saturating_add(if stays { 4 } else { 0 })
+    let mut cost = if hurts { harm(board, m, mv) } else { 0 }.saturating_add(if stays { 4 } else { 0 });
+    if m.x6().industrial() && board.in_bounds(mv.dest)
+        && crate::industrial::drowning(m, crate::bldbridge6::covered(board.site(mv.dest), mv.x6().stand).water, mv.end_prone) {
+        // Price a forced escape like a certain fall. On the last chance to
+        // leave, all the surviving armour and structure are at stake.
+        let loss = if m.x6().water_due() {
+            let pips = m.total_armor() + m.internal.iter().map(|&v| u32::from(v)).sum::<u32>();
+            pips.div_ceil(4).min(128) as u8
+        } else { crate::move_paths::CERTAIN_FALL };
+        cost = cost.saturating_add(loss).min(192);
+    }
+    cost
 }
 
 /// Heat Phase heat of magma under `m`.
@@ -300,6 +353,9 @@ pub fn magma_heat(board: &Board, m: &Mech, at: Coord) -> u8 {
 /// Heat of the magma hexes that `mv` enters and leaves again while less than `paid` MP is spent; `m` is the unit before the move, `sunk` the crust
 /// that broke under it since.
 pub fn heat_left(board: &Board, m: &Mech, sunk: Option<Coord>, mv: &MoveCandidate, paid: u8) -> u8 {
+    if let Some(n) = crate::bldmove6::along(board, m, mv, |b, u| heat_left(b, u, sunk, mv, paid)) {
+        return n;
+    }
     if m.walk_on != 0 {
         return crate::map_entry::at_origin(board, m, mv).map_or(0, |(u, _)| heat_left(board, &u, sunk, mv, paid));
     }

@@ -143,7 +143,7 @@
              vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, roll));
              Entity violation = Compute.stackingViolation(game, entity, dest, null, entity.climbMode(), false);
 -            if (violation != null) {
-+            if ((violation != null) && !(violation instanceof Dropship) && game.getPhase().isMovement()
++            if ((entity instanceof Mek) && (violation instanceof Mek) && game.getPhase().isMovement()
 +                  && Game.rulesManager.getRulesMovement().isFallDominoEffectDelayed()) {
 +                // Core p.114: resolved when the faller's movement ends
 +                PendingFallDomino pending = pendingFallDominoes.get(entity.getId());
@@ -274,7 +274,7 @@
                  gameManager.checkForFlamingDamage();
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/FallIntoOccupiedHexTest.java
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,394 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -335,7 +335,11 @@
 +import megamek.common.options.OptionsConstants;
 +import megamek.common.rolls.PilotingRollData;
 +import megamek.common.rules.RulesManager;
++import megamek.common.units.Crew;
++import megamek.common.units.CrewType;
 +import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementMode;
++import megamek.common.units.LargeSupportTank;
 +import megamek.testUtilities.MMTestUtilities;
 +import megamek.utils.BoardLoader;
 +import org.junit.jupiter.api.AfterEach;
@@ -632,5 +636,36 @@
 +
 +        assertTrue(gameManager.chat.isEmpty(), "Only a Mek must try to leave");
 +        assertTrue(proto.isDone(), "The ProtoMek's move is over");
++    }
++
++    /** Falls beside the water, in the hex of a Mek or of a large support vehicle. */
++    private boolean isMovedAtOnce(Entity unit) {
++        Coords hex = new Coords(COLUMN + 1, 5);
++        unit.setPosition(hex);
++        unit.setElevation(0);
++        game.setupTeams();
++        gameManager.addReport(gameManager.doEntityFallsInto(faller, 0, hex.translated(NORTH + 3), hex,
++              new PilotingRollData(FALLER_ID, 0, "test"), false, 0));
++        assertEquals(hex, faller.getPosition());
++        return !hex.equals(unit.getPosition());
++    }
++
++    @Test
++    void coreOnlyAMekWaitsForTheFallerToLeave() {
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        assertFalse(isMovedAtOnce(resident), "Core p.114: the faller may still leave the other Mek's hex");
++
++        placeUnits(OptionsConstants.RULES_CORE, 1);
++        LargeSupportTank truck = new LargeSupportTank();
++        truck.setId(4);
++        truck.setOwner(player);
++        truck.setCrew(new Crew(CrewType.CREW));
++        truck.setWeight(150);
++        truck.setMovementMode(EntityMovementMode.TRACKED);
++        truck.setOriginalWalkMP(3);
++        truck.autoSetInternal();
++        game.addEntity(truck);
++        truck.setDeployed(true);
++        assertTrue(isMovedAtOnce(truck), "Another unit is moved at once, as in MegaMek");
 +    }
 +}

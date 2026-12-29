@@ -98,7 +98,7 @@ fn a_charge_alone_is_visible() {
     assert_eq!(read(&b, &ms, &[Shot::hold(0)], &[]), Err("invisible opposing hold"));
 }
 
-/// The name of a spotter lies in bits 24 to 29 of `single_mask`: a volley that names one is no invalid volley.
+/// The name of a spotter lies in the shot's record (`BOT_MEK_B_WIDE=0`: in bits 24 to 29 of `single_mask`): a volley that names one is no invalid volley.
 #[test]
 fn a_named_spotter_is_read_back() {
     let (mut b, mut ms) = pair(&[(LRM10, LOC_RT)], 10);
@@ -109,7 +109,7 @@ fn a_named_spotter_is_read_back() {
     ms[2].pos = Coord::new(5, 22);
     let mut d = shot(1);
     spotter_plan::set_named(&mut d, Some(2));
-    assert_ne!(d.single_mask, 0);
+    assert_eq!(spotter_plan::named(&d), Some(2));
     assert_eq!(read(&b, &ms, &[d], &[]), Ok(()));
     d.single_mask |= 1 << 5;
     assert_eq!(read(&b, &ms, &[d], &[]), Err("invalid public firing fields"));
@@ -192,7 +192,7 @@ fn a_leg_torpedo_from_depth_one() {
     b.get_mut(ms[1].pos).water = 1;
     for s in 0..60 {
         let mut out = ms.clone();
-        combat::resolve_weapon_phase(&b, &mut out, &[shot(1)], &mut Rng::new(s));
+        combat::resolve_weapon_phase(&mut b, &mut out, &[shot(1)], &mut Rng::new(s));
         let dry = [LOC_HD, LOC_CT, LOC_LT, LOC_RT, LOC_LA, LOC_RA];
         // A breached leg can bring the target down, and the fall strikes anywhere.
         assert!(out[1].prone || dry.iter().all(|&l| out[1].armor[l] == ms[1].armor[l]), "only the legs are under water");
@@ -287,7 +287,7 @@ fn an_ams_and_a_laser_ams_engage_two_attacks_each() {
             x.sys_on = if on { SYS_POINT_DEFENCE } else { 0 };
         }
         let mut ms = vec![a, t];
-        combat::resolve_weapon_phase(&Board::new_flat(12, 34), &mut ms, &[shot((1 << flights) - 1)], &mut Rng::new(1));
+        combat::resolve_weapon_phase(&mut Board::new_flat(12, 34), &mut ms, &[shot((1 << flights) - 1)], &mut Rng::new(1));
         assert_eq!((rounds - ms[1].ams_ammo, ms[1].weapon_heat_this_turn, ms[1].ams_shots_this_turn), want, "{rounds} rounds, laser {on} {kind}, {flights} flights");
         if want.2 > 2 {
             special6::begin_round(&mut ms[1]);
@@ -406,4 +406,60 @@ fn airborne_ams_over_deep_water() {
     bot_sim::charge_dfa::live_charge_order(&mut ms, 0, 1, true, 3);
     assert!(bot_sim::charge_dfa::airborne(&ms[0]));
     assert_eq!(special6::ams_covering(&board, &ms[0], from), 1);
+}
+
+/// A named public action that lost its projected weapons still owns a
+/// firing slot. A private hold, even by the same actor, has no such proof.
+#[test]
+fn public_action_spends_a_turn_without_inventing_fire() {
+    let (b, mut ms) = pair(&[(LRM10, LOC_RT)], 6);
+    let mut action = Shot::hold(0);
+    action.x6_mut().public_action = true;
+    let phase = phase_history::PublicPhase { session: 7, round: 1, observer: 1, loser: 0, used: [1, 0], dealt: None };
+    let rows = [action];
+    let history = phase_history::PublicHistory { phase, actor_ids: &[10,21], shots: &rows, hex: &[], finders: &[], standalone: &[] };
+    let binding = phase_history::bind_public(&b, &ms, history).unwrap();
+    let stale = phase_history::PublicHistory { shots: &[Shot::hold(0)], ..history };
+    assert!(phase_history::import_public(&b, &mut ms, &binding, stale).is_err());
+    let prefix = phase_history::import_public(&b, &mut ms, &binding, history).unwrap().into_prefix();
+    assert!(prefix.declared() == rows);
+    assert_eq!(prefix.turns_used(), [1,0]);
+    assert!(bot_sim::alternating_turns::fire_pool(&ms, 0, prefix.declared()).is_empty());
+    assert_eq!(bot_sim::alternating_turns::incoming_declared(&b, &ms, prefix.declared(), 1).shots, 0);
+    assert!(read(&b, &ms, &[], &[]).is_ok());
+}
+
+#[test]
+fn public_indirect_fire_needs_no_surrogate_mek_spotter() {
+    let (mut b, ms) = pair(&[(LRM10, LOC_RT)], 10);
+    for x in 0..12 { b.get_mut(Coord::new(x, 25)).elevation = 6; }
+    let mut d = shot(1);
+    assert!(read(&b, &ms, &[d], &[]).is_err());
+    d.x6_mut().outside_target = 2;
+    d.x6_mut().outside_mod = 1;
+    assert_eq!(read(&b, &ms, &[d], &[]), Ok(()));
+    let p = spotter_plan::plan(&b, &ms, &[d]);
+    assert_eq!(p.indirect_mod(0,1), Some(1));
+    assert!(p.spots.iter().all(Option::is_none));
+    assert!(combat::weapon_to_hit_planned(&b, &ms, 0, 1, 0, 0, false, &p).unwrap().2);
+    assert!(bot_sim::alternating_turns::incoming_declared(&b, &ms, &[d], 1).damage > 0.);
+    d.x6_mut().outside_target = 1;
+    assert!(read(&b, &ms, &[d], &[]).is_err());
+}
+
+#[test]
+fn an_accepted_hex_miss_still_spends_the_weapon() {
+    let (b, mut ms) = pair(&[(AC10, LOC_RT)], 10);
+    ms[0].gunnery = 10;
+    ms[0].heat = 24;
+    let mut h = at_hex(Default::default());
+    h.hex = Coord::new(4, 16);
+    let tn = bot_sim::attack_rules::uncapped(|| fire_smoke::planned_hex(&b, &ms[0], &h, None));
+    assert!(tn.is_some_and(|n| n > 12), "{tn:?}");
+    assert_eq!(read(&b, &ms, &[Shot::hold(0)], &[h]), Ok(()));
+    let after = fired(&b, &ms, h);
+    assert_eq!(ms[0].ammo_for(AC10) - after.ammo_for(AC10), 1);
+    assert_eq!(after.weapon_heat_this_turn, 3);
+    h.hex = ms[0].pos;
+    assert!(read(&b, &ms, &[Shot::hold(0)], &[h]).is_err());
 }

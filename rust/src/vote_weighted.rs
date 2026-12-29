@@ -81,8 +81,8 @@ impl<'s> Decision<'s>{
         }else{self.reuses+=1;}
         let f=self.forecasts.iter_mut().find(|v|v.id==id).unwrap();
         if let Some(q)=f.score{return q}
-        let projection=PublicState{board:self.s.board.clone(),order:vec![],focus:self.s.focus,mechs:f.units.clone()};
-        let q=super::council_move::forecast_score(&projection,self.s.team(),self.seed,32);
+        let mut projection=PublicState{board:self.s.board.clone(),order:vec![],focus:self.s.focus,mechs:f.units.clone()};
+        let q=super::council_move::forecast_score(&mut projection,self.s.team(),self.seed,32);
         assert!(q.is_finite());
         f.score=Some(q);self.evaluations+=1;q
     }
@@ -124,7 +124,7 @@ fn fast_pre(s:&PublicState,seed:u64,cache:&FastCache,legal:Vec<MoveCandidate>)->
         plan.scratch.pairs = cache.lock().unwrap().pairs.pop().unwrap_or_default();
         plan.scratch.pairs.prepare(&s.board, &s.mechs, &plan.cfg);
         let chosen = plan.control(None);
-        cache.lock().unwrap().pairs.push(plan.scratch.pairs);
+        cache.lock().unwrap().pairs.push(std::mem::take(&mut plan.scratch.pairs));
         return FastPre::Move(chosen);
     }
     plan.control(None);
@@ -219,8 +219,8 @@ pub(super) fn with_legal(s:&PublicState,seed:u64,legal: impl FnOnce() -> Vec<Mov
         FastPre::Move(m)=>*m,
         FastPre::Judge{share,ids,cands,p,q,units}=>{
             let r:Vec<f64>=units.iter().map(|u|{
-                let projection=PublicState{board:s.board.clone(),order:vec![],focus:s.focus,mechs:u.clone()};
-                let v=super::council_move::forecast_score(&projection,s.team(),seed,32);
+                let mut projection=PublicState{board:s.board.clone(),order:vec![],focus:s.focus,mechs:u.clone()};
+                let v=super::council_move::forecast_score(&mut projection,s.team(),seed,32);
                 assert!(v.is_finite());v
             }).collect();
             let mut r:Vec<(f64,usize)>=r.into_iter().zip(0..).collect();
@@ -288,7 +288,7 @@ pub fn floor_order(s: &PublicState, seed: u64, floor: usize) -> Vec<usize> {
     d.cfg.roll_k = floor.min(64);
     d.cfg.top_k = floor.clamp(12, 64);
     d.control(None);
-    let mut order = d.scratch.ids;
-    order.extend(d.scratch.scored.into_iter().map(|x| x.1));
+    let mut order = std::mem::take(&mut d.scratch.ids);
+    order.extend(std::mem::take(&mut d.scratch.scored).into_iter().map(|x| x.1));
     order
 }

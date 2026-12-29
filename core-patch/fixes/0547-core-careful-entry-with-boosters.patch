@@ -1,0 +1,140 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -4425,7 +4425,9 @@ public class MovementDisplay extends ActionPhaseDisplay {
+     private void updateCoreEntryButtons() {
+         Entity entity = currentEntity();
+         boolean covered = CoreBipedBuildings.biped(entity) && CoreBipedBuildings.active(game);
+-        getBtn(MoveCommand.MOVE_CAREFUL_ENTRY).setEnabled(covered && (EntryRules.carefulEntry(game, entity) != null));
++        MPBoosters boosters = (cmd == null) ? null : cmd.getDeclaredBoosters();
++        getBtn(MoveCommand.MOVE_CAREFUL_ENTRY).setEnabled(covered
++              && (EntryRules.carefulEntry(game, entity, boosters) != null));
+         getBtn(MoveCommand.MOVE_CAREFUL_ENTRY).setToolTipText(
+               Messages.getString("MovementDisplay.moveCarefulEntryTip"));
+         boolean failing = (cmd != null) && cmd.coreDeliberateEntry();
+@@ -7422,6 +7424,7 @@ public class MovementDisplay extends ActionPhaseDisplay {
+         } else if (actionCmd.equals(MoveCommand.MOVE_BOOSTERS.getCmd())) {
+             cmd.setDeclaredBoosters(nextBoosters(cmd.getDeclaredBoosters(), entity.getArmedMPBoosters()));
+             updateBoosterButton();
++            updateCoreEntryButtons();
+             updateMove();
+             updateDonePanel();
+             computeMovementEnvelope(entity);
+@@ -7950,10 +7953,12 @@ public class MovementDisplay extends ActionPhaseDisplay {
+             updateClimbModeButtonText();
+             computeMovementEnvelope(entity);
+         } else if (actionCmd.equals(MoveCommand.MOVE_CAREFUL_ENTRY.getCmd())) {
++            MPBoosters boosters = cmd.getDeclaredBoosters();
+             clear();
+-            MovePath carefulEntry = EntryRules.carefulEntry(game, entity);
++            MovePath carefulEntry = EntryRules.carefulEntry(game, entity, boosters);
+             if (carefulEntry != null) {
+                 cmd = carefulEntry;
++                updateBoosterButton();
+                 updateMove();
+                 updateDonePanel();
+             }
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -36,6 +36,7 @@ import java.util.OptionalInt;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.common.board.Coords;
++import megamek.common.enums.MPBoosters;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+@@ -153,11 +154,17 @@ public final class EntryRules {
+ 
+     /** Core p.133. @return the careful entry into the building the unit faces, or null if it has none */
+     public static @Nullable MovePath carefulEntry(Game game, Entity entity) {
++        return carefulEntry(game, entity, null);
++    }
++
++    /** @param boosters the boosters declared for the move, or null */
++    public static @Nullable MovePath carefulEntry(Game game, Entity entity, @Nullable MPBoosters boosters) {
+         if (!CoreBipedBuildings.biped(entity) || (entity.getPosition() == null)
+               || (type(game, entity, entity.getPosition().translated(entity.getFacing())) == 0)) {
+             return null;
+         }
+         MovePath path = new MovePath(game, entity);
++        path.setDeclaredBoosters(boosters);
+         path.declareCoreEntry(true, false);
+         path.addStep(MoveStepType.FORWARDS);
+         return path.isMoveLegal() ? path : null;
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -819,7 +819,7 @@ public class MoveStep implements Serializable {
+             addNightwalkerLightCost(game, cachedEntityState);
+             if (coreCarefulEntry && (EntryRules.type(game, entity, getPosition()) > 0)) {
+                 // Core p.133
+-                int run = cachedEntityState.getRunMPWithoutMASC();
++                int run = getDeclaredRunMP(cachedEntityState);
+                 coreInsufficientMP = run < mp;
+                 if (!coreInsufficientMP) {
+                     setMp(run);
+@@ -3509,6 +3509,13 @@ public class MoveStep implements Serializable {
+               && entity.getArmedMPBoosters().hasSupercharger();
+     }
+ 
++    private int getDeclaredRunMP(CachedEntityState state) {
++        if (isDeclaringMASC() && isDeclaringSupercharger()) {
++            return state.getRunMP();
++        }
++        return isDeclaringBooster() ? state.getRunMPWithOneMASC() : state.getRunMPWithoutMASC();
++    }
++
+     boolean isDeclaringBooster() {
+         return isDeclaringMASC() || isDeclaringSupercharger();
+     }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreCarefulEntryTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreCarefulEntryTest.java
+@@ -44,13 +44,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import megamek.common.EntryRules;
++import megamek.common.MPCalculationSetting;
++import megamek.common.enums.MPBoosters;
+ import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
+ import megamek.common.moves.MovePath;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementType;
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.EnumSource;
+ 
+ /** Core p.133: a Wolverine at 0103 enters a Hardened building at 0102 carefully */
+ class CoreCarefulEntryTest {
+@@ -153,6 +159,29 @@ class CoreCarefulEntryTest {
+         assertNull(EntryRules.carefulEntry(h.game, unit), "no building in front");
+     }
+ 
++    /** Devastator with MASC and a supercharger */
++    @ParameterizedTest
++    @EnumSource(value = MPBoosters.class, names = { "NONE", "MASC_ONLY", "SUPERCHARGER_ONLY", "MASC_AND_SUPERCHARGER" })
++    void theDeclaredBoostersSetTheMovementSpent(MPBoosters boosters) {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(1, 1), CLEAR, CLEAR);
++        Entity unit = h.unit("Devastator DVS-X10 MUSE EARTH", 1, 0, 3, 0, 0);
++        for (MiscMounted misc : unit.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC)) {
++                misc.setModeImmediately("Armed");
++            }
++        }
++        int run = switch (boosters) {
++            case NONE -> unit.getRunMPWithoutMASC();
++            case MASC_AND_SUPERCHARGER -> unit.getRunMP();
++            default -> unit.getRunMP(MPCalculationSetting.ONE_MASC);
++        };
++        h.path(unit);
++        MovePath path = EntryRules.carefulEntry(h.game, unit, boosters);
++        assertTrue(path.isMoveLegal());
++        assertEquals(run, path.getMpUsed());
++        assertEquals(boosters, path.getDeclaredBoosters());
++    }
++
+     @Test
+     void noOfferUnderTotalWarfare() {
+         h = new CoreBuildingsHarness(OptionsConstants.RULES_TW, CLEAR, building(4, 2), CLEAR, CLEAR);

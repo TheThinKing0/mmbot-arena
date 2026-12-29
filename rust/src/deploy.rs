@@ -4,7 +4,7 @@
 // `rule` is the fixed placement the kit used before. `choose` compares its place with others by playing on: the units still
 // to come are placed by a mix of styles, then a few rounds are simulated and the position is scored.
 use super::*;
-use bot_sim::{map_entry, mech::Mech};
+use bot_sim::{bldbridge6, bldfall6, bldhit6, map_entry, mech::Mech};
 
 /// Units with `alive` are in the game. Those on the map have `placed`, those that will walk on have `walk_on`, the others
 /// a zone each.
@@ -120,11 +120,19 @@ impl Table {
         Plan { threats, range: range.min(FARTHEST_RANGE), home, friends, forward, center: mid, target }
     }
 
-    /// The hexes of the zone, without other units, fire, magma and small parts of the map that the unit could not walk out of.
+    /// No building in the hex, and no bridge too low to stand under (Core p.53).
+    fn unbuilt(&self, i: usize, c: Coord) -> bool {
+        let b = &self.board;
+        b.get(c).building_class == 0
+            && (!b.has_bld() || !bldbridge6::is_bridge(b.site(c)) || bldbridge6::clears(b.site(c), self.mechs[i].prone))
+    }
+
+    /// The hexes of the zone, without other units, fire, magma, a bridge too low to stand under (Core p.53) and small parts of the map
+    /// that the unit could not walk out of.
     fn sites(&self, i: usize) -> Vec<Coord> {
         let (b, m) = (&self.board, &self.mechs[i]);
         let taken: Vec<Coord> = (0..self.mechs.len()).filter(|&j| self.standing(j)).map(|j| self.mechs[j].pos).collect();
-        let good = |c: &Coord| { let h = b.get(*c); h.fire == 0 && h.magma == 0 && !h.pit && !h.acid && h.building_class == 0 && h.water < 2 };
+        let good = |c: &Coord| { let h = b.get(*c); h.fire == 0 && h.magma == 0 && !h.pit && !h.impassable && !h.acid && h.water < 2 && self.unbuilt(i, *c) };
         let mut out: Vec<Coord> = self.zones[i].iter().copied().filter(|c| b.in_bounds(*c) && !taken.contains(c) && good(c)).collect();
         let step = if m.has_hip_or_leg_level_restriction() { 1 } else { 2 };
         let mut part = vec![0u16; b.hexes.len()];
@@ -141,7 +149,7 @@ impl Table {
                     let to = from.neighbor(d);
                     if !b.in_bounds(to) || part[b.index(to)] != 0 { continue; }
                     let (h, t) = (b.get(from), b.get(to));
-                    if t.water < 2 && !t.pit && (i32::from(t.floor_elevation()) - i32::from(h.floor_elevation())).abs() <= step {
+                    if t.water < 2 && !t.pit && !t.impassable && (i32::from(t.floor_elevation()) - i32::from(h.floor_elevation())).abs() <= step {
                         part[b.index(to)] = k as u16;
                         queue.push(to);
                     }
@@ -202,7 +210,9 @@ impl Table {
 
     fn put(&mut self, p: Place) {
         let m = &mut self.mechs[p.unit];
-        (m.pos, m.facing) = (p.hex, p.facing);
+        let stand = bldfall6::start_stand(&self.board, p.hex, m.prone);
+        bldhit6::put(m, (p.hex, stand));
+        m.facing = p.facing;
         self.placed[p.unit] = true;
     }
     pub fn put_turn(&mut self, p: Place) {
@@ -222,7 +232,8 @@ fn rule_of(t: &Table, i: usize) -> Option<Place> {
     let dry: Vec<Coord> = t.zones[i].iter().copied().filter(|&c| t.board.get(c).water == 0).collect();
     if t.kinds[i] == Zone::Other {
         let mid = center(&t.board);
-        let free = dry.into_iter().filter(|&c| (0..t.mechs.len()).all(|j| !t.standing(j) || t.mechs[j].pos != c));
+        // On a board without structures a building of release 0.1.3 is no bar here, as there.
+        let free = dry.into_iter().filter(|&c| !t.board.has_bld() || t.unbuilt(i, c)).filter(|&c| (0..t.mechs.len()).all(|j| !t.standing(j) || t.mechs[j].pos != c));
         let hex = free.min_by_key(|c| c.distance(mid))?;
         return Some(Place { unit: i, hex, facing: if hex == mid { t.mechs[i].facing } else { hex.direction_to(mid) } });
     }
@@ -283,13 +294,18 @@ fn fill(t: &mut Table, sites: &[Vec<Coord>], rng: &mut Rng) {
 
 /// One simulation: the rest of the deployment and a few rounds, then the score of the position for `side`.
 fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, rounds: u32) -> f64 {
-    let mut t = t.clone();
+    let now = t;
+    let mut t = now.clone();
     // Orders draw from their own stream, so that every candidate meets the same dice.
     let (mut place, mut dice, mut orders) = (Rng::new(seed ^ 0xDE91_0F11), Rng::new(seed), Rng::new(seed ^ 0x6158_8C0C_A11C_E5ED));
     t.put_turn(first);
     fill(&mut t, sites, &mut place);
     for i in 0..t.mechs.len() { if !t.placed[i] && t.mechs[i].walk_on == 0 { t.mechs[i].alive = false; } }
     let mut s = PublicState { board: t.board, mechs: t.mechs, order: vec![], focus: [None; 2] };
+    if s.board.has_bld() {
+        // MegaMek has weighed the units that stood there before this turn.
+        bldfall6::weigh_placed(&mut s.board, &mut s.mechs, |i| !now.placed[i], &mut dice);
+    }
     let own = model();
     let cfg = playout_cfg();
     for round in 0..rounds {
@@ -303,21 +319,21 @@ fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, r
             playout_activate(&mut s, side, own, own, cfg);
             let a = s.actor();
             let m = playout_move(&s, &mut orders, side, own, own, cfg);
-            apply_move(&s.board, &mut s.mechs, a, m, &mut dice);
+            apply_move(&mut s.board, &mut s.mechs, a, m, &mut dice);
             if !s.mechs[a].mid_move() { s.order.remove(0); }
             drop_dead(&mut s);
         }
         if result(&s) != "truncated" || overlap(&s) { break; }
-        steps6::before_fire(&s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
+        steps6::before_fire(&mut s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
         let mut shots = vec![];
         for t in 0..2u8 { shots.extend(playout_volley(&s, t, side, own, own, cfg)); }
         shots.sort_by_key(|d| d.attacker_idx);
-        resolve_weapon_phase(&s.board, &mut s.mechs, &shots, &mut dice);
+        resolve_weapon_phase(&mut s.board, &mut s.mechs, &shots, &mut dice);
         bot_sim::combat::end_attack_phase(&mut s.mechs);
         steps6::before_physical(&s.board, &mut s.mechs, l, &mut steps6::Shared);
         let attacks: Vec<_> = (0..s.mechs.len()).filter(|&i| s.mechs[i].alive).map(|i| choose_physical_declaration(&s.board, &s.mechs, i)).collect();
-        resolve_physical_phase(&s.board, &mut s.mechs, &attacks, &mut dice);
-        steps6::end_round(&s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
+        resolve_physical_phase(&mut s.board, &mut s.mechs, &attacks, &mut dice);
+        steps6::end_round(&mut s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
     }
     let v = match result(&s) { "north" => 1.0, "south" => -1.0, "draw" => 0.0, _ => return position_score::score(&s, side) };
     if side == 0 { v } else { -v }
@@ -414,6 +430,44 @@ mod tests {
             t.put_turn(p);
         }
         assert_eq!(places.len(), 4);
+    }
+
+    /// Core p.53 (`rules.md:804`), p.132 (:3400): under a bridge only where it fits, inside a building, on top of a Castle Brian.
+    #[test]
+    fn a_unit_is_placed_where_it_fits() {
+        use bot_sim::{bld6::{BRIDGE, CASTLE_BRIAN, DECK, GROUND, HARDENED, HEAVY, INSIDE, ROOF, UNDER}, x6::{Bld, Span}};
+        let mut t = table(2, Zone::Frame);
+        let [low, high, house, castle] = [(4, 4), (8, 4), (4, 8), (8, 8)].map(|(x, y)| Coord::new(x, y));
+        for (k, (c, deck)) in [(low, 1), (high, 2)].into_iter().enumerate() {
+            *t.board.bld_mut(c) = Bld { class: HEAVY, kind: BRIDGE, deck, span: k as u8, ..Default::default() };
+            t.board.spans_mut().push(Span { original: vec![c], destroyed: vec![] });
+        }
+        *t.board.bld_mut(house) = Bld { class: HARDENED, levels: 3, ..Default::default() };
+        *t.board.bld_mut(castle) = Bld { class: CASTLE_BRIAN, levels: 3, ..Default::default() };
+        let sites = t.sites(0);
+        assert!(!sites.contains(&low) && sites.contains(&high));
+        for (hex, stand) in [(low, DECK), (high, UNDER), (house, INSIDE), (castle, ROOF), (Coord::new(1, 1), GROUND)] {
+            t.put(Place { unit: 0, hex, facing: 0 });
+            assert_eq!((t.mechs[0].pos, t.mechs[0].x6().stand), (hex, stand));
+        }
+    }
+
+    /// The rule in a drawn zone passes over a building and a deck too low to stand under, on a board with structures only.
+    #[test]
+    fn the_rule_of_a_drawn_zone_keeps_off_structures() {
+        use bot_sim::{bld6::{BRIDGE, HEAVY}, x6::{Bld, Span}};
+        let mid = Coord::new(8, 8);
+        let mut t = table(2, Zone::Other);
+        t.board.get_mut(mid).building_class = 3;
+        assert_eq!(rule(&t).unwrap().hex, mid, "as release 0.1.3");
+        *t.board.bld_mut(mid) = Bld { class: HEAVY, levels: 2, ..Default::default() };
+        let next = rule(&t).unwrap().hex;
+        assert_eq!(next.distance(mid), 1);
+        t.board.spans_mut().push(Span { original: vec![next], destroyed: vec![] });
+        for (deck, stands) in [(1, false), (2, true)] {
+            *t.board.bld_mut(next) = Bld { class: HEAVY, kind: BRIDGE, deck, ..Default::default() };
+            assert_eq!(rule(&t).unwrap().hex == next, stands, "deck {deck}");
+        }
     }
 
     #[test]

@@ -50,8 +50,8 @@
 +    }
 +
 +    /**
-+     * A Mek's charge is halved per damage group in the damage code (Core p.77); other units have the whole charge
-+     * halved.
++     * A Mek's charge, and a charge at a Mek, is halved per damage group in the damage code (Core p.77). Between other
++     * units the whole charge is halved.
 +     */
 +    private static double submergedChargerFactor(Entity entity) {
 +        return (!(entity instanceof Mek) && (entity.getLocationStatus(1) == ILocationExposureStatus.WET)) ? 0.5 : 1;
@@ -66,7 +66,7 @@
                  .ceil((entity.getWeight() / 5.0)
                        * (Compute.getTargetMovementModifier(hexesMoved, false, false, entity.getGame()).getValue() + 1)
 -                      * (entity.getLocationStatus(1) == ILocationExposureStatus.WET ? 0.5 : 1));
-+                      * submergedChargerFactor(entity));
++                      * ((target instanceof Mek) ? 1 : submergedChargerFactor(entity)));
      }
  
      /**
@@ -148,7 +148,7 @@
                  }
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/PhysicalDamageUnderwaterTest.java
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,329 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -204,6 +204,7 @@
 +import megamek.common.enums.GamePhase;
 +import megamek.common.equipment.EquipmentType;
 +import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
 +import megamek.common.net.packets.Packet;
 +import megamek.common.options.OptionsConstants;
 +import megamek.common.rules.RulesManager;
@@ -459,5 +460,21 @@
 +        int[] damage = kick();
 +        assertEquals(20, damage[0], "Total Warfare keys the halving to the kicking leg, which is dry");
 +        assertTrue(target.getLocationStatus(Mek.LOC_LEFT_LEG) > 0, "the struck leg is wet");
++    }
++
++    /** A charge at a Mek is halved where it lands, so not at the charger too. */
++    @Test
++    void aSubmergedVehiclesChargeIsNotHalvedTwice() {
++        setUp(0, 1);
++        Entity tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        assertNotNull(tank);
++        tank.setId(3);
++        tank.setOwner(attacker.getOwner());
++        game.addEntity(tank);
++        int dry = Game.rulesManager.getRulesPhysical().getChargeDamage(tank, tank, false, 0, 3);
++        tank.setLocationStatus(1, ILocationExposureStatus.WET);
++        assertEquals(dry, Game.rulesManager.getRulesPhysical().getChargeDamage(tank, target, false, 0, 3));
++        assertEquals((dry + 1) / 2, Game.rulesManager.getRulesPhysical().getChargeDamage(tank, tank, false, 0, 3),
++              "at another unit it is halved by the charger, as in MegaMek");
 +    }
 +}

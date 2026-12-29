@@ -387,7 +387,7 @@ fn intervening_hexes_direct(from: Coord, to: Coord, out: &mut [InterveningStep; 
     if long.is_empty() { (&out[..n]).into() } else { long.into() }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Hex {
     /// Ground or water surface level; the water's floor is `elevation - water`.
     pub elevation: i8,
@@ -426,6 +426,8 @@ pub struct Hex {
     pub low: bool,
     /// An ultra sublevel: what enters is destroyed.
     pub pit: bool,
+    /// MegaMek prohibits movement and displacement into this terrain.
+    pub impassable: bool,
     /// Magma (`ground.rs`): 1 crust, 2 liquid.
     pub magma: u8,
     /// Hazardous liquid, `water` deep.
@@ -436,12 +438,50 @@ pub struct Hex {
     pub snow: bool,
     /// Core pp.121, 123: rain keeps the hex from being set on fire.
     pub rain: bool,
+    /// No smoke even when this hex catches fire later (Core p.121).
+    pub wind: bool,
+}
+
+impl std::fmt::Debug for Hex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Hex");
+        d.field("elevation", &self.elevation);
+        d.field("woods", &self.woods);
+        d.field("water", &self.water);
+        d.field("ice", &self.ice);
+        d.field("rough", &self.rough);
+        d.field("rough_too", &self.rough_too);
+        d.field("road", &self.road);
+        d.field("building_class", &self.building_class);
+        d.field("building_height", &self.building_height);
+        d.field("fire", &self.fire);
+        d.field("smoke", &self.smoke);
+        d.field("haze", &self.haze);
+        d.field("rubble", &self.rubble);
+        d.field("swamp", &self.swamp);
+        d.field("sand", &self.sand);
+        d.field("mud", &self.mud);
+        d.field("low", &self.low);
+        d.field("pit", &self.pit);
+        d.field("magma", &self.magma);
+        d.field("acid", &self.acid);
+        d.field("rapids", &self.rapids);
+        d.field("snow", &self.snow);
+        d.field("rain", &self.rain);
+        if self.impassable { d.field("impassable", &true); }
+        d.finish()
+    }
 }
 
 pub const FIRE_NEW: u8 = 1;
 pub const FIRE_OLD: u8 = 2;
 
 impl Hex {
+    /// Layout 9/10 terrain flags. Old rows only carried bit 0 (ultra sublevel).
+    pub fn recorded_flags(self, floating_crits: bool) -> u8 {
+        u8::from(self.pit) | (u8::from(self.impassable) << 1) | (u8::from(floating_crits) << 2)
+    }
+
     /// p.124: woods and smoke for line of sight and attack modifiers, at most 2.
     #[inline(always)]
     pub const fn cover(self) -> u8 {
@@ -482,22 +522,81 @@ impl Hex {
     }
 }
 
+impl<'a> IntoIterator for &'a Hexes {
+    type Item = &'a Hex;
+    type IntoIter = std::slice::Iter<'a, Hex>;
+    fn into_iter(self) -> Self::IntoIter { self.iter() }
+}
+
+/// Forecasts almost always read the map. Share the cells until the first
+/// actual write (fire, rubble, or a search surface). No shared mutation.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Hexes(std::sync::Arc<[Hex]>);
+
+impl std::ops::Deref for Hexes {
+    type Target = [Hex];
+    #[inline(always)]
+    fn deref(&self) -> &[Hex] { &self.0 }
+}
+
+impl std::ops::DerefMut for Hexes {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [Hex] { std::sync::Arc::make_mut(&mut self.0) }
+}
+
+impl std::fmt::Debug for Hexes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn trials_share_plain_ground_until_a_real_write() {
+    let original = Board::new_flat(3, 3);
+    let mut trial = original.clone();
+    crate::fire_smoke::end_turn(&mut trial);
+    assert!(std::sync::Arc::ptr_eq(&original.hexes.0, &trial.hexes.0));
+    let at = Coord::new(1, 1);
+    trial.get_mut(at).rubble = true;
+    assert!(!original.get(at).rubble && trial.get(at).rubble);
+}
+
 #[derive(Clone)]
 pub struct Board {
     pub width: i16,
     pub height: i16,
-    pub hexes: Vec<Hex>,
+    pub hexes: Hexes,
     /// The same for the whole game: see equipment_switches.rs.
     pub switches: crate::equipment_switches::EquipmentSwitches,
+    /// Buildings, walls and bridges, by `has_bld()`, `bld()`, `site()` and `bld_mut()`: see x6.rs. `None` on a board without them.
+    pub(crate) x6: Option<std::sync::Arc<crate::x6::BoardX6>>, // shared until a write, as the hexes
+    /// Core p.56. Only queried, genuinely split anonymous sight lines.
+    pub sight_round: u32,
+    /// Only the acting side's view, never the opponent's private launch grids.
+    pub incoming: Vec<crate::arrow6::Announcement>,
+    pub(crate) hex_lines: Vec<(u8,Coord,u8)>,
+    /// Core p.95, enabled by the players.
+    pub floating_crits: bool,
+    /// Immutable public sheets for this decision. Only the mixed client installs them.
+    pub encounter: Option<std::sync::Arc<crate::other_targets::round::Encounter>>,
+    /// The same sheets for the price of a blast alone. A firing request of a side with artillery has only these.
+    pub bystanders: Option<std::sync::Arc<crate::other_targets::round::Encounter>>,
 }
 /// Prints no switches while none is on.
 impl std::fmt::Debug for Board {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { width, height, hexes, switches } = self;
+        let Self { width, height, hexes, switches, x6, floating_crits, .. } = self;
         let mut d = f.debug_struct("Board");
         d.field("width", width).field("height", height).field("hexes", hexes);
         if *switches != Default::default() {
             d.field("switches", switches);
+        }
+        if let Some(x6) = x6 {
+            d.field("x6", x6);
+        }
+        if *floating_crits {
+            d.field("floating_crits", floating_crits);
         }
         d.finish()
     }
@@ -508,8 +607,15 @@ impl Board {
         Self {
             width,
             height,
-            hexes: vec![Hex::default(); (width as usize) * (height as usize)],
+            hexes: Hexes(vec![Hex::default(); (width as usize) * (height as usize)].into()),
             switches: crate::equipment_switches::EquipmentSwitches::of_program(),
+            x6: None,
+            sight_round: 1,
+            incoming: Vec::new(),
+            hex_lines: Vec::new(),
+            floating_crits: false,
+            encounter: None,
+            bystanders: None,
         }
     }
 
@@ -537,12 +643,28 @@ impl Board {
 
     /// Parse a MegaMek `.board` file from text.
     pub fn from_megamek_board_str(content: &str) -> Result<Self, String> {
+        let mut switches = crate::equipment_switches::EquipmentSwitches::of_program();
+        if content.lines().any(|line| line.trim_start().starts_with("hex ") && line.split('"').nth(1)
+            .is_some_and(|terrain| terrain.split(';').any(|token| token.trim().split(':').next() == Some("snow")))) {
+            switches = switches.with_snow();
+        }
+        Self::from_megamek_board_str_under(content, switches)
+    }
+
+    /// The same under the switches given: with `STRUCTURES` the board keeps its buildings, walls and bridges.
+    pub fn from_megamek_board_str_under(content: &str, switches: crate::equipment_switches::EquipmentSwitches) -> Result<Self, String> {
         let mut width: i16 = 16;
         let mut height: i16 = 17;
         let mut board: Option<Board> = None;
+        let mut structures = crate::bldload6::Loader::new(switches);
+        let mut lay = crate::terrain6::Lay::new(switches);
+        let mut floating_crits = false;
 
         for raw_line in content.lines() {
             let line = raw_line.trim();
+            if line == "# bot-options-v1 floating_crits" {
+                floating_crits = true;
+            }
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -559,6 +681,8 @@ impl Board {
                     .parse::<i16>()
                     .map_err(|e| format!("invalid height: {e}"))?;
                 board = Some(Board::new_flat(width, height));
+            } else if let Some(rest) = line.strip_prefix("option ") {
+                lay.option(rest);
             } else if let Some(rest) = line.strip_prefix("hex ") {
                 let b = board.get_or_insert_with(|| Board::new_flat(width, height));
                 // hex XXYY <elev> "<terrains>" "<theme>"
@@ -594,6 +718,8 @@ impl Board {
                             if tok.is_empty() {
                                 continue;
                             }
+                            structures.token(tok).map_err(|e| format!("hex {coord_str}: {e}"))?;
+                            lay.token(tok);
                             let mut kv = tok.split(':');
                             let name = kv.next().unwrap_or("");
                             let level: u8 = kv
@@ -621,6 +747,7 @@ impl Board {
                                 "mud" => hex.mud = true,
                                 "foliage_elev" => hex.low = level == 1,
                                 "ultra_sublevel" => hex.pit = true,
+                                "impassable" => hex.impassable = true,
                                 "magma" => hex.magma = level.min(2),
                                 "hazardous_liquid" => hex.acid = true,
                                 "rapids" => hex.rapids = level.min(2),
@@ -643,11 +770,18 @@ impl Board {
                     hex.ice = Some(std::mem::take(&mut hex.water));
                 }
                 crate::fire_smoke::set_haze(&mut hex);
+                structures.hex(c, &mut hex).map_err(|e| format!("hex {coord_str}: {e}"))?;
+                lay.hex(c);
                 *b.get_mut(c) = hex;
             }
         }
 
-        board.ok_or_else(|| "no board data found".to_string())
+        let mut board = board.ok_or_else(|| "no board data found".to_string())?;
+        board.switches = switches;
+        structures.finish(&mut board)?;
+        lay.finish(&mut board);
+        board.floating_crits = floating_crits;
+        Ok(board)
     }
 
     /// Load a MegaMek `.board` file from disk.

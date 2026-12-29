@@ -308,6 +308,7 @@ pub fn explosion_per_shot(b: &AmmoBin) -> u32 {
 pub fn on_hit(board: &Board, a: &Mech, t: &Mech, w: usize, rate: u8, indirect: bool, ecm: impl Into<EcmFlags>) -> Option<f32> {
     let ecm: EcmFlags = ecm.into();
     let wt = a.weapons[w].wtype;
+    if let Some(value) = crate::mek_c::on_hit(wt, a, t) { return Some(value); }
     if plain(a, w) && t.x6_empty() && !(ecm.breaks_streak() && wt.spec().is_streak) {
         return None;
     }
@@ -316,7 +317,17 @@ pub fn on_hit(board: &Board, a: &Mech, t: &Mech, w: usize, rate: u8, indirect: b
             if rate != 0 {
                 s.rate = rate;
             }
-            s.on_hit(t, indirect, ecm)
+            if s.ap != 0 && crate::ap_worth::on() {
+                let points = u32::from(s.spec.damage);
+                return Some(s.on_hit(t, indirect, ecm) * crate::armour6::piercing_worth(t, s.ap, points) + crate::ap_worth::check(board, a, t, s.ap, points));
+            }
+            if s.munition == Munition::Inferno && board.in_bounds(t.pos) {
+                let mut heated = *t;
+                heated.outside_heat = crate::fire_smoke::outside_parts(board, t).0;
+                s.on_hit(&heated, indirect, ecm)
+            } else {
+                s.on_hit(t, indirect, ecm)
+            }
         }
         None => crate::table6::expected(board, a, w, t, rate, indirect, ecm),
     };
@@ -377,11 +388,15 @@ impl Volley {
 /// p.64), whatever the declaration calls it. As `combat::resolve_fire`.
 pub fn aimed_at(mechs: &[Mech], d: &WeaponDeclaration, w: usize) -> (usize, bool) {
     let first = d.weapon_mask >> w & 1 == 1;
+    if d.has_more() && w < crate::mech::MAX_WEAPONS {
+        let target = if first { d.target_idx } else { d.secondary_for(w).unwrap_or(d.target_idx) };
+        return (target, crate::stealth6::is_secondary(mechs, d, target));
+    }
     let Some(s) = d.secondary_target_idx.filter(|&s| s != d.target_idx && d.secondary_weapon_mask & !d.weapon_mask != 0) else {
         return (d.target_idx, false);
     };
     let a = &mechs[d.attacker_idx];
-    let front = |t: usize| crate::quad6::in_forward_arc(a, d.posture(), mechs[t].pos);
+    let front = |t: usize| crate::mek_turrets::front(a, d, mechs[t].pos);
     let swapped = d.weapon_mask != 0 && mechs[d.target_idx].alive && mechs[s].alive && !front(d.target_idx) && front(s);
     if first { (d.target_idx, swapped) } else { (s, !swapped) }
 }
@@ -401,11 +416,12 @@ pub fn settles(m: &Mech) -> bool {
 fn forget(m: &Mech, d: &mut WeaponDeclaration) {
     let fired = d.weapon_mask | d.secondary_weapon_mask;
     let mut x = *d.x6();
+    x.saturation &= fired;
     for w in 0..MAX_WEAPONS {
         let known = w < m.num_weapons as usize;
         let fires = known && fired >> w & 1 == 1;
         x.shots[w] = if fires && crate::ac6::rotary(m, w) { x.shots[w].min(crate::ac6::MAX_RATE) } else { 0 };
-        x.level[w] = if fires && crate::special6::bombast(m, w) { x.level[w].min(3) } else { 0 };
+        x.level[w] = if fires { x.level[w].min(crate::special6::most_levels(m, w)) } else { 0 };
         if x.charge_mask >> w & 1 == 1 && (fires || !known || !crate::special6::chargeable(m, w)) {
             x.charge_mask &= !(1 << w);
         }
@@ -425,6 +441,7 @@ pub fn settle(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration) {
     if !settles(m) {
         return;
     }
+    crate::mek_turrets::settle(mechs, d);
     crate::special6::settle(board, mechs, d);
     // A proposal may carry stale links even on an unfired mount. OS has no bin (Core pp.182, 186).
     for w in 0..m.num_weapons as usize {

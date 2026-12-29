@@ -103,14 +103,14 @@ fn myomer() -> (Board, Vec<Mech>) {
 
 #[test]
 fn bots_warm_the_myomer_and_no_further() {
-    let (b, ms) = myomer();
+    let (mut b, ms) = myomer();
     let d = Shot::hold(0);
     let shots = heat6::choose(&b, &ms, &d, false);
     assert_eq!(shots.iter().map(|a| a.w_idx).collect::<Vec<_>>(), [0, 1], "5 - 2 + 3 + 3 = 9");
     assert!(shots.iter().all(|a| ms.iter().all(|m| m.pos != a.hex) && a.hex == shots[0].hex && !a.secondary));
     assert!(heat6::choose(&b, &ms, &d, true).is_empty(), "a spotter that fires costs its ally +1");
     let mut done = ms.clone();
-    combat::resolve_weapon_phase(&b, &mut done, &[d], &mut Rng::new(3));
+    combat::resolve_weapon_phase(&mut b, &mut done, &[d], &mut Rng::new(3));
     assert_eq!(done[0].weapon_heat_this_turn, 6);
     let mut plain = ms.clone();
     plain[0].has_tsm = false;

@@ -3,7 +3,7 @@ use super::*;
 type Pick = (usize, MoveCandidate);
 
 fn put(m: &mut Mech, c: MoveCandidate) {
-    m.pos = c.dest;
+    bot_sim::bldhit6::put(m, (c.dest, c.x6().stand));
     m.facing = c.facing;
     m.prone = c.end_prone;
     m.move_mode = c.mode;

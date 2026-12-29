@@ -1,0 +1,124 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -15929,6 +15929,12 @@ public class TWGameManager extends AbstractGameManager {
+                 addReport(r);
+                 return;
+             }
++            // Core p.136: a leg hit strikes the Level 1 building that the target stands in
++            if (coreInterior && !te.isProne() && (CoreBipedBuildings.levels(game, te) == 1) && (bldg != null)
++                  && te.locationIsLeg(hit.getLocation())) {
++                addReport(damageBuilding(bldg, damage, target.getPosition()));
++                return;
++            }
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+             r = new Report(4045);
+             r.subject = ae.getId();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreClubAtOccupantTest.java
+@@ -0,0 +1,106 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.ToHitData;
++import megamek.common.actions.ClubAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.EquipmentTypeLookup;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.79, 136: an Atlas at 0103 hits another at 0102 with a club for 20 points */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreClubAtOccupantTest {
++
++    private CoreBuildingsHarnessC h;
++    private DiceByMethod dice;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private int damageToTarget(String targetHex, int location) throws Exception {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, targetHex, CLEAR);
++        Entity attacker = h.unit(ATLAS, 1, 0, 3, 0, 0);
++        Entity target = h.unit(ATLAS, 2, 1, 2, 0, 3);
++        int start = armorAndStructure(target);
++        MiscMounted club = (MiscMounted) attacker.addEquipment(EquipmentType.get(EquipmentTypeLookup.TREE_CLUB),
++              Entity.LOC_NONE);
++        dice = new DiceByMethod().totals("preTreatPhysicalAttack", 12).totals("resolveClubAttack", location)
++              .totals("resolvePilotingRolls", 12, 12);
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.game.addAction(new ClubAttackAction(1, 2, club, ToHitData.HIT_NORMAL));
++        h.endPhase();
++        return damageTaken(target, start);
++    }
++
++    @Test
++    void aLegHitStrikesTheLevelOneBuilding() throws Exception {
++        assertEquals(0, damageToTarget(building(1, 1), 5), "p.136: the right leg is behind the building");
++        assertFalse(dice.rolled.contains("resolvePilotingRolls"), "p.79: the target was not struck");
++        // the Destroy Check of the attacker is 3 + 4 against 7
++        assertFalse(h.hasBuilding(2), "p.135: 20 of 8 points");
++    }
++
++    @Test
++    void anotherLocationIsHitAsUsual() throws Exception {
++        assertEquals(20, damageToTarget(building(1, 1), 7));
++        assertTrue(h.hasBuilding(2));
++    }
++
++    @Test
++    void aLegHitInsideATallerBuildingHurtsTheTarget() throws Exception {
++        assertEquals(20, damageToTarget(building(1, 2), 5), "p.136: only a Level 1 building takes the hit");
++        assertTrue(h.hasBuilding(2));
++    }
++
++    @Test
++    void aLegHitInTheOpenHurtsTheTarget() throws Exception {
++        assertEquals(20, damageToTarget(CLEAR, 5));
++    }
++}

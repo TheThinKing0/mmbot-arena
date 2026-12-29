@@ -1,0 +1,315 @@
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -163,6 +163,31 @@ public final class EntryRules {
+         return path.isMoveLegal() ? path : null;
+     }
+ 
++    /** Core pp.132-133: the weight class, or active triple-strength myomer, for a forced entry */
++    public static boolean mayForceEntry(Entity entity, int kind) {
++        int strength = weight(entity) + (((entity instanceof Mek mek) && mek.hasActiveTSM()) ? 1 : 0);
++        return strength >= CoreBuildings.forcedEntryMinimum(kind);
++    }
++
++    /**
++     * Core pp.132-133, 224: a Mek that walks onto the board enters the first hex by ground movement, so a building there takes a
++     * forced entry at its ground level, and no wall and no roof can be entered. A jump onto the board only passes over the hex.
++     */
++    public static boolean walkOnPermitted(MovePath path) {
++        if (path.isJumping()) {
++            return true;
++        }
++        for (MoveStep step : path.getStepVector()) {
++            if (step.getType() == MoveStepType.DEPLOY) {
++                int kind = structure(path.getGame(), path.getEntity(), step.getPosition());
++                return (kind == 0) || ((step.getElevation() == 0)
++                      && (type(path.getGame(), path.getEntity(), step.getPosition()) > 0)
++                      && mayForceEntry(path.getEntity(), kind));
++            }
++        }
++        return true;
++    }
++
+     private static boolean startsInside(Game game, Entity entity) {
+         return (entity.getElevation() == 0) && (type(game, entity, entity.getPosition()) > 0);
+     }
+@@ -216,7 +241,6 @@ public final class EntryRules {
+                   && destination.equals(source.translated(entity.getFacing()))
+                   && !entity.isProne() && (entity.mpUsed == 0);
+         }
+-        int strength = weight(entity) + (((Mek) entity).hasActiveTSM() ? 1 : 0);
+-        return strength >= CoreBuildings.forcedEntryMinimum(to);
++        return mayForceEntry(entity, to);
+     }
+ }
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -1566,6 +1566,9 @@ public class MovePath implements Cloneable,
+         if (!getGame().getBoard(getFinalBoardId()).contains(getFinalCoords())) {
+             return false;
+         }
++        if (!EntryRules.walkOnPermitted(this)) {
++            return false;
++        }
+ 
+         // for aero units move must use up all their velocity
+         // but only if it is actually IAero, because anything could return isAero() == true but not implement IAero
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -747,7 +747,11 @@ public class MoveStep implements Serializable {
+             OptionalInt arrival = EntryRules.arrival(game, entity, prev.getPosition(), prev.getElevation(),
+                   getPosition());
+ 
+-            if (arrival.isPresent()) {
++            if ((getType() == MoveStepType.DEPLOY) && !isJumping()
++                  && (EntryRules.type(game, entity, getPosition()) > 0)) {
++                // Core p.132: a Mek walks onto the board at the ground level of a building
++                setElevation(0);
++            } else if (arrival.isPresent()) {
+                 setElevation(arrival.getAsInt());
+             } else if (bld != null) {
+                 Hex hex = game.getBoard(boardId).getHex(getPosition());
+@@ -4646,7 +4650,7 @@ public class MoveStep implements Serializable {
+         // Jumping into a building hex below the roof ends the move
+         // Applies also to VTOL movement (includes powered flight infantry whose getMovementMode() returns VTOL)
+         if (!(src.equals(dest)) &&
+-            (src != entity.getPosition()) &&
++            !src.equals(entity.getPosition()) &&
+             (isJumping() || (entity.getMovementMode() == EntityMovementMode.VTOL)) &&
+             (srcEl < srcHex.terrainLevel(Terrains.BLDG_ELEV)) &&
+             // Core p.132
+--- a/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
++++ b/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
+@@ -274,7 +274,8 @@ public class DeploymentServerHelper {
+         IBuilding bldg = gameManager.getGame()
+                                     .getBoard(boardId)
+                                     .getBuildingAt(entity.getPosition());
+-        if ((bldg != null) && !deployAtCoreStructure(entity, bldg, coords, boardId, assaultDrop)) {
++        if ((bldg != null) && !deployAtCoreStructure(entity, bldg, coords, boardId, assaultDrop,
++              skipBuildingCollapse)) {
+             if (bldg.rollBasement(entity.getPosition(),
+                                   gameManager.getGame().getBoard(boardId),
+                                   gameManager.getMainPhaseReport())) {
+@@ -343,14 +344,19 @@ public class DeploymentServerHelper {
+      * Core pp.131-132, 134: a Mek that starts inside a building has entered it with care: no roll and no Destroy Check. A
+      * civilian building is destroyed.
+      *
++     * @param jumpsOver whether the unit only passes over the hex as it jumps onto the board
++     *
+      * @return whether the Core building rules cover this unit here
+      */
+     private boolean deployAtCoreStructure(Entity entity, IBuilding building, Coords coords, int boardId,
+-          boolean assaultDrop) {
++          boolean assaultDrop, boolean jumpsOver) {
+         Game game = gameManager.getGame();
+         if (assaultDrop || !CoreBipedBuildings.biped(entity) || !CoreStructureDamage.covers(game, coords, boardId)) {
+             return false;
+         }
++        if (jumpsOver) {
++            return true;
++        }
+         int kind = CoreBipedBuildings.kind(game, coords, boardId);
+         if (kind == CoreBuildings.CIVILIAN) {
+             entity.setElevation(0);
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -113,6 +113,7 @@ final class EntryResolver {
+     /**
+      * Core pp.133-135
+      *
++     * @param start     the hex the unit comes from; the destination itself for a walk onto the board
+      * @param elevation the elevation of the step in its destination
+      * @param fell      whether another piloting roll for this step has made the unit fall, in either hex
+      */
+@@ -120,7 +121,7 @@ final class EntryResolver {
+           EntityMovementType moveType, boolean careful, boolean deliberate, boolean fell) {
+         Game game = gameManager.getGame();
+         int kind = EntryRules.type(game, mover, destination);
+-        if ((kind == 0) || start.equals(destination)) {
++        if (kind == 0) {
+             return Entry.NOTHING;
+         }
+         if (elevation > 0) {
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -5085,8 +5085,11 @@ class MovePathHandler extends AbstractTWRuleHandler {
+ 
+             // Handle non-infantry moving into a building.
+             boolean collapsedAroundUnit = false;
++            // Core p.224: the first hex of a walk onto the board is entered like any other
++            final boolean entersHex = !lastPos.equals(curPos)
++                  || ((step.getType() == MoveStepType.DEPLOY) && !md.isJumping());
+             if (EntryRules.type(getGame(), entity, curPos) > 0) {
+-                if ((stepMoveType != EntityMovementType.MOVE_JUMP) && !lastPos.equals(curPos)) {
++                if ((stepMoveType != EntityMovementType.MOVE_JUMP) && entersHex) {
+                     EntryResolver.Entry entry = EntryResolver.step(gameManager, entity, lastPos, curPos,
+                           step.getElevation(), overallMoveType, step.coreCarefulEntry(), step.coreDeliberateEntry(),
+                           !wasProne && entity.isProne());
+@@ -5180,7 +5183,7 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                       && (EntryRules.structure(getGame(), entity, curPos) == 0)
+                       // Tactical Operations climbing keeps the check by construction factor
+                       && (step.isClimbing() || !EntryResolver.bridge(gameManager, entity, curPos, curElevation,
+-                            !lastPos.equals(curPos)))) {
++                            entersHex))) {
+                     boolean wigeFlyingOver = entity.getMovementMode() == EntityMovementMode.WIGE
+                                              && ((curHex.containsTerrain(
+                             Terrains.BLDG_ELEV) && curElevation > curHex.terrainLevel(Terrains.BLDG_ELEV))
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWalkOnIntoBuildingTest.java
+@@ -0,0 +1,157 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.enums.MoveStepType;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.132-133, 224: a Mek walks onto the board from the south, into a building at the edge */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreWalkOnIntoBuildingTest {
++
++    private static final int EDGE = 3;
++    private static final String ENTRY_ROLL = "doSkillCheckWhileMoving";
++
++    private CoreBuildingsHarnessC h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity waiting(String rules, String unit, String edgeHex) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, CLEAR, edgeHex);
++        Entity mek = h.unit(unit, 1, 0, EDGE, 0, 0);
++        mek.setDeployed(false);
++        mek.setClimbMode(true); // as the client sets it
++        return mek;
++    }
++
++    private boolean legal(String rules, String unit, String edgeHex, MoveStepType... steps) {
++        Entity mek = waiting(rules, unit, edgeHex);
++        boolean legal = h.path(mek, steps).isMoveLegal();
++        h.close();
++        return legal;
++    }
++
++    private boolean walkOn(String unit, String edgeHex) {
++        return legal(OptionsConstants.RULES_CORE, unit, edgeHex, MoveStepType.DEPLOY);
++    }
++
++    @Test
++    void onlyAMekThatMayForceItsWayInWalksOn() {
++        assertTrue(walkOn(WOLVERINE, CLEAR));
++        assertTrue(walkOn(ARCHER, building(3, 2)));
++        assertFalse(walkOn(WOLVERINE, building(3, 2)), "p.132: Medium into Heavy");
++        assertFalse(walkOn(ATLAS, castleBrian(2)), "p.133");
++        assertFalse(walkOn(ATLAS, wall(15, 1)), "p.131: no wall at its ground level");
++        assertTrue(walkOn(WOLVERINE, civilian(2)), "p.132");
++        assertTrue(legal(OptionsConstants.RULES_TW, WOLVERINE, building(3, 2), MoveStepType.DEPLOY),
++              "Total Warfare control");
++    }
++
++    @Test
++    void aJumpOntoTheBoardPassesOverTheBuilding() {
++        assertTrue(legal(OptionsConstants.RULES_CORE, WOLVERINE, building(3, 1),
++              MoveStepType.START_JUMP, MoveStepType.DEPLOY, MoveStepType.FORWARDS), "p.132: only ground movement forces an entry");
++    }
++
++    /** @return whether the civilian building in the entry hex still stands after a jump onto the board */
++    private boolean standsAfterAJump(int levels, MoveStepType... steps) {
++        Entity wolverine = waiting(OptionsConstants.RULES_CORE, WOLVERINE, civilian(levels));
++        h.roll(new DiceByMethod());
++        MovePath path = h.path(wolverine, steps);
++        assertTrue(path.isMoveLegal());
++        CoreBuildingsHarnessM.process(h, wolverine, path);
++        assertEquals(path.getFinalCoords(), wolverine.getPosition());
++        boolean stands = h.hasBuilding(EDGE);
++        h.close();
++        return stands;
++    }
++
++    /** Core pp.132, 224: the jump starts at the level of the entry hex; a Wolverine jumps 5 levels high. */
++    @Test
++    void aJumpOntoTheBoardAndACivilianBuilding() {
++        assertTrue(standsAfterAJump(2, MoveStepType.START_JUMP, MoveStepType.DEPLOY, MoveStepType.FORWARDS),
++              "low enough to jump over");
++        assertFalse(standsAfterAJump(7, MoveStepType.START_JUMP, MoveStepType.DEPLOY, MoveStepType.FORWARDS),
++              "too high: gone through and destroyed");
++        assertFalse(standsAfterAJump(2, MoveStepType.START_JUMP, MoveStepType.DEPLOY), "it lands there");
++    }
++
++    /** @param entryRoll the piloting roll, or 0 for none */
++    private void enter(String edgeHex, int entryRoll) {
++        Entity archer = waiting(OptionsConstants.RULES_CORE, ARCHER, edgeHex);
++        DiceByMethod dice = new DiceByMethod();
++        if (entryRoll > 0) {
++            dice.totals(ENTRY_ROLL, entryRoll);
++        }
++        h.roll(dice);
++        MovePath path = h.path(archer, MoveStepType.DEPLOY);
++        assertEquals(0, path.getFinalElevation(), "p.132: at the ground level");
++        CoreBuildingsHarnessM.process(h, archer, path);
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(entryRoll > 0, dice.rolled.contains(ENTRY_ROLL));
++        assertEquals(hex(EDGE), archer.getPosition());
++        assertEquals(0, archer.getElevation());
++    }
++
++    @Test
++    void theEntryRollIsMade() {
++        enter(building(3, 3), 6);
++        assertTrue(h.hasBuilding(EDGE), "p.133: 6 passes at 6");
++        assertFalse(h.reported(8131) || h.reported(8132), "no Destroy Check");
++        h.close();
++        enter(building(1, 3), 5);
++        // the Destroy Check is 3 + 4 against 7
++        assertFalse(h.hasBuilding(EDGE), "p.133: 5 fails, and the Destroy Check destroys the hex");
++    }
++
++    @Test
++    void aCivilianBuildingIsDestroyedWithoutARoll() {
++        enter(civilian(2), 0);
++        assertFalse(h.hasBuilding(EDGE), "p.132");
++    }
++}

@@ -45,7 +45,7 @@ fn entries(b: &Board, m: &[Mech], kind: u8, weapon: u8) -> Vec<MoveCandidate> {
 }
 
 /// Every hit of the first such attack over many dice, and its forecast.
-fn hits(b: &Board, m: &[Mech], kind: u8, weapon: u8) -> (charge_dfa::Forecast, Vec<Vec<Mech>>) {
+fn hits(b: &mut Board, m: &[Mech], kind: u8, weapon: u8) -> (charge_dfa::Forecast, Vec<Vec<Mech>>) {
     let c = entries(b, m, kind, weapon).into_iter().next().expect("an entry");
     let f = charge_dfa::forecast(b, m, 0, &c).expect("a forecast");
     let all = (0..1500).filter_map(|seed| {
@@ -96,9 +96,9 @@ fn a_charge_is_forecast_as_it_is_played() {
         ("from above on a shield", DFA, 0, |m| shielded(&mut m[1], 5)),
     ];
     for (name, kind, weapon, mark) in cases {
-        let (b, mut m) = pair(4);
+        let (mut b, mut m) = pair(4);
         mark(&mut m);
-        let (f, all) = hits(&b, &m, kind, weapon);
+        let (f, all) = hits(&mut b, &m, kind, weapon);
         assert!(all.len() > 200, "{name}: {}", all.len());
         let (dealt, taken) = (mean(&all, &m, 1), mean(&all, &m, 0));
         assert!((f.dealt - dealt).abs() < 0.04 * dealt + 0.1, "{name}: forecast {}, played {dealt}", f.dealt);
@@ -150,13 +150,13 @@ fn the_danger_of_a_charge_counts_the_weapon_and_the_spikes() {
 /// p.196: 5 points become 1, and 2 come back for each group, to the centre torso.
 #[test]
 fn a_charge_into_spikes() {
-    let (b, mut m) = pair(4);
+    let (mut b, mut m) = pair(4);
     m[1].x6_mut().spikes = 255;
     let c = entries(&b, &m, CHARGE, 0)[0];
     let points = charge_dfa::charge_damage(50, c.hexes_moved);
     let groups = f32::from(points.div_ceil(5) as u8);
     let blunted = (0..points.div_ceil(5)).map(|n| (points - 5 * n).min(5).saturating_sub(4).max(1)).sum::<u32>() as f32;
-    for u in hits(&b, &m, CHARGE, 0).1 {
+    for u in hits(&mut b, &m, CHARGE, 0).1 {
         assert_eq!(lost(&m[1], &u[1]), blunted);
         assert_eq!(lost(&m[0], &u[0]), 5.0 + 2.0 * groups);
         assert!(m[0].armor[LOC_CT] - u[0].armor[LOC_CT] >= 2 * groups as u8);
@@ -166,29 +166,29 @@ fn a_charge_into_spikes() {
 /// p.196: each group that strikes a cluster used in the charge breaks it on a 1.
 #[test]
 fn used_spikes_break_one_time_in_six() {
-    let (b, mut m) = pair(4);
+    let (mut b, mut m) = pair(4);
     m[0].x6_mut().spikes = 255;
-    let all = hits(&b, &m, CHARGE, CHARGE_SPIKES).1;
+    let all = hits(&mut b, &m, CHARGE, CHARGE_SPIKES).1;
     let broken = all.iter().filter(|u| u[0].x6().spikes != 255).count() as f32 / all.len() as f32;
     assert!((0.11..0.23).contains(&broken), "{broken}");
-    assert!(hits(&b, &m, CHARGE, 0).1.iter().all(|u| u[0].x6().spikes == 255), "not used, not broken");
+    assert!(hits(&mut b, &m, CHARGE, 0).1.iter().all(|u| u[0].x6().spikes == 255), "not used, not broken");
     // S5, p.202: a group that ferro-lamellor armour takes away strikes no spikes.
     m[0].x6_mut().armor_kind = ARMOR_KIND_FERRO_LAMELLOR;
-    assert!(hits(&b, &m, CHARGE, CHARGE_SPIKES).1.iter().all(|u| u[0].x6().spikes == 255));
+    assert!(hits(&mut b, &m, CHARGE, CHARGE_SPIKES).1.iter().all(|u| u[0].x6().spikes == 255));
 }
 
 /// p.196: the 2 points come "in addition": armour or water that leaves nothing of the hit does not spare the attacker.
 #[test]
 fn spikes_hurt_an_attacker_whose_hit_does_nothing() {
-    let (b, mut m) = pair(4);
-    let own = lost(&m[0], &hits(&b, &m, DFA, 0).1[0][0]);
+    let (mut b, mut m) = pair(4);
+    let own = lost(&m[0], &hits(&mut b, &m, DFA, 0).1[0][0]);
     m[1].x6_mut().spikes = 255;
     m[1].x6_mut().armor_kind = ARMOR_KIND_FERRO_LAMELLOR;
     let groups = charge_dfa::charge_damage(50, entries(&b, &m, CHARGE, 0)[0].hexes_moved).div_ceil(5) as f32;
-    for u in hits(&b, &m, CHARGE, 0).1 {
+    for u in hits(&mut b, &m, CHARGE, 0).1 {
         assert_eq!((lost(&m[1], &u[1]), lost(&m[0], &u[0])), (0.0, 5.0 + 2.0 * groups), "a charge");
     }
-    for u in hits(&b, &m, DFA, 0).1 {
+    for u in hits(&mut b, &m, DFA, 0).1 {
         assert_eq!((lost(&m[1], &u[1]), lost(&m[0], &u[0])), (0.0, own + 6.0), "a death from above");
     }
     // A punch of 5 points, 1 after the spikes: nothing is left on this armour, nor in Depth 2 on standard armour.
@@ -201,7 +201,7 @@ fn spikes_hurt_an_attacker_whose_hit_does_nothing() {
         let mut pricked = 0;
         for seed in 0..100 {
             let mut u = m.clone();
-            combat::resolve_physical_phase(&b, &mut u, &[punch], &mut Rng::new(seed));
+            combat::resolve_physical_phase(&mut b, &mut u, &[punch], &mut Rng::new(seed));
             assert_eq!(lost(&m[1], &u[1]), 0.0, "armour {armor}, Depth {depth}");
             if lost(&m[0], &u[0]) > 0.0 {
                 pricked += 1;
@@ -215,17 +215,17 @@ fn spikes_hurt_an_attacker_whose_hit_does_nothing() {
 /// pp.80, 196: 15 points in three groups; the legs that struck share the 2 points of each.
 #[test]
 fn deaths_from_above_on_spikes_and_shields() {
-    let (b, plain) = pair(4);
-    let own = lost(&plain[0], &hits(&b, &plain, DFA, 0).1[0][0]);
+    let (mut b, plain) = pair(4);
+    let own = lost(&plain[0], &hits(&mut b, &plain, DFA, 0).1[0][0]);
     let mut m = plain.clone();
     m[1].x6_mut().spikes = 255;
-    for u in hits(&b, &m, DFA, 0).1 {
+    for u in hits(&mut b, &m, DFA, 0).1 {
         assert_eq!((lost(&m[1], &u[1]), lost(&m[0], &u[0])), (3.0, own + 6.0));
         assert!(hurt(&m[0], &u[0]).iter().all(|l| matches!(*l, LOC_LL | LOC_RL)));
     }
     let mut m = plain.clone();
     shielded(&mut m[1], 5);
-    let all = hits(&b, &m, DFA, 0).1;
+    let all = hits(&mut b, &m, DFA, 0).1;
     assert!(all.iter().all(|u| u[1].armor[LOC_LA] == 100 && lost(&m[1], &u[1]) == 15.0 - 5.0 * f32::from(100 - u[1].x6().shield_dc[0])));
     assert!(all.iter().any(|u| u[1].x6().shield_dc[0] < 100));
 }
@@ -233,13 +233,13 @@ fn deaths_from_above_on_spikes_and_shields() {
 /// p.83, p.196: a push touches the Punch Location Table; spikes there cost each arm 1.
 #[test]
 fn a_push_on_spikes() {
-    let (b, mut m) = pair(1);
+    let (mut b, mut m) = pair(1);
     m[1].x6_mut().spikes = TORSO;
     let push = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::Push, physical_twist: 0, table: PhysTable::Full, x6: PhysicalX6::NONE };
     let (mut pushed, mut pricked) = (0, 0);
     for seed in 0..600 {
         let mut u = m.clone();
-        combat::resolve_physical_phase(&b, &mut u, &[push], &mut Rng::new(seed));
+        combat::resolve_physical_phase(&mut b, &mut u, &[push], &mut Rng::new(seed));
         pushed += u32::from(u[1].pos != m[1].pos);
         if lost(&m[0], &u[0]) > 0.0 {
             pricked += 1;
@@ -259,7 +259,7 @@ fn a_shield_stops_a_fall_from_above() {
         b.get_mut(m[0].pos).elevation = 4;
         shielded(&mut m[1], 5);
         let before = m.clone();
-        displace::displace(&b, &mut m, 0, 0, None, false, false, &mut Rng::new(seed));
+        displace::displace(&mut b, &mut m, 0, 0, None, false, false, &mut Rng::new(seed));
         assert_eq!(m[1].armor[LOC_LA], before[1].armor[LOC_LA], "seed {seed}: groups of 5 against 5 points");
         worn += u32::from(m[1].x6().shield_dc[0] < 100);
     }
@@ -270,14 +270,14 @@ fn a_shield_stops_a_fall_from_above() {
 #[test]
 fn the_point_of_a_lance_in_other_structure() {
     for (kind, pips) in [(0, 1), (struct6::COMPOSITE, 2), (struct6::REINFORCED, 0)] {
-        let (b, mut m) = pair(1);
+        let (mut b, mut m) = pair(1);
         m[0].melee_weapon[1] = MeleeWeapon::Lance;
         m[1].x6_mut().structure_kind = kind;
         let thrust = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::MeleeRight, physical_twist: 0, table: PhysTable::Full, x6: PhysicalX6::NONE };
         let (mut most, mut halves) = (0, 0);
         for seed in 0..400 {
             let mut u = m.clone();
-            combat::resolve_physical_phase(&b, &mut u, &[thrust], &mut Rng::new(seed));
+            combat::resolve_physical_phase(&mut b, &mut u, &[thrust], &mut Rng::new(seed));
             // The check that follows can take a limb off: not the lance's own point.
             most = (0..8).filter(|&l| u[1].internal[l] > 0).map(|l| m[1].internal[l] - u[1].internal[l]).fold(most, u8::max);
             halves += u32::from(u[1].x6().structure_half != 0);
@@ -290,7 +290,7 @@ fn the_point_of_a_lance_in_other_structure() {
 #[test]
 fn the_point_of_a_lance_is_shared_between_two_composite_locations() {
     for (armor, shared) in [(0, 1), (100, 0)] {
-        let (b, mut m) = pair(1);
+        let (mut b, mut m) = pair(1);
         m[0].melee_weapon[1] = MeleeWeapon::Lance;
         m[1].x6_mut().structure_kind = struct6::COMPOSITE;
         for (arm, torso) in [(LOC_LA, LOC_LT), (LOC_RA, LOC_RT)] {
@@ -300,7 +300,7 @@ fn the_point_of_a_lance_is_shared_between_two_composite_locations() {
         let mut lost_arms = 0;
         for seed in 0..600 {
             let mut u = m.clone();
-            combat::resolve_physical_phase(&b, &mut u, &[thrust], &mut Rng::new(seed));
+            combat::resolve_physical_phase(&mut b, &mut u, &[thrust], &mut Rng::new(seed));
             for (arm, torso) in [(LOC_LA, LOC_LT), (LOC_RA, LOC_RT)] {
                 // 100 points of armour stop the thrust itself: only its check reaches the arm's structure.
                 if u[1].internal[arm] == 0 {
@@ -345,7 +345,7 @@ fn an_ams_works_where_it_is_mounted() {
 #[test]
 fn an_ams_in_the_rear_stops_missiles_from_behind() {
     for (south, rear, engages) in [(true, false, true), (true, true, false), (false, false, false), (false, true, true)] {
-        let (b, mut m) = pair(3);
+        let (mut b, mut m) = pair(3);
         if !south {
             (m[0].pos, m[0].facing) = (Coord::new(8, 8), 3);
         }
@@ -356,7 +356,7 @@ fn an_ams_in_the_rear_stops_missiles_from_behind() {
         let shot = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
         let used = (0..60).any(|seed| {
             let mut u = m.clone();
-            combat::resolve_weapon_phase(&b, &mut u, &[shot], &mut Rng::new(seed));
+            combat::resolve_weapon_phase(&mut b, &mut u, &[shot], &mut Rng::new(seed));
             u[1].ams_shots_this_turn > 0
         });
         assert_eq!(used, engages, "from the {}, rear mount {rear}", if south { "front" } else { "rear" });

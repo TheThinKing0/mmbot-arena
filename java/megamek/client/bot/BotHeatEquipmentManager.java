@@ -114,7 +114,8 @@ public class BotHeatEquipmentManager {
             }
             if (botClient instanceof megamek.client.bot.princess.UnifiedNativeBot nativeBot
                   && nativeBot.ownsEquipmentSwitches(entity)) {
-                if (!Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)) toggleNovaCEWS(entity);
+                if (!megamek.client.bot.princess.BigMeks.group("BOT_MEKS_C")
+                      && !Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)) toggleNovaCEWS(entity);
                 continue;
             }
             toggleStealthArmor(entity);

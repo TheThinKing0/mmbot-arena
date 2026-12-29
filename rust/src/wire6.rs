@@ -15,15 +15,22 @@ enum Wire6 {
 fn wire6_item(item: Item) -> Wire6 {
     use Wire6::*;
     match item {
+        Item::AdvancedSinks | Item::PulseModule | Item::EmergencyCoolant => Rows,
+        Item::VehicularGear => Fixed,
+        Item::IndustrialMek => Rows,
         Item::CarriedOnly | Item::TripleStrengthMyomer | Item::XxlEngine | Item::HeavyDutyGyro | Item::ProtoMechAutocannon
         | Item::AngelEcm | Item::Thunderbolt | Item::Torpedo | Item::ErFlamer | Item::HeavyFlamer | Item::Apollo | Item::ReactiveArmour
         | Item::PartialWing | Item::SuperCooledMyomer | Item::Rifle | Item::ChemicalLaser | Item::OtherPlasmaRifle
-        | Item::ActuatorEnhancement | Item::Talons => Fixed,
+        | Item::ActuatorEnhancement | Item::Talons | Item::UnloadedWorkGear | Item::ExtendedFuelTank | Item::MekBPrimitivePpc => Fixed,
         Item::RotaryAutocannon | Item::StealthArmour | Item::SignatureSystem | Item::RocketLauncher | Item::OneShotLauncher
         | Item::MachineGunArray | Item::Magshot | Item::SilverBulletGauss | Item::SpecialStructure | Item::SpecialArmour
         | Item::CoolantPod | Item::RadicalHeatSinks | Item::PpcCapacitor | Item::LaserAms | Item::BombastLaser | Item::MPod
         | Item::Apds | Item::BlueShield | Item::Vibroblade | Item::Shield | Item::Narc | Item::INarc | Item::Quad | Item::QuadTurret => Rows,
-        Item::ArmouredComponent | Item::HarJel | Item::Lance | Item::Spikes | Item::SpecialMunition => Rows,
+        Item::TsempAndTaser | Item::ShortRangeEw | Item::LocalTurret | Item::MekMortar | Item::ImprovedAtm => Rows,
+        Item::DroneControl | Item::InterfaceCockpit | Item::VehicleFlamerGun => Fixed,
+        Item::ExternalArmour | Item::Patchwork => Rows,
+        Item::DonorSections | Item::LaserEnhancement | Item::C3Sensors | Item::RamPlate | Item::RiscOverride => Fixed,
+        Item::ArrowIV | Item::ArtilleryCannon | Item::ArmouredComponent | Item::HarJel | Item::Lance | Item::Spikes | Item::SpecialMunition | Item::MekBWeapons | Item::MekBPrototypes | Item::MekBTools | Item::MekBMovement => Rows,
     }
 }
 
@@ -38,10 +45,12 @@ fn wire6_items(items: &[Item]) -> bool {
 fn wire6_take(t: &[&str], meta: &mut Vec<Vec<String>>, six: &mut Vec<Vec<String>>) -> R<bool> {
     let row = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     match (t[0], t.len()) {
+        // IVSPOT id [x y]: a unit of ours that spots a hex for an Arrow IV; without the hex, one that this client does not know.
+        ("IV6" | "IVNOW", _) | ("IVSPOT", 2 | 4) => six.push(row(t)),
         ("WIRE6", 2) if t[1] == "2" => six.push(row(t)),
         ("WIRE6", _) => return Err("another version of the v6 rows".into()),
         // SIDE with four fields is v6's chosen sight line; main's SIDE, of a deployment, has two.
-        ("X6" | "DECL6" | "POSE" | "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "STEP" | "TAGD" | "SIGHT" | "DISPLACE", _) | ("SIDE", 4) => six.push(row(t)),
+        ("X6" | "DECL6" | "POSE" | "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "BSIGHT" | "STEP" | "TAGD" | "SIGHT" | "DISPLACE", _) | ("SIDE", 4) => six.push(row(t)),
         // Core pp.78,194,196. Keep the legacy geometry in main's decoder. Bind
         // the weapon to this accepted action, regardless of which side proposed it.
         ("CDORDER", 9) => {
@@ -55,10 +64,24 @@ fn wire6_take(t: &[&str], meta: &mut Vec<Vec<String>>, six: &mut Vec<Vec<String>
             own.extend(row(&t[4..]));
             six.push(own);
         }
-        // XHEX id loc:slot x y secondary twist kind
+        ("XSPOT", 6) if t[2] == "H" => meta.push(row(t)),
+        // XHEX id loc:slot x y secondary twist kind [mode actor [line spotLine]]
+        ("XHEX", 12) => {
+            meta.push(row(&t[..7]));
+            six.push(row(&["XHEX",t[1],t[2],t[7],t[8],t[9],t[10],t[11]]));
+        }
+        ("XHEX", 10) => {
+            meta.push(row(&t[..7]));
+            six.push(row(&["XHEX",t[1],t[2],t[7],t[8],t[9]]));
+        }
         ("XHEX", 8) => {
             meta.push(row(&t[..7]));
             six.push(row(&["XHEX", t[1], t[2], t[7]]));
+        }
+        // The same, indirect at a structure: the unit that spots it.
+        ("XHEX", 9) => {
+            meta.push(row(&t[..7]));
+            six.push(row(&["XHEX", t[1], t[2], t[7], t[8]]));
         }
         // Loads from 128 are v6's: 128 + munition + 32 x form.
         ("ROUNDS" | "LOAD", 3) => {
@@ -73,31 +96,144 @@ fn wire6_take(t: &[&str], meta: &mut Vec<Vec<String>>, six: &mut Vec<Vec<String>
             six.push(row(&[t[0], t[1], new.join(",").as_str()]));
         }
         // PDECL id target kind twist marked: `On` behind a name is an active vibroblade; the leg of a kick; a quad's mule kick.
+        // A target `x,y` is the structure in that hex: main's row then names the attacker itself, as the simulator does.
         ("PDECL", 6) => {
             // KickLeft and KickRight are native BOT2, even before the header.
-            if matches!(t[3], "KickLeft" | "KickRight") {
+            if !t[2].contains(',') && matches!(t[3], "KickLeft" | "KickRight") {
                 meta.push(row(t));
                 return Ok(true);
             }
             let (kind, active) = t[3].strip_suffix("On").map_or((t[3], "0"), |k| (k, "1"));
             let leg = match kind {
-                "MuleLeft" => "1",
-                "MuleRight" => "2",
+                "KickLeft" | "MuleLeft" => "1",
+                "KickRight" | "MuleRight" => "2",
                 _ => "0",
             };
-            if active == "0" && leg == "0" {
+            let place = t[2].contains(',').then_some(t[2]);
+            if active == "0" && leg == "0" && place.is_none() {
                 return Ok(false);
             }
             let nth = meta.iter().filter(|r| r[0] == "PDECL").count().to_string();
-            meta.push(row(&[t[0], t[1], t[2], kind, t[4], t[5]]));
-            six.push(row(&["PDECL", nth.as_str(), active, leg]));
+            meta.push(row(&[t[0], t[1], if place.is_some() { t[1] } else { t[2] }, kind, t[4], t[5]]));
+            let mut more = vec!["PDECL", nth.as_str(), active, leg];
+            more.extend(place);
+            six.push(row(&more));
         }
         _ => return Ok(false),
     }
     Ok(true)
 }
 
+/// Requires the matching generated v6 bridge. The STRUCTURES bit is still
+/// checked by bldwire6 on every structure row.
+const WIRE6_STRUCTURES: bool = true;
+
+/// Core p.133. A collapse may leave its mover standing, even when it removed
+/// the last building. The simulator uses the paid window itself in that
+/// case. No synthetic building table is needed.
+fn wire6_continuation(b: &Board, six: &[Vec<String>], at: Coord, paid: u8, kind: &str) -> bool {
+    WIRE6_STRUCTURES && kind == "MOVE" && paid > 0 && b.in_bounds(at)
+        && b.switches.on(bot_sim::equipment_switches::STRUCTURES)
+        && six.iter().any(|r| r[0] == "WIRE6")
+        && (b.has_bld() || !b.hexes.iter().any(|h| h.building_class != 0))
+}
+
+/// Core pp.53, 134. Check the actual path, including each bridge choice,
+/// instead of finding another path to the same coordinates on a different floor.
+fn wire6_ground_end(b: &Board, m: &Mech, mv: &MoveCandidate) -> bool {
+    let steps = bot_sim::bldmove6::stages(b, m, mv);
+    steps.last().map_or((m.pos, m.x6().stand), |s| (s.hex, s.stand)) == (mv.dest, mv.x6().stand)
+}
+
+/// The gate, then `wire6_lay`.
+fn wire6_board(six: &[Vec<String>], b: &mut Board) -> R<()> {
+    if !WIRE6_STRUCTURES && six.iter().any(|r| matches!(r[0].as_str(), "BLD" | "SPAN" | "BSIGHT")) {
+        return Err("a board with buildings or bridges is not played by the live bot yet".into());
+    }
+    wire6_lay(six, b)
+}
+
+/// The reader of structures, after the HEX rows and before the units. BLD and SPAN rows need the switch STRUCTURES:
+/// without it the request is refused. Once one is there every building of a HEX row must have its BLD row, and every bridge its span,
+/// so that no rule meets half a structure; a request without any is release 0.1.3's, its HEX rows read as there. PAVED is read under ROADS, JUNGLE under AVALANCHE; else a road and heavy jungle are release
+/// 0.1.3's.
+fn wire6_lay(six: &[Vec<String>], b: &mut Board) -> R<()> {
+    use bot_sim::bld6::BRIDGE;
+    use bot_sim::equipment_switches::{AVALANCHE, ROADS, STRUCTURES};
+    for r in six.iter().filter(|r| matches!(r[0].as_str(), "BLD" | "SPAN" | "BSIGHT")) {
+        bot_sim::bldwire6::read(&r.join("\t"), b)?;
+    }
+    fn place(b: &Board, r: &[String]) -> R<Coord> {
+        let [_, x, y, ..] = r else { return Err("a ground row without its hex".into()) };
+        let c = Coord::new(number(x)?, number(y)?);
+        if b.in_bounds(c) { Ok(c) } else { Err(format!("{} off the board", r[0])) }
+    }
+    let (width, len) = (b.width as usize, b.hexes.len());
+    let every = || (0..len).map(|i| Coord::new((i % width) as i16, (i / width) as i16));
+    if b.switches.on(ROADS) && !six.is_empty() {
+        // A dirt road has no row: it leads nowhere as pavement (Core p.53).
+        for c in every() {
+            if b.get(c).road {
+                b.set_exits(c, 0);
+            }
+        }
+        for r in six.iter().filter(|r| r[0] == "PAVED") {
+            let c = place(b, r)?;
+            let exits: u8 = number(r.get(3).ok_or("PAVED exits")?)?;
+            if exits > 63 || r.len() != 4 || !b.get(c).road {
+                return Err("PAVED row".into());
+            }
+            b.set_exits(c, exits);
+        }
+    }
+    if b.switches.on(AVALANCHE) {
+        for r in six.iter().filter(|r| r[0] == "JUNGLE") {
+            let c = place(b, r)?;
+            b.set_jungle(c);
+        }
+    }
+    if !b.switches.on(STRUCTURES) || !six.iter().any(|r| matches!(r[0].as_str(), "BLD" | "SPAN" | "BSIGHT")) {
+        return Ok(());
+    }
+    for c in every() {
+        let (h, s) = (b.get(c), b.bld(c));
+        let bridge = s.class != 0 && s.kind == BRIDGE;
+        if (h.building_class != 0) != (s.class != 0 && !bridge) {
+            return Err(format!("the HEX and BLD rows of {},{} do not agree on a building", c.x, c.y));
+        }
+        if i16::from(h.elevation) + i16::from(s.levels.max(s.deck)) > 120 {
+            return Err(format!("the structure at {},{} is too high", c.x, c.y));
+        }
+        if bridge && s.deck == 0 && h.water == 0 && h.ice.is_none() {
+            return Err(format!("the bridge at {},{} lies on the ground: a road (Core p.53)", c.x, c.y));
+        }
+        let of = |k: usize| b.spans().get(k).is_some_and(|x| x.original.contains(&c) && !x.destroyed.contains(&c));
+        if bridge && !of(s.span.into()) || !bridge && (0..b.spans().len()).any(of) {
+            return Err(format!("the SPAN and BLD rows of {},{} do not agree on a bridge", c.x, c.y));
+        }
+    }
+    Ok(())
+}
+
+/// Where the X6 row says that the unit stands, `MechX6::stand`: Java takes it from the unit's elevation, which no row of main has.
+fn wire6_stand(six: &[Vec<String>], id: i32) -> R<u8> {
+    let row = six.iter().find(|r| r[0] == "X6" && r.get(1).and_then(|v| v.parse::<i32>().ok()) == Some(id));
+    row.and_then(|r| r.iter().find_map(|f| f.strip_prefix("stand="))).map_or(Ok(0), |v| number(v))
+}
+
+/// Two units in one hex that do not stand in one place: one on the roof or deck, one below.
+fn wire6_apart(six: &[Vec<String>], b: &Board, hex: Coord, one: i32, other: i32) -> bool {
+    if !b.has_bld() {
+        return false;
+    }
+    let (Ok(x), Ok(y)) = (wire6_stand(six, one), wire6_stand(six, other)) else { return false };
+    !bot_sim::bld6::same_place(b, (hex, x), (hex, y))
+}
+
 fn wire6_read_snapshot(s: &mut Snap, needed: bool) -> R<()> {
+    if s.units.iter().any(bot_sim::area6::armed) && !s.six.iter().any(|r|r[0]=="WIRE6" && r.get(1).is_some_and(|v|v=="2")) {
+        return Err("cannon requires WIRE6 version 2".into());
+    }
     if s.six.is_empty() {
         if matches!(s.kind.as_str(), "STEP" | "TAG" | "SIGHT" | "DISPLACE") {
             return Err("v6 request without WIRE6".into());
@@ -119,7 +255,7 @@ fn wire6_read_snapshot(s: &mut Snap, needed: bool) -> R<()> {
     read
 }
 
-// Core pp.204â€“205, 209. Damage masks, WINDOW and any X6 overrides must all be in place.
+// Core pp.204–205, 209. Damage masks, WINDOW and any X6 overrides must all be in place.
 fn imported_movement_heat(units: &mut [Mech]) {
     for m in units.iter_mut().filter(|m| m.alive) {
         let x = m.x6();
@@ -129,7 +265,31 @@ fn imported_movement_heat(units: &mut [Mech]) {
     }
 }
 
+/// The IVSPOT rows as spot orders.
+fn arrow_spots6(s: &Snap) -> R<Vec<bot_sim::target6::SpotOrder>> {
+    use bot_sim::target6::Target;
+    let mut out: Vec<bot_sim::target6::SpotOrder> = vec![];
+    for r in s.six.iter().filter(|r| r[0] == "IVSPOT") {
+        let i = actor_index(&s.ids, &r[1])?;
+        if s.units[i].team != 0 || out.iter().any(|x| x.0 == i) { return Err("IVSPOT unit".into()); }
+        out.push((i, if r.len() == 2 { Target::Unknown } else {
+            let at = Coord::new(number(&r[2])?, number(&r[3])?);
+            if !s.b.in_bounds(at) { return Err("IVSPOT hex".into()); }
+            Target::Clear(at)
+        }));
+    }
+    Ok(out)
+}
+
 fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
+    // The bot has side zero in Snap. Keep redacted records in six for
+    // the second-sample check. A policy never reconstructs an enemy hex.
+    if six.iter().any(|r| matches!(r[0].as_str(),"IV6"|"IVNOW")) {
+        s.b.incoming = bot_sim::arrow6::wire::read(six, s.round.try_into().map_err(|_| "flight round")?,
+            &s.ids, &s.units, &s.b, bot_sim::arrow6::wire::Audience::Side(0))?;
+    }
+    s.b.sight_round = s.round.max(1) as u32;
+    s.b.switches = s.b.switches.for_units(&s.units, !s.b.incoming.is_empty());
     let switches = s.b.switches;
     let mut seen = HashSet::new();
     let mut gained = Vec::new();
@@ -195,7 +355,7 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
                 let mut d = bot_sim::tag6::TagShot::pass(actor_index(&s.ids, id)?);
                 d.posture = if flag(flipped)? { bot_sim::combat::ARMS_REVERSED } else { number(twist)? };
                 d.weapons = 1; // a posture is taken only with a shot
-                if !(-1..=1).contains(&d.posture) && d.posture != bot_sim::combat::ARMS_REVERSED {
+                if s.units[d.unit].twist_limit(d.posture)!=d.posture && d.posture != bot_sim::combat::ARMS_REVERSED {
                     return Err("POSE twist".into());
                 }
                 if switches.on(bot_sim::equipment_switches::TAG_STEP) {
@@ -219,10 +379,43 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
                 if weapon != m.x6().charge_weapon { m.x6_mut().charge_weapon = weapon; }
             }
             // Read with their request: `wire6_declared`, `wire6_struck`, `wire6_step`, `wire6_tag`.
-            "WIRE6" | "XHEX" | "DECL6" | "PDECL" | "TAGD" | "STEP" | "SIGHT" | "DISPLACE" => {}
-            // Wave 2 (structures, paved roads, jungle, the side of a sight line): not read yet.
-            "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "SIDE" => {}
+            "XHEX" if r.len()==8 => {
+                let i=actor_index(&s.ids,&r[1])?;
+                let h=s.meta.iter().find(|h| h.len()==7 && h[0]=="XHEX" && h[1]==r[1] && h[2]==r[2])
+                    .ok_or("missing XHEX coordinates")?;
+                let at=Coord::new(number(&h[3])?,number(&h[4])?);
+                s.b.keep_hex_side(&s.units[i],at,number(&r[6])?)?;
+                if r[4]=="I" {
+                    let k=actor_index(&s.ids,&r[5])?;
+                    s.b.keep_hex_side(&s.units[k],at,number(&r[7])?)?;
+                } else if r[7]!="0" {return Err("spot line on direct shot".into());}
+            }
+            "IV6" | "IVNOW" | "IVSPOT" | "WIRE6" | "XHEX" | "DECL6" | "PDECL" | "TAGD" | "STEP" | "SIGHT" | "DISPLACE" => {}
+            // Read with the board: `wire6_board`.
+            "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "BSIGHT" => {}
+            // A chosen side of a sight line: the choice is not built (SIDE_CHOICE, WAVE2.md decision 4).
+            "SIDE" => {}
             _ => return Err("unknown v6 row".into()),
+        }
+    }
+    for i in (0..s.units.len()).filter(|&i| s.units[i].alive).collect::<Vec<_>>() {
+        use bot_sim::bld6::{BRIDGE, DECK, GROUND, INSIDE, ROOF, STANDARD, UNDER};
+        let (stand, at) = (wire6_stand(six, s.ids[i])?, s.units[i].pos);
+        let id = s.ids[i].to_string();
+        let placed = s.units[i].walk_on == 0 && !s.meta.iter().any(|r| r[0] == "PLACE" && r.get(1) == Some(&id));
+        let b = s.b.bld(at);
+        let fits = match stand {
+            GROUND => b.class == 0 || !placed,
+            INSIDE => placed && b.class != 0 && b.kind == STANDARD,
+            ROOF => placed && b.class != 0 && b.kind != BRIDGE,
+            DECK | UNDER => placed && b.class != 0 && b.kind == BRIDGE,
+            _ => false,
+        };
+        if !fits {
+            return Err(format!("unit {id} stands at {stand}, which its hex does not have"));
+        }
+        if stand != GROUND {
+            bot_sim::bldhit6::put(&mut s.units[i], (at, stand));
         }
     }
     if let Some(i) = (0..s.units.len()).find(|&i| s.units[i].alive && (needed || bot_sim::fire6::settles(&s.units[i])) && !seen.contains(&i)) {
@@ -266,16 +459,37 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
 
 /// One X6 row into a unit fresh from its file. Java sends only what is not 0, and always the members named in `ALWAYS` for a
 /// unit that carries the item. Record sheets are open (Core p.224): the rows of both sides are read alike.
+// Core pp.90, 237. The view used for validating MP and PSRs defers just
+// this phase's losses. Decisions still see every hit in the live X6 row.
+fn wire6_tripod_views(s: &Snap, views: &mut [Option<Mech>]) -> R<()> {
+    for (i,m) in s.units.iter().enumerate().filter(|(_,m)| m.alive && m.is_tripod()) {
+        let pending = s.six.iter().find(|r| r[0]=="X6" && r[1].parse::<i32>()==Ok(s.ids[i]))
+            .and_then(|r|r[3..].iter().find_map(|field|field.strip_prefix("cl_pending=")));
+        if pending.is_none() && views[i].is_none() { continue; }
+        let view=views[i].get_or_insert(*m);
+        let mut cl=m.x6().center_leg;
+        if let Some(data)=pending {
+            let (lost,hits)=data.split_once(',').ok_or("invalid pending center leg")?;
+            if flag(lost)? {cl[1]=cl[1].max(1);}
+            cl[3] &= !number::<u8>(hits)?;
+        }
+        view.x6_mut().center_leg=cl;
+        view.x6_mut().crew_down=m.x6().crew_down;
+    }
+    Ok(())
+}
+
 fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwitches, fields: &[String]) -> R<()> {
     use bot_sim::x6::{MOUNT_FCS_OFF, MOUNT_JAMMED, MOUNT_SPENT, SYS_ECM, SYS_PROBE};
-    const PLAIN: [&str; 18] = ["armor_half", "blue_turns", "sinks_off", "rhs", "rhs_uses", "cool_pods", "heat_order", "wing_hits", "scm_hits",
+    const PLAIN: [&str; 19] = ["external_cooling", "armor_half", "blue_turns", "sinks_off", "rhs", "rhs_uses", "cool_pods", "heat_order", "wing_hits", "scm_hits",
         "structure_half", "shield_da", "shield_dc", "shield_raised", "turret_facing", "turret_locked", "pods", "pods_new", "fired"];
     let file = *m.x6();
-    // A design that release 0.1.3 plays keeps an empty record while no switch is on (S_INTERFACE.md, section 1). Of its row
+    // A design that release 0.1.3 plays keeps an empty record while no switch is on that asks a unit (S_INTERFACE.md, section 1). Of its row
     // only two things are read: the Narc pods that others put on it, and a suite or probe that is switched off.
     // A rotary gun, one-shot launcher or Bombast can have a zero record until its first use.
-    let open = bot_sim::fire6::settles(m) || switches != bot_sim::equipment_switches::EquipmentSwitches::NONE;
+    let open = bot_sim::fire6::settles(m) || switches.asks();
     let turret = bot_sim::quad6::has_turret(m);
+    let mut pivots = 0u32;
     let mut named: Vec<&str> = vec![];
     let (mut unjam, mut systems, mut blue_lost) = (false, None, false);
     for field in fields {
@@ -290,8 +504,15 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             // w@<location>.<slot>.<member>: a weapon by its first critical slot
             let p: Vec<&str> = place.split('.').collect();
             let [l, k, what] = p[..] else { return Err(bad("location.slot.member expected")) };
-            let [v] = values[..] else { return Err(bad("one number expected")) };
             let key = format!("{l}:{k}");
+            if what == "turret1" {
+                let [f @ 0..=5, lock @ 0..=1] = values[..] else { return Err(bad("turret facing,lock expected")) };
+                let w = weapon_at(m, &key).map_err(|e| bad(&e))?;
+                if wire6_place(m, w as u8) != Some(format!("{l}.{k}")) { return Err(bad("not the turret weapon's first slot")); }
+                bot_sim::mek_turrets::read(m, w, f as u8, lock == 1, &mut pivots).map_err(bad)?;
+                continue;
+            }
+            let [v] = values[..] else { return Err(bad("one number expected")) };
             // Core p.189. Older clients included the B-Pod's round and spent
             // bit. Both anti-infantry pods are inert slots in a Mek game.
             if what == "spent" && v <= 1 && crit_at(m, &key)? == CritSlot::AntiPersonnelPod { continue; }
@@ -302,6 +523,16 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
                 continue;
             }
             let w = weapon_at(m, &key).map_err(|e| bad(&e))?;
+            if what == "pulse" && bot_sim::mek_c::enabled() {
+                use bot_sim::mech::WeaponType::{Tsemp, TsempRepeating};
+                let extra = match (m.weapons[w].wtype, v) {
+                    (Tsemp | TsempRepeating, 1) => MOUNT_SPENT,
+                    (Tsemp, 2) => MOUNT_SPENT | bot_sim::x6::MOUNT_RECHARGING,
+                    _ => return Err(bad("invalid TSEMP recharge")),
+                };
+                m.x6_mut().mounts[w].flags |= extra;
+                continue;
+            }
             if !matches!(what, "jammed" | "spent" | "off" | "charge" | "guide_off" | "feed_broken") {
                 return Err(bad("unknown member"));
             }
@@ -320,6 +551,10 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
                 }
                 continue;
             }
+            if what == "jammed" && v == 1 && m.weapons[w].wtype.lost_on_jam() {
+                m.weapons[w].destroyed = true;
+                continue;
+            }
             if !open || what == "jammed" && !bot_sim::ac6::rotary(m, w) {
                 continue;
             }
@@ -335,6 +570,44 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             continue;
         }
         match name {
+            "modular1" if bot_sim::mek_c::enabled() => {
+                // A plate that went with its limb is missing in MegaMek, not destroyed, and one whose slot was hit waits for the end
+                // of the phase: both are still reported, and gone here.
+                let lost = |m: &Mech, face: usize| bot_sim::mek_c::plate_lost(m, face);
+                if values.len() != 11 || values.iter().enumerate()
+                    .any(|(f, &v)| v > u64::from(bot_sim::mek_c::remaining(m, f)) && !(v <= 10 && lost(m, f))) {
+                    return Err(bad("invalid modular armour"));
+                }
+                for (face, v) in values.into_iter().enumerate() {
+                    if lost(m, face) { continue; }
+                    bot_sim::mek_c::set_panel(m, face, v as u8);
+                }
+            }
+            "nova_network" if bot_sim::mek_c::enabled() => return Err(bad("joined Nova network")),
+            "emp_version" if bot_sim::mek_c::enabled() && values == [1] && bot_sim::mek_c::armed(m) => {}
+            // The second version allows the four turns that a taser gives an IndustrialMek.
+            "emp1" | "emp2" if bot_sim::mek_c::enabled() => {
+                let [effect @ 0..=2, hits @ 0..=255, fired @ 0..=1, lock @ 0..=4, turns @ 0..=4, penalty @ 0..=2, heat @ 0..=1] = values[..]
+                    else { return Err(bad("invalid EMP state")) };
+                if name == "emp1" && lock.max(turns) > 3 {
+                    return Err(bad("invalid EMP state"));
+                }
+                if (turns == 0) != (penalty == 0) || (heat != 0) != (penalty == 2) {
+                    return Err(bad("inconsistent taser state"));
+                }
+                m.x6_mut().set_status(bot_sim::mek_c::Status {
+                    tsemp_effect: effect as u8, tsemp_hits: hits as u8, tsemp_fired: fired != 0,
+                    taser_lock: lock as u8, taser_turns: turns as u8,
+                    taser_penalty: penalty as u8, taser_heat: heat != 0,
+                });
+            }
+            "coolant1" if bot_sim::mek_group_d::enabled() => {
+                if !bot_sim::mek_group_d::read_coolant(m, &values) { return Err(bad("invalid coolant system")); }
+            }
+            "cl_pending" if m.is_tripod() && matches!(values.as_slice(), [0..=1,0..=63]) => {}
+            "big" if file.big_version == 1 => {
+                bot_sim::big_meks::read_state(m,&values).map_err(|e|bad(e))?;
+            }
             "slot_armored" => {
                 if values.len() != 8 || values.iter().zip(file.slot_armored).any(|(&mask, fitted)| mask & !u64::from(fitted) != 0) {
                     return Err(bad("armour on an unarmoured slot"));
@@ -342,6 +615,17 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
                 for (slot, mask) in m.x6_mut().slot_armored.iter_mut().zip(values) {
                     *slot = mask as u16;
                 }
+            }
+            "sink_slots_off" if file.compact_sinks() || file.laser_sinks() => {
+                if !bot_sim::sinks6::set_slot_masks(m, &values) {
+                    return Err(bad("invalid sink slot masks"));
+                }
+            }
+            "stalled" | "stall_new" | "thermal_shutdown" if file.drive() == bot_sim::industrial::ICE => {
+                if !m.x6_mut().read_mek_a(name, &values) { return Err(bad("invalid ICE state")); }
+            }
+            "industrial_crit" | "levels_fallen" | "water_entry" | "water_due" if file.industrial() => {
+                if !m.x6_mut().read_mek_a(name, &values) { return Err(bad("invalid industrial state")); }
             }
             "blue_lost" => {
                 let [v @ 0..=1] = values[..] else { return Err(bad("boolean expected")) };
@@ -362,6 +646,11 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             }
             // A place in or on a structure: wave 2.
             "stand" => {}
+            "wind_psr" => {
+                let [wind @ 0..=5] = values[..] else { return Err(bad("wind penalty")) };
+                if !switches.on(bot_sim::equipment_switches::STRUCTURES) { return Err(bad("wind without structures")); }
+                if wind != 0 { m.weather.wind_psr = wind as u8; }
+            }
             "sys_pending" => {
                 let [bits @ 0..=255] = values[..] else { return Err(bad("pending system mask")) };
                 if open { m.x6_mut().sys_pending = bits as u16; }
@@ -369,6 +658,12 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             "sys_on" => {
                 let [v] = values[..] else { return Err(bad("one number expected")) };
                 systems = Some(u16::try_from(v).ok().filter(|v| *v < 256).ok_or_else(|| bad("out of range"))?);
+            }
+            "tracked" => {
+                if values.as_slice() != [1] || !m.crits.iter().flatten().any(|s| *s == CritSlot::Track) {
+                    return Err(bad("tracked mode without tracks"));
+                }
+                m.x6_mut().tracked = true;
             }
             "pods" | "pods_new" => {
                 if !m.x6_mut().set(name, &values) {
@@ -379,6 +674,7 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             _ if !open && PLAIN.contains(&name) => {}
             "pd" => wire6_defence(m, &values).map_err(|e| bad(&e))?,
             "unjam" if matches!(values.as_slice(), [0] | [1]) => unjam = values == [1],
+            "external_cooling" if !matches!(values.as_slice(), [0..=9]) => return Err(bad("external cooling")),
             "armor_half" if !matches!(values.as_slice(), [0..=2047]) => return Err(bad("invalid facing mask")),
             "turret_facing" if !matches!(values.as_slice(), [0..=5]) => return Err(bad("invalid facing")),
             "turret_locked" if !matches!(values.as_slice(), [0] | [1]) => return Err(bad("invalid lock")),
@@ -386,6 +682,9 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
                 || values[0] != 0 && file.shield_size[values[0] as usize - 1] == 0 => return Err(bad("invalid shield arm")),
             "heat_order" if !matches!(values.as_slice(), [v] if *v <= 0x83 && v & 0x0c == 0 && (*v < 4 || v & 1 != 0)) =>
                 return Err(bad("invalid heat order")),
+            // MegaMek counts the pods of a limb that was blown off this phase until the damage is applied. Here they are gone already.
+            "cool_pods" if matches!(values.as_slice(), [v] if *v > u64::from(file.cool_pods)
+                && *v <= m.crits.iter().flatten().filter(|&&s| s == CritSlot::CoolantPod).count() as u64) => {}
             _ if PLAIN.contains(&name) => {
                 let fitted = match name {
                     "rhs" | "rhs_uses" => file.rhs != 0,
@@ -408,7 +707,22 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             _ => return Err(bad("unknown member")),
         }
     }
+    if bot_sim::mek_turrets::independent(m) && (0..m.num_weapons as usize)
+        .any(|w| bot_sim::mek_turrets::mounted(m, w) && pivots >> w & 1 == 0) {
+        return Err("X6: missing independent turret facing".into());
+    }
+    if file.mek_c1 & bot_sim::mek_c::PLATES != 0 && !named.contains(&"modular1") {
+        return Err("X6: missing modular armour".into());
+    }
+    if m.crits.iter().flatten().any(|s| *s == CritSlot::EmergencyCoolant) && !named.contains(&"coolant1") {
+        return Err("X6: missing coolant system".into());
+    }
+    if bot_sim::mek_c::armed(m) && !named.contains(&"emp_version") {
+        return Err("X6: missing EMP version".into());
+    }
+    if file.big_version==1 && !named.contains(&"big") {return Err("missing big Mek state".into());}
     if open {
+        if m.x6().stalled() { m.shutdown = true; }
         if file.harjel.iter().any(|&kind| kind >= 2) && !named.contains(&"armor_hit_turn") {
             return Err("X6: missing current-turn HarJel damage".into());
         }
@@ -498,6 +812,12 @@ fn wire6_munition(n: u16) -> Option<bot_sim::mech::Munition> {
         22 => NarcEquipped,
         23 => InfernoIv,
         24 => SmokeIv,
+        26 => FluidCoolant,
+        27 => MortarAirburst,
+        28 => MortarPersonnel,
+        29 => MortarFlare,
+        30 => MortarGuided,
+        31 => MortarSmoke,
         _ => return None,
     })
 }
@@ -512,6 +832,9 @@ fn wire6_load(load: &str, weapon: bot_sim::mech::WeaponType) -> R<(usize, bot_si
         (WeaponType::SilverBulletGauss, Munition::Cluster) => Munition::Standard,
         (_, kind) => kind,
     };
+    if bot_sim::mek_mortars::carried(kind) && !bot_sim::mek_mortars::mortar(weapon) {
+        return Err("mortar round in another launcher".into());
+    }
     Ok((usize::from(code / 32), kind))
 }
 
@@ -586,6 +909,11 @@ fn wire6_loadout(m: &mut Mech, design: &str, bins: &[&str], allow_changes: bool)
             if (form == 3) != (m.x6().torpedo_bins >> at & 1 == 1) { return Err("ROUNDS torpedo".into()); }
             let expected = if form == 3 { 3 } else { mml_form(b.wtype) };
             if form == expected && same_munition(b.munition, kind) { continue; }
+            if form == 0 && bot_sim::mek_mortars::mortar(b.wtype)
+                && (kind == bot_sim::mech::Munition::Standard || bot_sim::mek_mortars::carried(kind)) {
+                m.ammo[at as usize].munition = kind;
+                continue;
+            }
             let (l, k) = key.split_once(':').ok_or("ROUNDS place")?;
             changes.push(munition6::wire_entry(number(l)?, number(k)?, form as u16, kind).ok_or("unsupported loadout")?);
         }
@@ -626,6 +954,7 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
             d.x6_mut().charge_named = true;
         }
     }
+    let mut declared=HashSet::new();
     for r in &s.six {
         if r[0] == "LOAD" {
             let a = actor_index(&s.ids, &r[1])?;
@@ -647,17 +976,34 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
                 }
             }
         }
-        if r[0] == "XHEX" && r[3] != "0" {
-            return Err("a shot at a building is not played yet".into());
+        if r[0] == "XHEX" && !matches!(r[3].as_str(),"0"|"2") {
+            let a = actor_index(&s.ids, &r[1])?;
+            let w = weapon_at(&s.units[a], &r[2])?;
+            let shot = hex.iter_mut().find(|h| r[3] == "1" && h.attacker == a && h.w_idx == w).ok_or("XHEX kind")?;
+            let kind = bot_sim::bldfire6::target_kind(&s.b, shot.hex).ok_or("a shot at a structure where none stands")?;
+            shot.x6_mut().kind = kind;
+            if let Some(id) = r.get(4) {
+                shot.x6_mut().spotter = actor_index(&s.ids, id)? as u8 + 1;
+            }
         }
         if r[0] != "DECL6" {
             continue;
         }
         let a = actor_index(&s.ids, r.get(1).ok_or("DECL6 fields")?)?;
+        if !declared.insert(a) {return Err("duplicate DECL6".into());}
         let m = &s.units[a];
         let mut x = bot_sim::x6::DeclarationX6::NONE;
         for part in &r[2..] {
             let (key, values) = part.split_once('=').ok_or("DECL6 part")?;
+            if key == "o" {
+                if x.sequence.iter().any(|&k|k!=0) {return Err("duplicate order".into());}
+                for (pos,pair) in values.split(',').enumerate() {
+                    let w=weapon_at(m,pair)?;
+                    if x.sequence[w]!=0 { return Err("repeated roll order mount".into()); }
+                    x.sequence[w]=(pos+1) as u8;
+                }
+                continue;
+            }
             if key == "q" {
                 x.turret = number(values)?;
                 if x.turret > 5 {
@@ -671,6 +1017,7 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
                 match (key, &f[2..]) {
                     ("k", [n]) => x.shots[w] = number::<u8>(n).ok().filter(|n| (2..=6).contains(n)).ok_or("DECL6 rate")?,
                     ("l", [n]) => x.level[w] = number::<u8>(n).ok().filter(|n| (1..=3).contains(n)).ok_or("DECL6 level")?,
+                    ("sat", []) if bot_sim::area6::apollo(m, w) => x.saturation |= 1 << w,
                     ("e", []) => (x.charge_mask, x.charge_named) = (x.charge_mask | 1 << w, true),
                     _ => return Err(format!("DECL6 {part}")),
                 }
@@ -685,9 +1032,69 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
         // Without DECL the choice is already in the unit (wire6_rows).
         let Some(d) = shots.iter_mut().find(|d| d.attacker_idx == a) else { continue };
         let fired = d.weapon_mask | d.secondary_weapon_mask;
-        (0..bot_sim::mech::MAX_WEAPONS).filter(|w| fired >> w & 1 == 0).for_each(|w| x.clear(w));
+        let own=hex.iter().filter(|h| h.attacker==a).fold(fired,|mask,h|mask|(1<<h.w_idx));
+        for w in 0..bot_sim::mech::MAX_WEAPONS {
+            if own >> w & 1 == 0 { x.clear(w); }
+            else if fired >> w & 1 == 0 { x.clear_mode(w); }
+        }
+        if !bot_sim::area6::armed(m) { x.sequence.fill(0); }
         x.charge_named |= d.x6().charge_named;
+        x.spotter = d.x6().spotter; // the wide record's name, set from the attack packet
+        x.targets = d.x6().targets;
         *d.x6_mut() = x;
+    }
+    for row in s.six.iter().filter(|r|r[0]=="IVNOW") {
+        let i=actor_index(&s.ids,&row[2])?;
+        let w=weapon_at(&s.units[i],&row[3])?;
+        let d=shots.iter_mut().find(|d| d.attacker_idx==i).ok_or("launch without activation")?;
+        if (d.weapon_mask | d.secondary_weapon_mask | d.x6().launches)>>w&1!=0 {
+            return Err("repeated launcher".into());
+        }
+        d.x6_mut().launches|=1<<w;
+    }
+    // DECL6 can precede or follow XHEX. Chassis twist stays on the wire,
+    // while the simulator uses the declared turret posture for every mount.
+    let mut seen = HashSet::new();
+    for r in s.six.iter().filter(|r| r[0] == "XHEX") {
+        let i = actor_index(&s.ids,&r[1])?;
+        let m = &s.units[i];
+        let w = weapon_at(m,&r[2])?;
+        if !seen.insert((i,w)) || (r.len()>=6 && r[4]=="I" && !bot_sim::area6::cannon(m.weapons[w].wtype)) {
+            return Err("repeated or non-cannon hex binding".into());
+        }
+        let h = hex.iter_mut().find(|h| h.attacker == i && h.w_idx == w).ok_or("unbound XHEX")?;
+        h.x6_mut().ignite=r[3]=="2";
+        if r.len()==4 || r[3]=="1" { continue; } // a structure: read above
+        if r.len()==8 {
+            h.x6_mut().line=number(&r[6])?;
+            h.x6_mut().spot_line=number(&r[7])?;
+        }
+        h.x6_mut().spotter = match (r[4].as_str(),r[5].as_str()) {
+            ("D","-1") => 0,
+            ("I",id) => (actor_index(&s.ids,id)? + 1) as u8,
+            _ => return Err("invalid cannon mode or spotter".into()),
+        };
+    }
+    if !bot_sim::target6::representable(hex) { return Err("multiple spotters for one target".into()); }
+    for h in hex.iter_mut() {
+        if !bot_sim::area6::armed(&s.units[h.attacker]) {continue;}
+        let d = shots.iter_mut().find(|d| d.attacker_idx == h.attacker).ok_or("XHEX without DECL")?;
+        if h.twist != d.torso_twist { return Err("changed chassis posture".into()); }
+        h.twist = d.posture();
+        if d.weapon_mask | d.secondary_weapon_mask == 0 && h.x6().spotter != 0 {
+            if let Some(k) = named_spotter(d) {
+                if k + 1 != usize::from(h.x6().spotter) { return Err("conflicting spotters".into()); }
+                set_named_spotter(d,None);
+            }
+        }
+    }
+    // The server broadcasts each mount change before the attack packet.
+    // Read its exact bearings, including idle weapons in a shared turret.
+    for d in shots.iter_mut() {
+        let m = &s.units[d.attacker_idx];
+        if bot_sim::mek_turrets::independent(m) && d.weapon_mask | d.secondary_weapon_mask != 0 {
+            d.x6_mut().turret = bot_sim::mek_turrets::ORDER + m.x6().turret_facing;
+        }
     }
     // DECL6 can replace the whole record, so translate SINGLE last. Ultras keep main's bit (Core p.183).
     for d in shots.iter_mut().filter(|d| d.single_mask != 0) {
@@ -702,11 +1109,17 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
             }
         }
     }
+    // Who has fired up to now; who has not yet is expected to.
+    let mut spotted = hex.to_vec();
+    let quiet = |k: usize| shots.iter().any(|d| d.attacker_idx == k && d.weapon_mask | d.secondary_weapon_mask == 0) && !hex.iter().any(|h| h.attacker == k);
+    bot_sim::bldfire6::note_spotters(&s.b, &s.units, &mut spotted, |k| !quiet(k));
+    hex.copy_from_slice(&spotted);
     Ok(())
 }
 
-/// The record of the `nth` declared physical attack: an active vibroblade, and the leg of a kick (Core pp.81, 196).
-fn wire6_struck(s: &Snap, nth: usize, _attacker: &Mech) -> bot_sim::x6::PhysicalX6 {
+/// The record of the `nth` declared physical attack: an active vibroblade, the leg of a kick, and the structure attacked:
+/// Java names its hex, the simulator the direction to it (`PhysicalX6::toward`).
+fn wire6_struck(s: &Snap, nth: usize, attacker: &Mech) -> R<bot_sim::x6::PhysicalX6> {
     let mut x = bot_sim::x6::PhysicalX6::NONE;
     if let Some(kind) = s.meta.iter().filter(|r| r[0] == "PDECL").nth(nth).and_then(|r| r.get(3)) {
         x.leg = match kind.as_str() { "KickLeft" => 1, "KickRight" => 2, _ => 0 };
@@ -714,18 +1127,34 @@ fn wire6_struck(s: &Snap, nth: usize, _attacker: &Mech) -> bot_sim::x6::Physical
     if let Some(r) = s.six.iter().find(|r| r[0] == "PDECL" && r[1] == nth.to_string()) {
         x.active = r[2] == "1";
         x.leg = u8::from(r[3] == "1") + 2 * u8::from(r[3] == "2");
+        if let Some(place) = r.get(4) {
+            let (hx, hy) = place.split_once(',').ok_or("PDECL hex")?;
+            let hex = Coord::new(number(hx)?, number(hy)?);
+            let dir = (0..6u8).find(|&d| attacker.pos.neighbor(d) == hex).ok_or("a physical attack on a structure that is not adjacent")?;
+            if bot_sim::bldfire6::target_kind(&s.b, hex).is_none() {
+                return Err("a physical attack on a structure where none stands".into());
+            }
+            x.toward = 1 + dir;
+            // `bldhit6::points`: a quad's kick at a structure takes the leg that can, a biped's names it.
+            x.leg = if attacker.is_quad() { 0 } else { number(&r[3])? };
+        }
     }
-    x
+    Ok(x)
 }
 
 // ---- the answers ----
 
 /// The v6 part of a FIRE or PASS answer, in the form `Wire6.Answer` takes: BIN for an announced munition and for a gun fired
-/// at a hex, SINGLE or `k` for every rotary gun, the kind as sixth part of XHEX, and the last field
+/// at a hex, SINGLE or `k` for every rotary gun, the kind as sixth part of XHEX, the spotter of an indirect shot at a structure as
+/// seventh, and the last field
 /// `V6 k=eq:rate,...;l=eq:level,...;e=eq,...;q=facing`. A unit without new state gets main's line back as it is.
 fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], reply: String) -> R<String> {
     let m = &s.units[i];
-    if s.six.is_empty() || !bot_sim::fire6::settles(m) {
+    let structures: Vec<usize> = bot_sim::alternating_turns::hex_attacks().iter().filter(|a| a.attacker == i && a.x6().kind != 0).map(|a| a.w_idx).collect();
+    if d.x6().sequence.iter().any(|&rank| rank != 0) {
+        return Err("explicit roll order cannot be submitted on FIRE".into());
+    }
+    if s.six.is_empty() || !(bot_sim::fire6::settles(m) || bot_sim::area6::armed(m) || m.weapons[..m.num_weapons as usize].iter().any(|w|bot_sim::arrow6::launcher(w.wtype))) && structures.is_empty() {
         return Ok(reply);
     }
     let eq = |w: usize| map.get(w).copied().flatten().map(|e| e.to_string()).ok_or_else(|| format!("MegaMek gave no equipment number for weapon {w}"));
@@ -766,6 +1195,16 @@ fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], re
             levels.push(format!("{}:{}", eq(w)?, x.level));
         }
     }
+    // An admitted launch uses the same solution calculator as the host. A policy
+    // may withhold unsafe fire. The external bin remains on the private BIN row.
+    let mut launches=vec![];
+    for o in bot_sim::artillery_plan::arrows(&s.b, &s.units, d) {
+        launches.push(format!("{}:{}:{}:{}:{}",eq(o.mount)?,o.aim.x,o.aim.y,o.spotter.map_or(-1,|k|s.ids[k]),u8::from(o.second)));
+        bins.push(format!("{}:{}",eq(o.mount)?,bin_at(o.bin as u8)?));
+    }
+    let reply=if !launches.is_empty() && reply.starts_with("PASS\t") {
+        format!("FIRE\t{}\t{}\t-1\t-",s.ids[i],d.torso_twist)
+    } else { reply };
     // Main's line: the fixed fields, then pairs of a name and a list, which Java takes from the end in any order.
     let tokens: Vec<&str> = reply.split('\t').collect();
     let cut = tokens.iter().position(|t| matches!(*t, "SPOT" | "SINGLE" | "AIM" | "BIN" | "XHEX")).unwrap_or(tokens.len());
@@ -783,10 +1222,17 @@ fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], re
         }
     }
     for p in pairs.iter_mut().filter(|p| p.0 == "XHEX" && p.1.split(':').count() == 5) {
-        p.1 += ":0";
+        // Java's 1 is any structure in the hex, a bridge too.
+        let at = structures.iter().any(|&w| eq(w).is_ok_and(|e| p.1.split(':').next() == Some(e.as_str())));
+        p.1 += if at { ":1" } else { ":0" };
+        let spotter = bot_sim::alternating_turns::hex_attacks().iter().filter(|a| a.attacker == i && a.x6().spotter != 0)
+            .find(|a| eq(a.w_idx).is_ok_and(|e| p.1.split(':').next() == Some(e.as_str()))).map(|a| usize::from(a.x6().spotter) - 1);
+        if let Some(k) = spotter {
+            p.1 += &format!(":{}", s.ids[k]);
+        }
     }
     let mut six = vec![];
-    for (key, list) in [("k", rates), ("l", levels)] {
+    for (key, list) in [("k", rates), ("l", levels), ("a",launches)] {
         if !list.is_empty() {
             six.push(format!("{key}={}", list.join(",")));
         }
@@ -799,6 +1245,15 @@ fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], re
     if bot_sim::quad6::has_turret(m) && m.x6().turret_locked == 0 {
         six.push(format!("q={}", d.x6().turret));
     }
+    if bot_sim::mek_turrets::independent(m) {
+        let mut turns = Vec::new();
+        for w in 0..m.num_weapons as usize {
+            if fired >> w & 1 != 0 && bot_sim::mek_turrets::mounted(m, w) && !bot_sim::mek_turrets::locked(m, w) {
+                turns.push(format!("{}:{}", eq(w)?, bot_sim::mek_turrets::ordered(m, d, w)));
+            }
+        }
+        if !turns.is_empty() { six.push(format!("t={}", turns.join(","))); }
+    }
     for (key, list) in pairs {
         out.extend([key, list]);
     }
@@ -808,8 +1263,82 @@ fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], re
     Ok(out.join("\t"))
 }
 
-/// The last field of a MOVE answer: `V6 u=1;w=<1 lance, 2 spikes>`, or nothing. `c` and `f` (entries into buildings) are wave 2.
-fn wire6_move(mv: &MoveCandidate) -> String {
+/// The entries into buildings that fail on purpose (Core p.133), as Java counts them: bit = letter of the route. The simulator
+/// counts entries (`RunPath::fails`). Climbing is indexed separately by hex entered.
+fn wire6_failing(s: &Snap, i: usize, mv: &MoveCandidate) -> R<u64> {
+    let fails = mv.run_path.fails() & !u16::from(wire6_edge_failure(s, i, mv));
+    if fails == 0 {
+        return Ok(0);
+    }
+    let m = &s.units[i];
+    let on = if m.walk_on == 0 { *m } else {
+        let (mut u, e) = bot_sim::map_entry::at_origin_beside(&s.b, m, mv, &s.units).ok_or("missing entry hex")?;
+        bot_sim::bldhit6::put(&mut u, (e, bot_sim::bldmove6::edge_stand(&s.b, e, mv)));
+        u
+    };
+    let steps = bot_sim::bldmove6::stages(&s.b, &on, mv);
+    let (raw, back) = mv.run_path.fields();
+    // `S` and its turns stand before the steps (`routes`).
+    let (first, lead) = if mv.attempt_stand { (2u32, 1 + turns(on.facing, (raw & 7) as u8 % 6).len()) } else { (0, 0) };
+    let (mut known, mut mask) = (0u16, 0u64);
+    for x in &steps {
+        let Some(k) = x.entry.filter(|&k| k < 16 && fails >> k & 1 != 0) else { continue };
+        // The letter of the step is the last one that begins at its MP or before it.
+        // A tripod's turn of several facings is as many letters (`wire6_path`).
+        let last = u32::from(x.slot).min(u32::from(bot_sim::movement::RunPath::MAX_MP) - 1);
+        let letters = lead + (first..=last).map(|n| match raw >> (2 * n) & 3 {
+            0 => 0,
+            2 | 3 if back >> n & 1 == 0 => mv.run_path.turn_size(n) as usize,
+            _ => 1,
+        }).sum::<usize>();
+        if letters == 0 || letters > 63 {
+            return Err("a failed entry that no letter of the route shows".into());
+        }
+        known |= 1 << k;
+        mask |= 1 << (letters - 1);
+    }
+    // The entry hex of a walk onto the map is no letter.
+    if known == fails { Ok(mask) } else { Err("a failed entry that the route does not show".into()) }
+}
+
+/// DEPLOY precedes the first letter, so it has its own failure bit.
+fn wire6_edge_failure(s: &Snap, i: usize, mv: &MoveCandidate) -> bool {
+    let m = &s.units[i];
+    mv.run_path.fails() & 1 != 0 && m.walk_on != 0
+        && bot_sim::map_entry::at_origin(&s.b, m, mv).is_some_and(|(_, e)|
+            bot_sim::bldmove6::forced_edge(&s.b, e, mv))
+}
+
+/// Core pp.53, 132–134. Java checks the surface after each translation.
+/// A jump sets climb mode once, before START_JUMP, even on deployment.
+fn wire6_surfaces(s: &Snap, i: usize, mv: &MoveCandidate, parts: &mut Vec<String>) -> R<()> {
+    let mut m = s.units[i];
+    if mv.mode == MoveMode::Stationary { return Ok(()); }
+    let target = mv.run_path.attack().map(|(_, t)| s.units.get(t)
+        .map(|u| u.x6().stand).ok_or("missing physical target")).transpose()?;
+    if mv.mode == MoveMode::Jump {
+        // For DFA the candidate ends at the approach hex. Java adds the target last.
+        let stand = target.unwrap_or(mv.x6().stand);
+        if stand != 0 { parts.push(format!("j={stand}")); }
+        return Ok(());
+    }
+    if m.walk_on != 0 {
+        let (mut at, e) = bot_sim::map_entry::at_origin_beside(&s.b, &m, mv, &s.units).ok_or("missing entry hex")?;
+        let stand = bot_sim::bldmove6::edge_stand(&s.b, e, mv);
+        if stand != 0 { parts.push(format!("e={stand}")); }
+        if wire6_edge_failure(s, i, mv) { parts.push("a=1".into()); }
+        bot_sim::bldhit6::put(&mut at, (e, stand));
+        m = at;
+    }
+    let floors: String = bot_sim::bldmove6::stages(&s.b, &m, mv).iter().map(|x| x.stand)
+        .chain(target).map(|v| char::from(b'0' + v)).collect();
+    if floors.bytes().any(|v| v != b'0') { parts.push(format!("g={floors}")); }
+    Ok(())
+}
+
+/// Optional V6 MOVE field. Equipment choices precede the surface and entry
+/// fields documented in WIRE.md. The deliberate failure mask is hexadecimal.
+fn wire6_move(s: &Snap, i: usize, mv: &MoveCandidate) -> R<String> {
     let x = *mv.x6();
     let mut parts = vec![];
     if x.unjam {
@@ -818,29 +1347,37 @@ fn wire6_move(mv: &MoveCandidate) -> String {
     if x.charge_weapon != 0 {
         parts.push(format!("w={}", x.charge_weapon));
     }
-    if parts.is_empty() { String::new() } else { format!("\tV6 {}", parts.join(";")) }
+    if s.b.has_bld() {
+        if mv.run_path.careful() { parts.push("c=1".into()); }
+        wire6_surfaces(s, i, mv, &mut parts)?;
+        let fails = wire6_failing(s, i, mv)?;
+        if fails != 0 {
+            parts.push(format!("f={fails:x}"));
+        }
+    }
+    Ok(if parts.is_empty() { String::new() } else { format!("\tV6 {}", parts.join(";")) })
 }
 
 /// The route of a quad's move with a lateral shift (Core p.238): Q forward left, W forward right, Z back left, X back right.
 /// `None` for every other move. In `RunPath` a shift is a turn whose own bit of the second field is set; a backward one has
 /// the next MP's bit too.
 fn wire6_path(m: &Mech, mv: &MoveCandidate) -> Option<String> {
-    if !m.is_quad() {
+    if !m.is_quad() && !m.is_tripod() {
         return None;
     }
-    let [raw, back, ..] = run_path_fields(mv)[..] else { return None };
+    let (raw, back) = mv.run_path.fields();
     let code = |k: u32| raw >> (2 * k) & 3;
     let first = if mv.attempt_stand { 2 } else { 0 };
-    if !(first..32).any(|k| code(k) >= 2 && back >> k & 1 == 1) {
+    if !m.is_tripod() && !(first..u32::from(bot_sim::movement::RunPath::MAX_MP)).any(|k| code(k) >= 2 && back >> k & 1 == 1) {
         return None;
     }
     let mut s = if mv.attempt_stand { format!("S{}", turns(m.facing, (raw & 7) as u8 % 6)) } else { String::new() };
-    for k in first..32 {
+    for k in first..u32::from(bot_sim::movement::RunPath::MAX_MP) {
         let (marked, rear) = (back >> k & 1 == 1, back >> (k + 1) & 1 == 1);
         match (code(k), marked) {
             (1, backward) => s.push(if backward { 'B' } else { 'F' }),
-            (2, false) => s.push('L'),
-            (3, false) => s.push('R'),
+            (2, false) => for _ in 0..mv.run_path.turn_size(k) {s.push('L')},
+            (3, false) => for _ in 0..mv.run_path.turn_size(k) {s.push('R')},
             (2, true) => s.push(if rear { 'Z' } else { 'Q' }),
             (3, true) => s.push(if rear { 'X' } else { 'W' }),
             _ => {}
@@ -854,6 +1391,9 @@ fn wire6_path(m: &Mech, mv: &MoveCandidate) -> Option<String> {
 fn wire6_strike(s: &Snap, roster: &[Mech], choice: PhysicalDeclaration, marked: bool) -> Option<R<String>> {
     let a = roster.get(choice.attacker_idx)?;
     let x = *choice.x6();
+    if x.toward != 0 {
+        return Some(wire6_raze(s, a, choice, marked));
+    }
     // Biped kicks use the same named leg and proof on both wires.
     if s.six.is_empty() || !a.is_quad() && (choice.kind == PhysicalKind::Kick || x == bot_sim::x6::PhysicalX6::NONE) {
         return None;
@@ -898,6 +1438,49 @@ fn wire6_strike(s: &Snap, roster: &[Mech], choice: PhysicalDeclaration, marked: 
         }
         _ => None,
     }
+}
+
+/// The PHYS answer for an attack on a structure: its hex `x,y` stands in the place of the target's id. It hits by itself, so no
+/// target number follows.
+fn wire6_raze(s: &Snap, a: &Mech, choice: PhysicalDeclaration, marked: bool) -> R<String> {
+    let (hex, kind) = wire6_blow(&s.b, a, choice, marked)?;
+    Ok(format!("PHYS\t{}\t{},{}\t{kind}\t{}\t{}", s.ids[choice.attacker_idx], hex.x, hex.y, choice.physical_twist, u8::from(marked)))
+}
+
+/// The hex of the structure and the name of the blow, or why it cannot be made. The game runner `play` asks this too.
+fn wire6_blow(board: &Board, a: &Mech, choice: PhysicalDeclaration, marked: bool) -> R<(Coord, String)> {
+    let points = |d: &PhysicalDeclaration| bot_sim::bldhit6::points(board, a, d);
+    let hex = choice.x6().structure(a.pos).ok_or("no direction to the structure")?;
+    if points(&choice).is_none() {
+        return Err("the attack on the structure cannot be made".into());
+    }
+    if marked && matches!(choice.kind, PhysicalKind::Kick | PhysicalKind::MuleKick) {
+        return Err("a kick cannot change the torso twist".into());
+    }
+    let free = |fired: [bool; 2]| fired.iter().position(|f| !f).ok_or("no leg can kick");
+    let on = if choice.x6().active { "On" } else { "" };
+    let kind = match choice.kind {
+        // A quad's front legs stand in the arm places.
+        PhysicalKind::Kick if a.is_quad() => ["KickLeft", "KickRight"][free(a.arm_fired_this_turn)?].to_string(),
+        PhysicalKind::Kick => {
+            let named = choice.x6().leg;
+            let can = |leg: u8| {
+                let mut d = choice;
+                d.x6_mut().leg = leg;
+                (named == 0 || named == leg) && points(&d).is_some()
+            };
+            if can(1) { "KickLeft" } else if can(2) { "KickRight" } else { return Err("no leg can kick".into()) }.to_string()
+        }
+        PhysicalKind::MuleKick => ["MuleLeft", "MuleRight"][free(a.leg_fired_this_turn)?].to_string(),
+        PhysicalKind::PunchLeft => "PunchLeft".to_string(),
+        PhysicalKind::PunchRight => "PunchRight".to_string(),
+        PhysicalKind::PunchBoth => "PunchBoth".to_string(),
+        PhysicalKind::MeleeLeft => format!("WeaponLeft{on}"),
+        PhysicalKind::MeleeRight => format!("WeaponRight{on}"),
+        PhysicalKind::Club => "FoundClub".to_string(),
+        _ => return Err("an attack that no structure takes".into()),
+    };
+    Ok((hex, kind))
 }
 
 // ---- requests of the v6 wire alone: the bot decides in `bot_turn::switches` and `bot_turn::tag` ----
@@ -1023,7 +1606,7 @@ fn wire6_tag(s: &Snap) -> R<String> {
     let Some(d) = shot.filter(|d| pool.contains(&d.unit)) else { return pass(pool[0]) };
     let reversed = d.posture == bot_sim::combat::ARMS_REVERSED;
     // A turret turned with TAG has no form on the wire.
-    if d.weapons == 0 && d.posture == 0 || !reversed && !(-1..=1).contains(&d.posture) {
+    if d.weapons == 0 && d.posture == 0 || !reversed && s.units[d.unit].twist_limit(d.posture)!=d.posture {
         return pass(d.unit);
     }
     let me = &s.units[d.unit];
@@ -1064,7 +1647,66 @@ mod wire6_checks {
         wire6_unit(m, EquipmentSwitches::NONE, &fields(row))
     }
 
+    #[test]
+    fn mek_c_effects_require_a_capable_wire() {
+        let mut m = unit(|_| {});
+        let row = "emp1=1,1,0,0,3,2,1";
+        if !bot_sim::mek_c::enabled() {
+            assert!(read(&mut m, row).is_err());
+            return;
+        }
+        read(&mut m, row).unwrap();
+        assert_eq!(bot_sim::mek_c::fire_mod(&m), 4);
+        assert!(m.x6().status().taser_heat);
+        assert!(read(&mut m, "emp1=1,0,0,0,0,2,1").is_err());
+        // Four turns, which a taser gives only to an IndustrialMek, come under the row's second version.
+        assert!(read(&mut m, "emp1=0,0,0,4,0,0,0").is_err() && read(&mut m, "emp1=0,0,0,0,4,2,1").is_err());
+        read(&mut m, "emp2=0,0,0,4,0,0,0").unwrap();
+        assert_eq!(m.x6().status().taser_lock, 4);
+        read(&mut m, "emp2=1,1,0,3,4,2,1").unwrap();
+        let s = m.x6().status();
+        assert_eq!((s.taser_lock, s.taser_turns, s.taser_penalty), (3, 4, 2));
+        assert!(read(&mut m, "emp2=0,0,0,5,0,0,0").is_err());
+        read(&mut m, row).unwrap();
+        assert!(read(&mut m, "w@4.0.pulse=1").is_err());
+        m.weapons[0].wtype = bot_sim::mech::WeaponType::Tsemp;
+        assert!(read(&mut m, "w@4.0.pulse=2").is_err());
+        read(&mut m, "emp_version=1\tw@4.0.pulse=2").unwrap();
+        assert!(!m.weapon_ready(0));
+        bot_sim::mek_c::next_round(&mut m);
+        assert!(m.weapon_ready(0));
+        m.weapons[0].wtype = bot_sim::mech::WeaponType::TsempOneShot;
+        read(&mut m, "emp_version=1\tw@4.0.spent=1").unwrap();
+        bot_sim::mek_c::next_round(&mut m);
+        assert!(!m.weapon_ready(0));
+        assert!(read(&mut m, "emp_version=1\tw@4.0.pulse=2").is_err());
+    }
+
+    #[test]
+    fn mek_a_read_the_two_shutdown_causes_and_deferred_events() {
+        let mut m = unit(|x| { x.set_industrial(true); x.set_drive(bot_sim::industrial::ICE); });
+        read(&mut m, "stalled=1\tstall_new=1\tthermal_shutdown=1\tindustrial_crit=1\tlevels_fallen=2\twater_entry=1\twater_due=1").unwrap();
+        let x = m.x6();
+        assert!(m.shutdown && x.stalled() && x.stall_new() && x.thermal_shutdown());
+        assert!(x.industrial_crit() && x.levels_fallen() == 2 && x.water_entry() && x.water_due());
+        assert!(read(&mut unit(|_| {}), "stalled=1").is_err());
+        assert!(read(&mut unit(|x| x.set_industrial(true)), "water_due=2").is_err());
+    }
+
+    #[test]
+    fn mek_a_individual_sink_switch_overrides_the_bulk_order() {
+        let mut m = unit(|x| x.set_compact_sinks(true));
+        m.double_heat_sinks = false;
+        m.active_heat_sinks = 9;
+        m.crits[LOC_LA][0] = CritSlot::CompactPair;
+        m.crit_counts[LOC_LA] = 1;
+        read(&mut m, "sinks_off=1\tsink_slots_off=0,0,0,0,1,0,0,0").unwrap();
+        assert_eq!(m.sink_cooling(), 8);
+        assert!(read(&mut m, "sink_slots_off=0,0,0,0,4096,0,0,0").is_err());
+    }
+
     include!("wire27_checks.rs");
+    include!("bld_agree.rs");
     include!("wire26_checks.rs");
     include!("wire25_checks.rs");
     include!("wire6_review.rs");
@@ -1163,6 +1805,7 @@ mod wire6_checks {
         assert_eq!(take("PDECL\t7\t8\tWeaponLeftPunchOn\t0\t0"), both("PDECL 7 8 WeaponLeftPunch 0 0", "PDECL 1 1 0"));
         assert_eq!(take("PDECL\t7\t8\tMuleRight\t0\t0"), both("PDECL 7 8 MuleRight 0 0", "PDECL 1 0 2"));
         assert_eq!(take("PDECL\t7\t8\tPunchLeft\t0\t0"), mains);
+        assert_eq!(take("PDECL\t7\t1,0\tPunchLeft\t0\t0"), both("PDECL 7 7 PunchLeft 0 0", "PDECL 1 0 0 1,0"));
         // Main's SIDE, of a deployment, has two fields; v6's chosen sight line four.
         assert_eq!(take("SIDE\t1"), mains);
         assert_eq!(take("SIDE\t7\t8\t3,4;3,5"), both("", "SIDE 7 8 3,4;3,5"));
@@ -1175,8 +1818,284 @@ mod wire6_checks {
 
     fn snap(kind: &str, units: Vec<Mech>, meta: &[&str], six: &[&str]) -> Snap {
         let ids = (0..units.len() as i32).map(|i| 7 + i).collect();
-        Snap { kind: kind.into(), policy: "queen".into(), round: 1, quiet: 0, limit: None, actor: 0, b: Board::new_flat(8, 8), units, ids,
+        Snap { contacts: vec![], targets: None, kind: kind.into(), policy: "queen".into(), round: 1, quiet: 0, limit: None, actor: 0, b: Board::new_flat(8, 8), units, ids,
             meta: meta.iter().map(|r| fields(r)).collect(), six: six.iter().map(|r| fields(r)).collect() }
+    }
+
+    /// A LAM in fighter form is a contact. A Mek with fewer guns than it stayed behind its hill for good, whatever the fighter had left.
+    #[test]
+    fn a_crippled_contact_is_not_hidden_from() {
+        let mut units = pair(|_| {});
+        units[1].team = 0;
+        units[1].id = 1;
+        let mut s = snap("MOVE", units, &[], &[]);
+        for y in 0..8 { s.b.get_mut(Coord::new(5, y)).elevation = 5; }
+        let end = |x, y, facing| MoveCandidate { dest: Coord::new(x, y), facing, mode: MoveMode::Stationary, hexes_moved: 0, mp_spent: 0, heat: 0,
+            attempt_stand: false, end_prone: false, entered_water: false, run_path: Default::default(), boost: 0, x6: Default::default() };
+        let (open, hidden) = (end(3, 6, 0), end(7, 3, 5));
+        let ours: u32 = s.units.iter().map(|m| u32::from(m.total_armor()) + u32::from(m.total_internal())).sum();
+        for (points, hides) in [("0".to_string(), true), ((2 * ours).to_string(), true), ((ours / 10).to_string(), false)] {
+            let row = format!("CONTACT\t3\t1\t3\t3\t1\t20:6:12:18\t{points}");
+            s.contacts = vec![mixed_contact(&s.b, &row.split('\t').collect::<Vec<_>>()).unwrap()];
+            let score = |m| contact_score(&s, m, None, loss_weight(&s));
+            assert_eq!(score(&hidden) < score(&open), hides, "{points} of {ours}");
+        }
+    }
+
+    #[test]
+    fn public_action_rows_distinguish_an_empty_packet_from_a_filtered_order() {
+        let mut s = snap("FIRE", pair(|_| {}), &["PHASE\t1\t1\t0\t1", "USED\t0\t1", "POOL\t7",
+            "TURNS\t1\t0", "DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1"], &[]);
+        let seen = |s: &Snap| capture(s).unwrap().shots[0].x6().public_action;
+        assert!(!seen(&s));
+        s.meta.push(fields("XACT1\t8"));
+        assert!(seen(&s));
+        s.meta.pop();
+        s.meta.push(fields("MIXED_GAME\t1"));
+        assert!(seen(&s)); // rc2 named the actor but lost the LRM row
+        s.meta[4] = fields("DECL\t8\t0\t7\t4:0\t-1\t-\t-\t-\t-1");
+        s.meta.push(fields("XACT1\t8\t105\t7\t2"));
+        let d = capture(&s).unwrap().shots[0];
+        assert_eq!((d.weapon_mask, d.x6().outside_target, d.x6().outside_mod), (1, 1, 2));
+        s.meta.push(fields("XACT1\t8"));
+        assert!(capture(&s).is_err());
+    }
+
+    #[test]
+    fn a_public_arrow_launch_at_a_hex_keeps_our_turn() {
+        for mixed in [false, true] {
+            let mut s = snap("FIRE", pair(|_| {}), &["PHASE\t1\t1\t0\t1", "USED\t0\t1", "POOL\t7",
+                "TURNS\t1\t0", "DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1", "XACT1\t8"], &[]);
+            if mixed { s.meta.push(fields("MIXED_GAME\t1")); }
+            s.six.push(fields("IVNOW\t1\t8\t4:0"));
+            let d = capture(&s).unwrap().shots[0];
+            assert_eq!((d.x6().launches, d.x6().public_action), (1, false));
+            s.meta[4] = fields("DECL\t8\t1\t-1\t-\t-1\t-\t-\t-\t-1");
+            assert!(capture(&s).is_err());
+        }
+    }
+
+    #[test]
+    fn cannon_hex_bin_round_trip() {
+        use bot_sim::mech::{WeaponType::SniperCannon, LOC_LT};
+        let mut units = pair(|_| {});
+        let a = &mut units[1];
+        a.team = 0;
+        a.id = 1;
+        a.facing = 0;
+        a.gunnery = 4;
+        a.weapons[0].wtype = SniperCannon;
+        a.num_ammo = 0;
+        a.crit_counts[LOC_LT] = 0;
+        a.add_ammo(SniperCannon, LOC_LT, 2);
+        let s = snap("FIRE", units, &["PHASE\t1\t1\t0\t0", "USED\t1\t0", "POOL\t7",
+            "DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1", "XHEX\t8\t4:0\t3\t0\t0\t0",
+            "OWNBIN\t8\t4:0\t2:1"], &[]);
+        let c = capture(&s).unwrap();
+        assert_eq!(c.hex[0].x6().bin, 0); // public record never carries a private bin
+        let mut roster = s.units.clone();
+        let binding = phase_history::bind_public(&s.b, &roster, c.public()).unwrap();
+        let imported = phase_history::import_public(&s.b, &mut roster, &binding, c.public()).unwrap();
+        assert!(phase_history::restore_own_bins(&imported,&roster,&c.own).is_err());
+        let own = phase_history::restore_own_bins_with_hex(&imported, &roster, &c.own, &c.own_hex).unwrap();
+        let mut changed=s;
+        changed.meta.last_mut().unwrap()[3]="2:0".into();
+        let next=capture(&changed).unwrap();
+        assert_eq!(next.own,c.own);
+        assert_ne!(next.own_hex,c.own_hex);
+        assert_eq!(own.hex_attacks()[0].x6().bin, 2);
+        assert_eq!(own.declared()[0].bin[0], bot_sim::combat::BIN_AUTO);
+    }
+
+    #[test]
+    fn cannon_hex_indirect_binding_is_not_dropped() {
+        let mut six=vec![];
+        let mut meta=vec![];
+        let row=["XHEX","7","4:0","3","2","0","0","0","I","8"];
+        assert!(wire6_take(&row,&mut meta,&mut six).unwrap());
+        assert_eq!(meta[0],fields("XHEX\t7\t4:0\t3\t2\t0\t0"));
+        assert_eq!(six[0],fields("XHEX\t7\t4:0\t0\tI\t8"));
+    }
+
+    #[test]
+    fn cannon_turret_hex_uses_posture() {
+        let mut units=pair(|_| {});
+        let m=&mut units[0];
+        m.pos=Coord::new(2,4);
+        m.facing=0;
+        m.weapons[0].wtype=bot_sim::mech::WeaponType::ThumperCannon;
+        m.weapons[0].loc=bot_sim::mech::LOC_RT as u8;
+        m.add_ammo(bot_sim::mech::WeaponType::ThumperCannon,bot_sim::mech::LOC_LT,1);
+        m.x6_mut().entity_kind=QUAD;
+        m.x6_mut().mounts[0].flags |= MOUNT_QUAD_TURRET;
+        let mut s=snap("FIRE",units,&[], &["WIRE6\t2","DECL6\t7\tq=1"]);
+        let mut d=[WeaponDeclaration::hold(0)];
+        let mut h=[bot_sim::fire_smoke::HexAttack{attacker:0,w_idx:0,hex:Coord::new(6,4),twist:0,secondary:false,x6:Default::default()}];
+        wire6_declared(&s,&mut d,&mut h).unwrap();
+        assert_eq!((d[0].torso_twist,h[0].twist),(0,9));
+        let ok=|a:&Mech|bot_sim::fire_smoke::hex_to_hit(&s.b,a,0,h[0].hex,h[0].twist,false).is_some();
+        let mut m=s.units[0];
+        assert!(ok(&m));
+        m.x6_mut().turret_locked=1;
+        assert!(!ok(&m));
+        m.x6_mut().mounts[0].flags=0;
+        assert!(!ok(&m));
+        s.six[1]=fields("DECL6\t7\tq=6");
+        assert!(wire6_declared(&s,&mut d,&mut h).is_err());
+    }
+
+    #[test]
+    fn cannon_opponent_hex_survives_both_snapshots_and_both_release_roles() {
+        // Council caches these settings on first use. Give the test a fresh
+        // process with main()'s release values, never mutate parallel tests.
+        if std::env::var_os("CANNON_ROLE_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","bridge::wire6_checks::cannon_opponent_hex_survives_both_snapshots_and_both_release_roles",
+                       "--test-threads=1"])
+                .env("CANNON_ROLE_CHILD","1").env("BOT_THREADS","1")
+                .env("BOT_COUNCIL_FIRE_ROUNDS","1").env("BOT_COUNCIL_FIRE_LEAF","1")
+                .env("BOT_COUNCIL_MODEL","1").env("BOT_COUNCIL_FIRE_SEEDS","8")
+                .env("BOT_COUNCIL_CHEAP_OTHERS","1").env("BOT_FIRE_MARGIN","0.05")
+                .output().unwrap();
+            assert!(status.status.success());
+            return;
+        }
+        // Core pp.62,70,183: no search for a replacement spotter.
+        use bot_sim::mech::{EngineType,LOC_LT,LOC_RT,WeaponType};
+        let mut a = Mech::new_empty(1,1,0,"Sniper",80,1000,false,EngineType::Standard,false,4,0,20,
+            [40;11],[true;2],[true;2]);
+        a.add_weapon(WeaponType::SniperCannon, LOC_RT, false);
+        a.add_ammo(WeaponType::SniperCannon, LOC_LT, 1);
+        a.pos = Coord::new(6,14);
+        let mut t = Mech::from_template(0,0,0);
+        t.pos = Coord::new(6,10);
+        let mut spot = Mech::from_template(2,1,0);
+        spot.pos = Coord::new(6,7);
+        spot.facing = 3;
+        let mut s = snap("FIRE",vec![t,a,spot],&["PHASE\t12\t1\t0\t1","TURNS\t1\t0\t1",
+            "USED\t0\t1","POOL\t7","DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1"],&["WIRE6\t2"]);
+        s.b = Board::new_flat(16,20);
+        s.b.get_mut(Coord::new(6,12)).elevation=5;
+        let row = ["XHEX","8","3:0","6","10","0","0","0","I","9"];
+        assert!(wire6_take(&row,&mut s.meta,&mut s.six).unwrap());
+        let read = |s:&Snap| -> R<_> {
+            let earlier=capture(s)?;
+            let binding=phase_history::bind_public(&s.b,&s.units,earlier.public())?;
+            let now=capture(s)?;
+            let mut units=s.units.clone();
+            let imported=phase_history::import_public(&s.b,&mut units,&binding,now.public())?;
+            let prefix=phase_history::restore_own_bins(&imported,&units,&now.own)?;
+            Ok((PublicState { board:s.b.clone(), mechs:units, order:vec![], focus:[Some(2),None] },prefix))
+        };
+        let (state,p)=read(&s).unwrap();
+        assert_eq!(p.hex_attacks()[0].x6().spotter,3);
+        for role in [12,17] {
+            let (_,shot)=crate::bot_turn::proposal(&state,&p,0,role,415).unwrap();
+            assert_eq!(shot.attacker_idx,0);
+        }
+        s.b.get_mut(Coord::new(6,12)).elevation=0;
+        assert!(read(&s).is_err());
+        s.b.get_mut(Coord::new(6,12)).elevation=5;
+        s.six.pop();
+        assert!(read(&s).is_err());
+    }
+
+    #[test]
+    fn r4_pre_cut_turret_bytes() {
+        // Literal BOT-FA01/X6, q=2, chassis byte 0 on the hex.
+        let bytes: &[u8] = &[
+            66,79,84,45,70,65,48,49,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+            1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,
+            0,0,0,0,0,0,1,0,255,1,0,0,0,0,0,0,0,0,0,0,0,255,
+            255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,
+            255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,0,0,1,0,1,
+            0,0,2,0,2,0,88,54,5,0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,2,1,0,2,
+        ];
+        use crate::private_action::{decode, Context};
+        let c=Context{identity:[1;32],round:1,ordinal:0,side:0};
+        let (d,e)=decode(c,bytes).unwrap();
+        assert_eq!((d.posture(),e.hex[0].twist,e.hex[0].x6().bin),(10,10,1));
+    }
+
+    #[test]
+    fn r4_typed_xspot_and_roll_sequence_are_recognised() {
+        let mut meta=vec![];
+        let mut six=vec![];
+        let row=["XSPOT","7","H","clear","6","10"];
+        assert!(wire6_take(&row,&mut meta,&mut six).unwrap());
+        let mut s=snap("FIRE",pair(|_|{}),&[],&["WIRE6\t2","DECL6\t7\to=4:0,5:0"]);
+        let mut d=WeaponDeclaration::hold(0);
+        d.weapon_mask=3;
+        d.target_idx=1;
+        wire6_declared(&s,&mut [d],&mut []).unwrap();
+        s.six[1]=fields("DECL6\t7\to=4:0,4:0");
+        assert!(wire6_declared(&s,&mut [d],&mut []).is_err());
+    }
+
+    #[test]
+    fn r4_private_record_keeps_type_order_and_both_lines() {
+        use crate::private_action::{decode,encode,Context,Extras};
+        use bot_sim::target6::Target;
+        let c=Context {identity:[2;32],round:2,ordinal:1,side:1};
+        let mut d=WeaponDeclaration::hold(0);
+        d.target_idx=1;
+        d.weapon_mask=1;
+        d.x6_mut().sequence[..2].copy_from_slice(&[2,1]);
+        let at=Coord::new(6,10);
+        let h=bot_sim::fire_smoke::HexAttack{attacker:0,w_idx:1,hex:at,twist:0,secondary:false,
+            x6:HexAttackX6{spotter:3,line:1,spot_line:2,ignite:true,..Default::default()}};
+        for t in [Target::Clear(at),Target::Ignite(at),Target::Unknown,Target::Unit(1)] {
+            let e=Extras{hex:vec![h],tree:false,standalone:Some(t)};
+            let record=encode(c,&d,&e).unwrap();
+            assert_eq!(decode(c,&record),Ok((d,e)));
+            assert!(decode(c,&record[..record.len()-1]).is_err());
+        }
+    }
+
+    #[test]
+    fn r4_two_snapshots_bind_standalone_hex_and_shot() {
+        use bot_sim::mech::{EngineType,LOC_LT,LOC_RT,WeaponType};
+        use bot_sim::target6::Target;
+        let mut a=Mech::new_empty(1,1,0,"Sniper",80,1000,false,EngineType::Standard,false,4,0,20,
+            [40;11],[true;2],[true;2]);
+        a.add_weapon(WeaponType::SniperCannon,LOC_RT,false);
+        a.add_ammo(WeaponType::SniperCannon,LOC_LT,1);
+        a.pos=Coord::new(6,14);
+        let mut t=Mech::from_template(0,0,0);
+        t.pos=Coord::new(6,10);
+        let mut spot=Mech::from_template(2,1,0);
+        spot.pos=Coord::new(6,7);
+        let view=|kind:&str| {
+            let mut s=snap("FIRE",vec![t,a,spot],&["PHASE\t12\t1\t0\t1","TURNS\t1\t1\t0",
+                "USED\t0\t2","POOL\t7","DECL\t9\t0\t-1\t-\t-1\t-\t-\t-\t-1",
+                "DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1"],&["WIRE6\t2","DECL6\t8\to=3:0"]);
+            s.b=Board::new_flat(16,20);
+            s.b.get_mut(Coord::new(6,12)).elevation=5;
+            for row in [&["XSPOT","9","H",kind,"6","10"][..],
+                        &["XHEX","8","3:0","6","10","0","0","0","I","9","0","0"][..]] {
+                assert!(wire6_take(row,&mut s.meta,&mut s.six).unwrap());
+            }
+            s
+        };
+        let first=view("clear");
+        let one=capture(&first).unwrap();
+        let key=phase_history::bind_public(&first.b,&first.units,one.public()).unwrap();
+        let mut second=view("clear");
+        let two=capture(&second).unwrap();
+        let p=phase_history::import_public(&second.b,&mut second.units,&key,two.public()).unwrap();
+        assert_eq!(p.standalone_spotters(),&[(2,Target::Clear(t.pos))]);
+        assert_eq!(p.declared()[1].x6().sequence[0],1);
+        assert_eq!(p.hex_attacks()[0].binding().unwrap().spotter,2);
+        phase_history::with_prefix(&second.b,&p,|| {
+            let saved=crate::private_action::Extras::committed(2);
+            assert_eq!(saved.standalone,Some(Target::Clear(t.pos)));
+            assert_eq!(phase_history::capture_prefix(&second.units,0).standalone_spotters(),p.standalone_spotters());
+        });
+        let mut stale=view("ignite");
+        let other=capture(&stale).unwrap();
+        assert!(phase_history::import_public(&stale.b,&mut stale.units,&key,other.public()).is_err());
     }
 
     fn pair(make: fn(&mut MechX6)) -> Vec<Mech> {
@@ -1232,7 +2151,7 @@ mod wire6_checks {
         let mut shots = vec![WeaponDeclaration::hold(0)];
         wire6_declared(&s, &mut shots, &mut []).unwrap();
         assert!(shots[0] == WeaponDeclaration::hold(0) && shots[0].x6_empty());
-        assert_eq!(wire6_struck(&s, 0, &s.units[0]), PhysicalX6::NONE);
+        assert_eq!(wire6_struck(&s, 0, &s.units[0]), Ok(PhysicalX6::NONE));
     }
 
     #[test]
@@ -1247,7 +2166,7 @@ mod wire6_checks {
         // Weapon 1 fired at the hex: its level is that shot's, and the volley keeps only what weapon 0 fired.
         assert_eq!((x.shots[0], x.level[1], x.charge_mask, x.charge_named, x.turret), (5, 0, 2, true, 3));
         assert_eq!((hex[0].x6().shots, hex[0].x6().level), (0, 2));
-        assert_eq!(wire6_struck(&s, 0, &s.units[0]), PhysicalX6 { active: true, ..PhysicalX6::NONE });
+        assert_eq!(wire6_struck(&s, 0, &s.units[0]), Ok(PhysicalX6 { active: true, ..PhysicalX6::NONE }));
         for bad in ["DECL6\t7\tk=4:0:7", "DECL6\t7\tl=4:0:4", "DECL6\t7\tq=6", "DECL6\t7\tz=4:0", "DECL6\t9\tq=1", "XHEX\t7\t4:0\t1"] {
             assert!(wire6_declared(&snap("FIRE", pair(|_| {}), &[], &["WIRE6\t2", bad]), &mut [d], &mut []).is_err(), "{bad}");
         }
@@ -1271,7 +2190,8 @@ mod wire6_checks {
     fn a_move_names_its_unjam_and_a_quad_its_shifts() {
         let mut mv = MoveCandidate { dest: Coord::new(1, 1), facing: 0, mode: MoveMode::Walk, hexes_moved: 0, mp_spent: 0, heat: 1,
             attempt_stand: false, end_prone: false, entered_water: false, run_path: Default::default(), boost: 0, x6: Default::default() };
-        assert_eq!(wire6_move(&mv), "");
+        let s = snap("MOVE", pair(|_| {}), &[], &[]);
+        assert_eq!(wire6_move(&s, 0, &mv), Ok(String::new()));
         let mut quad = unit(|x| x.entity_kind = QUAD);
         quad.pos = Coord::new(4, 4);
         assert_eq!(wire6_path(&quad, &mv), None);
@@ -1286,7 +2206,7 @@ mod wire6_checks {
         }
         mv.x6_mut().unjam = true;
         mv.x6_mut().charge_weapon = 2;
-        assert_eq!(wire6_move(&mv), "\tV6 u=1;w=2");
+        assert_eq!(wire6_move(&s, 0, &mv), Ok("\tV6 u=1;w=2".into()));
     }
 
     /// STEP in, the answer out, as text. A coolant pod is always ordered or not ordered at the Heat step; a roster of
@@ -1317,8 +2237,113 @@ mod wire6_checks {
         assert!(ask(false, &["POOL\t7"], &["WIRE6\t2"]).is_err());
     }
 
+    /// An Arrow IV launcher in the game switches the TAG step on, and nothing else does.
+    #[test]
+    fn only_an_arrow_game_has_the_tag_step() {
+        for gun in [None, Some(bot_sim::mech::WeaponType::ClanArrowIV), Some(bot_sim::mech::WeaponType::LongTomCannon)] {
+            let mut ms = pair(|_| {});
+            if let Some(gun) = gun { ms[1].weapons[0].wtype = gun; }
+            let mut s = snap("MOVE", ms, &[], &["WIRE6\t2", "X6\t7\t2", "X6\t8\t2"]);
+            wire6_read(&mut s).unwrap();
+            assert_eq!(s.b.switches.on(bot_sim::equipment_switches::TAG_STEP), gun == Some(bot_sim::mech::WeaponType::ClanArrowIV));
+        }
+    }
+
+    #[test]
+    fn four_targets_round_trip_through_the_public_record() {
+        let mut ms = vec![unit(|_|{}); 5];
+        ms[1].team = 1;
+        ms[1].num_weapons = 4;
+        ms[1].crit_counts[LOC_LT] = 4;
+        for w in 0..4 { ms[1].crits[LOC_LT][w] = CritSlot::Weapon(w as u8); }
+        let s = snap("FIRE",ms,&["PHASE\t9\t1\t0\t1","USED\t0\t1","POOL\t7",
+            "DECL\t8\t0\t7\t2:0\tT1:9,10,11\t2:1;2:2;2:3\t-\t-\t-1"],&[]);
+        let h = capture(&s).unwrap();
+        let d = &h.shots[0];
+        assert!(d.valid_groups(5));
+        assert_eq!(d.groups(&s.units).iter().map(|g| (g.0,g.1)).collect::<Vec<_>>(),
+                   vec![(0,1),(2,2),(3,4),(4,8)]);
+        let reply = fire_line(&s, &s.units[1], 1, d, &[Some(1),Some(2),Some(3),Some(4)], &[]).unwrap();
+        assert_eq!(reply,"FIRE\t8\t0\t7\t1\t9\t2\t10\t3\t11\t4");
+    }
+
+    #[test]
+    fn four_targets_round_trip_through_the_private_record() {
+        use crate::private_action::{decode, encode, Context, Extras};
+        let c = Context { identity: [1; 32], round: 1, ordinal: 0, side: 0 };
+        let mut d = WeaponDeclaration { target_idx: 1, weapon_mask: 1, secondary_target_idx: Some(2),
+            secondary_weapon_mask: 14, ..WeaponDeclaration::hold(0) };
+        d.set_extra(2, 2, 3);
+        d.set_extra(3, 3, 4);
+        let data = encode(c, &d, &Extras::default()).unwrap();
+        assert_eq!(decode(c, &data), Ok((d, Extras::default())));
+        assert!(decode(c, &data[..data.len()-1]).is_err());
+    }
+
+    /// Core p.121: the unit that the bots plan with has no wind inside a building, and has it on the roof.
+    #[test]
+    fn wind_stops_at_the_wall_of_the_request() {
+        for (stand, wind) in [(bot_sim::bld6::INSIDE, 0), (bot_sim::bld6::ROOF, 1)] {
+            let mut s = snap("MOVE", pair(|_| {}), &["WEATHER\t0\t0\t0\t0\t1\t0\t0\tC1\t1\t0"], &["WIRE6\t2", "X6\t7\t2\twind_psr=1", "X6\t8\t2\twind_psr=1"]);
+            if !s.b.switches.on(bot_sim::equipment_switches::STRUCTURES) { return; }
+            s.units[0].x6_mut().stand = stand;
+            read_items(&mut s).unwrap();
+            wire6_read(&mut s).unwrap();
+            assert_eq!((s.units[0].weather_psr(), s.units[0].in_wind(), s.units[1].weather_psr()), (wind, wind == 1, 1));
+        }
+    }
+
+    #[test]
+    fn weather_suffix_keeps_the_hosts_numbers() {
+        for (row,wind,extreme) in [
+            ("WEATHER\t0\t0\t0\t0\t1\t0\t1\tC1\t1\t0",true,0),
+            ("WEATHER\t0\t0\t0\t0\t0\t4\t1\tC1\t0\t-2",false,-2),
+            ("WEATHER\t0\t0\t0\t0\t0\t-6\t0\tC1\t0\t3",false,3),
+        ] {
+            let mut s = snap("MOVE",pair(|_|{}),&[row],&[]);
+            read_items(&mut s).unwrap();
+            for m in s.units {
+                assert_eq!((m.weather.core_wind,m.weather.extreme,m.weather.cooling),(wind,extreme,-2*extreme));
+                assert_eq!(m.weather.shots,[0;4]);
+            }
+        }
+    }
+
     /// The private record of a declaration: main's bytes for a record of release 0.1.3, and a tail that brings the rates, the
     /// turret and the hex shot's bin and level back.
+    #[test]
+    fn mek_b_record_offsets_and_wide_masks() {
+        use crate::private_action::{decode, encode, Context, Extras};
+        let c = Context { identity: [1; 32], round: 1, ordinal: 0, side: 0 };
+        let mut d = WeaponDeclaration::hold(0);
+        d.target_idx = 1;
+        d.weapon_mask = 1;
+        let mut old = b"BOT-FA01".to_vec();
+        old.extend([1; 32]);
+        old.extend(1u32.to_le_bytes());
+        old.extend([0; 5]);
+        old.extend([0, 1, 0, 255]);
+        old.extend(1u32.to_le_bytes());
+        old.extend([0; 8]);
+        old.extend([bot_sim::combat::AIM_NONE; 20]);
+        old.extend([bot_sim::combat::BIN_AUTO; 20]);
+        old.extend([0; 3]);
+        assert_eq!(decode(c, &old), Ok((d, Extras::default())));
+        if !bot_sim::mek_b_records::wide() {
+            assert_eq!(encode(c, &d, &Extras::default()).unwrap(), old);
+            return;
+        }
+        d.weapon_mask |= 1 << 27;
+        d.single_mask |= 1 << 27;
+        d.bin[27] = 15;
+        bot_sim::spotter_plan::set_named(&mut d, Some(5));
+        d.x6_mut().level[27] = 2;
+        let bytes = encode(c, &d, &Extras::default()).unwrap();
+        assert!(bytes.starts_with(b"BOT-FA02"));
+        assert_eq!(decode(c, &bytes), Ok((d, Extras::default())));
+        assert!(decode(c, &bytes[..bytes.len() - 1]).is_err());
+    }
+
     #[test]
     fn a_private_record_carries_the_records() {
         use crate::private_action::{decode, encode, Context, Extras};
@@ -1333,13 +2358,568 @@ mod wire6_checks {
             r.shots[0] = 5;
             r.turret = 2;
         }
-        let shot = bot_sim::fire_smoke::HexAttack { attacker: 0, w_idx: 1, hex: Coord::new(2, 2), secondary: false, twist: 0,
-            x6: HexAttackX6 { bin: 1, shots: 0, level: 2 } };
-        let e = Extras { hex: vec![shot], tree: false, standalone: false };
+        let shot = bot_sim::fire_smoke::HexAttack { attacker: 0, w_idx: 1, hex: Coord::new(2, 2), secondary: false, twist: x.posture(),
+            x6: HexAttackX6 { bin: 1, shots: 0, level: 2, ..Default::default() } };
+        let e = Extras { hex: vec![shot], tree: false, standalone: None };
         let bytes = encode(c, &x, &e).unwrap();
-        assert_eq!(bytes.len(), plain.len() + 8 + 2 + 2 * bot_sim::mech::MAX_WEAPONS + 6 + 3);
-        assert_eq!(decode(c, &bytes), Ok((x, e)));
+        assert_eq!(bytes.len(), plain.len() + 8 + 2 + 2 * bot_sim::mek_b_records::weapons() + 6 + 3);
+        assert_eq!(decode(c, &bytes), Ok((x, e.clone())));
+        let mut spotted = e.clone();
+        spotted.hex[0].x6_mut().spotter = 3;
+        let roundtrip = encode(c, &x, &spotted).unwrap();
+        assert_eq!(decode(c, &roundtrip), Ok((x, spotted)));
         assert!(decode(c, &bytes[..bytes.len() - 1]).is_err());
+        // A shot at a structure: one byte more for each shot, behind the bytes of a shot at the hex, which have none.
+        for kind in [bot_sim::bldfire6::AT_BUILDING, bot_sim::bldfire6::AT_BRIDGE] {
+            let mut at = e.clone();
+            at.hex[0].x6_mut().kind = kind;
+            let long = encode(c, &x, &at).unwrap();
+            assert_eq!((&long[..bytes.len()], &long[bytes.len()..]), (&bytes[..], &[kind][..]));
+            assert_eq!(decode(c, &long), Ok((x, at)));
+        }
+        assert!(decode(c, &[&bytes[..], &[3]].concat()).is_err(), "no such kind");
+    }
+
+    // ---- structures ----
+
+    fn board(switches: u32, buildings: &[(i16, i16, u8)]) -> Board {
+        let mut b = Board::new_flat(8, 8);
+        b.switches = EquipmentSwitches::of(switches);
+        for &(x, y, class) in buildings {
+            b.get_mut(Coord::new(x, y)).building_class = class;
+        }
+        b
+    }
+
+    fn rows(text: &[&str]) -> Vec<Vec<String>> {
+        text.iter().map(|r| fields(r)).collect()
+    }
+
+    const HOUSE: &str = "BLD\t1\t1 0 3 0 1 0 0 0 0";
+    const BRIDGES: [&str; 3] = ["BLD\t1\t4 4 3 2 0 2 0 0 0 9", "BLD\t1\t4 5 3 2 0 2 0 0 0", "SPAN\t1\t0\t4,4;4,5;4,6\t4,6"];
+
+    /// Decision 5 of WAVE2.md: structures are read under STRUCTURES alone; otherwise the request is refused.
+    #[test]
+    fn structures_are_read_under_their_switch_or_refused() {
+        use bot_sim::equipment_switches::STRUCTURES;
+        let all = [&[HOUSE][..], &BRIDGES[..]].concat();
+        for &row in &all {
+            let e = wire6_lay(&rows(&[row]), &mut board(0, &[(1, 0, 2)])).unwrap_err();
+            assert!(e.contains("not played"), "{row}: {e}");
+        }
+        let mut b = board(STRUCTURES, &[(1, 0, 2)]);
+        wire6_lay(&rows(&all), &mut b).unwrap();
+        assert_eq!(bot_sim::bldwire6::rows(&b), all, "the rows come back");
+        assert!(b.has_bld());
+        // Without rows a board stays release 0.1.3's, with the switch too, and so does the building of its HEX row.
+        for six in [vec![], vec!["WIRE6\t2"]] {
+            let mut b = board(STRUCTURES, &[(1, 0, 2)]);
+            wire6_lay(&rows(&six), &mut b).unwrap();
+            assert!(!b.has_records() && b.get(Coord::new(1, 0)).building_class == 2);
+        }
+    }
+
+    /// Both the live reader and the file reader require the structure switch.
+    #[test]
+    fn the_live_bot_requires_the_structure_switch() {
+        use bot_sim::equipment_switches::STRUCTURES;
+        for switches in [0, STRUCTURES] {
+            for set in [vec!["WIRE6\t2", HOUSE], vec!["WIRE6\t2", HOUSE, BRIDGES[0], BRIDGES[1], BRIDGES[2]]] {
+                assert_eq!(wire6_board(&rows(&set), &mut board(switches, &[(1, 0, 2)])).is_ok(), switches == STRUCTURES);
+            }
+            assert_eq!(wire6_board(&rows(&BRIDGES), &mut board(switches, &[])).is_ok(), switches != 0);
+            let mut b = board(switches, &[]);
+            assert!(wire6_board(&rows(&["WIRE6\t2"]), &mut b).is_ok() && !b.has_records());
+        }
+    }
+
+    #[test]
+    fn last_collapse_keeps_the_paid_movement_window_only() {
+        use bot_sim::equipment_switches::STRUCTURES;
+        let mut s = built("MOVE", (1, 2), "", &[]);
+        let at = s.units[0].pos;
+        let six = rows(&["WIRE6\t2"]);
+        let b = board(STRUCTURES, &[]);
+        assert!(!wire6_continuation(&b, &six, at, 0, "MOVE"));
+        assert!(!wire6_continuation(&b, &[], at, 2, "MOVE"));
+        assert!(!wire6_continuation(&b, &six, at, 2, "FIRE"));
+        assert!(!wire6_continuation(&board(STRUCTURES, &[(1, 0, 2)]), &six, at, 2, "MOVE"),
+            "a surviving HEX building without its BLD is not a last collapse");
+        assert!(!wire6_continuation(&board(0, &[]), &six, at, 2, "MOVE"));
+        assert!(!b.has_records());
+        // Core p.133: the last building fell. No BLD row or invented obstacle.
+        let row = fields("WINDOW\t7\t1\t1\t2\t0\t0");
+        read_window(&b, &six, "MOVE", 7, &mut s.units[0], &row).unwrap();
+        assert!(bot_sim::bldwire6::rows(&b).is_empty());
+        assert!(!b.has_bld());
+        let m = s.units[0];
+        assert_eq!((m.mwin.unwrap().paid, m.move_mode, m.hexes_moved, m.movement_heat), (2, MoveMode::Walk, 1, 1));
+        assert!(read_window(&b, &six, "MOVE", 8, &mut m.clone(), &row).is_err());
+        let plain = board(0, &[]);
+        assert!(read_window(&plain, &[], "MOVE", 7, &mut m.clone(), &row).is_err());
+        let mut down = m;
+        down.prone = true;
+        read_window(&plain, &[], "MOVE", 7, &mut down, &row).unwrap();
+        assert!(!plain.has_bld(), "p.51: an ordinary fall needs no table");
+        let mut menu = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&b, &s.units, 0, x, &mut menu));
+        assert!(menu.iter().any(|mv| mv.mp_spent == 2 && routes(&b, &s.units, 0, mv) == ["H"]));
+        assert!(menu.iter().any(|mv| mv.mp_spent == 3 && routes(&b, &s.units, 0, mv) == ["F"]));
+    }
+
+    #[test]
+    fn a_level_two_bridge_has_two_routes_for_a_standing_mek() {
+        use bot_sim::bld6::{DECK, UNDER};
+        // p.53: LOS 2 fits below a Level 2 deck. The deck costs 1+2 MP,
+        // the ground underneath 1. The same F must select different levels.
+        let mut s = built("MOVE", (4, 6), "", &[]);
+        wire6_read(&mut s).unwrap();
+        let mut menu = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&s.b, &s.units, 0, x, &mut menu));
+        for (stand, mp, field) in [(UNDER, 1, "g=4"), (DECK, 3, "g=3")] {
+            let mv = menu.iter().find(|mv| mv.dest == Coord::new(4, 5) && mv.mode == MoveMode::Walk
+                && mv.x6().stand == stand && mv.facing == 0 && mv.mp_spent == mp && !mv.end_prone).unwrap();
+            assert_eq!(routes(&s.b, &s.units, 0, mv), ["F"]);
+            let mut parts = vec![];
+            wire6_surfaces(&s, 0, mv, &mut parts).unwrap();
+            assert_eq!(parts, [field]);
+            let mut wrong = *mv;
+            wrong.x6_mut().stand = if stand == UNDER { DECK } else { UNDER };
+            assert!(routes(&s.b, &s.units, 0, &wrong).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_roof_walk_never_turns_into_ground_entry() {
+        use bot_sim::bld6::{ROOF, INSIDE};
+        let mut s = built("MOVE", (1, 1), "\tstand=2", &[]);
+        let here = Coord::new(1, 1);
+        *s.b.bld_mut(here) = s.b.bld(Coord::new(1, 0));
+        s.b.get_mut(here).building_class = 2;
+        wire6_read(&mut s).unwrap();
+        let mut menu = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&s.b, &s.units, 0, x, &mut menu));
+        let mut mv = *menu.iter().find(|mv| mv.dest == Coord::new(1, 0) && mv.mode == MoveMode::Walk
+            && mv.mp_spent == 1 && !mv.end_prone).expect("p.134: 1 MP along the roof");
+        assert_eq!(mv.x6().stand, ROOF);
+        assert_eq!(routes(&s.b, &s.units, 0, &mv), ["F"]);
+        let mut parts = vec![];
+        wire6_surfaces(&s, 0, &mv, &mut parts).unwrap();
+        assert_eq!(parts, ["g=2"]);
+        mv.x6_mut().stand = INSIDE;
+        assert!(routes(&s.b, &s.units, 0, &mv).is_empty());
+    }
+
+    #[test]
+    fn a_jump_uses_roofs_and_cannot_leave_through_a_structure() {
+        use bot_sim::bld6::*;
+        let mut s = built("MOVE", (4, 6), "", &[]);
+        fn wire6_jump_level(b: &Board, m: &Mech, mv: &MoveCandidate, at: Coord) -> Option<i32> {
+            let flat = if mv.x6().stand == UNDER {
+                bot_sim::bldmove6::jump_board_under(b, m, mv.dest)?
+            } else {
+                bot_sim::bldmove6::jump_board(b, m)?
+            };
+            Some(i32::from(flat.get(at).floor_elevation()))
+        }
+        let m = &mut s.units[0];
+        let deck = Coord::new(4, 5);
+        let mut mv = MoveCandidate { mode: MoveMode::Jump, dest: deck, facing: 0, hexes_moved: 1, mp_spent: 1,
+            attempt_stand: false, end_prone: false, entered_water: false, heat: 3, boost: 0,
+            run_path: Default::default(), x6: Default::default() };
+        mv.x6_mut().stand = DECK;
+        assert_eq!(wire6_jump_level(&s.b, m, &mv, deck), Some(2));
+        mv.x6_mut().stand = UNDER;
+        assert_eq!(wire6_jump_level(&s.b, m, &mv, deck), Some(0));
+        let house = Coord::new(1, 0);
+        assert_eq!(wire6_jump_level(&s.b, m, &mv, house), Some(1));
+        s.b.bld_mut(house).class = CIVILIAN;
+        assert_eq!(wire6_jump_level(&s.b, m, &mv, house), Some(0));
+        // p.132: no structure, including a bridge, as the first hex from inside.
+        stand_on(m, INSIDE);
+        assert_eq!(wire6_jump_level(&s.b, m, &mv, deck), None);
+        assert!(jump_routes(&s.b, &s.units, 0, &mv, 3).is_empty());
+    }
+
+    #[test]
+    fn half_a_structure_is_refused() {
+        use bot_sim::equipment_switches::STRUCTURES;
+        let read = |text: &[&str], hex: &[(i16, i16, u8)]| wire6_lay(&rows(text), &mut board(STRUCTURES, hex));
+        assert!(read(&[HOUSE], &[(1, 0, 2), (3, 0, 2)]).is_err(), "a building of the HEX row without BLD");
+        assert!(read(&[HOUSE], &[]).is_err(), "BLD without a building");
+        assert!(read(&[HOUSE, HOUSE], &[(1, 0, 2)]).is_err(), "twice");
+        assert!(read(&BRIDGES[..2], &[]).is_err(), "a bridge without its span");
+        assert!(read(&[BRIDGES[0], BRIDGES[2]], &[]).is_err(), "a hex of the span without a bridge");
+        for bad in ["BLD\t1\t9 0 3 0 1 0 0 0 0", "BLD\t1\t1 0 7 0 1 0 0 0 0", "BLD\t1\t1 0 3 0 99 0 0 0 0", "BLD\t1\t1 0 3 0 1 0 0 0 0 9", "BLD\t2\t1 0 3 0 1 0 0 0 0", "BLD"] {
+            assert!(read(&[bad], &[(1, 0, 2)]).is_err(), "{bad}");
+        }
+        for bad in ["SPAN\t1\t1\t4,4\t", "SPAN\t1\t0\t\t", "SPAN\t1\t0\t4,4\t4,5", "SPAN\t1\t0\t9,9\t9,9"] {
+            assert!(read(&[bad], &[]).is_err(), "{bad}");
+        }
+        assert!(read(&["BLD\t1\t4 4 3 2 0 0 0 0 0", "SPAN\t1\t0\t4,4\t"], &[]).is_err(), "a bridge on the ground");
+    }
+
+    #[test]
+    fn paved_roads_and_jungle_have_their_switches() {
+        use bot_sim::equipment_switches::{AVALANCHE, ROADS};
+        let text = rows(&["WIRE6\t2", "PAVED\t1\t1\t9", "JUNGLE\t3\t3"]);
+        let read = |switches: u32| {
+            let mut b = board(switches, &[]);
+            b.get_mut(Coord::new(1, 1)).road = true;
+            b.get_mut(Coord::new(2, 2)).road = true;
+            wire6_lay(&text, &mut b).unwrap();
+            b
+        };
+        assert!(!read(0).has_records(), "as release 0.1.3");
+        let b = read(ROADS);
+        assert_eq!([(1, 1), (2, 2), (5, 5)].map(|(x, y)| b.site(Coord::new(x, y)).exits), [9, 0, 0], "a dirt road has no row");
+        assert!(!b.is_jungle(Coord::new(3, 3)) && read(AVALANCHE).is_jungle(Coord::new(3, 3)));
+        assert!(wire6_lay(&rows(&["PAVED\t1\t1\t9"]), &mut board(ROADS, &[])).is_err(), "no road there");
+        assert!(wire6_lay(&rows(&["PAVED\t1"]), &mut board(ROADS, &[])).is_err());
+    }
+
+    /// A request with structures: unit 7 beside or in the house or at the bridge, unit 8 far away.
+    fn built(kind: &str, at: (i16, i16), stand: &str, more: &[&str]) -> Snap {
+        let mut units = pair(|_| {});
+        (units[0].pos, units[0].facing) = (Coord::new(at.0, at.1), 0);
+        units[1].pos = Coord::new(6, 6);
+        let own = format!("X6\t7\t2{stand}");
+        let six = [&["WIRE6\t2", own.as_str(), "X6\t8\t2", HOUSE][..], &BRIDGES[..], more].concat();
+        let mut s = snap(kind, units, &[], &six);
+        s.b = board(bot_sim::equipment_switches::STRUCTURES, &[(1, 0, 2)]);
+        wire6_lay(&s.six, &mut s.b).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_unit_stands_where_its_row_says() {
+        use bot_sim::bld6::{DECK, GROUND, INSIDE, ROOF, UNDER};
+        for (at, stand, want) in [((1, 1), "", GROUND), ((1, 0), "\tstand=1", INSIDE), ((1, 0), "\tstand=2", ROOF), ((4, 4), "\tstand=3", DECK), ((4, 4), "\tstand=4", UNDER)] {
+            let mut s = built("FIRE", at, stand, &[]);
+            wire6_read(&mut s).unwrap();
+            assert_eq!((s.units[0].x6().stand, s.units[0].x6_empty()), (want, want == GROUND));
+        }
+        for (at, stand) in [((1, 1), "\tstand=1"), ((1, 0), ""), ((1, 0), "\tstand=3"), ((4, 4), "\tstand=2"), ((1, 0), "\tstand=9")] {
+            assert!(wire6_read(&mut built("FIRE", at, stand, &[])).is_err(), "{at:?} {stand}");
+        }
+        // Two units in one hex: on the deck and under it, not both on it.
+        let s = built("FIRE", (4, 4), "\tstand=3", &[]);
+        let three = rows(&["X6\t7\t2\tstand=3", "X6\t8\t2\tstand=4", "X6\t9\t2\tstand=3"]);
+        assert!(wire6_apart(&three, &s.b, Coord::new(4, 4), 7, 8) && !wire6_apart(&three, &s.b, Coord::new(4, 4), 7, 9));
+        assert!(!wire6_apart(&three, &board(0, &[]), Coord::new(4, 4), 7, 8), "one place on a plain board");
+    }
+
+    /// Java names the hex of the structure, the simulator the direction to it: read, and written back as it came.
+    #[test]
+    fn a_physical_attack_on_a_structure_comes_back_as_its_hex() {
+        for (kind, leg) in [("KickLeft", 1), ("KickRight", 2)] {
+            let line = format!("PDECL\t7\t1,0\t{kind}\t0\t0");
+            let (mut meta, mut six) = (vec![], vec![]);
+            assert!(wire6_take(&line.split('\t').collect::<Vec<_>>(), &mut meta, &mut six).unwrap());
+            assert_eq!(meta, rows(&[format!("PDECL\t7\t7\t{kind}\t0\t0").as_str()]));
+            let mut s = built("PHYS", (1, 1), "", &[]);
+            wire6_read(&mut s).unwrap();
+            s.six.extend(six);
+            let x = wire6_struck(&s, 0, &s.units[0]).unwrap();
+            assert_eq!((x.toward, x.leg), (1, leg));
+            let d = PhysicalDeclaration { attacker_idx: 0, target_idx: 0, kind: PhysicalKind::Kick, physical_twist: 0, table: bot_sim::combat::PhysTable::Full, x6: x };
+            assert_eq!(wire6_strike(&s, &s.units, d, false), Some(Ok(line.replace("PDECL", "PHYS"))));
+        }
+        for bad in ["PDECL\t0\t0\t0\t5,5", "PDECL\t0\t0\t0\t1,2", "PDECL\t0\t0\t0\t1"] {
+            let s = built("PHYS", (1, 1), "", &[bad]);
+            assert!(wire6_struck(&s, 0, &s.units[0]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_shot_at_a_structure_has_its_kind() {
+        let s = built("FIRE", (1, 1), "", &["XHEX\t7\t4:0\t1"]);
+        for (x, y, kind) in [(1, 0, Some(bot_sim::bldfire6::AT_BUILDING)), (4, 4, Some(bot_sim::bldfire6::AT_BRIDGE)), (5, 5, None)] {
+            let mut hex = [bot_sim::fire_smoke::HexAttack { attacker: 0, w_idx: 0, hex: Coord::new(x, y), secondary: false, twist: 0, x6: Default::default() }];
+            let read = wire6_declared(&s, &mut [], &mut hex);
+            assert_eq!(read.ok().map(|_| hex[0].x6().kind), kind);
+        }
+    }
+
+    /// p.133: entries that fail on purpose, by the letter of the route; careful entry.
+    #[test]
+    fn a_move_into_a_building_names_its_failed_entry() {
+        let mut s = built("MOVE", (1, 2), "", &[]);
+        wire6_read(&mut s).unwrap();
+        // The template is a light 'Mech, and a Medium building lets in medium ones and heavier (pp.132-133).
+        s.units[0].tonnage = 50;
+        let mut out = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&s.b, &s.units, 0, x, &mut out));
+        let failed: Vec<_> = out.iter().filter(|c| c.dest == Coord::new(1, 0) && c.run_path.fails() != 0).collect();
+        assert!(!failed.is_empty(), "p.133");
+        assert!(failed.iter().any(|c| c.run_path.fails().count_ones() == 1));
+        for mv in failed {
+            let route = &routes(&s.b, &s.units, 0, mv)[0];
+            let mask = wire6_failing(&s, 0, mv).unwrap();
+            // One letter for each failed entry: with 8 MP a path can leave the building and enter it again.
+            assert_eq!(mask.count_ones(), mv.run_path.fails().count_ones(), "{route} {mask:x}");
+            assert!((0..64).filter(|k| mask >> k & 1 != 0).all(|k| matches!(route.as_bytes()[k], b'F' | b'B')), "{route} {mask:x}");
+            let fields = wire6_move(&s, 0, mv).unwrap();
+            {
+                assert!(fields.starts_with("\tV6 g=") && fields.ends_with(&format!(";f={mask:x}")));
+            }
+        }
+        let mut careful = *out.iter().find(|c| c.run_path.fails() == 0 && c.dest == Coord::new(1, 1)).unwrap();
+        careful.run_path = careful.run_path.with_care();
+        assert_eq!(wire6_move(&s, 0, &careful), Ok({ "\tV6 c=1" }.to_string()));
+    }
+
+    #[test]
+    fn a_walk_on_can_fail_the_entry_before_the_first_route_letter() {
+        let mut s = built("MOVE", (1, 2), "", &[]);
+        wire6_read(&mut s).unwrap();
+        s.units[0].walk_on = 1; // north edge
+        s.units[0].tonnage = 50;
+        let mut menu = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&s.b, &s.units, 0, x, &mut menu));
+        let mv = menu.iter().find(|c| c.dest == Coord::new(1, 0) && c.hexes_moved == 1
+            && c.run_path.fails() == 1 && !c.end_prone).expect("forced entry at the edge");
+        assert_eq!(routes(&s.b, &s.units, 0, mv), [format!("E1.0.{}:", mv.facing)]);
+        assert_eq!(wire6_failing(&s, 0, mv), Ok(0));
+        let mut parts = vec![];
+        wire6_surfaces(&s, 0, mv, &mut parts).unwrap();
+        assert_eq!(parts, ["e=1", "a=1"]);
+        assert_eq!(wire6_move(&s, 0, mv).unwrap(), "\tV6 e=1;a=1");
+    }
+
+    #[test]
+    fn paths_to_both_faces_of_the_same_bridge() {
+        use bot_sim::bld6::{DECK, UNDER};
+        let mut s = built("MOVE", (4, 6), "", &[]);
+        wire6_read(&mut s).unwrap();
+        let mut menu = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&s.b, &s.units, 0, x, &mut menu));
+        for (stand, tag) in [(DECK, "3"), (UNDER, "4")] {
+            let step = menu.iter().find(|c| c.dest == Coord::new(4, 5) && c.hexes_moved == 1
+                && c.mode == MoveMode::Walk && c.x6().stand == stand && c.facing == 0).expect("adjacent crossing");
+            assert_eq!(routes(&s.b, &s.units, 0, step), ["F"]);
+            let mut parts = vec![];
+            wire6_surfaces(&s, 0, step, &mut parts).unwrap();
+            assert_eq!(parts, [format!("g={tag}")]);
+            let jump = MoveCandidate { mode: MoveMode::Jump, run_path: Default::default(), ..*step };
+            parts.clear();
+            wire6_surfaces(&s, 0, &jump, &mut parts).unwrap();
+            assert_eq!(parts, [format!("j={tag}")]);
+        }
+    }
+
+    #[test]
+    fn a_displaced_dfa_target_keeps_the_original_order_until_landing() {
+        let mut units = pair(|_| {});
+        units[0].moved_this_turn = true;
+        units[0].move_mode = MoveMode::Jump;
+        units[0].facing = 0;
+        units[1].id = 1;
+        let mut s = snap("FIRE", units, &["CDORDER\t1\t7\t8\t1\t3\t1\t0"], &[]);
+        let wait = s.units[0].pos;
+        for physical in [true, false] {
+            s.units[0].charge = None;
+            read_charge_orders(&s.b, &s.ids, &s.meta, &mut s.units, physical).unwrap();
+        }
+        assert_eq!(s.units[0].charge.unwrap().target_pos, Coord::new(1, 0));
+        bot_sim::charge_dfa::settle_before_physical(&mut s.b, &mut s.units, &mut bot_sim::rng::Rng::new(1));
+        assert_eq!(s.units[0].pos, wait);
+        // It fails in the Physical Attack Phase; until then it is in the air (ruling of 28 December 2026).
+        assert!(bot_sim::charge_dfa::airborne(&s.units[0]));
+    }
+
+    #[test]
+    fn a_standing_window_needs_a_paid_v6_move_even_without_bld_rows() {
+        use bot_sim::equipment_switches::STRUCTURES;
+        let attempt = |bit, version, paid, prone| {
+            let mut m = unit(|_| {});
+            m.prone = prone;
+            let six = if version { rows(&["WIRE6\t2"]) } else { vec![] };
+            read_window(&board(bit, &[]), &six, "MOVE", 7, &mut m,
+                &fields(&format!("WINDOW\t7\t1\t2\t{paid}\t0\t1"))).map(|_| m.mwin.unwrap().paid)
+        };
+        assert_eq!(attempt(STRUCTURES, true, 3, false), Ok(3));
+        assert!(attempt(STRUCTURES, true, 0, false).is_err());
+        assert!(attempt(0, true, 3, false).is_err());
+        assert!(attempt(STRUCTURES, false, 3, false).is_err());
+        assert_eq!(attempt(0, false, 3, true), Ok(3));
+        // A standing continuation must not erase the XXL walking heat from the equipment reader.
+        let mut m = unit(|_| {});
+        m.engine_type = bot_sim::mech::EngineType::XXL;
+        let six = rows(&["WIRE6\t2"]);
+        let window = fields("WINDOW\t7\t1\t2\t3\t0\t1");
+        let b = board(STRUCTURES, &[]);
+        assert!(read_window(&b, &six, "FIRE", 7, &mut m, &window).is_err());
+        read_window(&b, &six, "MOVE", 7, &mut m, &window).unwrap();
+        assert_eq!(m.movement_heat, 4);
+    }
+
+    /// p.133: a unit that still stands after its entry brought the building down may end its move there, or drop there.
+    #[test]
+    fn a_move_that_goes_on_after_a_collapse_may_end_in_place() {
+        let mut s = built("MOVE", (1, 2), "", &[]);
+        wire6_read(&mut s).unwrap();
+        let m = &mut s.units[0];
+        (m.move_mode, m.hexes_moved, m.movement_heat, m.moved_this_turn) = (MoveMode::Walk, 2, 1, true);
+        m.mwin = Some(bot_sim::move_window::MoveWindow { paid: 3, backward: false, entered: 0 });
+        let (pos, facing) = (m.pos, m.facing);
+        let mut out = vec![];
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&s.b, &s.units, 0, x, &mut out));
+        let stop = *out.iter().find(|c| c.mp_spent == 3 && !c.end_prone).expect("the stop");
+        assert_eq!((stop.dest, stop.facing, stop.mode), (pos, facing, MoveMode::Walk));
+        assert_eq!(routes(&s.b, &s.units, 0, &stop), ["H"]);
+        assert_eq!(wire6_move(&s, 0, &stop), Ok(String::new()));
+        let drop = MoveCandidate { mp_spent: 4, end_prone: true, ..stop };
+        assert_eq!(routes(&s.b, &s.units, 0, &drop), ["P"]);
+        assert!(out.len() > 1, "it may also go on");
+        for mv in &out {
+            assert!(!routes(&s.b, &s.units, 0, mv).is_empty(), "{mv:?}");
+        }
+        // A new snapshot may have no BLD rows left. It must still offer
+        // the same stop, drop, and paths with the remaining MP.
+        let plain = board(bot_sim::equipment_switches::STRUCTURES, &[]);
+        assert!(!plain.has_records());
+        bot_sim::movement::with_scratch(|x| bot_sim::movement::enumerate_moves(&plain, &s.units, 0, x, &mut out));
+        assert!(out.iter().any(|c| !c.end_prone && c.mp_spent == 3 && !c.attempt_stand));
+        assert!(out.iter().all(|c| !c.attempt_stand));
+        assert_eq!(routes(&plain, &s.units, 0, &stop), ["H"]);
+        assert_eq!(routes(&plain, &s.units, 0, &drop), ["P"]);
+        // A legacy request still has no such window.
+        assert!(routes(&board(0, &[]), &s.units, 0, &stop).is_empty());
+    }
+
+    /// Main's records with either header stay as they are, byte for byte, and artillery's marked forms return whole in both widths.
+    #[test]
+    fn private_records_of_both_widths_and_every_form() {
+        use crate::private_action::{decode, encode, Context, Extras};
+        use bot_sim::target6::Target;
+        let wide = bot_sim::mek_b_records::wide();
+        if !wide {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["private_records_of_both_widths_and_every_form", "--test-threads=1"]).env("BOT_MEK_B_WIDE", "1").output().unwrap();
+            assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+        }
+        let c = Context { identity: [7; 32], round: 3, ordinal: 2, side: 1 };
+        // Main's bytes, written out: a volley on a named spotter, a turned quad turret, a charge and a shot at a hex.
+        let main_bytes = |wide: bool, tail: bool| {
+            let n = if wide { 28 } else { 20 };
+            let mut b = if wide { b"BOT-FA02".to_vec() } else { b"BOT-FA01".to_vec() };
+            b.extend([7; 32]);
+            b.extend(3u32.to_le_bytes());
+            b.extend(2u32.to_le_bytes());
+            b.extend([1, 0, 1, 0, 255]);
+            b.extend(5u32.to_le_bytes());
+            b.extend(0u32.to_le_bytes());
+            b.extend((4u32 | if wide { 0 } else { 3 << 24 }).to_le_bytes());
+            if wide { b.push(3); }
+            let mut aim = vec![bot_sim::combat::AIM_NONE; n];
+            let mut bin = vec![bot_sim::combat::BIN_AUTO; n];
+            (aim[0], bin[2]) = (4, 1);
+            b.extend(aim);
+            b.extend(bin);
+            b.extend([0, 0, 1]);
+            b.extend([0, 1, 0, 0, 9, 0, 11, 0]);
+            // A wide record holds its spotter in the equipment record, so main writes the tail behind it.
+            if tail || wide {
+                let (mut shots, mut level) = (vec![0; n], vec![0; n]);
+                if tail { (shots[2], level[0]) = (3, 2); }
+                b.extend(b"X6");
+                b.extend(shots);
+                b.extend(level);
+                b.extend(if tail { 16u32 } else { 0 }.to_le_bytes());
+                b.extend(if tail { [1, 2, 6, 0, 1] } else { [0; 5] });
+            }
+            b
+        };
+        for (old, tail) in [(false, false), (false, true), (true, false), (true, true)] {
+            let bytes = main_bytes(old, tail);
+            if old && !wide {
+                assert!(decode(c, &bytes).is_err());
+                continue;
+            }
+            let (d, e) = decode(c, &bytes).unwrap();
+            assert_eq!((d.weapon_mask, d.single_mask & 0xffffff, d.bin[2], d.aim[0]), (5, 4, 1, 4));
+            assert_eq!(bot_sim::spotter_plan::named(&d), Some(2));
+            assert_eq!((d.x6().launches, d.x6().saturation, e.standalone), (0, 0, None));
+            assert_eq!(e.hex[0].twist, d.posture());
+            if tail { assert_eq!((d.x6().shots[2], d.x6().level[0], d.x6().charge_mask, d.x6().turret, e.hex[0].x6().bin), (3, 2, 16, 2, 6)); }
+            if old == wide { assert_eq!(encode(c, &d, &e).unwrap(), bytes); }
+        }
+        // An untyped spot order is main's flag alone.
+        let e = Extras { standalone: Some(Target::Unknown), ..Default::default() };
+        let hold = WeaponDeclaration::hold(0);
+        let bytes = encode(c, &hold, &e).unwrap();
+        assert_eq!(bytes.len(), 49 + 16 + usize::from(wide) + 2 * bot_sim::mek_b_records::weapons() + 3);
+        assert_eq!(decode(c, &bytes), Ok((hold, e)));
+
+        // Every combination of artillery's parts, beside main's; a wide record also uses its last mounts.
+        let at = Coord::new(9, 11);
+        let last = bot_sim::mek_b_records::weapons() - 1;
+        for bits in 0..64u32 {
+            let on = |b: u32| bits >> b & 1 != 0;
+            for kind in [None, Some(Target::Unknown), Some(Target::Unit(4)), Some(Target::Clear(at)), Some(Target::Ignite(at))] {
+                let mut d = WeaponDeclaration::hold(0);
+                (d.target_idx, d.weapon_mask) = (1, 1 | 1 << last);
+                d.bin[last] = (bot_sim::mek_b_records::bins() - 1) as u8;
+                if on(0) { d.x6_mut().launches = 1 << (last - 1); }
+                if on(1) { d.x6_mut().saturation = 1 << last; }
+                if on(2) {
+                    let mut x = d.x6_mut();
+                    (x.sequence[0], x.sequence[last], x.sequence[3]) = (3, 1, 2);
+                }
+                if on(3) { bot_sim::spotter_plan::set_named(&mut d, Some(2)); }
+                if on(4) {
+                    let mut x = d.x6_mut();
+                    (x.turret, x.level[last]) = (3, 1);
+                }
+                let mut h = bot_sim::fire_smoke::HexAttack { attacker: 0, w_idx: 3, hex: at, secondary: true, twist: d.posture(), x6: Default::default() };
+                if on(5) { h.x6 = HexAttackX6 { bin: 2, shots: 0, level: 1, spotter: 3, ..Default::default() }; }
+                let mut e = Extras { hex: vec![h], tree: false, standalone: kind };
+                for lines in [false, true] {
+                    if lines { (e.hex[0].x6.line, e.hex[0].x6.ignite) = (2, true); }
+                    let bytes = encode(c, &d, &e).unwrap();
+                    assert_eq!(decode(c, &bytes), Ok((d, e.clone())), "{bits} {kind:?} {lines}");
+                    if bytes.len() > 49 + 16 + usize::from(wide) + 2 * (last + 1) + 3 + 8 { assert!(decode(c, &bytes[..bytes.len() - 1]).is_err()); }
+                }
+            }
+        }
+        if !wide {
+            let mut d = WeaponDeclaration::hold(0);
+            d.x6_mut().launches = 1 << 20;
+            assert!(encode(c, &d, &Extras::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn arrow_flight_wire_rejects_foreign_grids_and_stale_rounds() {
+        let mut ms = pair(|_| {});
+        for m in &mut ms { m.weapons[0].wtype = bot_sim::mech::WeaponType::ClanArrowIV; }
+        let own = "IV6\t1\t7\t4:0\thoming\t2\t1\t2\t20\t0\t0\t4\t0\t4";
+        let enemy = "IV6\t1\t8\t4:0\tstandard";
+        let mut s = snap("FIRE", ms, &[], &["WIRE6\t2", own, enemy,"X6\t7\t2","X6\t8\t2"]);
+        s.b = Board::new_flat(12,32);
+        wire6_read(&mut s).unwrap();
+        s.round = 2;
+        assert!(wire6_read(&mut s).is_err());
+        s.round = 1;
+        s.six[2] = fields(&own.replacen("\t7\t", "\t8\t", 1));
+        assert!(wire6_read(&mut s).is_err());
+    }
+
+    #[test]
+    fn arrow_spotters_come_from_the_client() {
+        use bot_sim::target6::Target;
+        let spots = |rows: &[&str]| {
+            let mut s = snap("FIRE", pair(|_| {}), &[], &["WIRE6\t2", "X6\t7\t2", "X6\t8\t2"]);
+            s.b = Board::new_flat(12, 32);
+            for row in rows {
+                assert!(wire6_take(&row.split('\t').collect::<Vec<_>>(), &mut s.meta, &mut s.six).unwrap());
+            }
+            wire6_read(&mut s).and_then(|_| arrow_spots6(&s))
+        };
+        assert_eq!(spots(&["IVSPOT\t7\t4\t9"]).unwrap(), [(0, Target::Clear(Coord::new(4, 9)))]);
+        assert_eq!(spots(&["IVSPOT\t7"]).unwrap(), [(0, Target::Unknown)]);
+        for bad in [&["IVSPOT\t8"][..], &["IVSPOT\t7", "IVSPOT\t7"], &["IVSPOT\t7\t40\t9"]] { assert!(spots(bad).is_err(), "{bad:?}"); }
     }
 
     #[test]
@@ -1489,7 +3069,7 @@ mod wire6_checks {
         let x = s.units[0].x6();
         assert_eq!((x.turret_facing, x.turret_locked, x.unjam), (3, 1, 1));
         let mut kick = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::MuleKick, physical_twist: 0,
-            table: bot_sim::combat::PhysTable::Full, x6: wire6_struck(&s, 0, &s.units[0]) };
+            table: bot_sim::combat::PhysTable::Full, x6: wire6_struck(&s, 0, &s.units[0]).unwrap() };
         assert_eq!(bot_sim::quad6::kick_kind(&s.units[0], &s.units[1]), kick.kind);
         assert_eq!(kick.x6().leg, 2);
         s.units[0].x6_mut().unjam = 0;
@@ -1502,8 +3082,8 @@ mod wire6_checks {
 
     #[test]
     fn admission_on_both_wires() {
-        use bot_sim::unit_file::{new_items, parse, unrecorded, ADMITTED};
-        assert_eq!(ADMITTED.len(), 48);
+        use bot_sim::unit_file::{active_admission, new_items, parse, unrecorded, ADMITTED};
+        assert_eq!((ADMITTED.len(), active_admission().len()), (48, 77));
         assert_eq!(ADMITTED.iter().filter(|&&i| wire6_item(i) == Wire6::Rows).count(), 29);
         let root = PathBuf::from(env::var_os("BOT_TEST_MEKS").unwrap());
         let mut files = vec![];
@@ -1525,9 +3105,9 @@ mod wire6_checks {
                     continue;
                 }
             };
-            assert!(unrecorded(&text, &m, ADMITTED).is_empty(), "{rel}");
+            assert!(unrecorded(&text, &m, active_admission()).is_empty(), "{rel}");
             let actual = mtf::parse_mtf_file(root.join(rel), 0, 0).unwrap_or_else(|e| panic!("{rel}: {e}"));
-            assert!(unrecorded(&text, &actual, ADMITTED).is_empty(), "{rel}");
+            assert!(unrecorded(&text, &actual, active_admission()).is_empty(), "{rel}");
             total += 1;
             if items.is_empty() { base += 1; }
             let needed: Vec<_> = items.iter().filter(|&&i| wire6_item(i) == Wire6::Rows).map(|i| format!("{i:?}")).collect();
@@ -1541,7 +3121,45 @@ mod wire6_checks {
             fs::write(PathBuf::from(&output).with_extension("refused.tsv"), refused).unwrap();
             fs::write(output, rows).unwrap();
         }
-        assert_eq!((files.len(), base, fixed, total), (4305, 2692, 2973, 3787));
+        assert_eq!((files.len(), base, fixed, total), (4305, 2701, 2999, 4258));
+    }
+
+    #[test]
+    fn art4_prone_filter_preserves_surviving_rank_and_private_link() {
+        use bot_sim::mech::{WeaponType::ThumperCannon,LOC_LT};
+        for linked in [false,true] {
+            let mut units=pair(|_|{});
+            units.push(unit(|_|{}));
+            units[2].team=1;
+            let m=&mut units[1];
+            m.team=0;
+            m.prone=true;
+            m.weapons[0].wtype=ThumperCannon;
+            m.weapons[0].loc=LOC_RA as u8;
+            m.weapons[1].loc=LOC_LA as u8;
+            m.num_ammo=0;
+            m.crit_counts[LOC_LT]=0;
+            m.add_ammo(ThumperCannon,LOC_LT,1);
+            let mut rows=vec!["PHASE\t1\t1\t0\t0","USED\t1\t0","POOL\t7",
+                "DECL\t8\t0\t9\t4:0,5:0\t-1\t-\t-\t-\t-1"];
+            if linked { rows.push("OWNBIN\t8\t4:0\t2:0"); }
+            let s=snap("FIRE",units,&rows,&["WIRE6\t2","DECL6\t8\to=4:0,5:0"]);
+            let c=capture(&s).unwrap();
+            assert_eq!(c.shots[0].weapon_mask,1);
+            assert_eq!(c.shots[0].x6().sequence[..2],[1,0]);
+            assert_eq!(c.own[0].bin[0],if linked {0}else{bot_sim::combat::BIN_AUTO});
+        }
+    }
+
+    #[test]
+    fn art4_no_silent_order_loss_and_no_legacy_cannon_header() {
+        let mut s=snap("FIRE",pair(|_|{}),&[],&[]);
+        s.units[0].weapons[0].wtype=bot_sim::mech::WeaponType::SniperCannon;
+        assert_eq!(wire6_item(Item::ArtilleryCannon),Wire6::Rows);
+        let mut d=WeaponDeclaration::hold(0);
+        d.x6_mut().sequence[0]=1;
+        assert!(wire6_fire(&s,0,&d,&[],String::new()).is_err());
+        assert!(wire6_read(&mut s).is_err());
     }
 
     #[test]

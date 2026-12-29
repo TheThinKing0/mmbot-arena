@@ -35,7 +35,7 @@ fn array(n: usize) -> (Board, Vec<Mech>) {
     (b, ms)
 }
 
-fn fire(b: &Board, ms: &[Mech], mask: u32, seed: u64) -> Vec<Mech> {
+fn fire(b: &mut Board, ms: &[Mech], mask: u32, seed: u64) -> Vec<Mech> {
     let mut out = ms.to_vec();
     let d = Shot { target_idx: 1, weapon_mask: mask, ..Shot::hold(0) };
     combat::resolve_weapon_phase(b, &mut out, &[d], &mut Rng::new(seed));
@@ -52,11 +52,11 @@ fn rounds(m: &Mech) -> u16 {
 
 #[test]
 fn a_linked_array_fires_as_one_weapon() {
-    let (b, ms) = array(4);
+    let (mut b, ms) = array(4);
     assert!(ms[0].weapon_ready(0) && (1..5).all(|w| !ms[0].weapon_ready(w)));
     let mut hits = std::collections::BTreeSet::new();
     for seed in 0..300 {
-        let done = fire(&b, &ms, 1, seed);
+        let done = fire(&mut b, &ms, 1, seed);
         assert_eq!(rounds(&ms[0]) - rounds(&done[0]), 4);
         let struck: Vec<u8> = lost(&ms[1], &done[1]).into_iter().filter(|&n| n > 0).collect();
         assert!(struck.len() <= 1, "one location for every hit");
@@ -87,11 +87,11 @@ fn an_array_that_is_off_or_lost_frees_its_guns() {
 
 #[test]
 fn a_one_shot_weapon_fires_once() {
-    let (b, mut ms) = pair(&[(WeaponType::RocketLauncher10, LOC_RT), (WeaponType::SRM4, LOC_RT)], 3);
+    let (mut b, mut ms) = pair(&[(WeaponType::RocketLauncher10, LOC_RT), (WeaponType::SRM4, LOC_RT)], 3);
     ms[0].x6_mut().mounts[1].flags = MOUNT_ONE_SHOT;
     ms[0].num_ammo = 0;
     assert!(ms[0].weapon_ready(0) && ms[0].weapon_ready(1), "a one-shot launcher needs no bin");
-    let done = fire(&b, &ms, 3, 1);
+    let done = fire(&mut b, &ms, 3, 1);
     assert_eq!(done[0].weapon_heat_this_turn, 3 + 3);
     assert!(!done[0].weapon_ready(0) && !done[0].weapon_ready(1));
     assert!(!ms[0].has_live_ammo());
@@ -100,11 +100,11 @@ fn a_one_shot_weapon_fires_once() {
 
 #[test]
 fn a_thunderbolt_is_one_hit_or_none() {
-    let (b, mut ms) = pair(&[(WeaponType::Thunderbolt15, LOC_RT)], 6);
+    let (mut b, mut ms) = pair(&[(WeaponType::Thunderbolt15, LOC_RT)], 6);
     ms[0].gunnery = 0;
-    let count = |ms: &[Mech]| {
+    let mut count = |ms: &[Mech]| {
         (0..400).filter(|&s| {
-            let l = lost(&ms[1], &fire(&b, ms, 1, s)[1]);
+            let l = lost(&ms[1], &fire(&mut b, ms, 1, s)[1]);
             assert!(l.iter().all(|n| matches!(n, 0 | 15)));
             l.contains(&15)
         }).count()
@@ -119,9 +119,9 @@ fn a_thunderbolt_is_one_hit_or_none() {
 #[test]
 fn flamers_heat_by_their_row() {
     for (w, heat) in [(WeaponType::Flamer, 2), (WeaponType::ERFlamer, 1), (WeaponType::HeavyFlamer, 4)] {
-        let (b, mut ms) = pair(&[(w, LOC_RT)], 1);
+        let (mut b, mut ms) = pair(&[(w, LOC_RT)], 1);
         ms[0].gunnery = 0;
-        let seen: Vec<u8> = (0..60).map(|s| fire(&b, &ms, 1, s)[1].outside_heat).collect();
+        let seen: Vec<u8> = (0..60).map(|s| fire(&mut b, &ms, 1, s)[1].outside_heat).collect();
         assert!(seen.contains(&heat) && seen.iter().all(|&h| h == 0 || h == heat), "{w:?}");
     }
 }
@@ -133,7 +133,7 @@ fn a_flamer_that_strikes_cover_heats_nobody() {
         let (mut b, mut ms) = pair(&[(w, LOC_RT)], 1);
         ms[0].gunnery = 0;
         b.get_mut(Coord::new(4, 19)).water = 1;
-        let seen: Vec<(u32, u8)> = (0..300).map(|s| fire(&b, &ms, 1, s))
+        let seen: Vec<(u32, u8)> = (0..300).map(|s| fire(&mut b, &ms, 1, s))
             .map(|m| (lost(&ms[1], &m[1]).iter().map(|&n| u32::from(n)).sum(), m[1].outside_heat)).collect();
         assert!(seen.iter().all(|&(points, heat)| (points > 0) == (heat > 0)), "{w:?}");
         assert!(seen.iter().any(|x| x.0 > 0));
@@ -144,9 +144,9 @@ fn a_flamer_that_strikes_cover_heats_nobody() {
 #[test]
 fn heat_dissipating_armour_stops_the_heat_of_weapons() {
     for w in [WeaponType::Flamer, WeaponType::PlasmaRifle, WeaponType::HeavyPlasmaRifle, WeaponType::LightPlasmaRifle] {
-        let (b, mut ms) = pair(&[(w, LOC_RT)], 1);
+        let (mut b, mut ms) = pair(&[(w, LOC_RT)], 1);
         ms[0].gunnery = 0;
-        let heat = |ms: &[Mech]| (0..40).map(|s| u32::from(fire(&b, ms, 1, s)[1].outside_heat)).sum::<u32>();
+        let mut heat = |ms: &[Mech]| (0..40).map(|s| u32::from(fire(&mut b, ms, 1, s)[1].outside_heat)).sum::<u32>();
         assert!(heat(&ms) > 0);
         ms[1].x6_mut().armor_kind = ARMOR_KIND_HEAT_DISSIPATING;
         assert_eq!(heat(&ms), 0, "{w:?}");
@@ -160,8 +160,8 @@ fn a_flamer_at_a_hex_needs_its_round() {
     ms[0].gunnery = 0;
     ms[1].shutdown = true;
     b.get_mut(ms[1].pos).woods = 1;
-    let made = |ms: &[Mech]| {
-        fire(&b, ms, 1, 1);
+    let mut made = |ms: &[Mech]| {
+        fire(&mut b, ms, 1, 1);
         fire_smoke::last_attacks().len()
     };
     assert!(made(&ms) > 0);
@@ -268,7 +268,7 @@ fn one_shot_never_names_or_reserves_a_bin() {
                 declare_bins(&ms, &mut d, policy);
                 assert_eq!(d.bin, other.bin);
             }
-            let out = fire(&b, &ms, 1, 1);
+            let out = fire(&mut b.clone(), &ms, 1, 1);
             assert!(!out[0].weapon_ready(0));
             assert_eq!(rounds(&out[0]), 2 * shots);
         }

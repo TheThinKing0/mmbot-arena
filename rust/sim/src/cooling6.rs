@@ -49,32 +49,34 @@ pub fn cooled_myomer(m: &Mech) -> bool {
 
 #[inline]
 pub(crate) fn own_heat(m: &Mech) -> bool {
-    m.x6().wing != 0 || m.x6().scm != 0 || m.x6().rhs == RHS_DESTROYED
+    m.x6().wing != 0 || m.x6().scm != 0 || m.x6().rhs == RHS_DESTROYED || crate::mek_group_d::coolant_damaged(m)
 }
 
 /// A destroyed radical heat sink system adds a point to every movement (p.209).
 #[inline]
 pub(crate) fn moving_heat(m: &Mech, mode: MoveMode) -> u8 {
-    u8::from(m.x6().rhs == RHS_DESTROYED && mode != MoveMode::Stationary)
+    if mode == MoveMode::Stationary { return 0; }
+    u8::from(m.x6().rhs == RHS_DESTROYED) + u8::from(crate::mek_group_d::coolant_damaged(m))
 }
 
-/// The unit fired a weapon. Kept only for a unit with a radical heat sink system.
+/// The unit fired a weapon. Kept only for a unit with a radical heat sink system or a leaking coolant system.
 #[inline]
 pub(crate) fn note_shot(m: &mut Mech) {
-    if m.x6().rhs != 0 && !m.x6().fired {
+    if (m.x6().rhs != 0 || crate::mek_group_d::coolant_damaged(m)) && !m.x6().fired {
         m.x6_mut().fired = true;
     }
 }
 
 /// The same for firing. A unit whose only shots were heatless ones from the torso or head is not seen here.
 pub(crate) fn firing_heat(m: &Mech) -> i16 {
-    i16::from(m.x6().rhs == RHS_DESTROYED && (m.x6().fired || m.ams_shots_this_turn > 0))
+    if !(m.x6().fired || m.ams_shots_this_turn > 0) { return 0; }
+    i16::from(m.x6().rhs == RHS_DESTROYED) + i16::from(crate::mek_group_d::coolant_damaged(m))
 }
 
 // ---- the Heat Phase ----
 
 fn sinks_on(m: &Mech) -> u8 {
-    m.active_heat_sinks.saturating_sub(m.x6().sinks_off)
+    crate::sinks6::physical_on(m, m.x6().sinks_off)
 }
 
 /// Locations with a pod that works, in slot order.
@@ -178,11 +180,13 @@ pub(crate) fn lost_slot(m: &mut Mech, slot: CritSlot) {
 /// Forecasts supply the heat of the proposed shots and capacitor orders.
 pub(crate) fn balance(board: &Board, m: &Mech, outside: i16, firing: i32) -> i32 {
     let powered = if m.shutdown { 0 } else {
-        5 * i32::from(m.engine_hits) + if m.stealth_active { 10 } else { 0 } + i32::from(crate::stealth6::heat(m))
+        i32::from(m.engine_heat()) + if m.stealth_active { 10 } else { 0 } + i32::from(crate::stealth6::heat(m))
     };
     let added = i32::from(crate::build6::heat_phase_movement(m)) + i32::from(m.x6().bin_heat)
-        + i32::from(outside) + firing + powered;
-    i32::from(m.heat) + (added - i32::from(m.weather.cooling)).max(0)
+        + i32::from(outside) + firing + powered + 5 * i32::from(m.x6().status().taser_heat) + crate::mek_c::nova_heat(m);
+    // Under Core cold is dissipation, so it can also remove heat carried over.
+    let net = added - i32::from(m.weather.cooling);
+    i32::from(m.heat) + if m.weather.extreme < 0 { net } else { net.max(0) }
         - i32::from(m.sink_cooling()) - i32::from(crate::sinks6::cooling_around(board, m))
 }
 

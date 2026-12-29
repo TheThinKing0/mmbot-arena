@@ -1,13 +1,13 @@
-MMBot Arena 0.1.4 for Windows
-=============================
+MMBot Arena 0.2 for Windows
+===========================
 
 This is an unofficial build. Report problems to nubattlevalue@gmail.com,
 not to the MegaMek team.
 
 MegaMek, with our patches applied to more closely implement Core Rulebook
 changes, and two new computer opponents:
-  Queen v0.1.4       decides faster than Council
-  Council v0.1.4     searches more and takes longer to decide
+  Queen v0.2       decides faster than Council
+  Council v0.2     searches more and takes longer to decide
 
 Queen and Council use up to 8 processor cores and leave 2 free. To limit them,
 set the environment variable MEGAMEK_BOT_THREADS to a number from 1 to 8.
@@ -24,25 +24,24 @@ options.
 
 Limits of the new bots
 ----------------------
-They play two-legged Meks only, on ordinary ground, in the designs they were
-tested with. Before the game starts the lobby lists what does not fit:
+They play Meks: 4,258 of MegaMek's 4,305 designs, tripods, superheavies and
+IndustrialMeks included. Before the game starts the lobby lists what does not
+fit:
 
-- A quad, LAM, tripod or untested design on either side: Princess Fixed plays the
-  new bots' whole side.
-- A vehicle, VTOL, infantry, battle armor, ProtoMek or fighter on either side:
-  Princess Fixed plays many of their turns, and the new bots do not attack it.
-- A board with terrain they do not know: Princess Fixed plays the whole game for
-  them. They know light and heavy woods and jungle, low woods, rough ground,
-  rubble, sand, swamp, mud, magma, hazardous liquid, ultra sublevels, water, roads,
-  pavement, ice, snow, rapids, fire and smoke. They do not know buildings,
-  bridges, ultra woods, ultra rough, fields and other special terrain. About 950
-  of MegaMek's 2,400 boards suit them; the lobby names what it finds on yours.
-- The new bots play small and large games.
-- They play with two or more sides and with allies. With hidden units Princess
-  Fixed plays the whole game for them. Others may watch.
-- Lightning and ice storms, tornadoes, other atmospheres, minefields, and
-  most optional rules: the new bots are not told. They play as in an ordinary
-  game, and Princess Fixed plays the turns they cannot.
+- Vehicles, VTOLs, infantry, battle armor, ProtoMeks and aircraft: Princess Fixed
+  plays those of a new bot's side. Queen and Council fight them on the map.
+- Land-Air Meks, QuadVees, a few designs with rare gear, and Meks with ammunition
+  the new bots do not know: Princess Fixed plays those too.
+- Buildings: the new bots enter them, stand on roofs and shoot them down.
+- A board with terrain they do not know, such as bridges, fuel tanks, ultra woods
+  or fields: Princess Fixed plays the whole game for them. About 1,540 of
+  MegaMek's 2,440 boards suit them; the lobby names what it finds on yours.
+- Up to 48 Meks, including reserves and losses. Allies and observers can join.
+  With hidden units Princess Fixed plays the whole game for them.
+- Simultaneous fire needs two opposing players and team initiative.
+- In storms the bots count rain, wind and cold but ignore lightning.
+  They ignore minefields, other atmospheres and most optional rules.
+  Princess Fixed plays turns they cannot handle.
 
 The full list of what the bots can and cannot play is in BOT_SUPPORT.md.
 
@@ -65,9 +64,9 @@ Install
 -------
 Compare the download with SHA256SUMS.txt:
 
-  Get-FileHash .\MMBot-Arena-0.1.4-Windows.zip
+  Get-FileHash .\MMBot-Arena-0.2-Windows.zip
 
-Extract it, open PowerShell in the extracted folder and run:
+Close the game before upgrading. Extract the ZIP, open PowerShell there and run:
 
   .\Install-MMBot-Arena.cmd
 
@@ -92,7 +91,8 @@ installed folder.
 Remove
 ------
 Delete the installed folder and the Desktop shortcut. Game Logs are in
-%LOCALAPPDATA%\MMBot Arena\Game Log, also if you installed to another folder.
+%LOCALAPPDATA%\MMBot Arena\Game Log, also if you installed to another folder,
+unless you chose another one.
 
 Game Log (optional)
 -------------------
@@ -100,7 +100,7 @@ The first time a board opens, MMBot Arena asks whether to record your games.
 Nothing is recorded or sent unless you say yes. Recording and sending are
 separate choices, and both start off. If you turn recording on, your games are
 recorded, including games with other people. They are told in chat. The log
-supports games under Core Rules with two sides and up to 24 Meks.
+supports games under Core Rules with two sides and up to 24 units.
 
 A log holds the map, game options, each Mek's design, pilot skills, position,
 armor, heat, weapons and damage, every unit's moves and declared attacks, the
@@ -131,6 +131,6 @@ To run without the Game Log: Play-MMBot-Arena.cmd -NoGameLog
 Licenses and source
 -------------------
 The licenses are in LICENSE-GPLv3.txt, THIRD-PARTY-NOTICES.txt, LIBRARIES.md and
-the licenses folder. The source code is in MMBot-Arena-0.1.4-Source.zip, offered
+the licenses folder. The source code is in MMBot-Arena-0.2-Source.zip, offered
 beside this download. It also holds the bots' results (RESULTS.md) and the single
 changes that make Princess Fixed (princess-fixes).

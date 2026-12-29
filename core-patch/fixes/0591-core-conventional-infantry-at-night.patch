@@ -1,0 +1,260 @@
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -33,10 +33,17 @@
+  */
+ 
+ 
++import megamek.common.units.Entity;
++
+ public abstract class RulesEnvironment {
+ 
+     /** Whether darkness changes neither attacks, movement, piloting rolls nor visual range. */
+     public boolean isNightWithoutEffect() {
++        return false;
++    }
++
++    /** Is it too dark for this unit to attack at long range and to spot for indirect fire past its medium range? */
++    public boolean isShortSightedInTheDark(Entity unit) {
+         return false;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -33,7 +33,9 @@
+  */
+ 
+ 
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.RulesEnvironment;
++import megamek.common.units.Entity;
+ 
+ public class CoreRulesEnvironment extends RulesEnvironment {
+ 
+@@ -41,6 +43,14 @@
+     @Override
+     public boolean isNightWithoutEffect() {
+         return true;
++    }
++
++    /** {@inheritDoc} Core p.121: conventional infantry, unless an implant sees in the dark. */
++    @Override
++    public boolean isShortSightedInTheDark(Entity unit) {
++        return unit.isConventionalInfantry() && (unit.getGame() != null)
++              && unit.getGame().getPlanetaryConditions().getLight().isFullMoonOrMoonlessOrPitchBack()
++              && !unit.hasAbility(OptionsConstants.MD_CYBER_IMP_VISUAL);
+     }
+ 
+     /** {@inheritDoc} Core p.121 */
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1251,6 +1251,7 @@
+                   && sameSpotTarget(attacker, other.getSpotTarget(game), target))
+                   || isCameraSpotter || (taggedBy == other.getId()))
+                   && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
++                  && !isTooDarkToSpot(game, other, target)
+                   && !attacker.isEnemyOf(other)) {
+                 // what are this guy's mods to the attack?
+                 ToHitData mods = isCameraSpotter && ReconCameraRules.isAerospaceCamera(other)
+@@ -1292,6 +1293,20 @@
+         return Targetable.isSameTarget(spot, target);
+     }
+ 
++    /** Core p.121: at night conventional infantry spots no further than its weapons reach at medium range. */
++    private static boolean isTooDarkToSpot(Game game, Entity spotter, Targetable target) {
++        if (!Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(spotter)) {
++            return false;
++        }
++        int reach = 0;
++        for (WeaponMounted weapon : spotter.getWeaponList()) {
++            WeaponType type = weapon.getType();
++            reach = Math.max(reach, ((type instanceof InfantryWeapon rifle) && !type.hasFlag(WeaponType.F_TAG))
++                  ? (2 * rifle.getInfantryRange()) : type.getMediumRange());
++        }
++        return effectiveDistance(game, spotter, target) > reach;
++    }
++
+     /** Can this unit be named as the spotter of the attacker's indirect attack on the target? Core p.62 */
+     public static boolean canBeNamedSpotter(Game game, Entity attacker, Entity other, Targetable target) {
+         return namedSpotterModifiers(game, attacker, other, target) != null;
+@@ -1304,6 +1319,7 @@
+               || !other.isDeployed()
+               || (other.getPosition() == null) || other.isHidden() || !other.canSpot()
+               || Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
++              || isTooDarkToSpot(game, other, target)
+               || (other.getDisplacementAttack() instanceof ChargeAttackAction)
+               || (other.getDisplacementAttack() instanceof DfaAttackAction)
+               || (other.isSpotting() && !sameSpotTarget(attacker, other.getSpotTarget(game), target))) {
+@@ -1909,6 +1925,12 @@
+             } else {
+                 usingRange = RangeType.RANGE_EXTREME;
+             }
++        }
++
++        // Core p.121
++        if ((usingRange > RangeType.RANGE_MEDIUM) && (usingRange != RangeType.RANGE_OUT)
++              && Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(attackingEntity)) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Conventional infantry cannot attack at long range at night.");
+         }
+ 
+         // add any target stealth modifier
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/CoreInfantryAtNightTest.java
+@@ -0,0 +1,158 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.Light;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.121: at night conventional infantry has no attacks at long range and spots no further than medium range. */
++class CoreInfantryAtNightTest {
++
++    /** Laser rifles: short to 2, medium to 4, long to 6 */
++    private static final String PLATOON = "Foot Platoon (DCMS) (Laser 2620+)";
++
++    private final RulesManager previousRules = Game.rulesManager;
++    private Game game;
++    private Entity unit;
++    private Entity target;
++    private Entity archer;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previousRules;
++    }
++
++    private Entity add(int id, int owner, String name, boolean blk, Coords position, int facing) {
++        Entity added = MMTestUtilities.getEntityForUnitTesting(name, blk);
++        assertNotNull(added, name);
++        added.setId(id);
++        added.setOwner(game.getPlayer(owner));
++        game.addEntity(added);
++        added.setPosition(position);
++        added.setFacing(facing);
++        added.setSecondaryFacing(facing);
++        added.setDeployed(true);
++        return added;
++    }
++
++    private void place(String rules, Light light, String name, boolean blk, int distance) {
++        game = new Game();
++        game.initializeRulesManager(rules);
++        game.setBoard(Board.createEmptyBoard(3, 24));
++        for (int id = 0; id < 2; id++) {
++            Player player = new Player(id, "Player " + id);
++            player.setTeam(id + 1);
++            game.addPlayer(id, player);
++        }
++        unit = add(1, 0, name, blk, new Coords(1, 20), 0);
++        target = add(2, 1, "Atlas AS7-D", false, new Coords(1, 20 - distance), 3);
++        archer = add(3, 0, "Archer ARC-2R", false, new Coords(0, 22), 0);
++        game.setupTeams();
++        game.getPlanetaryConditions().setLight(light);
++        game.setPhase(GamePhase.FIRING);
++    }
++
++    private boolean canShoot(String rules, Light light, int distance) {
++        place(rules, light, PLATOON, true, distance);
++        return canShoot();
++    }
++
++    /** With any of its weapons */
++    private boolean canShoot() {
++        return unit.getWeaponList().stream().anyMatch(weapon -> WeaponAttackAction.toHit(game, 1, target,
++              unit.getEquipmentNum(weapon), false).getValue() < TargetRoll.AUTOMATIC_FAIL);
++    }
++
++    private boolean canSpot(Light light, int distance) {
++        place(OptionsConstants.RULES_CORE, light, PLATOON, true, distance);
++        return Compute.canBeNamedSpotter(game, archer, unit, target);
++    }
++
++    @Test
++    void noAttackAtLongRangeAtNight() {
++        for (Light light : Light.values()) {
++            boolean night = light.isFullMoonOrMoonlessOrPitchBack();
++            assertEquals(true, canShoot(OptionsConstants.RULES_CORE, light, 4), light + ", medium range");
++            assertEquals(!night, canShoot(OptionsConstants.RULES_CORE, light, 5), light + ", long range");
++        }
++        assertEquals(true, canShoot(OptionsConstants.RULES_TW, Light.FULL_MOON, 5), "Total Warfare");
++    }
++
++    @Test
++    void noSpottingPastMediumRangeAtNight() {
++        assertEquals(true, canSpot(Light.PITCH_BLACK, 4));
++        assertEquals(false, canSpot(Light.PITCH_BLACK, 5));
++        assertEquals(true, canSpot(Light.DAY, 5));
++        assertEquals(true, canSpot(Light.DAY, 12), "by day there is no limit");
++        for (int distance = 4; distance < 6; distance++) {
++            canSpot(Light.PITCH_BLACK, distance);
++            unit.setSpotting(true);
++            unit.setSpotTarget(target.getTargetType(), target.getId());
++            assertEquals(distance == 4 ? unit : null, Compute.findSpotter(game, archer, target), "by its own order");
++        }
++    }
++
++    @Test
++    void anImplantThatSeesInTheDark() {
++        place(OptionsConstants.RULES_CORE, Light.PITCH_BLACK, PLATOON, true, 5);
++        unit.getCrew().getOptions().getOption(OptionsConstants.MD_CYBER_IMP_VISUAL).setValue(true);
++        assertEquals(true, canShoot());
++        assertEquals(true, Compute.canBeNamedSpotter(game, archer, unit, target));
++    }
++
++    @Test
++    void battleArmorAndMeksSeeAsByDay() {
++        for (Light light : new Light[] { Light.DAY, Light.PITCH_BLACK }) {
++            place(OptionsConstants.RULES_CORE, light, "Hantu AIX-210(Sqd5)", true, 3);
++            assertEquals(false, Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(unit));
++            place(OptionsConstants.RULES_CORE, light, "Archer ARC-2R", false, 18);
++            assertEquals(true, canShoot(), light + ", LRM at long range");
++            assertEquals(true, Compute.canBeNamedSpotter(game, archer, unit, target), light.name());
++        }
++    }
++}

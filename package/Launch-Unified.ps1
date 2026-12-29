@@ -1,4 +1,8 @@
 #requires -Version 5.1
+<#
+.PARAMETER CrashReport
+If the launcher stops unexpectedly, save a local report with the kit version and exit status.
+#>
 [CmdletBinding()]
 param(
     [switch]$CheckOnly,
@@ -8,7 +12,8 @@ param(
     [string]$GameData,
     [string]$JavaHome,
     [string]$JavaLibraries,
-    [string]$PrivateHome
+    [string]$PrivateHome,
+    [string]$CrashReport
 )
 
 Set-StrictMode -Version Latest
@@ -223,6 +228,18 @@ try {
         exit 0
     }
     $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0 -and $CrashReport) {
+        try {
+            $report = [IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CrashReport),
+                [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            try {
+                $bytes = [Text.Encoding]::UTF8.GetBytes("version=$($manifest.version)`nexitCode=$($proc.ExitCode)`n")
+                $report.Write($bytes, 0, $bytes.Length)
+            } finally { $report.Dispose() }
+        } catch {
+            Write-Error -ErrorAction Continue $_
+        }
+    }
     exit $proc.ExitCode
 } finally {
     $proc.Dispose()

@@ -277,11 +277,11 @@ fn a_heatless_shot_from_the_torso_is_firing() {
     let mut far = Mech::from_template(1, 1, 1);
     (m.facing, far.pos) = (0, Coord::new(4, 2));
     for (mask, lost) in [(1, 9), (0, 10)] {
-        let board = Board::new_flat(8, 8);
+        let mut board = Board::new_flat(8, 8);
         let mut ms = [m, far];
         ms[0].heat = 13;
         let d = combat::WeaponDeclaration { target_idx: 1, weapon_mask: mask, ..combat::WeaponDeclaration::hold(0) };
-        combat::resolve_weapon_phase(&board, &mut ms, &[d], &mut Rng::new(1));
+        combat::resolve_weapon_phase(&mut board, &mut ms, &[d], &mut Rng::new(1));
         assert_eq!((ms[0].x6().fired, ms[0].weapon_heat_this_turn), (mask == 1, 0));
         combat::resolve_end_phase(&board, &mut ms, &mut Rng::new(1));
         assert_eq!((13 - ms[0].heat, ms[0].x6().fired), (lost, false), "Core p.209");

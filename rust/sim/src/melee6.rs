@@ -1,13 +1,14 @@
 //! Talons, lances, vibroblades, spikes and shields, and a retractable blade in a punch (Core pp.79-82, 194-196): rules, menu and
 //! the bots' calculator. The other physical weapons, claws and clubs are played by `combat` and chosen by `bot`; this module
-//! takes a pair of units over only when one of them carries something of its own (`concerned`).
+//! takes a pair of units over only when one of them carries something of its own (`concerned`), or when the target stands half hidden
+//! in a Level 1 building, which takes the hits on its legs (p.136).
 use crate::armour6::{HitClass, Source};
 use crate::combat::{
     apply_committed_hit_from, apply_damage_from, contact_damage, contact_modifier, contact_modifier_on, destroy_location, is_location_submerged,
     kick_to_hit_with_leg, late_check, loss_check, melee_to_hit_on, physical_table, prob_2d6, punch_to_hit_with_twist, roll_critical_check,
     Contact, PhysTable, PhysicalChecks, PhysicalDeclaration, PhysicalKind,
 };
-use crate::equipment_switches::BLADE_IN_PUNCH;
+use crate::equipment_switches::{AVALANCHE, BLADE_IN_PUNCH};
 use crate::hex::Board;
 use crate::los::{combat_arc, Arc};
 use crate::mech::{
@@ -59,7 +60,7 @@ fn lances(m: &Mech) -> usize {
 
 /// Core p.196: spikes work on in a breached location, not in a destroyed one.
 pub fn spiked(m: &Mech, loc: usize) -> bool {
-    m.x6().spikes & (1 << loc) != 0 && m.internal[loc] > 0
+    loc!=crate::big_meks::CL && m.x6().spikes & (1 << loc) != 0 && m.internal[loc] > 0
 }
 
 fn torso_spikes(m: &Mech) -> usize {
@@ -72,7 +73,7 @@ fn carrier(m: &Mech) -> bool {
 }
 
 fn concerned(board: &Board, a: &Mech, t: &Mech) -> bool {
-    carrier(a) || t.x6().spikes != 0 || t.x6().shield_size != [0; 2] || a.x6().shield_size != [0; 2] || (0..2).any(|k| may_extend(board, a, k))
+    a.x6().big_version!=0 || t.x6().big_version!=0 || carrier(a) || t.x6().spikes != 0 || t.x6().shield_size != [0; 2] || a.x6().shield_size != [0; 2] || (0..2).any(|k| may_extend(board, a, k))
 }
 
 // ---- shields (Core pp.195-196) ---------------------------------------------------------------
@@ -96,9 +97,13 @@ fn guard(m: &Mech, loc: usize, rear: bool) -> Option<usize> {
     (0..2).find(|&k| shield(m, k) && (loc == ARM[k] || usize::from(m.x6().shield_raised) == k + 1 && raised_covers(k, loc)))
 }
 
+pub(crate) fn guards_location(m: &Mech, loc: usize, rear: bool) -> bool {
+    guard(m, standing_loc(m, loc), rear).is_some()
+}
+
 /// Armour-piercing effects stop at a shield.
 pub fn stops_piercing(m: &Mech, loc: usize, rear: bool) -> bool {
-    guard(m, standing_loc(m, loc), rear).is_some()
+    guards_location(m, loc, rear)
 }
 
 fn wear(m: &mut Mech, arm: usize, da: u8, dc: u8) {
@@ -128,8 +133,21 @@ pub(crate) fn external_hit(board: &Board, m: &mut Mech, loc: usize, rear: bool, 
     if points == 0 || cover && m.is_leg(loc) { return; }
     let mut hit = hit;
     let mut points = points;
+    let mut tac = tac;
     if m.x6().shield_size != [0; 2] {
+        let floating_guard = if board.floating_crits && tac && m.alive { guard(m, standing_loc(m, loc), rear) } else { None };
         points = past_shield(m, loc, rear, points);
+        if let Some(arm) = floating_guard {
+            // Core p.196: critical damage goes to the shield as though its slots were hit.
+            let hits = match rng.roll_2d6() {
+                8..=9 => 1,
+                10..=11 => 2,
+                12 => 3,
+                _ => 0,
+            };
+            wear(m, arm, hits, 5 * hits);
+            tac = false;
+        }
         if points == 0 { return; }
         hit.shield_on_transfer = true;
     }
@@ -223,17 +241,17 @@ pub fn punch_base(m: &Mech, arm: usize) -> u8 {
 
 /// Core pp.81, 87-88. Reading E7-R6, as MegaMek: talons x1.5 rounded normally, then myomer doubles, then the actuators.
 pub fn kick_damage(m: &Mech, leg: usize) -> u32 {
-    if m.leg_hip_hit[0] || m.leg_hip_hit[1] {
+    if m.leg_hip_hit[0] || m.leg_hip_hit[1] || m.center_damage().hip {
         return 0;
     }
     let mut d = u32::from(m.tonnage / 5);
     if talon(m, leg) {
         d = (3 * d + 1) / 2;
     }
-    if m.tsm_active() {
+    if m.physical_tsm() {
         d *= 2;
     }
-    (d >> (m.leg_upper_lower_hits[0] + m.leg_upper_lower_hits[1]).min(8)).max(1)
+    (d >> (m.leg_upper_lower_hits[0] + m.leg_upper_lower_hits[1] + m.center_damage().actuators).min(8)).max(1)
 }
 
 /// Core p.80: both talons multiply the rounded damage by 1.5, rounded up; myomer does not count (p.196).
@@ -268,11 +286,11 @@ pub fn weapon_damage(m: &Mech, w: MeleeWeapon, active: bool) -> u32 {
         _ if vibro > 0 => (tons.div_ceil(10) + 1).min(vibro),
         _ => 0,
     };
-    if m.tsm_active() { 2 * base } else { base }
+    if m.physical_tsm() { 2 * base } else { base }
 }
 
 /// Points of a declared swing of any weapon.
-fn swing_points(a: &Mech, d: &PhysicalDeclaration, place: usize) -> u32 {
+pub(crate) fn swing_points(a: &Mech, d: &PhysicalDeclaration, place: usize) -> u32 {
     if d.x6().active { weapon_damage(a, a.melee_weapon[place], true) } else { a.melee_damage(place).into() }
 }
 
@@ -299,7 +317,7 @@ fn kicks(kind: PhysicalKind) -> bool {
     matches!(kind, PhysicalKind::Kick | PhysicalKind::MuleKick)
 }
 
-fn kick_points(a: &Mech, t: &Mech, leg: usize) -> u32 {
+pub(crate) fn kick_points(a: &Mech, t: &Mech, leg: usize) -> u32 {
     if a.is_quad() { crate::quad6::kick_with(a, t, leg).into() } else { kick_damage(a, leg) }
 }
 
@@ -339,6 +357,8 @@ struct Hit {
     damaged: bool,
     /// A shield took the hit.
     guarded: bool,
+    /// The building around the target took it (Core p.136).
+    building: bool,
 }
 
 fn facing(loc: usize, rear: bool) -> usize {
@@ -346,6 +366,7 @@ fn facing(loc: usize, rear: bool) -> usize {
 }
 
 pub(crate) fn standing_loc(m: &Mech, mut loc: usize) -> usize {
+    if loc==crate::big_meks::CL {return if m.x6().center_leg[1]==0 {LOC_CT} else {loc};}
     while m.internal[loc] == 0 {
         match inward_location(loc) {
             Some(l) => loc = l,
@@ -361,11 +382,13 @@ fn land(board: &Board, mechs: &mut [Mech], victim: usize, loc: usize, rear: bool
     let at = standing_loc(m, loc);
     let guarded = guard(m, at, rear).is_some();
     let face = facing(at, rear);
-    let state = |m: &Mech| ((m.armor[face], m.x6().armor_half >> face & 1), (m.internal[at], m.x6().structure_half >> at & 1));
+    let state = |m: &Mech| if at==crate::big_meks::CL {
+        ((m.x6().center_leg[0],0),(m.x6().center_leg[1],0))
+    } else {((m.armor[face], m.x6().armor_half >> face & 1), (m.internal[at], m.x6().structure_half >> at & 1))};
     let before = state(m);
     external_hit(board, m, loc, rear, points, PHYSICAL, tac, false, false, rng);
     let after = state(m);
-    Hit { loc: at, rear, damaged: before != after, only_armor: before.0 != after.0 && before.1 == after.1, guarded }
+    Hit { loc: at, rear, damaged: before != after, only_armor: before.0 != after.0 && before.1 == after.1, guarded, building: false }
 }
 
 /// Core p.196: spikes take 4 points off a physical attack, down to 1, before water and armour count.
@@ -390,9 +413,15 @@ fn prick(board: &Board, a: &mut Mech, limbs: &[usize], rng: &mut Rng) {
 /// ask what water or ferro-lamellor armour leaves of the hit; a leg in partial cover is not struck at all.
 #[allow(clippy::too_many_arguments)]
 fn strike(board: &Board, mechs: &mut [Mech], d: &PhysicalDeclaration, t: &Mech, arc: Arc, table: PhysTable, cover: i32, points: u32,
-    limbs: &[usize], rng: &mut Rng) -> Hit {
+    limbs: &[usize], ledger: &mut crate::bldfire6::Ledger, rng: &mut Rng) -> Hit {
     let live = &mechs[d.target_idx];
-    let (loc, rear, tac) = crate::quad6::physical_location(live, table, arc, rng);
+    let (loc, rear, tac) = crate::quad6::physical_location(board, live, table, arc, rng);
+    if crate::bldhit6::strikes_building(board, t, table, loc) {
+        ledger.add(d.attacker_idx, t.pos, points);
+        return Hit { loc, rear, damaged: false, only_armor: false, guarded: false, building: true };
+    }
+    crate::industrial::physical_hit(&mut mechs[d.target_idx]);
+    let live = &mechs[d.target_idx];
     let struck = points > 0 && !covered(t, loc, cover, table);
     let at = standing_loc(live, loc);
     let points = contact_damage(board, live, loc, blunt(t, at, points), cover, table == PhysTable::Kick);
@@ -411,6 +440,14 @@ fn lance_bites(t: &Mech) -> bool {
 
 /// Core p.194: a lance's armour-piercing check: one point of internal structure and a critical check.
 fn pierce(board: &Board, m: &mut Mech, hit: &Hit, tn: u8, rng: &mut Rng) {
+    if hit.loc==crate::big_meks::CL {
+        if m.alive && m.x6().center_leg[1]!=0 && rng.roll_2d6()>=tn {
+            m.damage_taken_this_phase=m.damage_taken_this_phase.saturating_add(1);
+            m.x6_mut().center_leg[1]-=1;
+            crate::big_meks::center_check(m,0,rng);
+        }
+        return;
+    }
     if !m.alive || m.internal[hit.loc] == 0 || rng.roll_2d6() < tn {
         return;
     }
@@ -459,9 +496,11 @@ fn extend_blade(board: &Board, mechs: &mut [Mech], d: &PhysicalDeclaration, arm:
 /// `a` and `t` are the units at the start of the phase, `rolls` the dice rolled in advance.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve(board: &Board, mechs: &mut [Mech], a: &Mech, t: &Mech, d: &PhysicalDeclaration, arc: Arc, rolls: Option<[i32; 2]>,
-    checks: &mut [PhysicalChecks], rng: &mut Rng) -> bool {
+    checks: &mut [PhysicalChecks], ledger: &mut crate::bldfire6::Ledger, rng: &mut Rng) -> bool {
     let punch = punches(d.kind, 0) || punches(d.kind, 1);
-    if !(kicks(d.kind) || punch || d.kind.weapon().is_some()) || !concerned(board, a, t) && *d.x6() == PhysicalX6::NONE {
+    let tool = d.kind.weapon().is_some_and(|arm| a.melee_weapon[arm].is_industrial());
+    if !(kicks(d.kind) || punch || d.kind.weapon().is_some())
+        || !tool && !concerned(board, a, t) && *d.x6() == PhysicalX6::NONE && !crate::bldhit6::half_hidden(board, t) {
         return false;
     }
     let roll = |i: usize, rng: &mut Rng| rolls.map_or_else(|| i32::from(rng.roll_2d6()), |v| v[i]);
@@ -474,8 +513,10 @@ pub(crate) fn resolve(board: &Board, mechs: &mut [Mech], a: &Mech, t: &Mech, d: 
         }
         let table = physical_table(board, a, t, d.kind);
         let cover = contact_modifier(board, a, t, Contact::Kick).unwrap_or(0);
-        strike(board, mechs, d, t, arc, table, cover, kick_points(a, t, leg), &[crate::quad6::kicking_loc(a, t, leg)], rng);
-        checks[d.target_idx].add(0);
+        let hit = strike(board, mechs, d, t, arc, table, cover, kick_points(a, t, leg), &[crate::quad6::kicking_loc(a, t, leg)], ledger, rng);
+        if !hit.building {
+            checks[d.target_idx].add(0);
+        }
     } else if let Some(place) = d.kind.weapon() {
         let Some(tn) = declared_to_hit(board, a, t, d) else { return true };
         let w = a.melee_weapon[place];
@@ -483,13 +524,24 @@ pub(crate) fn resolve(board: &Board, mechs: &mut [Mech], a: &Mech, t: &Mech, d: 
             let m = &mut mechs[d.attacker_idx];
             m.weapon_heat_this_turn = m.weapon_heat_this_turn.saturating_add(vibro_heat(w));
         }
-        if roll(0, rng) < tn {
+        let attack = roll(0, rng);
+        if attack == 2 && matches!(w, MeleeWeapon::Flail | MeleeWeapon::WreckingBall) {
+            let own = PhysicalDeclaration { target_idx: d.attacker_idx, ..*d };
+            let points = swing_points(a, d, place).div_ceil(2);
+            strike(board, mechs, &own, a, Arc::Front, PhysTable::Full, 0, points, &[], ledger, rng);
+            checks[d.attacker_idx].add(0);
             return true;
         }
+        if attack < tn { return true; }
         let table = swing_table(board, a, t, d);
         let cover = contact_modifier_on(board, a, t, Contact::Weapon, d.table).unwrap_or(0);
-        let hit = strike(board, mechs, d, t, arc, table, cover, swing_points(a, d, place), &[], rng);
-        if d.kind == PhysicalKind::Club {
+        let hit = strike(board, mechs, d, t, arc, table, cover, swing_points(a, d, place), &[], ledger, rng);
+        if w == MeleeWeapon::ChainWhip && !hit.building && hit.damaged && !hit.guarded && t.is_leg(hit.loc)
+            && mechs[d.target_idx].structure_at(hit.loc) > 0
+            && i32::from(rng.roll_2d6()) >= tn - 2 * i32::from(a.tsm_active()) {
+            checks[d.target_idx].add(3);
+        }
+        if d.kind == PhysicalKind::Club && !hit.building {
             checks[d.target_idx].add(0);
         }
         if w == MeleeWeapon::TreeClub {
@@ -508,8 +560,8 @@ pub(crate) fn resolve(board: &Board, mechs: &mut [Mech], a: &Mech, t: &Mech, d: 
             let cover = contact_modifier(board, a, t, Contact::Punch).unwrap_or(0);
             let limb = [ARM[arm]];
             let limbs = if a.claw[arm] { &[][..] } else { &limb[..] };
-            let hit = strike(board, mechs, d, t, arc, table, cover, u32::from(a.punch_damage(arm)), limbs, rng);
-            if d.x6().extend[arm] & (1 << hit.loc) != 0 && may_extend(board, a, arm) {
+            let hit = strike(board, mechs, d, t, arc, table, cover, u32::from(a.punch_damage(arm)), limbs, ledger, rng);
+            if !hit.building && hit.loc!=crate::big_meks::CL && d.x6().extend[arm] & (1 << hit.loc) != 0 && may_extend(board, a, arm) {
                 extend_blade(board, mechs, d, arm, &hit, rng);
             }
         }
@@ -522,7 +574,7 @@ pub(crate) fn push(board: &Board, mechs: &mut [Mech], t: &Mech, d: &PhysicalDecl
     if t.x6().spikes == 0 {
         return;
     }
-    let (loc, _, _) = crate::quad6::physical_location(&mechs[d.target_idx], PhysTable::Punch, arc, rng);
+    let (loc, _, _) = crate::quad6::physical_location(board, &mechs[d.target_idx], PhysTable::Punch, arc, rng);
     if spiked(t, standing_loc(&mechs[d.target_idx], loc)) {
         prick(board, &mut mechs[d.attacker_idx], &ARM, rng);
     }
@@ -531,7 +583,7 @@ pub(crate) fn push(board: &Board, mechs: &mut [Mech], t: &Mech, d: &PhysicalDecl
 /// Damage groups of a charge or death from above (Core p.87); submerged locations take half (p.77).
 #[allow(clippy::too_many_arguments)]
 fn groups(board: &Board, mechs: &mut [Mech], victim: usize, phase: &Mech, points: u32, arc: Arc, table: PhysTable, charging: bool,
-    rng: &mut Rng, mut after: impl FnMut(&mut [Mech], &Hit, usize, bool, &mut Rng)) {
+    mut cover_ledger: Option<(usize, &mut crate::bldfire6::Ledger)>, rng: &mut Rng, mut after: impl FnMut(&mut [Mech], &Hit, usize, bool, &mut Rng)) {
     let mut left = points;
     let mut n = 0;
     // As `combat::cd_groups`: leg hits on a quad in Depth 1 from above do nothing (reading Q-R7).
@@ -539,12 +591,21 @@ fn groups(board: &Board, mechs: &mut [Mech], victim: usize, phase: &Mech, points
     while left > 0 && mechs[victim].alive {
         let mut group = left.min(5);
         left -= group;
-        let mut at = crate::quad6::physical_location(&mechs[victim], table, arc, rng);
+        let mut at = crate::quad6::physical_location(board, &mechs[victim], table, arc, rng);
         let raised = usize::from(mechs[victim].x6().shield_raised);
         if charging && raised != 0 && shield(&mechs[victim], raised - 1) {
             at = (ARM[raised - 1], false, false);
         }
         let (loc, rear, tac) = at;
+        // A DFA ignores terrain modifiers, but its rolled leg hits still strike
+        // a Level 1 building (pp.80, 136, 239). Charges bypass cover entirely.
+        if let Some((attacker, ledger)) = &mut cover_ledger {
+            if crate::bldhit6::strikes_building(board, phase, table, loc) {
+                ledger.add(*attacker, phase.pos, group);
+                n += 1;
+                continue;
+            }
+        }
         if cover && mechs[victim].is_leg(loc) {
             n += 1;
             continue;
@@ -577,13 +638,13 @@ pub(crate) fn charge(board: &Board, mechs: &mut [Mech], a: &Mech, t: &Mech, d: &
     }
     let (charger, target) = (d.attacker_idx, d.target_idx);
     let dealt = dealt + if weapon == CHARGE_SPIKES { 2 * torso_spikes(a) as u32 } else { 0 };
-    let own = crate::charge_dfa::charge_self_damage(t.tonnage);
-    groups(board, mechs, charger, a, own, Arc::Front, PhysTable::Full, true, rng, |mechs, hit, _, spikes, rng| {
+    let own = crate::mek_c::charge_taken(a, t);
+    groups(board, mechs, charger, a, own, Arc::Front, PhysTable::Full, true, None, rng, |mechs, hit, _, spikes, rng| {
         if spikes && weapon == CHARGE_SPIKES && spiked(&mechs[charger], hit.loc) && rng.d6() == 1 {
             break_spikes(&mut mechs[charger], hit.loc);
         }
     });
-    groups(board, mechs, target, t, dealt, arc, PhysTable::Full, false, rng, |mechs, hit, n, spikes, rng| {
+    groups(board, mechs, target, t, dealt, arc, physical_table(board,a,t,PhysicalKind::Charge), false, None, rng, |mechs, hit, n, spikes, rng| {
         if spikes {
             prick(board, &mut mechs[charger], &[LOC_CT], rng);
         }
@@ -600,12 +661,12 @@ pub(crate) fn charge(board: &Board, mechs: &mut [Mech], a: &Mech, t: &Mech, d: &
 /// Core pp.80, 196: a death from above on a spiked target; false leaves the damage to the caller.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn death_from_above(board: &Board, mechs: &mut [Mech], t: &Mech, d: &PhysicalDeclaration, arc: Arc, table: PhysTable, dealt: u32,
-    rng: &mut Rng) -> bool {
-    if t.x6().spikes == 0 && t.x6().shield_size == [0; 2] {
+    ledger: &mut crate::bldfire6::Ledger, rng: &mut Rng) -> bool {
+    if !crate::bldhit6::half_hidden(board, t) && t.x6().spikes == 0 && t.x6().shield_size == [0; 2] {
         return false;
     }
     let attacker = d.attacker_idx;
-    groups(board, mechs, d.target_idx, t, dealt, arc, table, false, rng, |mechs, _, _, spikes, rng| {
+    groups(board, mechs, d.target_idx, t, dealt, arc, table, false, Some((attacker, ledger)), rng, |mechs, _, _, spikes, rng| {
         if spikes {
             prick(board, &mut mechs[attacker], &[LOC_LL, LOC_RL], rng);
         }
@@ -669,8 +730,15 @@ pub fn options(board: &Board, a: &Mech, t: &Mech, i: usize, ti: usize) -> Vec<Ph
     } else if legs != [false; 2] {
         out.push(kick);
     }
-    let twists = if a.twisted_in_weapon_phase || a.arms_reversed { vec![a.torso_twist] } else { vec![0, -1, 1] };
+    let twists = if a.twisted_in_weapon_phase || a.arms_reversed { vec![a.torso_twist] } else { a.physical_twists().to_vec() };
     for tw in twists {
+        if a.is_tripod() && tw!=a.torso_twist {
+            let mut turned=*a;
+            turned.torso_twist=tw;
+            if crate::combat::kick_to_hit(board,&turned,t).is_some() {
+                out.push(entry(PhysicalKind::Kick,tw));
+            }
+        }
         for (arm, kind) in [PhysicalKind::MeleeLeft, PhysicalKind::MeleeRight].into_iter().enumerate() {
             for table in [PhysTable::Full, PhysTable::Punch, PhysTable::Kick] {
                 let d = PhysicalDeclaration { table, ..entry(kind, tw) };
@@ -712,6 +780,11 @@ const SPIKES_WORTH: f32 = 4.0;
 pub fn each_location(t: &Mech, table: PhysTable, arc: Arc, mut f: impl FnMut(usize, bool, f32, bool)) {
     let arc = if table == PhysTable::FullRear { Arc::Rear } else { arc };
     let rear = arc == Arc::Rear;
+    let mut f=|loc,rear,p:f32,tac| {
+        if t.is_tripod() && t.is_leg(loc) {
+            for die in 1..=6 {f(crate::big_meks::leg(arc,die),rear,p/6.0,tac);}
+        } else { f(loc,rear,p,tac); }
+    };
     if matches!(table, PhysTable::Full | PhysTable::FullRear) {
         let row: [usize; 11] = match arc {
             Arc::Front | Arc::Rear => [LOC_CT, LOC_RA, LOC_RA, LOC_RL, LOC_RT, LOC_CT, LOC_LT, LOC_LL, LOC_LA, LOC_LA, LOC_HD],
@@ -744,6 +817,11 @@ pub fn each_location(t: &Mech, table: PhysTable, arc: Arc, mut f: impl FnMut(usi
 
 /// Mean worth of one critical hit in `loc`.
 fn crit_worth(t: &Mech, loc: usize) -> f32 {
+    if loc==crate::big_meks::CL {
+        let cl=t.x6().center_leg;
+        let open=cl[6]&!cl[3];
+        return 2.0 + 2.0*f32::from(open&1)/open.count_ones().max(1) as f32;
+    }
     let (mut sum, mut n) = (0.0f32, 0.0f32);
     for k in 0..usize::from(t.crit_counts[loc]) {
         if t.crit_hit[loc][k] || t.crits[loc][k] == CritSlot::Empty {
@@ -768,13 +846,13 @@ fn crit_worth(t: &Mech, loc: usize) -> f32 {
     if n == 0.0 { 0.0 } else { sum / n }
 }
 
-fn loss_worth(t: &Mech, loc: usize) -> f32 {
+pub(crate) fn loss_worth(t: &Mech, loc: usize) -> f32 {
     match loc {
         LOC_HD if t.torso_cockpit() => 5.0,
         LOC_HD | LOC_CT => 30.0,
-        LOC_LT | LOC_RT if t.engine_hits + t.engine_type.side_torso_engine_hits() >= 3 => 30.0,
+        LOC_LT | LOC_RT if t.engine_hits + t.slot_width(t.engine_type.side_torso_engine_hits()) >= t.engine_limit() => 30.0,
         LOC_LT | LOC_RT => 12.0,
-        LOC_LL | LOC_RL => 10.0,
+        LOC_LL | LOC_RL | crate::big_meks::CL => 10.0,
         _ => 5.0,
     }
 }
@@ -783,8 +861,9 @@ fn loss_worth(t: &Mech, loc: usize) -> f32 {
 fn through_armor(t: &Mech, loc: usize, rear: bool, points: u32) -> (u32, u32) {
     use crate::armour6::{absorb, kind};
     let face = facing(loc, rear);
-    let half = t.x6().armor_half >> face & 1 != 0;
-    let (lost, inside, _) = absorb(kind(t), PHYSICAL, u32::from(t.armor[face]), half, points);
+    let half = loc!=crate::big_meks::CL && t.x6().armor_half >> face & 1 != 0;
+    let armor=if loc==crate::big_meks::CL {t.leg_armor(loc)} else {t.armor[face]};
+    let (lost, inside, _) = absorb(kind(t), PHYSICAL, u32::from(armor), half, points);
     (lost, inside)
 }
 
@@ -793,10 +872,11 @@ fn through_armor(t: &Mech, loc: usize, rear: bool, points: u32) -> (u32, u32) {
 fn points_lost(t: &Mech, loc: usize, rear: bool, points: u32) -> f32 {
     use crate::armour6::{absorb, kind};
     let face = facing(loc, rear);
-    let half = t.x6().armor_half >> face & 1 != 0;
-    let (lost, inside, left) = absorb(kind(t), PHYSICAL, u32::from(t.armor[face]), half, points);
+    let half = loc!=crate::big_meks::CL && t.x6().armor_half >> face & 1 != 0;
+    let armor=if loc==crate::big_meks::CL {t.leg_armor(loc)} else {t.armor[face]};
+    let (lost, inside, left) = absorb(kind(t), PHYSICAL, u32::from(armor), half, points);
     let halves = 0.5 * (f32::from(u8::from(left)) - f32::from(u8::from(half)));
-    lost as f32 + halves + inside as f32 * f32::from(t.internal[loc]) / crate::struct6::structure_points(t, loc).max(0.5)
+    lost as f32 + halves + inside as f32 * f32::from(t.structure_at(loc)) / crate::struct6::structure_points(t, loc).max(0.5)
 }
 
 /// Worth of `points` on `loc`, special armour and structure counted.
@@ -823,6 +903,10 @@ fn table_worth(board: &Board, t: &Mech, arc: Arc, table: PhysTable, cover: i32, 
     more: impl Fn(usize, bool, u32) -> f32) -> f32 {
     let mut v = 0.0;
     each_location(t, table, arc, |loc, rear, p, tac| {
+        if crate::bldhit6::strikes_building(board, t, table, loc) {
+            v += p * crate::bldhit6::raze_worth(board, t, points);
+            return;
+        }
         let struck = contact_damage(board, t, loc, blunt(t, loc, points), cover, table == PhysTable::Kick);
         let block = guard(t, standing_loc(t, loc), rear).map(|k| u32::from(t.x6().shield_da[k]));
         let n = struck.saturating_sub(block.unwrap_or(0));
@@ -850,11 +934,21 @@ pub fn blade_mask(board: &Board, a: &Mech, t: &Mech, arm: usize) -> u8 {
     let mut mask = 0;
     each_location(t, physical_table(board, a, t, PhysicalKind::PunchBoth), combat_arc(board, a, t), |loc, _, _, _| {
         let loc = standing_loc(t, loc);
-        if blade_worth(a, t, arm, loc) > 0.0 {
+        if loc!=crate::big_meks::CL && blade_worth(a, t, arm, loc) > 0.0 {
             mask |= 1u8 << loc;
         }
     });
     mask
+}
+
+/// Chance that a hit reaches the target and not the building around it.
+fn exposed(board: &Board, t: &Mech, table: PhysTable, arc: Arc) -> f32 {
+    if !crate::bldhit6::half_hidden(board, t) {
+        return 1.0;
+    }
+    let mut v = 0.0;
+    each_location(t, table, arc, |loc, _, p, _| v += if crate::bldhit6::strikes_building(board, t, table, loc) { 0.0 } else { p });
+    v
 }
 
 /// Expected worth of the declaration in the damage points of `bot::best_physical`; 0 for one that cannot be made.
@@ -862,12 +956,16 @@ pub fn value(board: &Board, a: &Mech, t: &Mech, d: &PhysicalDeclaration) -> f32 
     let arc = combat_arc(board, a, t);
     let topple = if t.prone { 0.0 } else { ROLL };
     if kicks(d.kind) {
+        let mut turned=*a;
+        if a.is_tripod() && !a.twisted_in_weapon_phase {turned.torso_twist=d.physical_twist;}
+        let a=&turned;
         let Some(leg) = kick_leg(board, a, t, d.x6().leg) else { return 0.0 };
         let p = prob_2d6(kick_to_hit_with_leg(board, a, t, leg).unwrap_or(13));
         let table = physical_table(board, a, t, d.kind);
         let cover = contact_modifier(board, a, t, Contact::Kick).unwrap_or(0);
-        return p * (table_worth(board, t, arc, table, cover, kick_points(a, t, leg), true, |_, _, _| 0.0) + topple)
-            - (1.0 - p) * crate::armour6::fall(a, f32::from(a.fall_damage())) * 0.35;
+        let slide = if board.switches.on(AVALANCHE) { crate::terrain6::kick_gain(board, a, t, p) } else { 0.0 };
+        return p * (table_worth(board, t, arc, table, cover, kick_points(a, t, leg), true, |_, _, _| 0.0) + topple * exposed(board, t, table, arc))
+            - (1.0 - p) * crate::armour6::fall(a, f32::from(a.fall_damage())) * 0.35 + slide;
     }
     if let Some(place) = d.kind.weapon() {
         let Some(tn) = declared_to_hit(board, a, t, d) else { return 0.0 };
@@ -878,9 +976,14 @@ pub fn value(board: &Board, a: &Mech, t: &Mech, d: &PhysicalDeclaration) -> f32 
             let checked = w == MeleeWeapon::Lance && lost > 0 && inside == 0 && lance_bites(t) && !stops_piercing(t, loc, rear);
             if checked { prob_2d6(9) * pierce_worth(t, loc) } else { 0.0 }
         };
-        let hit = table_worth(board, t, arc, swing_table(board, a, t, d), cover, swing_points(a, d, place), false, more);
-        let heat = if d.x6().active { heat_cost(a, vibro_heat(w)) } else { 0.0 };
-        return prob_2d6(tn) * (hit + if d.kind == PhysicalKind::Club { topple } else { 0.0 }) - heat;
+        let table = swing_table(board, a, t, d);
+        let hit = table_worth(board, t, arc, table, cover, swing_points(a, d, place), false, more);
+        let heat = if d.x6().active { heat_cost(board, a, vibro_heat(w)) } else { 0.0 };
+        if matches!(w, MeleeWeapon::WreckingBall | MeleeWeapon::Flail) {
+            let self_hit = swing_points(a, d, place).div_ceil(2) as f32;
+            return prob_2d6(tn.max(3)) * hit - (self_hit + ROLL) / 36.0;
+        }
+        return prob_2d6(tn) * (hit + if d.kind == PhysicalKind::Club { topple * exposed(board, t, table, arc) } else { 0.0 }) - heat;
     }
     let mut v = 0.0;
     for arm in 0..2 {
@@ -892,7 +995,7 @@ pub fn value(board: &Board, a: &Mech, t: &Mech, d: &PhysicalDeclaration) -> f32 
         let cover = contact_modifier(board, a, t, Contact::Punch).unwrap_or(0);
         let more = |loc: usize, _: bool, _: u32| {
             let at = standing_loc(t, loc);
-            if d.x6().extend[arm] & (1 << at) != 0 { blade_worth(a, t, arm, at) } else { 0.0 }
+            if at!=crate::big_meks::CL && d.x6().extend[arm] & (1 << at) != 0 { blade_worth(a, t, arm, at) } else { 0.0 }
         };
         v += p * table_worth(board, t, arc, table, cover, u32::from(a.punch_damage(arm)), !a.claw[arm], more);
     }
@@ -900,9 +1003,10 @@ pub fn value(board: &Board, a: &Mech, t: &Mech, d: &PhysicalDeclaration) -> f32 
 }
 
 /// What `extra` points of heat cost the unit this turn: slower and less accurate next turn, shutdown, ammunition.
-fn heat_cost(m: &Mech, extra: u8) -> f32 {
-    let base = i32::from(m.heat) + i32::from(m.movement_heat) + i32::from(m.x6().bin_heat) + i32::from(m.weapon_heat_this_turn) + i32::from(m.outside_heat)
-        + 5 * i32::from(m.engine_hits) + if m.stealth_active { 10 } else { 0 } + i32::from(crate::stealth6::heat(m)) - i32::from(m.base_cooling());
+pub(crate) fn heat_cost(board: &Board, m: &Mech, extra: u8) -> f32 {
+    let base = i32::from(m.heat) + i32::from(m.movement_heat) + i32::from(m.x6().bin_heat) + i32::from(m.weapon_heat_this_turn) + i32::from(crate::fire_smoke::outside_due(board, m))
+        + i32::from(m.engine_heat()) + if m.stealth_active { 10 } else { 0 } + i32::from(crate::stealth6::heat(m)) - i32::from(m.base_cooling())
+        - i32::from(crate::terrain6::snow_cooling(board, m));
     let cost = |heat: i32| {
         // Myomer wants its 9 points of heat.
         let slow = (heat.max(0) - if m.has_tsm { 9 } else { 4 }).max(0) as f32 * 0.6;
@@ -920,9 +1024,9 @@ fn targets(mechs: &[Mech], a: &Mech) -> Vec<usize> {
     }).collect()
 }
 
-/// This module chooses for the unit.
+/// This module chooses for the unit: a pair of `concerned`, or a target half hidden in a Level 1 building.
 pub fn concerns(board: &Board, mechs: &[Mech], i: usize) -> bool {
-    targets(mechs, &mechs[i]).into_iter().any(|t| concerned(board, &mechs[i], &mechs[t]))
+    targets(mechs, &mechs[i]).into_iter().any(|t| concerned(board, &mechs[i], &mechs[t]) || crate::bldhit6::half_hidden(board, &mechs[t]))
 }
 
 /// The physical chooser of every bot for a unit this module concerns.
@@ -959,7 +1063,7 @@ pub(crate) fn choose(board: &Board, mechs: &[Mech], i: usize, prefix: Option<&cr
 
 /// Worth of the best attack of `a` on `t`, if this module concerns the pair.
 fn best_value(board: &Board, a: &Mech, t: &Mech) -> Option<f32> {
-    if !concerned(board, a, t) {
+    if !concerned(board, a, t) && !crate::bldhit6::half_hidden(board, t) {
         return None;
     }
     Some(options(board, a, t, 0, 1).iter().map(|d| value(board, a, t, d)).fold(0.0, f32::max))
@@ -993,7 +1097,7 @@ pub fn finder_value(board: &Board, mechs: &[Mech], m: &Mech) -> Option<f32> {
 /// `groups` without dice, armour as it stands. `charging`: a charger's raised shield takes them all.
 fn groups_worth(board: &Board, m: &Mech, points: u32, arc: Arc, table: PhysTable, charging: bool) -> (f32, f32) {
     let raised = usize::from(m.x6().shield_raised);
-    let cover = table == PhysTable::Punch && crate::quad6::water_cover(board, m);
+    let cover = table == PhysTable::Punch && (crate::quad6::water_cover(board, m) || crate::bldhit6::half_hidden(board, m));
     let (mut loss, mut struck) = (0.0, 0.0);
     for n in 0..points.div_ceil(5) {
         let mut group = |loc: usize, rear: bool, p: f32| {
@@ -1026,7 +1130,7 @@ fn groups_worth(board: &Board, m: &Mech, points: u32, arc: Arc, table: PhysTable
 /// check, and the groups that strike spikes.
 fn blow(board: &Board, a: &Mech, t: &Mech, points: u32, charge: bool, weapon: u8) -> (f32, f32) {
     let arc = combat_arc(board, a, t);
-    let table = if charge { PhysTable::Full } else if t.prone { PhysTable::FullRear } else { PhysTable::Punch };
+    let table = if charge { physical_table(board,a,t,PhysicalKind::Charge) } else if t.prone { PhysTable::FullRear } else { PhysTable::Punch };
     let points = points + if weapon == CHARGE_SPIKES { 2 * torso_spikes(a) as u32 } else { 0 };
     let (mut dealt, struck) = groups_worth(board, t, points, arc, table, false);
     if weapon == CHARGE_LANCE && lance_bites(t) {
@@ -1050,17 +1154,17 @@ fn blow_concerned(a: &Mech, t: &Mech, weapon: u8) -> bool {
 /// `charge` and `death_from_above` do, in the pips and structure it costs.
 pub fn forecast(board: &Board, a: &Mech, t: &Mech, cand: &MoveCandidate, f: &mut crate::charge_dfa::Forecast) {
     let weapon = cand.x6().charge_weapon;
-    if !blow_concerned(a, t, weapon) {
+    if !blow_concerned(a, t, weapon) && !(f.kind == crate::charge_dfa::DFA && t.is_quad() && crate::bldhit6::half_hidden(board, t)) {
         return;
     }
     let mut from = *a;
     from.pos = cand.dest;
     let charge = f.kind == crate::charge_dfa::CHARGE;
-    let points = if charge { crate::charge_dfa::charge_damage(a.tonnage, cand.hexes_moved) } else { dfa_damage(a) };
+    let points = if charge { crate::mek_c::charge_dealt(a, cand.hexes_moved) } else { dfa_damage(a) };
     let (dealt, struck) = blow(board, &from, t, points, charge, weapon);
     f.dealt = dealt;
     if charge {
-        let (own, used) = groups_worth(board, &from, crate::charge_dfa::charge_self_damage(t.tonnage), Arc::Front, PhysTable::Full, true);
+        let (own, used) = groups_worth(board, &from, crate::mek_c::charge_taken(a, t), Arc::Front, PhysTable::Full, true);
         f.taken_hit = own + if weapon == CHARGE_SPIKES { used * SPIKES_WORTH / 6.0 } else { 0.0 };
     }
     f.taken_hit += 2.0 * struck;
@@ -1150,15 +1254,15 @@ pub fn raise_ev(step: Step, board: &Board, mechs: &[Mech], i: usize, k: u8) -> f
             saved += (worst(&me) - worst(&up)).max(0.0);
         }
         for a in mechs {
-            let Some(o) = crate::charge_dfa::pending(a).filter(|o| !o.forced_miss && o.target_idx == i) else { continue };
-            let points = if o.dfa { dfa_damage(a) } else { crate::charge_dfa::charge_damage(a.tonnage, a.hexes_moved) };
+            let Some(o) = crate::charge_dfa::pending(a).filter(|o| !o.forced_miss && o.target_idx == i && !crate::charge_dfa::target_left(o, &me)) else { continue };
+            let points = if o.dfa { dfa_damage(a) } else { crate::mek_c::charge_dealt(a, a.hexes_moved) };
             saved += 0.6 * share(a) * points.div_ceil(5) as f32 * da.min(5.0);
         }
         match crate::charge_dfa::pending(&me) {
             // Neither a DFA nor an automatic miss deals charge damage to the shield.
             Some(o) if o.dfa || o.forced_miss => {}
             // The charger's own damage lands on the shield.
-            Some(o) => saved += 0.6 * crate::charge_dfa::charge_self_damage(mechs[o.target_idx].tonnage).div_ceil(5) as f32 * da.min(5.0),
+            Some(o) => saved += 0.6 * crate::mek_c::charge_taken(&me, &mechs[o.target_idx]).div_ceil(5) as f32 * da.min(5.0),
             None => lost = crate::bot::best_physical(board, mechs, i).1 - crate::bot::best_physical(board, &then, i).1,
         }
     }

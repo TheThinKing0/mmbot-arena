@@ -65,7 +65,7 @@ fn a_request_of_the_release_is_read_as_before() {
     let text = String::from_utf8(out.stdout).unwrap();
     let replies: Vec<_> = text.lines().skip(1).step_by(2).collect();
     assert_eq!(replies.len(), 5);
-    assert!(matches!(replies[0], "WIRE6\t2" | "WIRE6\t2\tTAG"));
+    assert!(matches!(replies[0], "WIRE6\t2" | "WIRE6\t2\tTAG" | "WIRE6\t2\tTAGIV"));
     assert!(replies[1].starts_with("MOVE\t104\t"));
     assert_eq!(replies[2], replies[1]);
     assert_eq!(replies[3], "UNSUPPORTED\tv6 rows without WIRE6");
@@ -123,7 +123,7 @@ fn stock_designs_include_equipment() {
         if row[1] == "-" && row[2] == "-" { accepted.insert(row[0].to_owned()); }
     }
     assert_eq!(seen.len(), 4305);
-    assert_eq!(accepted.len(), 3787);
+    assert_eq!(accepted.len(), 4258);
     assert!(accepted.contains("3085u/Phoenix/Goliath GOL-6M.mtf"));
 }
 
@@ -167,6 +167,8 @@ fn fix26_interrupted_charges_at_the_physical_step() {
     let request = with_v6_rows(&(body + "STEP\tPhysical\nCDORDER\t1\t202\t101\t0\t5\t1\t1\nCDORDER\t2\t103\t204\t0\t5\t3\t1\nEND\n"));
     let reply = |r: &str| ask(r).0.trim().to_string();
     assert_eq!(reply(&request), "STEP");
+    let contact = request.replace("END\n", "CONTACT\t1\t1\t4\t2\t1\nEND\n");
+    assert_eq!(reply(&contact), "STEP");
     let single = request.replace("CDORDER\t1\t202\t101\t0\t5\t1\t1\nCDORDER\t2", "CDORDER\t1");
     assert_eq!(reply(&single), "STEP");
     for bad in [request.replace("Physical", "Ranged"), request.replace("Physical", "Heat"),

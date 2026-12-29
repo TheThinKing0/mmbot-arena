@@ -12,7 +12,7 @@ impl MountedWeapon {
     pub const fn arm(&self) -> Option<usize> {
         match (self.loc as usize, self.loc2) {
             (l @ (LOC_LA | LOC_RA), _) => Some(l),
-            (_, Some(l)) if matches!(l as usize, LOC_LA | LOC_RA) => Some(l as usize),
+            (_, Some(l)) if matches!(l.get() as usize, LOC_LA | LOC_RA) => Some(l.get() as usize),
             _ => None,
         }
     }
@@ -32,7 +32,7 @@ pub(crate) fn join(m: &mut Mech) -> Vec<usize> {
     let mut a = 0;
     while a < m.num_weapons as usize {
         if let Some(b) = (a + 1..m.num_weapons as usize).find(|&b| halves(m, a, b)) {
-            m.weapons[a].loc2 = Some(m.weapons[b].loc);
+            m.weapons[a].loc2 = std::num::NonZeroU8::new(m.weapons[b].loc);
             for s in m.crits.iter_mut().flatten() {
                 if let CritSlot::Weapon(i) = s {
                     if *i as usize == b {
@@ -65,5 +65,5 @@ fn halves(m: &Mech, a: usize, b: usize) -> bool {
             (x.loc as usize, y.loc as usize),
             (LOC_CT, LOC_LT | LOC_RT) | (LOC_LT, LOC_LA) | (LOC_RT, LOC_RA)
         )
-        && slots(m, a) + slots(m, b) == x.wtype.spec().crit_slots as usize
+        && slots(m, a) + slots(m, b) == m.slot_width(x.wtype.spec().crit_slots) as usize
 }

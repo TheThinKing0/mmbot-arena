@@ -33,7 +33,7 @@
              int waterLevel = curHex.terrainLevel(Terrains.WATER);
              if (curHex.containsTerrain(Terrains.ICE) && (waterLevel > 0)) {
 -                if (!(entity instanceof Infantry)) {
-+                if (!(entity instanceof Infantry) && !gameManager.isIcePermanentFor(entity)) {
++                if (!(entity instanceof Infantry) && !gameManager.isIcePermanent()) {
                      // check for breaking ice
                      Roll diceRoll = Compute.rollD6(1);
                      report = new Report(2122);
@@ -59,7 +59,7 @@
  
              // check for breaking ice by breaking through from below
              if ((lastElevation < 0)
-+                && !gameManager.isIcePermanentFor(entity)
++                && !gameManager.isIcePermanent()
                  && (step.getElevation() == 0)
                  && lastHex.containsTerrain(Terrains.ICE)
                  && lastHex.containsTerrain(
@@ -80,7 +80,7 @@
 +            if (curHex.containsTerrain(Terrains.ICE) && curHex.containsTerrain(Terrains.WATER)
 +                  && (stepMoveType != EntityMovementType.MOVE_JUMP) && !lastPos.equals(curPos)
 +                  && !(entity instanceof Infantry) && !(isPavementStep && curHex.containsTerrain(Terrains.BRIDGE))
-+                  && !gameManager.isIcePermanentFor(entity)) {
++                  && !gameManager.isIcePermanent()) {
                  if (step.getElevation() == 0) {
                      Roll diceRoll = Compute.rollD6(1);
                      report = new Report(2118);
@@ -109,7 +109,7 @@
  
          if (destHex.containsTerrain(Terrains.ICE) && destHex.containsTerrain(Terrains.WATER)) {
 -            if (!(entity instanceof Infantry)) {
-+            if (!(entity instanceof Infantry) && !isIcePermanentFor(entity)) {
++            if (!(entity instanceof Infantry) && !isIcePermanent()) {
                  Roll diceRoll = Compute.rollD6(1);
                  r = new Report(2118);
                  r.addDesc(entity);
@@ -127,7 +127,7 @@
              jungle.setTerrainFactor(tf);
          }
 -        if (ice != null) {
-+        if ((ice != null) && !isIcePermanentFor(game.getEntity(entityId))) {
++        if ((ice != null) && !isIcePermanent()) {
              int tf = ice.getTerrainFactor() - nDamage;
              if (tf <= 0) {
                  // ice melted
@@ -139,38 +139,48 @@
              } else {
                  ice.setTerrainFactor(tf);
              }
-@@ -32690,6 +32690,17 @@
+@@ -32690,6 +32690,16 @@
       * @return a <code>Vector<Report></code> for the phase report
       */
      Vector<Report> resolveIceBroken(Coords c, int boardId) {
-+        return isIcePermanentFor(null) ? new Vector<>() : removeBrokenIce(c, boardId);
++        return isIcePermanent() ? new Vector<>() : removeBrokenIce(c, boardId);
 +    }
 +
-+    /** @param source the unit that would break the ice, or null for a terrain effect without one */
-+    boolean isIcePermanentFor(Entity source) {
-+        return ((source == null) || (source instanceof Mek))
-+              && Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent();
++    /** Core p.124: no unit and no terrain effect breaks or melts ordinary ice. */
++    boolean isIcePermanent() {
++        return Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent();
 +    }
 +
-+    /** Removes the ice after a permitted breakage, including a vehicle crashing through the surface. */
++    /** Removes the ice after a permitted breakage. */
 +    Vector<Report> removeBrokenIce(Coords c, int boardId) {
          Vector<Report> vPhaseReport = new Vector<>();
          Hex hex = game.getBoard(boardId).getHex(c);
          hex.removeTerrain(Terrains.ICE);
-@@ -32738,8 +32749,8 @@
+@@ -32738,8 +32748,8 @@
              hex.removeTerrain(Terrains.SNOW);
              sendChangedHex(c, boardId);
          }
 -        if (hex.containsTerrain(Terrains.ICE)) {
 -            vDesc.addAll(resolveIceBroken(c, boardId));
-+        if (hex.containsTerrain(Terrains.ICE) && !isIcePermanentFor(game.getEntity(entityId))) {
++        if (hex.containsTerrain(Terrains.ICE) && !isIcePermanent()) {
 +            vDesc.addAll(removeBrokenIce(c, boardId));
          }
          // if we were not in water, then add mud
          if (!hex.containsTerrain(Terrains.MUD) && !hex.containsTerrain(Terrains.WATER)) {
 --- a/megamek/src/megamek/server/totalWarfare/AirborneVehicleCrashHandler.java
 +++ b/megamek/src/megamek/server/totalWarfare/AirborneVehicleCrashHandler.java
-@@ -652,7 +652,7 @@
+@@ -643,7 +643,9 @@
+                 reports.addElement(report);
+             } else if (newElevation <= 0) {
+                 boolean waterFall = fallHex.containsTerrain(Terrains.WATER);
+-                if (waterFall && fallHex.containsTerrain(Terrains.ICE)) {
++                if (waterFall && fallHex.containsTerrain(Terrains.ICE) && gameManager.isIcePermanent()) {
++                    waterFall = false; // Core p.124
++                } else if (waterFall && fallHex.containsTerrain(Terrains.ICE)) {
+                     Roll diceRoll = Compute.rollD6(1);
+                     report = new Report(2119);
+                     report.subject = tank.getId();
+@@ -652,7 +654,7 @@
                      report.subject = tank.getId();
                      reports.add(report);
                      if (diceRoll.getIntValue() > 3) {
@@ -181,7 +191,7 @@
                      }
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/OrdinaryIceCoverTest.java
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,256 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -401,16 +411,33 @@
 +        assertTrue(game.getBoard(0).getHex(ICE).containsTerrain(Terrains.ICE));
 +    }
 +
-+    @Test
-+    void trackedTankKeepsItsTerrainDamage() {
-+        place(OptionsConstants.RULES_CORE, START, NORTH);
++    /** The tank takes the Wolverine's place. */
++    private void placeTank(String rules) {
++        place(rules, START, NORTH);
 +        Entity tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
 +        assertNotNull(tank);
 +        tank.setId(2);
 +        tank.setOwner(mek.getOwner());
 +        game.addEntity(tank);
-+        gameManager.tryClearHex(ICE, 100, tank.getId());
-+        assertFalse(game.getBoard(0).getHex(ICE).containsTerrain(Terrains.ICE));
++        mek.setPosition(new Coords(0, 4));
++        mek = tank;
++        tank.setPosition(START);
++        tank.setFacing(NORTH);
++        tank.setSecondaryFacing(NORTH);
++        tank.setDeployed(true);
++    }
++
++    @Test
++    void noOtherUnitBreaksTheIceEither() {
++        for (String rules : List.of(OptionsConstants.RULES_CORE, OptionsConstants.RULES_TW)) {
++            boolean core = rules.equals(OptionsConstants.RULES_CORE);
++            placeTank(rules);
++            gameManager.tryClearHex(ICE, 100, mek.getId());
++            assertEquals(core, game.getBoard(0).getHex(ICE).containsTerrain(Terrains.ICE), rules + ", a shot");
++            placeTank(rules);
++            move(new int[] { 6, 6, 6, 6, 6, 6, 6, 6 }, MoveStepType.FORWARDS);
++            assertEquals(core, game.getBoard(0).getHex(ICE).containsTerrain(Terrains.ICE), rules + ", a crossing");
++        }
 +    }
 +
 +    @Test
@@ -421,3 +448,23 @@
 +        assertTrue(mek.isProne());
 +    }
 +}
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -332,6 +332,7 @@
+                   && (step.getElevation() == 0)
+                   && (moveType != EntityMovementType.MOVE_JUMP)
+                   && !(entity instanceof Infantry)
++                  && !Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()
+                   && !(isPavementStep && curHex
+                   .containsTerrain(Terrains.BRIDGE))) {
+                 nagReport.append(Messages.getString("MovementDisplay.IceMoving"));
+@@ -633,7 +634,8 @@
+             }
+             int waterLevel = hex.terrainLevel(Terrains.WATER);
+             if (hex.containsTerrain(Terrains.ICE) && (waterLevel > 0)) {
+-                if (!(entity instanceof Infantry)) {
++                if (!(entity instanceof Infantry)
++                      && !Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()) {
+                     nagReport.append(Messages.getString("MovementDisplay.IceLanding"));
+                 }
+             } else if (prevStep != null && !(prevStep.climbMode() && hex.containsTerrain(Terrains.BRIDGE))) {

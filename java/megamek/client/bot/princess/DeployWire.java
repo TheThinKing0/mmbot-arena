@@ -62,11 +62,15 @@ final class DeployWire {
               && unit.getStartingAnySEx() == Entity.STARTING_ANY_NONE && unit.getStartingAnySEy() == Entity.STARTING_ANY_NONE;
         int kind = unit.getStartingPos() != Board.START_ANY ? 2 : whole ? 0 : 1;
         var bits = new StringBuilder();
+        boolean mixed = MixedUnits.active(game);
         int digit = 0;
         int count = board.getWidth() * board.getHeight();
         for (int i = 0; i < count; i++) {
             var site = new Coords(i % board.getWidth(), i / board.getWidth());
-            digit = digit * 2 + (depth(board, unit, site) >= 0 ? 1 : 0);
+            int level = depth(board, unit, site);
+            boolean legal = level >= 0 && (!mixed || Compute.stackingViolation(game, unit, -level, site,
+                  unit.getBoardId(), null, unit.climbMode(), false) == null);
+            digit = digit * 2 + (legal ? 1 : 0);
             if (i % 4 == 3) {
                 bits.append(Character.forDigit(digit, 16));
                 digit = 0;
@@ -83,7 +87,7 @@ final class DeployWire {
     }
     static List<Entity> pool(Game game, int owner) {
         var turn = game.getTurn();
-        return game.getEntitiesVector().stream().filter(unit -> placing(game, unit) && turn.isValidEntity(unit, game)
+        return game.getEntitiesVector().stream().filter(unit -> placing(game, unit) && MixedUnits.commanded(unit) && MixedTurns.available(game, unit) && turn.isValidEntity(unit, game)
               && unit.getOwnerId() == owner).sorted(Comparator.comparingInt(Entity::getId)).toList();
     }
 
@@ -106,7 +110,7 @@ final class DeployWire {
         require(OptionsConstants.RULES_CORE.equals(game.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
               && game.getTurn() != null && !game.getPhase().isSimultaneous(game), "nonstandard deployment");
         var pool = pool(bot);
-        if (pool.isEmpty() || game.getEntitiesVector().stream().noneMatch(unit -> unit.isEnemyOf(pool.getFirst())
+        if (pool.isEmpty() || !MixedUnits.active(game) && game.getEntitiesVector().stream().noneMatch(unit -> unit.isEnemyOf(pool.getFirst())
               && (placing(game, unit) || walksOnNext(game, unit) || unit.isDeployed() && unit.getPosition() != null && !unit.isDestroyed()))) {
             return null;
         }

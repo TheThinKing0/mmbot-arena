@@ -33,6 +33,7 @@ final class WirePhase {
         return t;
     }
     static String current(Game g, Entity actor) {
+        if (BlindFire.active(g)) return BlindFire.phase(g, actor, session(g), team(g, actor.getOwnerId(), actor));
         var turns = g.getTurnsList();
         int idx = g.getTurnIndex();
         require(g.getPhase().isFiring() && !g.getPhase().isSimultaneous(g)
@@ -40,6 +41,13 @@ final class WirePhase {
               && idx >= 0 && idx < turns.size(), "inactive public firing turn");
         int observer = team(g, actor.getOwnerId(), actor);
         require(turns.get(idx).playerId() == actor.getOwnerId(), "wrong actor seat");
+        if (MixedUnits.active(g)) {
+            var projected = MixedUnits.turns(g);
+            var prior = projected.players().subList(0, projected.index());
+            long ours = prior.stream().filter(p -> Sides.of(g, p, actor) == 0).count();
+            return session(g) + "," + g.getCurrentRound() + ",0," + Sides.of(g, projected.players().getFirst(), actor)
+                  + "," + ours + "," + (prior.size() - ours);
+        }
         int[] used = {0, 0};
         for (int j = 0; j < idx; j++) used[team(g, turns.get(j).playerId(), actor)]++;
         for (var crew : BotWire.crews(g)) if (crew.isDone()) used[team(g, crew.getOwnerId(), actor)]--;
@@ -53,24 +61,28 @@ final class WirePhase {
         b.append("USED\t").append(phase[4]).append('\t').append(phase[5]).append('\n');
         for (var tag : g.getTagInfo()) {
             if (!tag.missed && tag.target instanceof megamek.common.units.Mek && g.getEntity(tag.attackerId) instanceof megamek.common.units.Mek by
-                  && !Sides.among(actor, by, (Entity) tag.target)) {
+                  && MixedUnits.publicMek(g, by, actor) && MixedUnits.publicMek(g, (Entity) tag.target, actor) && !Sides.among(actor, by, (Entity) tag.target)) {
                 b.append("TAGGED\t").append(tag.attackerId).append('\t').append(tag.target.getId()).append('\n');
             }
         }
-        var actions = Collections.list(g.getActions());
+        var actions = BlindFire.actions(g, actor);
         var spotters = new HashSet<Integer>();
         for (var ea : actions) {
+            if (MixedUnits.active(g) && (Guests.is(g.getEntity(ea.getEntityId())) || !MixedUnits.publicMek(g, g.getEntity(ea.getEntityId()), actor))) continue;
             if (ea instanceof SpotAction spot && spotters.add(spot.getEntityId())) {
-                // Target -1 is not a 'Mek, such as a hex.
-                b.append("XSPOT\t").append(spot.getEntityId()).append('\t')
-                      .append(spot.getTarget(g) instanceof megamek.common.units.Mek seen && !Sides.among(actor, g.getEntity(spot.getEntityId()), seen) ? spot.getTargetId() : -1).append('\n');
+                b.append(Wire6.spotRow(g, actor, spot));
             }
             if (!(ea instanceof WeaponAttackAction shot)) continue;
             Entity a = g.getEntity(shot.getEntityId());
             if (!Wire6.privateBin(actor, a, shot)) continue;
             // Shots of the own side only, by weapon and bin slot.
+            if (MixedUnits.active(g) && shot.getTargetType() == megamek.common.units.Targetable.TYPE_ENTITY
+                  && !MixedUnits.publicMek(g, g.getEntity(shot.getTargetId()), actor)) continue;
             if (shot.getAmmoId() < 0) continue;
-            require(shot.getAmmoCarrier() == a.getId(), "external ammo carrier");
+            require(shot.getAmmoCarrier() == a.getId()
+                  || Wire6.artilleryEnabled() && shot.getAmmoCarrier() == WeaponAttackAction.UNASSIGNED
+                        && a.getAmmo(shot.getAmmoId()) != null
+                        && a.getAmmo(shot.getAmmoId()).getEntity() == a, "external ammo carrier");
             var w = a.getEquipment(shot.getWeaponId());
             var bin = a.getAmmo(shot.getAmmoId());
             require(w != null && bin != null, "missing own mount");
@@ -86,8 +98,9 @@ final class WirePhase {
     }
 
     /** The number with the modifier of a second target. Primary is the first target in the forward arc, else the first
-     *  one (Core p.64). The actor already has its torso twist. */
+     *  one (Core p.64). The actor already has its torso twist. A dedicated gunner has up to three primary targets (Core p.236). */
     static int secondTarget(Entity a, Entity target, List<Entity> targets, int n) {
+        if (a.getCrew().hasDedicatedGunner()) return n;
         java.util.function.Predicate<Entity> front = t -> t != null && megamek.common.compute.ComputeArc.isInPrimaryArc(a, t);
         if (targets.stream().distinct().count() < 2
               || target == targets.stream().filter(front).findFirst().orElse(targets.getFirst())) return n;
@@ -98,7 +111,7 @@ final class WirePhase {
     // The first unit target is the primary one. The secondary modifier is worked out without changing the client game.
     static int hexNumber(Game g, Entity a, WeaponAttackAction shot, List<EntityAction> prior) {
         int base = shot.toHit(g).getValue();
-        if (base > 12) return base;
+        if (base > 12 || base == megamek.common.rolls.TargetRoll.AUTOMATIC_SUCCESS) return base;
         Entity first = null;
         for (var action : prior) {
             if (action instanceof WeaponAttackAction w && w.getTargetType() == megamek.common.units.Targetable.TYPE_ENTITY) {
@@ -106,7 +119,7 @@ final class WirePhase {
                 first = g.getEntity(w.getTargetId());
             }
         }
-        if (first == null) return base;
+        if (first == null || a.getCrew().hasDedicatedGunner()) return base;
         var hex = shot.getTarget(g);
         boolean front = megamek.common.compute.ComputeArc.isInPrimaryArc(a, hex);
         require(!front || megamek.common.compute.ComputeArc.isInPrimaryArc(a, first), "unsupported primary hex reversal");

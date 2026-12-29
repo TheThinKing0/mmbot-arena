@@ -165,7 +165,7 @@ fn print_aims() {
                 if !t.alive || t.is_immobile() || a.num_weapons == 0 {
                     continue;
                 }
-                let (b, start) = duel(a, t, dist);
+                let (mut b, start) = duel(a, t, dist);
                 let mut row = [[0.0f64; 3]; 3];
                 for (p, out) in row.iter_mut().enumerate() {
                     for seed in 0..6 {
@@ -181,7 +181,7 @@ fn print_aims() {
                                 crate::aim_plan::set_on(p == 2);
                                 let mut d = queen(&b, &ms, 0, Some(1));
                                 if p == 0 { d.aim = NO_AIM; }
-                                resolve_weapon_phase(&b, &mut ms, &[d], &mut dice);
+                                resolve_weapon_phase(&mut b, &mut ms, &[d], &mut dice);
                                 end_attack_phase(&mut ms);
                                 k += 1;
                                 if k == 1 && !stay { out[0] += f64::from(!ms[1].alive) / 6.0; }

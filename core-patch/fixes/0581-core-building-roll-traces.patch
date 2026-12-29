@@ -1,0 +1,62 @@
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreBuildingsHarnessC.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingsHarnessC.java
+@@ -75,6 +75,11 @@
+             return this;
+         }
+ 
++        void expectRolls(String method, int count) {
++            org.junit.jupiter.api.Assertions.assertEquals(2 * count, java.util.Collections.frequency(rolled, method),
++                  () -> method + " dice in " + rolled);
++        }
++
+         boolean allUsed() {
+             return faces.values().stream().allMatch(Deque::isEmpty);
+         }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreChargeAtOccupantTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreChargeAtOccupantTest.java
+@@ -147,6 +147,8 @@
+         h.game.addDisplacementAttack(charge);
+         h.endPhase();
+         assertTrue(dice.allUsed(), "every given roll is made");
++        dice.expectRolls("preTreatPhysicalAttack", 1);
++        dice.expectRolls(check, destroyCheck > 0 ? 1 : 0);
+         assertEquals(hex(1), atlas.getPosition());
+         assertEquals(hex(2), charger.getPosition());
+         return dice;
+@@ -210,7 +212,8 @@
+         charger.setDisplacementAttack(charge);
+         h.game.addDisplacementAttack(charge);
+         h.endPhase();
+-        assertFalse(dice.allUsed(), "p.78: it remains in its hex, no Destroy Check");
++        dice.expectRolls("preTreatPhysicalAttack", 1);
++        dice.expectRolls("coreEntryDestroys", 0);
+         assertTrue(h.hasBuilding(3));
+         assertEquals(0, charger.getElevation());
+         assertEquals(0, damageTaken(charger, start));
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreDeathFromAboveAtOccupantTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreDeathFromAboveAtOccupantTest.java
+@@ -174,6 +174,8 @@
+         h.game.addDisplacementAttack(dfa);
+         h.endPhase();
+         assertTrue(dice.allUsed(), "every given roll is made");
++        dice.expectRolls("preTreatPhysicalAttack", 1);
++        dice.expectRolls(ENTRY_CHECK, destroyCheck > 0 ? 1 : 0);
+         assertEquals(hex(2), wolverine.getPosition(), "p.80");
+         assertNotEquals(hex(2), atlas.getPosition());
+         return dice;
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreWallInvoluntaryEntryTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWallInvoluntaryEntryTest.java
+@@ -126,11 +126,11 @@
+     void totalWarfareKeepsItsDisplacementAndAQuadIsStoppedLikeABiped() {
+         displaceNorth(OptionsConstants.RULES_TW, ATLAS, 9);
+         assertEquals(hex(2), atlas.getPosition());
+-        assertFalse(dice.allUsed(), "no Destroy Check");
++        dice.expectRolls(WALL_CHECK, 0);
+         h.close();
+         displaceNorth(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 9);
+         assertEquals(hex(3), atlas.getPosition(), "p.131: the wall holds and nobody moves");
+-        assertTrue(dice.allUsed(), "a Destroy Check");
++        dice.expectRolls(WALL_CHECK, 1);
+     }
+ 
+     /** A Wolverine south of an Atlas makes a death from above; a wall stands north of the Atlas */

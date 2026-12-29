@@ -54,7 +54,7 @@ fn guns(m: &Mech, array: usize) -> impl Iterator<Item = usize> + '_ {
 pub fn ammo_type(m: &Mech, w: usize) -> WeaponType {
     let wt = m.weapons[w].wtype;
     if !is_array(wt) {
-        return wt;
+        return wt.ammunition();
     }
     let group = m.mount(w).group;
     (0..m.num_weapons as usize).find(|&g| m.mount(g).group == group && !is_array(m.weapons[g].wtype)).map_or(wt, |g| m.weapons[g].wtype)
@@ -101,7 +101,7 @@ pub fn blast(m: &Mech, w: usize) -> u32 {
         return 0;
     }
     let s = m.weapons[w].wtype.spec();
-    (if s.explosive { 2 * u32::from(s.crit_slots) } else { 0 }) + crate::special6::charged_blast(m, w)
+    (if s.explosive { 2 * u32::from(m.slot_width(s.crit_slots)) } else { 0 }) + crate::special6::charged_blast(m, w)
 }
 
 // ---- Thunderbolts (Core pp.187, 206) ----
@@ -118,7 +118,7 @@ pub fn passes(s: &WeaponSpec, t: &Mech) -> f32 {
 
 /// May an anti-missile system engage this attack? Pods have a rule of their own: `narc6::threat`, `pd6::allot`.
 pub fn interceptable(w: WeaponType) -> bool {
-    w.spec().cluster_rack > 0 || thunderbolt(w)
+    !crate::mek_mortars::mortar(w) && (w.spec().cluster_rack > 0 || thunderbolt(w))
 }
 
 /// A single missile that is engaged is destroyed on 4-6, by an APDS on 1 more for each hex. One roll at the better number
@@ -152,9 +152,9 @@ pub fn torpedo_runs(board: &Board, a: &Mech, t: &Mech, w: usize) -> bool {
 }
 
 /// Location of one missile group: a torpedo rerolls a location that is above water.
-pub fn cluster_location(board: &Board, t: &Mech, torpedo: bool, arc: Arc, rng: &mut Rng) -> (usize, bool, bool) {
+pub fn cluster_location(board: &Board, t: &Mech, torpedo: bool, arc: Arc, cover: bool, rng: &mut Rng) -> (usize, bool, bool) {
     loop {
-        let hit = crate::combat::roll_on(t, arc, rng);
+        let hit = crate::combat::roll_on_with_cover(board, t, arc, cover, rng);
         if !torpedo || crate::combat::water_under(board, t) == 0 || crate::combat::is_location_submerged(board, t, hit.0) {
             return hit;
         }
@@ -175,7 +175,9 @@ pub fn expected(board: &Board, a: &Mech, w: usize, t: &Mech, rate: u8, indirect:
 pub fn hit_at(a: &Mech, w: usize, t: &Mech, dist: i32, wet: bool, rate: u8, indirect: bool, ecm: EcmFlags) -> f32 {
     let wt = a.weapons[w].wtype;
     let s = wt.spec();
-    let base = if is_array(wt) {
+    let base = if indirect && wt.improved_atm() {
+        expected_cluster_hits(s.cluster_rack, 0) * f32::from(s.damage)
+    } else if is_array(wt) {
         array_damage(a, w)
     } else if crate::ac6::is_rotary(wt) {
         let full = u16::from(crate::ac6::MAX_RATE).min(crate::fire6::rounds(a, w)).max(1) as u8;
@@ -247,7 +249,7 @@ pub fn switches(sw: EquipmentSwitches, m: &Mech) -> u32 {
             let wt = m.weapons[w].wtype;
             let s = wt.spec();
             let new = is_array(wt) || matches!(wt, WeaponType::Magshot | WeaponType::SilverBulletGauss);
-            (new || sw.on(WEAPONS_OFF) && s.explosive && (s.is_gauss || wt.is_energy())) && works(m, w)
+            (new || sw.on(WEAPONS_OFF) && s.explosive && (s.is_gauss || wt.is_energy()) && !crate::mek_c::tsemp(wt) && wt != WeaponType::RiscHyperLaser) && works(m, w)
         })
         .fold(0, |s, w| s | 1 << w)
 }
@@ -287,6 +289,6 @@ pub fn switch_value(mechs: &[Mech], i: usize, w: usize, on: bool) -> f32 {
     let fire = if as_set.weapon_ready(w) { chance * wt.expected_damage_on_hit() } else { 0.0 };
     let loc = m.weapons[w].loc as usize;
     let bare = m.armor[loc] == 0 || matches!(loc, LOC_CT | LOC_LT | LOC_RT) && m.armor[loc + 7] == 0;
-    let share = f32::from(spec.crit_slots) / 12.0;
+    let share = f32::from(m.slot_width(spec.crit_slots)) / 12.0;
     fire - if bare { HIT_BARE } else { HIT_ARMOURED } * share * blast(&as_set, w) as f32
 }

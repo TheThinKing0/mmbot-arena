@@ -74,6 +74,8 @@ final class GameLogTurns {
         var unit = game.getEntitiesVector().stream().filter(e -> e.getOwnerId() == turn.playerId() && turn.isValid(e.getOwnerId(), e, game))
             .min(Comparator.comparingInt(Entity::getId)).orElse(null);
         String key = game.getCurrentRound() + "/" + phase + "/" + game.getTurnIndex();
+        // An accepted out-of-order shot removes a slot without advancing the index.
+        if (BlindFire.active(game)) key += "/" + game.getTurnsList().size();
         if (unit == null || key.equals(last)) {
             return null;
         }
@@ -88,14 +90,14 @@ final class GameLogTurns {
 
     /** The state at the end of a round, with what each unit did in it. */
     ObjectNode end(Game game, ObjectNode row) {
-        var unit = game.getEntitiesVector().stream().filter(e -> e instanceof Mek && e.isDeployed() && e.getPosition() != null)
+        var unit = game.getEntitiesVector().stream().filter(e -> e.isDeployed() && e.getPosition() != null)
             .min(Comparator.comparingInt(Entity::getId)).orElse(null);
         return unit == null ? null : write(game, row, "END", unit).put("player", unit.getOwnerId()).put("id", -1);
     }
 
     private ObjectNode write(Game game, ObjectNode out, String kind, Entity unit) {
         String wire = kind.equals("END") ? "PHYS" : kind;
-        var text = BotWire.snapshot(game, unit, wire, BotWire.POLICIES.iterator().next());
+        var text = BotWire.snapshot(game, unit, wire, BotWire.POLICIES.iterator().next(), false, true);
         if (kind.equals("MOVE")) {
             var turns = game.getTurnsList();
             if (turns.size() > game.getTurnIndex() + 1) {
@@ -113,12 +115,19 @@ final class GameLogTurns {
             }
         } else {
             int[] used = new int[2];
-            for (int i = 0; i < game.getTurnIndex() && i < game.getTurnsList().size(); i++) {
+            boolean blind = kind.equals("FIRE") && BlindFire.active(game);
+            // The live declaration bundle can include cannon solutions and spotter hexes.
+            String declared = kind.equals("FIRE") && !GameLogEvents.hasArtillery(game) ? BotWire.declRows(game, unit) : "";
+            if (blind) {
+                out.put("simultaneous_firing", 1);
+                used[0] = (int) declared.lines().filter(s -> s.startsWith("DECL\t")).count();
+            }
+            for (int i = 0; !blind && i < game.getTurnIndex() && i < game.getTurnsList().size(); i++) {
                 used[enemies(game, game.getTurnsList().get(i).playerId(), unit.getOwnerId()) ? 1 : 0]++;
             }
             text.append("USED\t").append(used[0]).append('\t').append(used[1]).append('\n');
             if (kind.equals("FIRE")) {
-                text.append(BotWire.declRows(game, unit));
+                text.append(declared);
             } else {
                 for (Entity e : game.getEntitiesVector()) {
                     if (e instanceof Mek && !e.isDestroyed() && !e.isDoomed() && !e.getCrew().isDead() && e.isDeployed() && e.getPosition() != null) {
@@ -164,6 +173,8 @@ final class GameLogTurns {
         }
         for (; at < lines.size() - 1; at++) {
             String line = lines.get(at);
+            if (line.startsWith("GUEST\t")) continue;  // raw stand-in file, including names and free text
+            if (line.startsWith("U1\t")) line = GameLogDesigns.publicSheet(line);
             if (line.startsWith("FOCUS\t")) {
                 continue;  // a bot's plan, not the game's state
             }

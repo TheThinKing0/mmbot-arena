@@ -1,0 +1,311 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -55,7 +55,6 @@ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
+-import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.*;
+ 
+ /**
+@@ -310,7 +309,7 @@ public class ChargeAttackAction extends DisplacementAttackAction {
+ 
+         final boolean coreInterior = CoreBipedBuildings.inside(game, attackingEntity, te);
+         if (!skid) {
+-            String refusal = coreEntryRefusal(game, attackingEntity, te, srcHex, elevation, coreInterior);
++            String refusal = coreEntryRefusal(game, attackingEntity, te, src, elevation, coreInterior);
+             if (refusal != null) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, refusal);
+             }
+@@ -496,22 +495,21 @@ public class ChargeAttackAction extends DisplacementAttackAction {
+     }
+ 
+     /** Core pp.78, 132-134, 136: why the charger cannot enter the building or roof hex of the target, or null */
+-    private static String coreEntryRefusal(Game game, Entity charger, Entity target, Hex sourceHex, int elevation,
++    private static String coreEntryRefusal(Game game, Entity charger, Entity target, Coords source, int elevation,
+           boolean interior) {
+-        int kind = CoreBipedBuildings.biped(target) ? EntryRules.type(game, charger, target.getPosition()) : 0;
++        int kind = CoreBipedBuildings.biped(target) ? EntryRules.structure(game, charger, target.getPosition()) : 0;
+         if (kind == 0) {
+             return null;
+         }
+-        boolean fromRoof = (elevation > 0) && sourceHex.containsTerrain(Terrains.BLDG_ELEV)
+-              && (elevation == sourceHex.terrainLevel(Terrains.BLDG_ELEV));
++        int top = game.getHex(target.getPosition(), charger.getBoardId()).terrainLevel(Terrains.BLDG_ELEV);
++        boolean betweenRoofs = EntryRules.roofCost(game, charger, source, elevation, target.getPosition(), top) > 0;
+         if (!interior) {
+-            return fromRoof ? null : "Target is on a roof";
++            return betweenRoofs ? null : "Target is on a roof";
+         }
+-        if (fromRoof) {
++        if (betweenRoofs || EntryRules.onRoof(game, charger, source, elevation)) {
+             return "No way from a roof into a building";
+         }
+-        int strength = EntryRules.weight(charger) + (((charger instanceof Mek mek) && mek.hasActiveTSM()) ? 1 : 0);
+-        return (strength < CoreBuildings.forcedEntryMinimum(kind)) ? "Cannot force its way into the building" : null;
++        return EntryRules.mayForceEntry(charger, kind) ? null : "Cannot force its way into the building";
+     }
+ 
+     /**
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -155,9 +155,6 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+             // if bridge is present, bridge will be numFloors+1
+             double[] loads = new double[numLoads + 1];
+             final boolean coreStructure = CoreStructureDamage.covers(getGame(), coords, bldg.getBoardId());
+-            // a wall top keeps the check by construction factor for a unit that moves onto it
+-            final boolean coreLoad = coreStructure && (!checkBecauseOfDamage
+-                  || (CoreBipedBuildings.wallKind(getGame(), coords, bldg.getBoardId()) == 0));
+             // track all units that might fall into the basement
+             Vector<Entity> basement = new Vector<>();
+ 
+@@ -196,7 +193,7 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+                     }
+ 
+                     // Core pp.134-135: only moving onto a roof or a deck tests its support, by weight class
+-                    if (coreLoad && CoreBipedBuildings.biped(entity)) {
++                    if (coreStructure && CoreBipedBuildings.biped(entity)) {
+                         continue;
+                     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9990,19 +9990,23 @@ public class TWGameManager extends AbstractGameManager {
+     }
+ 
+     /**
+-     * Core pp.78, 80, 134: does this attacker, on its own move, go from roof to roof or land on a roof? Every other unit that is
+-     * displaced goes to the ground level (Core p.133).
++     * Core pp.78, 80, 131, 133-134: an attacker that goes to a roof or a wall top from a roof or a bridge, or lands there, ends
++     * on it, and so does a unit displaced from the level of a wall top or above. Others go to the ground level.
+      */
+-    private boolean coreAttackerOnRoof(Entity attacker, Coords src, Coords dest) {
+-        if (EntryRules.type(game, attacker, dest) == 0) {
++    private boolean endsOnCoreRoof(Entity entity, Coords src, Coords dest) {
++        if (EntryRules.structure(game, entity, dest) == 0) {
+             return false;
+         }
+-        if (!src.equals(dest) && (attacker != attackerOnItsOwnMove)) {
+-            return false;
++        if (src.equals(dest)) {
++            return EntryRules.onRoof(game, entity, dest, entity.getElevation());
++        }
++        Hex to = game.getBoard(entity).getHex(dest);
++        int top = to.terrainLevel(Terrains.BLDG_ELEV);
++        if (entity == attackerOnItsOwnMove) {
++            return EntryRules.roofCost(game, entity, src, entity.getElevation(), dest, top) > 0;
+         }
+-        Hex from = game.getBoard(attacker).getHex(src);
+-        return (attacker.getElevation() > 0) && from.containsTerrain(Terrains.BLDG_ELEV)
+-              && (attacker.getElevation() == from.terrainLevel(Terrains.BLDG_ELEV));
++        return (EntryRules.type(game, entity, dest) == 0)
++              && (game.getBoard(entity).getHex(src).getLevel() + entity.getElevation() >= to.getLevel() + top);
+     }
+ 
+     /**
+@@ -10152,6 +10156,9 @@ public class TWGameManager extends AbstractGameManager {
+         if ((kind > 0) && (building != null) && building.isIn(dest) && !game.isOutOfGame(entity)
+               && dest.equals(entity.getPosition()) && (wall || coreEntryDestroys(entity, dest, kind, reports))) {
+             collapseCoreHex(building, dest, kind, reports);
++        } else if ((kind == 0) && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())
++              && EntryRules.onRoof(game, entity, dest, entity.getElevation())) {
++            EntryResolver.roof(this, entity, dest);
+         }
+         return reports;
+     }
+@@ -10528,11 +10535,11 @@ public class TWGameManager extends AbstractGameManager {
+         int bldgElev = destHex.containsTerrain(Terrains.BLDG_ELEV) ? destHex.terrainLevel(Terrains.BLDG_ELEV) : 0;
+         // Core p.133
+         if (src.equals(dest) && src.equals(entity.getPosition()) && (entity != attackerOnItsOwnMove)
+-              && (EntryRules.type(game, entity, dest) > 0)) {
++              && (EntryRules.structure(game, entity, dest) > 0)) {
+             // a charger that missed stays in its building or on its roof (Core p.78)
+             return displacementReport;
+         }
+-        final boolean coreOntoRoof = coreAttackerOnRoof(entity, src, dest);
++        final boolean coreOntoRoof = endsOnCoreRoof(entity, src, dest);
+         final boolean coreIntoBuilding = !coreOntoRoof && (EntryRules.type(game, entity, dest) > 0);
+         final boolean coreIntoWall = coreWallEntries.remove(entity.getId());
+         // Core pp.53, 131: from the level of the deck or one higher, onto the bridge
+@@ -10757,6 +10764,10 @@ public class TWGameManager extends AbstractGameManager {
+             EntryResolver.bridge(this, entity, dest, entity.getElevation(), true);
+         }
+         if (coreOntoRoof && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())) {
++            if (entity.isMakingDfa()) {
++                // it has landed: a fall from here on deals its damage
++                entity.setDisplacementAttack(null);
++            }
+             EntryResolver.roof(this, entity, dest);
+         }
+         return displacementReport;
+@@ -16398,10 +16409,9 @@ public class TWGameManager extends AbstractGameManager {
+             pusher.setPosition(hex);
+             return;
+         }
+-        int kind = EntryRules.type(game, pusher, hex);
++        int kind = EntryRules.structure(game, pusher, hex);
+         boolean inside = (kind > 0) && (targetElevation == 0);
+-        int strength = EntryRules.weight(pusher) + (((pusher instanceof Mek mek) && mek.hasActiveTSM()) ? 1 : 0);
+-        if (inside && (strength < CoreBuildings.forcedEntryMinimum(kind))) {
++        if (inside && !EntryRules.mayForceEntry(pusher, kind)) {
+             Report r = new Report(8104);
+             r.subject = pusher.getId();
+             r.indent(2);
+@@ -18708,7 +18718,7 @@ public class TWGameManager extends AbstractGameManager {
+                 entityUpdate(violation.getId());
+             }
+         }
+-        int kind = game.isOutOfGame(ae) || !dest.equals(ae.getPosition()) ? 0 : EntryRules.type(game, ae, dest);
++        int kind = game.isOutOfGame(ae) || !dest.equals(ae.getPosition()) ? 0 : EntryRules.structure(game, ae, dest);
+         if ((kind > 0) && !coreInside) {
+             EntryResolver.roof(this, ae, dest);
+         } else if ((kind > 0) && coreEntryDestroys(ae, dest, kind, mainPhaseReport)) {
+@@ -18723,7 +18733,7 @@ public class TWGameManager extends AbstractGameManager {
+      * @param inside whether the target stands inside
+      */
+     private void setCoreLandingLevel(Entity attacker, Coords dest, boolean inside) {
+-        if (EntryRules.type(game, attacker, dest) > 0) {
++        if (EntryRules.structure(game, attacker, dest) > 0) {
+             attacker.setElevation(inside ? 0
+                   : game.getHex(dest, attacker.getBoardId()).terrainLevel(Terrains.BLDG_ELEV));
+         }
+@@ -19157,7 +19167,7 @@ public class TWGameManager extends AbstractGameManager {
+             // same effect as successful DFA
+             attacker.setElevation(attacker.calcElevation(attackerHex, targetHex, 0, false));
+             setCoreLandingLevel(attacker, dfaAttack.getTargetPos(), false);
+-            boolean coreRoof = EntryRules.type(game, attacker, dfaAttack.getTargetPos()) > 0;
++            boolean coreRoof = EntryRules.structure(game, attacker, dfaAttack.getTargetPos()) > 0;
+             addReport(doAttackerOwnMove(attacker,
+                   coreRoof ? dfaAttack.getTargetPos() : attacker.getPosition(),
+                   dfaAttack.getTargetPos(),
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreRoofWallDeckTest.java
+@@ -0,0 +1,128 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Targetable;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.78, 83, 131, 134-135: attackers and displaced units on roofs, wall tops and bridge decks */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreRoofWallDeckTest {
++
++    private CoreBuildingsHarnessC h;
++    private DiceByMethod dice;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity displaceOntoWall(String unit, int factor) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, wall(factor, 2), "2 \"\"");
++        Entity mek = h.unit(unit, 1, 0, 3, 0, 0);
++        dice = new DiceByMethod();
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.gameManager.doEntityDisplacement(mek, hex(3), hex(2), null);
++        assertEquals(hex(2), mek.getPosition());
++        return mek;
++    }
++
++    @Test
++    void displacementOntoAWallTopThatCarriesTheMek() {
++        assertEquals(2, displaceOntoWall(WOLVERINE, 40).getElevation());
++        assertTrue(dice.rolled.isEmpty(), "p.134: Medium carries it, whatever the construction factor");
++        assertTrue(h.hasBuilding(2));
++    }
++
++    @Test
++    void displacementOntoAWallTopThatDoesNotCarryTheMek() {
++        Entity atlas = displaceOntoWall(ATLAS, 15);
++        // the support check is 3 + 4 with 6 for three weight classes against 7
++        assertFalse(h.hasBuilding(2), "p.134");
++        assertEquals(0, atlas.getElevation());
++        assertTrue(atlas.isProne());
++    }
++
++    private Entity charge(String targetHex, int targetElevation) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, targetHex, bridge(3, 1));
++        Entity archer = h.unit(ARCHER, 2, 0, 3, 1, 0);
++        archer.moved = EntityMovementType.MOVE_WALK;
++        archer.delta_distance = 1;
++        h.unit(ATLAS, 1, 1, 2, targetElevation, 0).setDone(true);
++        return archer;
++    }
++
++    private int targetNumber() {
++        return new ChargeAttackAction(2, Targetable.TYPE_ENTITY, 1, hex(2)).toHit(h.game).getValue();
++    }
++
++    @Test
++    void aChargeFromADeckGoesToTheRoofNotInside() {
++        charge(building(3, 1), 0);
++        assertEquals(TargetRoll.IMPOSSIBLE, targetNumber(), "p.134: from a roof no way inside");
++        h.close();
++        charge(wall(90, 1), 1);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, targetNumber(), "p.131: a wall top is a roof");
++        h.close();
++        Entity archer = charge(building(3, 1), 1);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, targetNumber());
++        h.roll(new DiceByMethod().totals("preTreatPhysicalAttack", 12).totals("resolvePilotingRolls", 12, 12));
++        h.game.setPhase(GamePhase.PHYSICAL);
++        ChargeAttackAction charge = new ChargeAttackAction(2, Targetable.TYPE_ENTITY, 1, hex(2));
++        archer.setDisplacementAttack(charge);
++        h.game.addDisplacementAttack(charge);
++        h.endPhase();
++        assertEquals(hex(2), archer.getPosition());
++        assertEquals(1, archer.getElevation());
++        assertTrue(h.hasBuilding(2));
++        assertTrue(h.game.getBoard().getHex(hex(3)).containsTerrain(Terrains.BRIDGE));
++    }
++}

@@ -1,0 +1,792 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -208,6 +208,7 @@
+ 2238=The bridge in hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data> for weight): <span class='info'>BRIDGE DESTROYED</span>.
+ 2239=The bridge in hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data> for weight): the bridge holds.
+ 2240=<data> (<data>) is displaced into hex <data>, violating stacking with <data> (<data>).
++2244=<data> (<data>) sets off an avalanche in hex <data>.
+ 2245=<data> attempts to clear a(n) <data> mine in hex <data>:
+ 2246=<data> attempts to clear a(n) <data> mine in hex <data> with mine clearance manipulators:
+ 2247=<data> attempts to clear a(n) <data> mine in hex <data> with minesweeping engineers:
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -219,4 +219,9 @@ public abstract class RulesTerrain {
+     public boolean isTerrainCountedUnderWater() {
+         return false;
+     }
++
++    /** Whether a Mek that falls in the snow beside a lower hex slides down with an avalanche. */
++    public boolean isSnowSlidingUnderFallenMeks() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -213,4 +213,10 @@ public class CoreRulesTerrain extends RulesTerrain {
+     public boolean isTerrainCountedUnderWater() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core p.125 */
++    @Override
++    public boolean isSnowSlidingUnderFallenMeks() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2438,11 +2438,20 @@ public abstract class Mek extends Entity implements Fortifiable, RubbleClearer,
+         return getHeatCapacity(true, false) + Math.min(sinksUnderwater(), 6) + getSnowDissipation();
+     }
+ 
+-    /** @return the heat that snow takes off in the Heat Phase: 1 for each leg, or 4 for a prone Mek. Core pp.103, 125 */
++    /**
++     * @return the heat that snow takes off in the Heat Phase: 1 for each leg, or 4 for a prone Mek. Also on a roof, but not
++     *       inside a building. Core pp.103, 121, 125
++     */
+     public int getSnowDissipation() {
+         if (!Game.rulesManager.getRulesTerrain().isSnowOnlyCoolingForMeks() || (game == null) || (getPosition() == null)
+-              || isOffBoard() || (getElevation() != 0) || !game.hasBoardLocation(getPosition(), getBoardId())
+-              || !game.getHex(getPosition(), getBoardId()).containsTerrain(Terrains.SNOW)) {
++              || isOffBoard() || (getElevation() < 0) || isAirborne() || isAirborneVTOLorWIGE()
++              || !game.hasBoardLocation(getPosition(), getBoardId())) {
++            return 0;
++        }
++        Hex hex = game.getHex(getPosition(), getBoardId());
++        boolean inBuilding = hex.containsTerrain(Terrains.BLDG_ELEV)
++              && (getElevation() < hex.terrainLevel(Terrains.BLDG_ELEV));
++        if (!hex.containsTerrain(Terrains.SNOW) || inBuilding) {
+             return 0;
+         }
+         if (isProne()) {
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2009,6 +2009,11 @@ class MovePathHandler extends AbstractTWRuleHandler {
+             addReport(report);
+         }
+ 
++        // an avalanche may have carried a fallen Mek into another hex (Core p.125)
++        if ((entity instanceof Mek) && entity.isProne() && (entity.getPosition() != null)) {
++            curPos = entity.getPosition();
++        }
++
+         // update entity's locations' exposure
+         setLocationsExposure(getGame().getBoard(curBoardId).getHex(curPos), false, entity.getElevation());
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -245,6 +245,12 @@
+ 
+     /** Units, by id, that enter a wall hex they destroyed (Core p.131) */
+     private final Set<Integer> coreWallEntries = new HashSet<>();
++
++    /** The Mek that an avalanche carries down, or null */
++    private Entity avalancheFaller;
++
++    /** The last roll the dice failed. An avalanche keeps its modifiers (Core p.125). */
++    private PilotingRollData lastFailedRoll;
+ 
+     /** The piloting rolls made earlier in the phase, by unit id: their modifiers still count (Core p.110) */
+     private final Map<Integer, List<PilotingRollData>> coreEarlierRolls = new HashMap<>();
+@@ -9677,6 +9683,7 @@
+         boolean suc;
+ 
+         if (diceRoll.getIntValue() < roll.getValue()) {
++            lastFailedRoll = roll;
+             r.choose(false);
+             skillReport.add(r);
+             if ((entity instanceof Mek) &&
+@@ -9834,6 +9841,7 @@
+         r.add(diceRoll);
+ 
+         if (diceRoll.getIntValue() < roll.getValue()) {
++            lastFailedRoll = roll;
+             // Does failing the PSR result in a fall.
+             if (isFallRoll && entity.canFall()) {
+                 r.choose(false);
+@@ -10371,7 +10379,8 @@
+                 entity.setElevation(0);
+             }
+             vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, roll));
+-            Entity violation = Compute.stackingViolation(game, entity, dest, null, entity.climbMode(), false);
++            Entity violation = hasSlidOutOf(entity, dest) ? null
++                  : Compute.stackingViolation(game, entity, dest, null, entity.climbMode(), false);
+             if ((entity instanceof Mek) && (violation instanceof Mek) && game.getPhase().isMovement()
+                   && Game.rulesManager.getRulesMovement().isFallDominoEffectDelayed()) {
+                 // Core p.114: resolved when the faller's movement ends
+@@ -10821,7 +10830,7 @@
+             boolean canDodge = Game.rulesManager.getRulesMovement().dominoEffectMovementCriteria(direction, entity,
+                   stepForward, stepBackwards, violation) && !violation.isProne() && !violation.isImmobile();
+             boolean coreDomino = Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
+-                  && (game.getPhase().isPhysical() || game.getPhase().isMovement())
++                  && (game.getPhase().isPhysical() || game.getPhase().isMovement() || (avalancheFaller != null))
+                   && violation instanceof Mek && entity instanceof Mek
+                   && !violation.isProne() && !violation.isImmobile();
+             if (canDodge || coreDomino) {
+@@ -10841,6 +10850,9 @@
+                     // Core p.114 (errata): the resident rolls even without an escape route
+                     boolean passed = diceRoll.getIntValue() >= dodgeRoll.getValue();
+                     r.choose(passed);
++                    if (!passed) {
++                        lastFailedRoll = dodgeRoll;
++                    }
+                     Coords next = dest.translated(direction);
+                     if (!coreOccupiedLevel(violation, dest, next)
+                           && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
+@@ -10932,7 +10944,7 @@
+                 Coords next = dest.translated(direction);
+                 // Core pp.113, 114: a resident that cannot dodge is displaced; with no legal hex it is destroyed
+                 if (Game.rulesManager.getRulesMovement().isDominoEffectResolvedAtOnce()
+-                      && (game.getPhase().isPhysical() || game.getPhase().isMovement())
++                      && (game.getPhase().isPhysical() || game.getPhase().isMovement() || (avalancheFaller != null))
+                       && (violation instanceof Mek) && (entity instanceof Mek)
+                       && game.getBoard(violation).contains(next) && !coreOccupiedLevel(violation, dest, next)
+                       && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
+@@ -15065,6 +15077,7 @@
+         if (diceRoll2.getIntValue() < rollData.getValue()) {
+             r.choose(false);
+             addReport(r);
++            lastFailedRoll = rollData;
+             addReport(doEntityFall(ae, rollData));
+         } else {
+             r.choose(true);
+@@ -18773,7 +18786,8 @@
+         ae.setDisplacementAttack(null);
+         setCoreLandingLevel(ae, dest, coreInside);
+         addReport(doEntityFall(ae, dest, 2, 3, ae.getBasePilotingRoll(), false, false), 1);
+-        Entity violation = Compute.stackingViolation(game, ae, dest, null, ae.climbMode(), false);
++        Entity violation = hasSlidOutOf(ae, dest) ? null
++              : Compute.stackingViolation(game, ae, dest, null, ae.climbMode(), false);
+         if (violation != null) {
+             // a unit still in the hex gets displaced
+             Coords violationDest = Compute.getValidDisplacement(game, violation.getId(), dest, direction);
+@@ -20609,6 +20623,7 @@
+             if ((diceRoll.getIntValue() < roll.getValue()) ||
+                   (game.getOptions().booleanOption(OptionsConstants.ADVANCED_TAC_OPS_FUMBLES) &&
+                         (diceRoll.getIntValue() == 2))) {
++                lastFailedRoll = roll;
+                 r.choose(false);
+                 // Report the fumble
+                 if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_TAC_OPS_FUMBLES) &&
+@@ -27029,6 +27044,23 @@
+             }
+         }
+ 
++        if ((entity instanceof Mek) && (entity != avalancheFaller) && (newElevation == 0) && (waterDepth <= 0)
++              && !checkCollapse && fallHex.containsTerrain(Terrains.SNOW)
++              && !fallHex.containsTerrain(Terrains.BLDG_ELEV)
++              && Game.rulesManager.getRulesTerrain().isSnowSlidingUnderFallenMeks()) {
++            entity.setPosition(fallPos);
++            entity.setElevation(0);
++            List<Coords> lowerHexes = new ArrayList<>();
++            for (int direction = 0; direction < 6; direction++) {
++                if (canSlideInto(entity, fallPos.translated(direction))) {
++                    lowerHexes.add(fallPos.translated(direction));
++                }
++            }
++            if (!lowerHexes.isEmpty()) {
++                return resolveAvalanche(entity, lowerHexes, fallHeight, facing, roll);
++            }
++        }
++
+         if (entity instanceof ProtoMek) {
+             damageTable = ToHitData.HIT_SPECIAL_PROTO;
+         }
+@@ -27308,6 +27340,184 @@
+         }
+ 
+         return vPhaseReport;
++    }
++
++    static boolean hasSlidOutOf(Entity faller, Coords hex) {
++        return (faller instanceof Mek) && (faller.getPosition() != null) && !hex.equals(faller.getPosition());
++    }
++
++    /** The elevation at which a Mek displaced from its hex comes to rest in the next one */
++    private int elevationAfterSlide(Entity entity, Coords next) {
++        Hex hex = game.getBoard(entity).getHex(next);
++        if (endsOnCoreRoof(entity, entity.getPosition(), next)) {
++            return hex.terrainLevel(Terrains.BLDG_ELEV);
++        }
++        if (hex.containsTerrain(Terrains.BRIDGE)) {
++            int deck = hex.terrainLevel(Terrains.BRIDGE_ELEV);
++            int aboveDeck = game.getHexOf(entity).getLevel() + entity.getElevation() - hex.getLevel() - deck;
++            if ((aboveDeck >= 0) && (aboveDeck <= 1)
++                  && (CoreBipedBuildings.bridgeKind(game, entity, next, deck) > 0)) {
++                return deck;
++            }
++        }
++        return hex.containsTerrain(Terrains.ICE) ? 0 : -hex.depth();
++    }
++
++    /** Core pp.113, 125: is the next hex lower, and may the Mek be displaced into it? */
++    private boolean canSlideInto(Entity entity, Coords next) {
++        if (!game.getBoard(entity).contains(next)) {
++            return false;
++        }
++        int elevation = elevationAfterSlide(entity, next);
++        return (game.getBoard(entity).getHex(next).getLevel() + elevation
++              < game.getHexOf(entity).getLevel() + entity.getElevation())
++              && !CoreBuildings.refusesDisplacement(EntryRules.type(game, entity, next))
++              && !entity.isLocationProhibited(next, elevation);
++    }
++
++    /** @return true if the Mek passes its roll against sliding on */
++    private boolean isAvalancheStopped(Entity entity, PilotingRollData roll, Vector<Report> reports) {
++        Report r = new Report(2180);
++        r.subject = entity.getId();
++        r.addDesc(entity);
++        r.add("avalanche", true);
++        reports.add(r);
++        if ((roll.getValue() == TargetRoll.AUTOMATIC_FAIL) || (roll.getValue() == TargetRoll.IMPOSSIBLE)) {
++            r = new Report(2296);
++            r.subject = entity.getId();
++            reports.add(r);
++            return false;
++        }
++        Roll diceRoll = entity.getCrew().rollPilotingSkill();
++        boolean passed = diceRoll.getIntValue() >= roll.getValue();
++        r = new Report(2185);
++        r.subject = entity.getId();
++        r.add(roll.getValueAsString());
++        r.add(roll.getDesc());
++        r.add(diceRoll);
++        r.choose(passed);
++        reports.add(r);
++        return passed;
++    }
++
++    /**
++     * Core p.125 (errata): a Mek that falls in the snow slides into a lower hex, a snow hex if there is one, and on in that
++     * direction until it passes a roll, leaves the snow or finds no lower hex. There it takes the damage of one fall.
++     *
++     * @param lowerHexes the hexes it can slide into
++     * @param fallHeight the levels of the fall that starts the avalanche
++     * @param facing     the side of the Mek that takes the damage
++     * @param roll       the roll of that fall
++     */
++    private Vector<Report> resolveAvalanche(Entity entity, List<Coords> lowerHexes, int fallHeight, int facing,
++          PilotingRollData roll) {
++        Vector<Report> reports = new Vector<>();
++        Board board = game.getBoard(entity);
++        Coords start = entity.getPosition();
++        boolean diceFailed = (roll == lastFailedRoll) && (roll.getValue() != TargetRoll.AUTOMATIC_FAIL)
++              && (roll.getValue() != TargetRoll.IMPOSSIBLE);
++        PilotingRollData slideRoll = diceFailed ? roll : entity.getBasePilotingRoll();
++
++        Report r = new Report(2244);
++        r.subject = entity.getId();
++        r.addDesc(entity);
++        r.add(start.getBoardNum(), true);
++        reports.add(r);
++
++        List<Coords> snowHexes = lowerHexes.stream()
++              .filter(hex -> board.getHex(hex).containsTerrain(Terrains.SNOW)).toList();
++        List<Coords> choice = snowHexes.isEmpty() ? lowerHexes : snowHexes;
++        Coords next = choice.get((choice.size() > 1) ? Compute.randomInt(choice.size()) : 0);
++        int direction = start.direction(next);
++        int extraLevels = 0;
++        int buildingClass = 0;
++        boolean intoWall = false;
++
++        Entity outerFaller = avalancheFaller;
++        avalancheFaller = entity;
++        try {
++            entity.setProne(true);
++            while (next != null) {
++                if (board.getHex(next).containsTerrain(Terrains.ULTRA_SUBLEVEL)
++                      && isUnitEffectedByHazardousGround(entity, false)) {
++                    entity.setPosition(next);
++                    entity.setElevation(0);
++                    reports.addAll(destroyEntity(entity,
++                          I18n.getText("TWGameManager.report.ultra_sublevel.text"), false, false));
++                    return reports;
++                }
++                if (!coreWallGivesWay(entity, entity.getPosition(), next, entity.getElevation(), reports)) {
++                    // Core p.131
++                    coreHeldDisplacements.remove(entity.getId());
++                    extraLevels++;
++                    break;
++                }
++                intoWall = coreWallEntries.remove(entity.getId());
++                int elevation = elevationAfterSlide(entity, next);
++                Hex hex = board.getHex(next);
++                buildingClass = intoWall ? CoreBuildings.wallClass(hex)
++                      : (elevation == 0) ? EntryRules.type(game, entity, next) : 0;
++                if (hex.terrainLevel(Terrains.WOODS) == 2) {
++                    extraLevels++;
++                }
++                entity.setPosition(next);
++                entity.setElevation(elevation);
++                Entity resident = Compute.stackingViolation(game, entity, next, null, entity.climbMode(), false);
++                r = new Report((resident == null) ? 2235 : 2240);
++                r.indent();
++                r.subject = entity.getId();
++                r.addDesc(entity);
++                r.add(next.getBoardNum(), true);
++                if (resident != null) {
++                    r.addDesc(resident);
++                }
++                reports.add(r);
++                if (resident != null) {
++                    reports.addAll(resolveDominoEffect(entity, resident, next, direction));
++                    if (!game.isOutOfGame(resident) && resident.isImmobile() && resident.canFall()) {
++                        reports.addAll(resolvePilotingRolls(resident));
++                    }
++                    if (game.isOutOfGame(entity) || entity.isDoomed()) {
++                        return reports;
++                    }
++                    if (!next.equals(entity.getPosition())) {
++                        // a later domino effect has pushed it out again
++                        buildingClass = 0;
++                        break;
++                    }
++                }
++                boolean inSnow = (elevation == 0) && hex.containsTerrain(Terrains.SNOW)
++                      && !hex.containsTerrain(Terrains.BLDG_ELEV);
++                next = next.translated(direction);
++                if (!inSnow || !canSlideInto(entity, next) || isAvalancheStopped(entity, slideRoll, reports)) {
++                    next = null;
++                }
++            }
++            Coords end = entity.getPosition();
++            int elevation = entity.getElevation();
++            int slideLevels = board.getHex(start).getLevel() - board.getHex(end).getLevel() - elevation;
++            IBuilding building = board.getBuildingAt(end);
++            reports.addAll(doEntityFall(entity, end, fallHeight + Math.max(0, slideLevels) + extraLevels, facing, roll,
++                  false, false));
++            if (!game.isOutOfGame(entity) && end.equals(entity.getPosition()) && (building != null)
++                  && building.isIn(end)) {
++                if (buildingClass > 0) {
++                    if (intoWall || coreEntryDestroys(entity, end, buildingClass, reports)) {
++                        collapseCoreHex(building, end, buildingClass, reports);
++                    }
++                } else if (EntryRules.onRoof(game, entity, end, elevation)) {
++                    EntryResolver.roof(this, entity, end);
++                } else if (elevation > 0) {
++                    EntryResolver.bridge(this, entity, end, elevation, true);
++                }
++            }
++        } finally {
++            avalancheFaller = outerFaller;
++        }
++        if (!game.isOutOfGame(entity)) {
++            entityUpdate(entity.getId());
++        }
++        return reports;
+     }
+ 
+     private Vector<Report> checkPilotAvoidFallDamage(Entity entity, int fallHeight, PilotingRollData roll) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/AvalancheTest.java
+@@ -0,0 +1,299 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.ATLAS;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.armorAndStructure;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.damageTaken;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.hex;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Vector;
++
++import megamek.common.MMRandom;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++
++/** Core p.125 with the errata. An Atlas takes 10 points of damage for each level fallen plus one. */
++class AvalancheTest {
++
++    /** Rolls the given faces first, then spreads the hits of a fall over the front of the Mek. */
++    private static final class FallDice extends MMRandom {
++        private static final int[] SPREAD = { 4, 4, 3, 3, 2, 3 };
++        private final int[] first;
++        private int rolls;
++
++        private FallDice(int... first) {
++            this.first = first;
++        }
++
++        @Override
++        public int randomInt(int maxValue) {
++            int face = (rolls < first.length) ? first[rolls] : SPREAD[(rolls - first.length) % SPREAD.length];
++            rolls++;
++            return (Math.min(face, maxValue)) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity atlas;
++    private int start;
++
++    private static String ground(int level) {
++        return level + " \"\"";
++    }
++
++    private static String snow(int level) {
++        return level + " \"snow:1\"";
++    }
++
++    /** The Atlas stands in the given row; row 1 is the north end of the column. */
++    private void place(String rules, int row, String... hexes) {
++        h = new CoreBuildingsHarness(rules, hexes);
++        atlas = h.unit(ATLAS, 1, 0, row, 0, 0);
++        start = armorAndStructure(atlas);
++        h.game.setPhase(GamePhase.MOVEMENT);
++    }
++
++    private PilotingRollData roll(int modifier) {
++        PilotingRollData roll = atlas.getBasePilotingRoll();
++        roll.addModifier(modifier, "test");
++        return roll;
++    }
++
++    /** Fails the given roll with a 2, takes the damage on the front, and rolls the given faces next. */
++    private void fall(PilotingRollData roll, int... next) {
++        int[] faces = new int[next.length + 3];
++        faces[0] = 1;
++        faces[1] = 1;
++        faces[2] = 4;
++        System.arraycopy(next, 0, faces, 3, next.length);
++        Compute.setRNG(new FallDice(faces));
++        h.gameManager.doSkillCheckInPlace(atlas, roll);
++    }
++
++    private void assertLies(Entity unit, int row) {
++        assertTrue(unit.isProne());
++        assertEquals(hex(row), unit.getPosition());
++    }
++
++    private void assertFell(int row, int levels) {
++        assertLies(atlas, row);
++        assertEquals(10 * (levels + 1), damageTaken(atlas, start));
++    }
++
++    @Test
++    void aVehicleInAnotherHexStillNeedsTheStockStackingCheck() {
++        place(OptionsConstants.RULES_CORE, 2, ground(0), snow(1));
++        var tank = new megamek.common.units.Tank();
++        tank.setPosition(hex(1));
++        assertEquals(false, TWGameManager.hasSlidOutOf(tank, hex(2)));
++        assertTrue(TWGameManager.hasSlidOutOf(atlas, hex(1)));
++    }
++
++    @Test
++    void coreSlidesIntoTheLowerHex() {
++        place(OptionsConstants.RULES_CORE, 2, ground(1), snow(2), ground(2));
++        fall(roll(0));
++        assertFell(1, 1);
++    }
++
++    @Test
++    void coreStaysWithoutALowerHex() {
++        place(OptionsConstants.RULES_CORE, 2, ground(2), snow(2), ground(3));
++        fall(roll(0));
++        assertFell(2, 0);
++    }
++
++    @Test
++    void coreOnlySnowSlides() {
++        place(OptionsConstants.RULES_CORE, 2, ground(1), ground(2), ground(2));
++        fall(roll(0));
++        assertFell(2, 0);
++    }
++
++    @Test
++    void coreASnowHexComesFirst() {
++        place(OptionsConstants.RULES_CORE, 2, ground(0), snow(2), snow(1));
++        fall(roll(0));
++        assertFell(3, 1);
++    }
++
++    @Test
++    void coreEqualHexesAreDrawnAtRandom() {
++        place(OptionsConstants.RULES_CORE, 2, ground(1), snow(2), ground(1));
++        fall(roll(0), 2);
++        assertFell(3, 1);
++    }
++
++    @Test
++    void coreAFailedRollSlidesOnAndHeavyWoodsAddALevel() {
++        place(OptionsConstants.RULES_CORE, 3, "0 \"woods:2\"", snow(2), snow(3));
++        fall(roll(0), 1, 1);
++        assertFell(1, 4);
++    }
++
++    @Test
++    void coreAPassedRollEndsTheAvalanche() {
++        place(OptionsConstants.RULES_CORE, 3, "0 \"woods:2\"", snow(2), snow(3));
++        fall(roll(0), 6, 6);
++        assertFell(2, 1);
++    }
++
++    @Test
++    void coreKeepsTheModifiersOfTheFailedRoll() {
++        place(OptionsConstants.RULES_CORE, 3, ground(1), snow(2), snow(3));
++        fall(roll(3), 3, 4);
++        assertFell(1, 2);
++    }
++
++    @Test
++    void coreAnAutomaticFallLeavesTheModifiersOfTheMek() {
++        place(OptionsConstants.RULES_CORE, 3, ground(1), snow(2), snow(3));
++        fall(new PilotingRollData(atlas.getId(), TargetRoll.AUTOMATIC_FAIL, "test"), 3, 4);
++        assertFell(2, 1);
++    }
++
++    /** Two levels to the bottom, and half damage */
++    @Test
++    void coreIntoWater() {
++        place(OptionsConstants.RULES_CORE, 2, "1 \"water:1\"", snow(2), ground(2));
++        fall(roll(0));
++        assertLies(atlas, 1);
++        assertEquals(-1, atlas.getElevation());
++        assertEquals(15, damageTaken(atlas, start));
++    }
++
++    /** Nothing that slides into an ultra sublevel comes out again. */
++    @Test
++    void coreIntoAnUltraSublevel() {
++        place(OptionsConstants.RULES_CORE, 2, "1 \"ultra_sublevel:0\"", snow(2), ground(2));
++        fall(roll(0));
++        assertTrue(atlas.isDestroyed() || atlas.isDoomed());
++    }
++
++    @Test
++    void coreAFailedAttemptToStand() {
++        place(OptionsConstants.RULES_CORE, 2, ground(1), snow(2), ground(2));
++        atlas.setProne(true);
++        Compute.setRNG(new FallDice(1, 1, 4));
++        h.move(atlas, MoveStepType.GET_UP);
++        assertFell(1, 1);
++    }
++
++    /** The resident has no hex to step into: the column is one hex wide and it faces the edge. */
++    private Entity resident() {
++        return h.unit(ATLAS, 2, 1, 2, 0, 1);
++    }
++
++    @Test
++    void coreDominoEffect() {
++        place(OptionsConstants.RULES_CORE, 3, ground(1), ground(1), snow(2));
++        Entity resident = resident();
++        fall(roll(0), 1, 1);
++        assertFell(2, 1);
++        assertLies(resident, 1);
++    }
++
++    @Test
++    void coreDominoEffectAtTheEndOfTheFiringPhase() {
++        place(OptionsConstants.RULES_CORE, 3, ground(1), ground(1), snow(2));
++        Entity resident = resident();
++        h.game.setPhase(GamePhase.FIRING);
++        h.game.addPSR(new PilotingRollData(atlas.getId(), 0, "test"));
++        Compute.setRNG(new FallDice(1, 1, 4, 1, 1));
++        h.gameManager.resolvePilotingRolls(atlas);
++        assertFell(2, 1);
++        assertLies(resident, 1);
++    }
++
++    /** The structure under the Atlas comes down in a snow hex at Level 2; it falls 3 levels, and slides down one more. */
++    @ParameterizedTest
++    @ValueSource(strings = { "bridge:1:9;bridge_elev:3;bridge_cf:15", "building:1:0;bldg_cf:15;bldg_elev:3" })
++    void coreDownWithAStructureIntoTheSnow(String structure) {
++        place(OptionsConstants.RULES_CORE, 2, ground(1), "2 \"snow:1;" + structure + "\"", ground(3));
++        atlas.setElevation(3);
++        Compute.setRNG(new FallDice());
++        h.gameManager.collapseBuilding(h.game.getBoard().getBuildingAt(hex(2)), h.game.getPositionMapMulti(), hex(2),
++              new Vector<>());
++        assertTrue(h.hasRubble(2));
++        assertFell(1, 4);
++        assertEquals(0, atlas.getElevation());
++    }
++
++    /** Core pp.125, 133: a quad falls in the snow at 0103 and slides one level down into the building at 0102 */
++    @Test
++    void coreAQuadThatSlidesIntoABuildingForcesTheDestroyCheck() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, ground(0), CoreBuildingsHarness.building(1, 2), snow(1),
++              ground(1));
++        Entity quad = h.unit("../../megamek/common/units/Barghest BGS-1T", 1, 0, 3, 0, 0);
++        h.game.setPhase(GamePhase.MOVEMENT);
++        h.dice.totals(2); // the failed roll
++        h.dice.faces(2); // the side it falls on
++        h.dice.totals(6, 8, 7, 12); // 14 points in three groups, the pilot
++        h.dice.totals(6); // the Destroy Check, 6 against 7
++        h.gameManager.doSkillCheckInPlace(quad, quad.getBasePilotingRoll());
++        assertLies(quad, 2);
++        assertEquals(0, quad.getElevation());
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void totalWarfareFallsInPlace() {
++        place(OptionsConstants.RULES_TW, 2, ground(1), snow(2), ground(2));
++        fall(roll(0));
++        assertLies(atlas, 2);
++    }
++}
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/SnowOnRoofsTest.java
+@@ -0,0 +1,108 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.ARCHER;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.building;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.103, 121, 125. SnowEntryTest has the numbers on open ground. */
++class SnowOnRoofsTest {
++
++    private static final String SNOW = "0 \"snow:1\"";
++    private static final String SNOWY_BUILDING = building(3, 3).replaceFirst("\"$", ";snow:1\"");
++    private static final String SNOWY_BRIDGE = CoreBuildingsHarness.bridge(3, 2).replaceFirst("\"$", ";snow:1\"");
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Mek mek(String rules, String hex, int elevation) {
++        h = new CoreBuildingsHarness(rules, hex);
++        return (Mek) h.unit(ARCHER, 1, 0, 1, elevation, 0);
++    }
++
++    private static int cooling(Mek mek) {
++        return mek.getHeatCapacityWithWater() - mek.getHeatCapacity();
++    }
++
++    @Test
++    void coreNotInsideABuilding() {
++        assertEquals(0, cooling(mek(OptionsConstants.RULES_CORE, SNOWY_BUILDING, 0)));
++        h.close();
++        assertEquals(0, cooling(mek(OptionsConstants.RULES_CORE, SNOWY_BUILDING, 2)));
++    }
++
++    @Test
++    void coreOnARoof() {
++        Mek mek = mek(OptionsConstants.RULES_CORE, SNOWY_BUILDING, 3);
++        assertEquals(2, cooling(mek));
++        mek.setProne(true);
++        assertEquals(4, cooling(mek));
++    }
++
++    @Test
++    void coreOnADeck() {
++        assertEquals(2, cooling(mek(OptionsConstants.RULES_CORE, SNOWY_BRIDGE, 2)));
++    }
++
++    private int heatLeft(String rules, String hex, int elevation) {
++        Mek mek = mek(rules, hex, elevation);
++        mek.heat = mek.getHeatCapacity() + 3;
++        h.game.setPhase(GamePhase.END);
++        new HeatResolver(h.gameManager).resolveHeat();
++        return mek.heat;
++    }
++
++    /** Two legs take 2 points off once, on the ground and on a roof. */
++    @Test
++    void coreCoolsOnceInTheHeatPhase() {
++        assertEquals(1, heatLeft(OptionsConstants.RULES_CORE, SNOW, 0));
++        h.close();
++        assertEquals(1, heatLeft(OptionsConstants.RULES_CORE, SNOWY_BUILDING, 3));
++    }
++
++    @Test
++    void totalWarfareNoCooling() {
++        assertEquals(3, heatLeft(OptionsConstants.RULES_TW, SNOWY_BUILDING, 3));
++    }
++}

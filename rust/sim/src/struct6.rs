@@ -122,7 +122,7 @@ pub fn standard_points(m: &Mech, loc: usize, rear: bool, points: u32, hit: HitCl
 /// Core pp.91, 205: -1 on every critical hit check of a unit with reinforced structure.
 #[inline]
 pub fn check_mod(m: &Mech) -> i32 {
-    -i32::from(kind(m) == REINFORCED)
+    2 * i32::from(m.x6().industrial()) - i32::from(kind(m) == REINFORCED)
 }
 
 // ---- Bots ------------------------------------------------------------------------------------------------------
@@ -130,7 +130,7 @@ pub fn check_mod(m: &Mech) -> i32 {
 /// Points of damage that destroy the structure of `loc`.
 #[inline]
 pub fn structure_points(m: &Mech, loc: usize) -> f32 {
-    let pips = m.internal[loc];
+    let pips = m.structure_at(loc);
     if m.x6().structure_kind == 0 {
         return f32::from(pips);
     }
@@ -173,11 +173,11 @@ pub fn blast_cost(m: &Mech, loc: usize, points: u32) -> f32 {
             let vent = if !over { 0 } else { m.armor[facing(at, true)] };
             return lost + hurt as f32 + f32::from(if cased { vent.min(excess.min(10) as u8) } else { vent });
         }
-        let engine = m.engine_type.side_torso_engine_hits();
+        let engine = m.slot_width(m.engine_type.side_torso_engine_hits());
         let fatal = match at {
             LOC_CT => true,
             LOC_HD => !m.torso_cockpit(),
-            LOC_LT | LOC_RT => m.engine_hits.saturating_add(engine) >= 3,
+            LOC_LT | LOC_RT => m.engine_hits.saturating_add(engine) >= m.engine_limit(),
             _ => false,
         };
         if fatal {

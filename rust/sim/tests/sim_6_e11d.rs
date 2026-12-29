@@ -87,7 +87,7 @@ fn aes_target_numbers() {
         // A weapon split between the arm and the torso gains nothing (Core p.206).
         let mut m = with(left);
         let w = usize::from(m.add_weapon(WeaponType::MediumLaser, LOC_LT, false).unwrap());
-        m.weapons[w].loc2 = Some(LOC_LA as u8);
+        m.weapons[w].loc2 = std::num::NonZeroU8::new(LOC_LA as u8);
         let mut far = foe;
         far.pos = Coord::new(5, 5);
         assert_eq!(combat::weapon_to_hit(&b, &m, &far, w, 0, false).unwrap().0, 4);

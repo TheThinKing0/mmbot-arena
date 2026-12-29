@@ -13,6 +13,7 @@ use crate::hex::{Board, Coord};
 use crate::los::{Arc, LosResult};
 use crate::rng::Rng;
 use crate::fire6;
+use crate::terrain6::Land;
 use crate::unit_file::legal;
 pub use crate::unit_file::bin_rounds as shots;
 
@@ -21,6 +22,8 @@ const LOCATIONS: [&str; 8] = ["HD", "CT", "LT", "RT", "LA", "RA", "LL", "RL"];
 /// Word in a start file, place of the load in `WeaponType::loads` (`ANY` where the word does not say), munition.
 const WORDS: &[(&str, u8, Munition)] = &[
     ("standard", ANY, Munition::Standard),
+    ("homing", ANY, Munition::Homing),
+    ("coolant", ANY, Munition::FluidCoolant),
     ("ap", ANY, Munition::ArmorPiercing),
     ("caseless", ANY, Munition::Caseless),
     ("flak", ANY, Munition::Flak),
@@ -325,7 +328,12 @@ pub fn stops_ap(target: &Mech) -> bool {
 /// The check of a shell that has damaged armour only. `before` is the target before the hit on `loc`; a location lost
 /// earlier passes the hit on, a location this hit destroys ends the matter (E28).
 pub fn ap_check(board: &Board, target: &mut Mech, before: &Mech, mut loc: usize, rear: bool, ap: i32, rng: &mut Rng) {
-    while before.internal[loc] == 0 {
+    if loc==crate::big_meks::CL && before.structure_at(loc)>0 {
+        if before.structure_at(loc)==target.structure_at(loc) && before.leg_armor(loc)>target.leg_armor(loc)
+            && crate::armour6::ap_check(before,loc,rear) {crate::big_meks::center_check(target,ap,rng);}
+        return;
+    }
+    while before.structure_at(loc) == 0 {
         match inward_location(loc) {
             Some(l) => loc = l,
             None => return,
@@ -406,9 +414,10 @@ pub fn seeker(s: &Shot, indirect: bool, ecm: EcmFlags) -> i32 {
     }
 }
 
-/// Terrain modifier and partial cover for semi-guided missiles at a tagged target. Direct: cover counts only from water, and what
-/// the target's own hex adds falls by 2 (F2-R3: not the woods between). Indirect: the +1 of indirect fire and kept cover are all
-/// that is left. `cleared`: what an active probe has taken off the points of the target's hex already.
+/// Terrain modifier and partial cover for semi-guided missiles at a tagged target. Direct: cover counts only from water and from
+/// the building the target is in (p.193), and what the target's own hex adds falls by 2 (F2-R3: not the woods between). Indirect:
+/// the +1 of indirect fire and kept cover are all that is left. `cleared`: what an active probe has taken off the points of the
+/// target's hex already.
 #[allow(clippy::too_many_arguments)]
 pub fn guided_terrain(s: &Shot, board: &Board, target: &Mech, los: &LosResult, terrain: i32, cleared: i32, cover: bool, indirect: bool, ecm: EcmFlags) -> (i32, bool) {
     if s.munition != Munition::SemiGuided || !ecm.tagged() {
@@ -417,8 +426,8 @@ pub fn guided_terrain(s: &Shot, board: &Board, target: &Mech, los: &LosResult, t
     if indirect {
         return (1 + i32::from(cover), cover);
     }
-    let kept = cover && !target.prone && crate::combat::water_under(board, target) == 1;
-    let own = i32::from(los.target_woods) - cleared + i32::from(kept);
+    let kept = cover && (!target.prone && crate::combat::water_under(board, target) == 1 || crate::bldsight6::half_hidden_unit(board, target));
+    let own = i32::from(los.target_woods) - cleared + i32::from(kept) + crate::bldsight6::hidden_mod(board, target);
     (terrain - i32::from(cover && !kept) - own.min(2), kept)
 }
 
@@ -447,11 +456,13 @@ pub fn burns(s: Option<&Shot>) -> bool {
 }
 
 /// Core p.192 E29. Roll per missile only for partial cover or heat-dissipating armour.
-pub fn burn(target: &mut Mech, hits: u8, cover: bool, arc: Arc, rng: &mut Rng) {
+pub fn burn(board: &Board, target: &mut Mech, hits: u8, cover: bool, arc: Arc, rng: &mut Rng) -> bool {
+    let mut leg = false;
     let locate = cover || target.x6().armor_kind == ARMOR_KIND_HEAT_DISSIPATING;
     for _ in 0..hits {
         if locate {
-            let (loc, rear, _) = crate::combat::roll_on(target, arc, rng);
+            let (loc, rear, _) = crate::combat::roll_on_with_cover(board, target, arc, cover, rng);
+            leg |= target.is_leg(loc);
             if cover && target.is_leg(loc) || crate::armour6::dissipates(target, loc, rear) {
                 continue;
             }
@@ -462,6 +473,7 @@ pub fn burn(target: &mut Mech, hits: u8, cover: bool, arc: Arc, rng: &mut Rng) {
             target.heat += i16::from(INFERNO_HEAT);
         }
     }
+    leg
 }
 
 thread_local! {
@@ -536,7 +548,7 @@ pub fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, made: &[
     let mut best: Option<(f32, WeaponDeclaration, Vec<HexAttack>)> = None;
     for e in mechs.iter().filter(|e| e.alive && e.team != m.team && board.in_bounds(e.pos)) {
         let hex = e.pos;
-        if !crate::fire_smoke::ignitable(board.get(hex)) || mechs.iter().any(|f| f.alive && f.team == m.team && f.pos == hex) {
+        if !crate::fire_smoke::lightable(board, hex) || mechs.iter().any(|f| f.alive && f.team == m.team && f.pos == hex) {
             continue;
         }
         let gain: f32 = mechs.iter().filter(|o| o.alive && o.team != m.team && o.pos == hex)
@@ -557,7 +569,7 @@ pub fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, made: &[
             }
             let others = fired & !(1u32 << w) != 0;
             let bin = if kinds.len() > 1 { fire6::bin_of(m, w, Munition::Inferno).map_or(0, |b| b + 1) } else { 0 };
-            let x6 = HexAttackX6 { bin, ..Default::default() };
+            let x6 = HexAttackX6 { bin, ignite:crate::area6::armed(m), ..Default::default() };
             let a = HexAttack { attacker: i, w_idx: w, hex, secondary: others, twist: posture, x6 };
             let Some(hit) = chance(m, &a, limit) else { continue };
             let cost = if fired >> w & 1 == 1 {
@@ -574,7 +586,7 @@ pub fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, made: &[
             let set = &open[..n];
             let bits = set.iter().fold(0u32, |b, x| b | 1 << x.0.w_idx);
             let rest = fired & !bits;
-            let front = |c: Coord| crate::quad6::in_forward_arc(m, posture, c);
+            let front = |c: Coord| crate::mek_turrets::front(m, d, c);
             if rest != 0 && front(hex) && !front(mechs[d.target_idx].pos) {
                 continue;
             }
@@ -626,12 +638,13 @@ pub const fn inferno_tn(heat: i16) -> Option<u8> {
 
 /// The inferno bins' own Avoid Roll, after the shutdown roll and before the ordinary one (F2-R4). `before_heat` and `both` as in
 /// `combat::heat_ammo_roll`.
-pub fn inferno_rolls(board: &Board, m: &mut Mech, before_heat: i16, both: bool, rng: &mut Rng) {
+pub(crate) fn inferno_rolls(land: &mut Land, mechs: &mut [Mech], i: usize, before_heat: i16, both: bool, rng: &mut Rng) {
+    let m = &mechs[i];
     if !m.alive || !live_inferno(m) {
         return;
     }
     let Some(tn) = inferno_tn(m.heat).filter(|tn| Some(*tn) != inferno_tn(before_heat)) else { return };
-    if rng.roll_2d6() >= tn {
+    if rng.roll_2d6() >= m.weather.avoid(tn) {
         return;
     }
     // The bin with the most damage a round, then the most rounds, as the ordinary roll picks.
@@ -647,13 +660,14 @@ pub fn inferno_rolls(board: &Board, m: &mut Mech, before_heat: i16, both: bool, 
         }
     }
     if let Some((.., k)) = best {
-        crate::combat::heat_explosion(board, m, k, both, rng);
+        crate::combat::heat_explosion(land, mechs, i, k, both, rng);
     }
 }
 
 /// The heat of an inferno bin that exploded in the Heat Phase acts at once: shutdown and explosion rolls again where it
 /// passes a further threshold (Core p.107). `held`: `bin_heat` before the explosion.
-pub fn own_heat_acts(board: &Board, m: &mut Mech, held: u8, both: bool, rng: &mut Rng) {
+pub(crate) fn own_heat_acts(land: &mut Land, mechs: &mut [Mech], i: usize, held: u8, both: bool, rng: &mut Rng) {
+    let m = &mut mechs[i];
     let own = m.x6().bin_heat.saturating_sub(held);
     if own == 0 {
         return;
@@ -666,11 +680,11 @@ pub fn own_heat_acts(board: &Board, m: &mut Mech, held: u8, both: bool, rng: &mu
     }
     let tn = crate::combat::shutdown_tn(m.heat);
     if let Some(tn) = tn.filter(|_| !m.shutdown && tn != crate::combat::shutdown_tn(old)) {
-        m.shutdown = tn >= 99 || m.pilot_unconscious || rng.roll_2d6() < tn;
+        m.shutdown = tn >= 99 || m.pilot_unconscious || rng.roll_2d6() < m.weather.avoid(tn);
     }
-    inferno_rolls(board, m, old, both, rng);
-    if both && m.alive {
-        crate::combat::heat_ammo_roll(board, m, old, true, rng);
+    inferno_rolls(land, mechs, i, old, both, rng);
+    if both && mechs[i].alive {
+        crate::combat::heat_ammo_roll(land, mechs, i, old, true, rng);
     }
 }
 
@@ -679,7 +693,8 @@ pub fn own_heat_acts(board: &Board, m: &mut Mech, held: u8, both: bool, rng: &mu
 pub fn worth(s: &Shot, target: &Mech, hits: f32, each: f32) -> f32 {
     match s.munition {
         Munition::Inferno => {
-            let room = f32::from(crate::fire_smoke::OUTSIDE_CAP.saturating_sub(target.outside_heat));
+            if crate::armour6::fireproof(target) { return 0.0; }
+            let room = f32::from(crate::fire_smoke::outside_room(target).saturating_sub(target.outside_heat));
             let warm = (f32::from(target.heat.max(0)) + f32::from(target.movement_heat) + f32::from(target.x6().bin_heat)) / 14.0;
             (hits * f32::from(INFERNO_HEAT)).min(room) * (0.5 + 0.5 * warm.min(1.0))
         }
@@ -702,7 +717,7 @@ pub fn with_promised_heat(mechs: &[Mech], d: &WeaponDeclaration, t: usize) -> Me
         }
         for w in 0..a.num_weapons as usize {
             let aimed = if x.weapon_mask >> w & 1 == 1 { Some(x.target_idx) }
-                else if x.secondary_weapon_mask >> w & 1 == 1 { x.secondary_target_idx } else { None };
+                else if x.secondary_weapon_mask >> w & 1 == 1 { x.secondary_for(w) } else { None };
             if aimed == Some(t) && fire6::munition(a, w, x.bin[w]) == Munition::Inferno {
                 // Three shots in five hit.
                 heat += 0.6 * f32::from(INFERNO_HEAT) * expected_cluster_hits(a.weapons[w].wtype.spec().cluster_rack, 0);

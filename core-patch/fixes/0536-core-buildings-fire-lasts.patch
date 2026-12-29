@@ -1,0 +1,145 @@
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -117,7 +117,8 @@ public class FireProcessor extends DynamicTerrainProcessor {
+         // ASSUMPTION: multi-hex buildings lose 2 CF in each burning hex
+         Vector<IBuilding> burningBuildings = new Vector<>();
+         // Copy the list; collapsing a building can remove it from the board's building vector.
+-        for (IBuilding building : new ArrayList<>(board.getBuildingsVector())) {
++        // Core p.135: fire does not weaken a building
++        for (IBuilding building : fixedFire ? List.<IBuilding>of() : new ArrayList<>(board.getBuildingsVector())) {
+             boolean burnedThisTurn = false;
+             // Copy the coords; collapsing a hex removes it from the building while we are walking its hexes.
+             for (Coords coords : new ArrayList<>(building.getCoordsList())) {
+--- a/megamek/unittests/megamek/server/BurningBuildingTest.java
++++ b/megamek/unittests/megamek/server/BurningBuildingTest.java
+@@ -50,6 +50,8 @@ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
+ import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Terrains;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -88,9 +90,11 @@ class BurningBuildingTest {
+     private Board board;
+     private Vector<Report> reports;
+     private MockedStatic<Server> mockedServer;
++    private RulesManager previousRulesManager;
+ 
+     @BeforeEach
+     void beforeEach() {
++        previousRulesManager = Game.rulesManager;
+         // The collapse handler held inside the game manager sends packets of its own, so stand in a mock Server
+         // rather than stubbing single methods on the spy below.
+         mockedServer = mockStatic(Server.class);
+@@ -105,6 +109,7 @@ class BurningBuildingTest {
+         Mockito.doNothing().when(gameManager).sendChangedBuildings(any());
+ 
+         Game game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
+         // A fresh board per test: these tests burn the building down, which would leave a shared board collapsed.
+         board = BoardLoader.initializeBoard(BOARD_DATA);
+         game.setBoard(board);
+@@ -115,6 +120,7 @@ class BurningBuildingTest {
+     @AfterEach
+     void afterEach() {
+         mockedServer.close();
++        Game.rulesManager = previousRulesManager;
+     }
+ 
+     /** Sets the building hex alight and runs one End Phase of fire processing. */
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingFireLastsTest.java
+@@ -0,0 +1,91 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessF.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.WindDirection;
++import megamek.common.units.IBuilding;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.123-124, 135-136 */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingFireLastsTest {
++
++    private CoreBuildingsHarnessF h;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    private IBuilding burning(String rules, String hexText) {
++        h = new CoreBuildingsHarnessF(rules, CLEAR, hexText, CLEAR);
++        h.game.getBoard().getHex(hex(2)).addTerrain(new Terrain(Terrains.FIRE, 1));
++        return h.game.getBoard().getBuildingAt(hex(2));
++    }
++
++    @Test
++    void fireNeitherWeakensTheBuildingNorSpreads() {
++        IBuilding building = burning(OptionsConstants.RULES_CORE, building(1, 2));
++        for (int turn = 0; turn < 10; turn++) {
++            h.endPhase();
++        }
++        assertTrue(h.isBurning(2), "p.123: it burns for the rest of the game");
++        assertTrue(h.hasBuilding(2));
++        assertEquals(15, building.getCurrentCF(hex(2)), "p.135");
++        assertFalse(h.isBurning(1), "p.136: fire does not spread");
++        assertFalse(h.isBurning(3), "p.136: fire does not spread");
++    }
++
++    @Test
++    void totalWarfareFireTakesConstructionFactor() {
++        IBuilding building = burning(OptionsConstants.RULES_TW, building(4, 2));
++        building.setBurning(true, hex(2));
++        h.game.getPlanetaryConditions().setWindDirection(WindDirection.NORTH);
++        h.endPhase();
++        assertEquals(118, building.getCurrentCF(hex(2)));
++    }
++}

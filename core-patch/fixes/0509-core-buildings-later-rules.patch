@@ -1,0 +1,287 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -1876,3 +1876,9 @@ report.unknownOwner=Unknown owner
+ 7722=\ no ignition.
+ 7723=<data> (<data>) needs <data>+ for its exhaust to set the hexes behind hex <data> alight as it lands, rolled <data> :<msg:7721,7722>
+ 7724=\ The flammable atmosphere spreads this attack across the platoon as an area-effect attack: <data> damage.
++
++# Core buildings: collapse, bridges, charges and deaths from above
++
++# Core buildings: entry and roof movement
++
++# Core buildings: fire in buildings
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -116,6 +116,15 @@ public final class CoreBipedBuildings {
+               ? kind : 0;
+     }
+ 
++    /** @return the Core class of the building or bridge, or 0 (walls: {@link #wallKind}) */
++    public static int structureKind(Game game, Coords coords, int boardId) {
++        if (!active(game)) {
++            return 0;
++        }
++        int kind = kind(game, coords, boardId);
++        return kind > 0 ? kind : bridgeClass(game, coords, boardId);
++    }
++
+     /** @return the Core class of the wall (Core p.131), or 0 */
+     public static int wallKind(Game game, Coords coords, int boardId) {
+         if (!active(game)) {
+--- a/megamek/src/megamek/common/rules/core/CoreBuildings.java
++++ b/megamek/src/megamek/common/rules/core/CoreBuildings.java
+@@ -185,6 +185,31 @@ public final class CoreBuildings {
+         return factor <= 90 ? HEAVY : HARDENED;
+     }
+ 
++    /** Core p.134: 1 MP plus 1 for the level */
++    public static int roofDescentCost() {
++        return 2;
++    }
++
++    /** Whether the roll of a displacement comes before the collapse it causes (Core pp.78, 131, 137) */
++    public static boolean rollsBeforeCollapse(boolean chargeOrDeathFromAbove) {
++        return false;
++    }
++
++    /** Whether the roll for 20 damage from a collapse waits for the end of the phase (Core pp.110, 113) */
++    public static boolean collapseDamageRollAtPhaseEnd() {
++        return false;
++    }
++
++    /** Whether a building itself is a target: Core gives no landing order for it (pp.79, 135) */
++    public static boolean dfaAgainstStructureOffered() {
++        return true;
++    }
++
++    /** Whether a fall into a building hex ends at its ground level (Core p.133) */
++    public static boolean scatterLandsAtGroundLevel() {
++        return false;
++    }
++
+     /** Core pp.32, 240 */
+     public static int weightClass(double tons) {
+         if (tons <= 35) {
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1958,12 +1958,16 @@ public class WeaponHandler implements AttackHandler, Serializable {
+ 
+     /**
+      * Records a successful attack's heat and inferno missiles against a hex attacked for igniting. Core p.123
++     * A building has rules of its own, see {@link TWGameManager#recordBuildingFireHeat}.
+      *
+      * @param heat            the heat the weapon deals to a BattleMek, 0 for none
+      * @param infernoMissiles the inferno missiles that struck
+      * @return true if the rules sum the heat over the phase, so that no ignition roll is made
+      */
+     protected boolean recordHexIgnitionHeat(int heat, int infernoMissiles, Vector<Report> vPhaseReport) {
++        if (gameManager.recordBuildingFireHeat(target, subjectId, heat, infernoMissiles, vPhaseReport)) {
++            return true;
++        }
+         if (!Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal()
+               || (target.getTargetType() != Targetable.TYPE_HEX_IGNITE)) {
+             return false;
+--- /dev/null
++++ b/megamek/src/megamek/server/totalWarfare/CoreBuildingFire.java
+@@ -0,0 +1,59 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.Vector;
++
++import megamek.common.Report;
++import megamek.common.units.Targetable;
++
++/** Buildings set on fire by the heat dealt to them in a phase (Core pp.124, 135-136) */
++final class CoreBuildingFire {
++
++    private final TWGameManager gameManager;
++
++    CoreBuildingFire(TWGameManager gameManager) {
++        this.gameManager = gameManager;
++    }
++
++    boolean accepts(Targetable target) {
++        return false;
++    }
++
++    /** @param heat the heat the weapon deals to a Mek it strikes */
++    void record(Targetable target, int attackerId, int heat, int infernoMissiles, Vector<Report> reports) {
++    }
++
++    void ignite() {
++    }
++}
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -225,6 +225,8 @@ public class TWGameManager extends AbstractGameManager {
+ 
+     private CoreStructureDamage coreStructureDamage;
+ 
++    private CoreBuildingFire coreBuildingFire;
++
+     /** @param direction the direction in which the faller entered the hex */
+     private record PendingFallDomino(Coords hex, int direction) {
+     }
+@@ -7955,6 +7957,9 @@ public class TWGameManager extends AbstractGameManager {
+                       vPhaseReport);
+                 break;
+             case Targetable.TYPE_BUILDING:
++                if (recordBuildingFireHeat(t, attId, 0, missiles, vPhaseReport)) {
++                    break;
++                }
+                 Vector<Report> vBuildingDamageReport = damageBuilding(game.getBoard().getBuildingAt(t.getPosition()),
+                       2 * missiles,
+                       t.getPosition());
+@@ -13183,6 +13188,24 @@ public class TWGameManager extends AbstractGameManager {
+             reports.forEach(this::addReport);
+         }
+         hexIgnitionTotals.clear();
++        coreBuildingFire().ignite();
++    }
++
++    private CoreBuildingFire coreBuildingFire() {
++        if (coreBuildingFire == null) {
++            coreBuildingFire = new CoreBuildingFire(this);
++        }
++        return coreBuildingFire;
++    }
++
++    /** Core pp.135-136. @return false if the building rules do not cover this target */
++    public boolean recordBuildingFireHeat(Targetable target, int entityId, int heat, int infernoMissiles,
++          Vector<Report> vPhaseReport) {
++        if (!coreBuildingFire().accepts(target)) {
++            return false;
++        }
++        coreBuildingFire().record(target, entityId, heat, infernoMissiles, vPhaseReport);
++        return true;
+     }
+ 
+     /** Core p.123, Flammable Hexes. Buildings are left out (p.136). */
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingSeamsTest.java
+@@ -0,0 +1,93 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.CLEAR;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.bridge;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.building;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.castleBrian;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.civilian;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.hex;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.wall;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.CoreBipedBuildings;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.core.CoreBuildings;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.131 */
++class CoreBuildingSeamsTest {
++
++    private CoreBuildingsHarness harness;
++
++    @AfterEach
++    void close() {
++        harness.close();
++    }
++
++    private void place(String rules) {
++        harness = new CoreBuildingsHarness(rules, building(3, 2), castleBrian(2), civilian(2), bridge(2, 2),
++              wall(90, 2), CLEAR);
++    }
++
++    private void assertClasses(int row, int building, int structure, int wall) {
++        int boardId = harness.game.getBoard().getBoardId();
++        assertEquals(building, CoreBipedBuildings.kind(harness.game, hex(row), boardId), "building at row " + row);
++        assertEquals(structure, CoreBipedBuildings.structureKind(harness.game, hex(row), boardId),
++              "building or bridge at row " + row);
++        assertEquals(wall, CoreBipedBuildings.wallKind(harness.game, hex(row), boardId), "wall at row " + row);
++    }
++
++    @Test
++    void classesOfEachStructureUnderCore() {
++        place(OptionsConstants.RULES_CORE);
++        assertClasses(1, CoreBuildings.HEAVY, CoreBuildings.HEAVY, 0);
++        assertClasses(2, CoreBuildings.CASTLE_BRIAN, CoreBuildings.CASTLE_BRIAN, 0);
++        assertClasses(3, CoreBuildings.CIVILIAN, CoreBuildings.CIVILIAN, 0);
++        assertClasses(4, 0, CoreBuildings.MEDIUM, 0);
++        assertClasses(5, 0, 0, CoreBuildings.HEAVY);
++        assertClasses(6, 0, 0, 0);
++    }
++
++    @Test
++    void noStructureHasACoreClassUnderTotalWarfare() {
++        place(OptionsConstants.RULES_TW);
++        int boardId = harness.game.getBoard().getBoardId();
++        for (int row = 1; row <= 6; row++) {
++            assertEquals(0, CoreBipedBuildings.structureKind(harness.game, hex(row), boardId), "row " + row);
++            assertEquals(0, CoreBipedBuildings.wallKind(harness.game, hex(row), boardId), "row " + row);
++        }
++    }
++}

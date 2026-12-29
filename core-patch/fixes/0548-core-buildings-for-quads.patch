@@ -1,0 +1,309 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -41,6 +41,7 @@ import megamek.common.units.BipedMek;
+ import megamek.common.units.BuildingTerrain;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
++import megamek.common.units.QuadMek;
+ import megamek.common.units.Terrains;
+ 
+ /** Which units and hexes the Core building rules cover (Core Rulebook pp.130-137) */
+@@ -62,9 +63,10 @@ public final class CoreBipedBuildings {
+               && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_TAC_OPS_CLIMBING);
+     }
+ 
+-    /** A biped Mek of up to 100 tons on the ground */
++    /** A biped or quad Mek of up to 100 tons on the ground */
+     public static boolean biped(Entity entity) {
+-        return (entity != null) && (entity.getClass() == BipedMek.class) && (entity.getWeight() <= 100)
++        return (entity != null) && ((entity.getClass() == BipedMek.class) || (entity.getClass() == QuadMek.class))
++              && (entity.getWeight() <= 100)
+               && !entity.isAirborne();
+     }
+ 
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -55,6 +55,11 @@ public final class EntryRules {
+         return CoreBuildings.weightClass(entity.getWeight());
+     }
+ 
++    /** The weight class that a roof or a bridge has to support; Core p.239: a quad counts as one class lighter */
++    public static int supportWeight(Entity entity) {
++        return weight(entity) - (entity.isQuadMek() ? 1 : 0);
++    }
++
+     /** @return the Core class of the building if the Core building rules cover this unit, or 0 */
+     public static int type(Game game, Entity entity, Coords coords) {
+         if (!CoreBipedBuildings.biped(entity) || (coords == null)
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -187,7 +187,7 @@ final class EntryResolver {
+         if (kind == 0) {
+             return false;
+         }
+-        int excess = EntryRules.weight(mover) - CoreBuildings.support(kind);
++        int excess = EntryRules.supportWeight(mover) - CoreBuildings.support(kind);
+         if (!entering || (excess <= 0)) {
+             return true;
+         }
+@@ -222,7 +222,7 @@ final class EntryResolver {
+         if (kind == 0) {
+             return;
+         }
+-        int excess = EntryRules.weight(mover) - CoreBuildings.support(kind);
++        int excess = EntryRules.supportWeight(mover) - CoreBuildings.support(kind);
+         Hex hex = gameManager.getGame().getHex(destination, mover.getBoardId());
+         if ((excess > 0) && (mover.getElevation() == hex.terrainLevel(Terrains.BLDG_ELEV))) {
+             destroy(gameManager, mover, destination, 2 * excess, gameManager.getMainPhaseReport());
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreBridgeSupportTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBridgeSupportTest.java
+@@ -141,8 +141,9 @@ class CoreBridgeSupportTest {
+     }
+ 
+     @Test
+-    void quadMekKeepsItsConstructionFactor() {
+-        walkOn(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 1, 1);
+-        assertFalse(bridgeStands(), "Control: the Core building code covers biped Meks only");
++    void anAssaultQuadCountsAsHeavy() {
++        walkOn(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 3, 3);
++        assertTrue(bridgeStands(), "p.239: 6 + 2 = 8 against 9");
++        assertTrue(reported(2239));
+     }
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreBuildingSightTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingSightTest.java
+@@ -182,8 +182,8 @@ class CoreBuildingSightTest {
+     }
+ 
+     @Test
+-    void quadSeesThroughItsOwnBuilding() {
++    void aQuadDoesNotSeeThroughItsOwnBuildingEither() {
+         oneStructure(OptionsConstants.RULES_CORE, 3);
+-        assertTrue(sees(h.unit("Great Turtle GTR-1", 1, 0, 4, 0, 0), atlas(2, 2, 0)));
++        assertFalse(sees(h.unit("Great Turtle GTR-1", 1, 0, 4, 0, 0), atlas(2, 2, 0)));
+     }
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreNoBasementTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreNoBasementTest.java
+@@ -130,7 +130,7 @@ class CoreNoBasementTest {
+         h.roll(new DiceByMethod());
+         h.game.setPhase(GamePhase.PHYSICAL);
+         h.gameManager.doEntityDisplacement(quad, hex(3), hex(2), null);
+-        assertEquals(hex(2), quad.getPosition());
++        assertEquals(hex(3), quad.getPosition(), "p.131: the wall holds");
+         assertFalse(h.reported(BASEMENT_COLLAPSE));
+         assertFalse(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BLDG_BASEMENT_TYPE));
+     }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreQuadBuildingsTest.java
+@@ -0,0 +1,135 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.ATLAS;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.CLEAR;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.building;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.hex;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core pp.131-136, 238-239 with the errata: a Barghest, a quad of 70 tons with Piloting 5 */
++class CoreQuadBuildingsTest {
++    private static final String BARGHEST = "../../megamek/common/units/Barghest BGS-1T";
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity quad(String north, String own, int elevation, int facing) {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, north, own, CLEAR);
++        return h.unit(BARGHEST, 1, 0, 3, elevation, facing);
++    }
++
++    private void assertInside(Entity quad, int facing) {
++        assertEquals(hex(2), quad.getPosition());
++        assertEquals(0, quad.getElevation());
++        assertEquals(facing, quad.getFacing());
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void theEntryRollIsFour() {
++        Entity quad = quad(building(3, 2), CLEAR, 0, 0);
++        h.dice.totals(4);
++        assertEquals(2, h.move(quad, MoveStepType.FORWARDS).getMpUsed());
++        assertInside(quad, 0);
++    }
++
++    @Test
++    void aFailedEntryRollForcesTheDestroyCheck() {
++        Entity quad = quad(building(3, 2), CLEAR, 0, 0);
++        h.dice.totals(3, 9);
++        h.move(quad, MoveStepType.FORWARDS);
++        assertInside(quad, 0);
++    }
++
++    @Test
++    void aLateralShiftEntersToo() {
++        Entity quad = quad(building(3, 2), CLEAR, 0, 1);
++        h.dice.totals(4);
++        assertEquals(3, h.move(quad, MoveStepType.LATERAL_LEFT).getMpUsed(), "p.238: 1 MP more");
++        assertInside(quad, 1);
++    }
++
++    @Test
++    void theOwnWeightClassLimitsTheEntry() {
++        Entity quad = quad(building(4, 2), CLEAR, 0, 0);
++        assertFalse(h.path(quad, MoveStepType.FORWARDS).isMoveLegal(), "p.131: Hardened needs an assault Mek");
++    }
++
++    @Test
++    void aTargetInsideIsHarderToHit() throws Exception {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR, CLEAR);
++        Entity quad = h.unit(BARGHEST, 1, 0, 4, 0, 0);
++        Entity atlas = h.unit(ATLAS, 2, 1, 2, 0, 3);
++        WeaponMounted laser = CoreBuildingsHarness.addWeapon(quad, "ISMediumLaser");
++        h.game.setPhase(GamePhase.FIRING);
++        assertEquals(6, new WeaponAttackAction(1, atlas.getId(), quad.getEquipmentNum(laser)).toHit(h.game).getValue(),
++              "p.136: Gunnery 4, +2 inside");
++    }
++
++    /** It counts as medium for the roof: nothing on a Medium building, +2 on a Light one that holds on 6 against 7 */
++    @ParameterizedTest(name = "building type {0}: Destroy Check {1}")
++    @CsvSource({ "2, 0", "1, 4" })
++    void aRoofSupportsOneClassMore(int type, int check) {
++        Entity quad = quad(building(type, 2), building(3, 2), 2, 0);
++        if (check > 0) {
++            h.dice.totals(check);
++        }
++        MovePath path = h.move(quad, MoveStepType.FORWARDS);
++        assertEquals(1, path.getMpUsed());
++        assertEquals(hex(2), quad.getPosition());
++        assertEquals(2, quad.getElevation());
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++}
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreRoofAndBridgeTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreRoofAndBridgeTest.java
+@@ -127,7 +127,7 @@ class CoreRoofAndBridgeTest {
+     }
+ 
+     @Test
+-    void quadKeepsItsStep() {
++    void aQuadCrossesToo() {
+         Entity quad = unit("Great Turtle GTR-1", 2, building(4, 2), 3, 2, 0, true);
+         assertTrue(h.path(quad, MoveStepType.FORWARDS).isMoveLegal());
+     }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreRoofMovementTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreRoofMovementTest.java
+@@ -178,8 +178,8 @@ class CoreRoofMovementTest {
+     }
+ 
+     @Test
+-    void quadStillStepsOffTheRoof() {
++    void aQuadDoesNotStepOffTheRoofEither() {
+         Entity unit = onRoof(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", building(3, 1), 1, CLEAR, 0);
+-        assertTrue(h.path(unit, MoveStepType.FORWARDS).isMoveLegal());
++        assertFalse(h.path(unit, MoveStepType.FORWARDS).isMoveLegal());
+     }
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreWallDisplacementTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWallDisplacementTest.java
+@@ -181,9 +181,10 @@ class CoreWallDisplacementTest {
+     }
+ 
+     @Test
+-    void quadMekKeepsItsWallDisplacement() {
++    void aQuadIsDisplacedLikeABiped() {
+         place(OptionsConstants.RULES_CORE, "Great Turtle GTR-1");
+-        push(6, 6, 1, 1);
+-        assertStockWallDisplacement("Control: the Core building code covers biped Meks only");
++        push(6, 6, 5, 5);
++        assertEquals(CoreBuildingsHarness.hex(2), atlas.getPosition(), "p.131: displaced into the wall hex");
++        assertFalse(harness.hasBuilding(2), "the wall is destroyed");
+     }
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreWallInvoluntaryEntryTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWallInvoluntaryEntryTest.java
+@@ -123,14 +123,14 @@ class CoreWallInvoluntaryEntryTest {
+     }
+ 
+     @Test
+-    void totalWarfareAndQuadsKeepTheirDisplacement() {
++    void totalWarfareKeepsItsDisplacementAndAQuadIsStoppedLikeABiped() {
+         displaceNorth(OptionsConstants.RULES_TW, ATLAS, 9);
+         assertEquals(hex(2), atlas.getPosition());
+         assertFalse(dice.allUsed(), "no Destroy Check");
+         h.close();
+         displaceNorth(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 9);
+-        assertEquals(hex(2), atlas.getPosition());
+-        assertFalse(dice.allUsed(), "no Destroy Check");
++        assertEquals(hex(3), atlas.getPosition(), "p.131: the wall holds and nobody moves");
++        assertTrue(dice.allUsed(), "a Destroy Check");
+     }
+ 
+     /** A Wolverine south of an Atlas makes a death from above; a wall stands north of the Atlas */
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreWallTopMovementTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWallTopMovementTest.java
+@@ -113,10 +113,9 @@ class CoreWallTopMovementTest {
+     }
+ 
+     @Test
+-    void quadMekKeepsItsWallTopMovement() {
++    void aQuadWalksOntoTheWallTopToo() {
+         place(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 2, 3, 0);
+-        assertTrue(harness.path(wolverine, MoveStepType.FORWARDS).isMoveLegal(),
+-              "Control: the Core building code covers biped Meks only");
++        assertTrue(harness.path(wolverine, MoveStepType.FORWARDS).isMoveLegal(), "p.131");
+     }
+ 
+     private MovePath wallSteps(String from, int elevation, String to, int facing, MoveStepType... steps) {

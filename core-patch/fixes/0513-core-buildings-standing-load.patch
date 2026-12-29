@@ -1,0 +1,183 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -152,6 +152,7 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+             // at index (numFloors).
+             // if bridge is present, bridge will be numFloors+1
+             double[] loads = new double[numLoads + 1];
++            final int coreKind = CoreBipedBuildings.structureKind(getGame(), coords, bldg.getBoardId());
+             // track all units that might fall into the basement
+             Vector<Entity> basement = new Vector<>();
+ 
+@@ -189,6 +190,11 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+                         continue; // under the bridge even at same level
+                     }
+ 
++                    // Core pp.134-135: only moving onto a roof or a deck tests its support, by weight class
++                    if ((coreKind > 0) && CoreBipedBuildings.biped(entity)) {
++                        continue;
++                    }
++
+                     if (entityElev == 0) {
+                         basement.add(entity);
+                     }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10385,8 +10385,15 @@ public class TWGameManager extends AbstractGameManager {
+         // Core p.133
+         final boolean coreIntoBuilding = EntryRules.type(game, entity, dest) > 0;
+         final boolean coreIntoWall = coreWallEntries.remove(entity.getId());
++        // Core pp.53, 131: from the level of the deck or one higher, onto the bridge
++        final int coreDeck = destHex.containsTerrain(Terrains.BRIDGE) ? destHex.terrainLevel(Terrains.BRIDGE_ELEV) : 0;
++        final int aboveDeck = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + coreDeck);
++        final boolean coreOntoBridge = !src.equals(dest) && (aboveDeck >= 0) && (aboveDeck <= 1)
++              && (CoreBipedBuildings.bridgeKind(game, entity, dest, coreDeck) > 0);
+         if (coreIntoBuilding || coreIntoWall) {
+             bldgElev = 0;
++        } else if (coreOntoBridge) {
++            bldgElev = coreDeck;
+         }
+         int fallElevation = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + bldgElev);
+         // Core pp.51, 114, 115: only the levels are compared here; the resolver computes the fall damage
+@@ -10442,7 +10449,11 @@ public class TWGameManager extends AbstractGameManager {
+                       true,
+                       displacementReport);
+             }
+-            checkBuildingCollapseWhileMoving(bldg, entity, dest);
++            if (coreOntoBridge) {
++                entity.setElevation(coreDeck);
++            } else {
++                checkBuildingCollapseWhileMoving(bldg, entity, dest);
++            }
+         }
+ 
+         ServerHelper.checkAndApplyMagmaCrust(destHex,
+@@ -10560,6 +10571,10 @@ public class TWGameManager extends AbstractGameManager {
+         entityUpdate(entity.getId());
+ 
+         displacementReport.addAll(resolveDominoEffect(entity, violation, dest, direction));
++        if (coreOntoBridge && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())) {
++            // Core pp.131, 135: the support check, once the unit that was there has left
++            EntryResolver.bridge(this, entity, dest, entity.getElevation(), true);
++        }
+         return displacementReport;
+     }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreStandingLoadTest.java
+@@ -0,0 +1,116 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.131, 134-135: 55 tons on a Medium structure with construction factor 40 */
++class CoreStandingLoadTest {
++
++    private static final String BANK = "2 \"road:1:9\"";
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity fallOnTop(String rules, String structure) {
++        h = new CoreBuildingsHarness(rules, CLEAR, structure, CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 2, 2, 0);
++        Compute.setRNG(CoreBridgeCollapseTest.turning());
++        h.game.setPhase(GamePhase.FIRING);
++        h.game.addPSR(new PilotingRollData(1, 20, "test"));
++        h.gameManager.resolvePilotingRolls();
++        assertTrue(wolverine.isProne());
++        return wolverine;
++    }
++
++    @Test
++    void aFallOnARoofThatCarriesTheMekDoesNotDestroyIt() {
++        assertEquals(2, fallOnTop(OptionsConstants.RULES_CORE, building(2, 2)).getElevation());
++        assertTrue(h.hasBuilding(2), "p.134: a check only on moving onto the roof");
++    }
++
++    @Test
++    void aFallOnADeckThatCarriesTheMekDoesNotDestroyIt() {
++        assertEquals(2, fallOnTop(OptionsConstants.RULES_CORE, bridge(2, 2)).getElevation());
++        assertTrue(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BRIDGE));
++    }
++
++    @Test
++    void totalWarfareStillWeighsTheMek() {
++        fallOnTop(OptionsConstants.RULES_TW, building(2, 2));
++        assertFalse(h.hasBuilding(2), "55 tons on a construction factor of 40");
++    }
++
++    private Entity displaceOntoBridge(String unit, int destroyCheck) {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, BANK, bridge(2, 2), BANK);
++        Entity mek = h.unit(unit, 1, 0, 3, 0, 0);
++        int start = armorAndStructure(mek);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        if (destroyCheck > 0) {
++            h.dice.totals(destroyCheck);
++        }
++        h.gameManager.doEntityDisplacement(mek, hex(3), hex(2), null);
++        assertEquals(0, h.dice.left());
++        assertEquals(hex(2), mek.getPosition());
++        assertEquals(2, mek.getElevation(), "p.131: on the deck, at the level it comes from");
++        assertEquals(0, damageTaken(mek, start));
++        assertTrue(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BRIDGE));
++        return mek;
++    }
++
++    @Test
++    void displacementOntoABridgeThatCarriesTheMekMakesNoCheck() {
++        displaceOntoBridge(WOLVERINE, 0);
++    }
++
++    @Test
++    void displacementOntoABridgeThatDoesNotCarryTheMekMakesACheck() {
++        displaceOntoBridge(ATLAS, 4); // 4 + 4 against 9
++    }
++}

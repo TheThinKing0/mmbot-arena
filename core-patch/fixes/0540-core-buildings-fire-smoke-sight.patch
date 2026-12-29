@@ -1,0 +1,293 @@
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -37,6 +37,9 @@ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.server.SmokeCloud;
+ 
+ /** Attacks on buildings and sight around them (Core Rulebook pp.56-58, 73, 124, 135-136) */
+ public final class CoreBuildingAttacks {
+@@ -58,6 +61,24 @@ public final class CoreBuildingAttacks {
+         };
+     }
+ 
++    /** Core pp.124, 136: the levels of light smoke above the ground of a burning building hex, or 0 */
++    public static int fireSmokeLevels(Game game, Hex hex, @Nullable Coords coords, int boardId) {
++        if (!hex.containsTerrain(Terrains.FIRE) || !hex.containsTerrain(Terrains.BUILDING)
++              || !isStructure(game, coords, boardId)) {
++            return 0;
++        }
++        return hex.terrainLevel(Terrains.BLDG_ELEV) + 2;
++    }
++
++    /** Core p.124: two instances of light smoke count as heavy smoke */
++    public static int addLightSmoke(int smoke) {
++        return switch (smoke) {
++            case Terrain.LEVEL_NONE -> SmokeCloud.SMOKE_LIGHT;
++            case SmokeCloud.SMOKE_LIGHT -> SmokeCloud.SMOKE_HEAVY;
++            default -> smoke;
++        };
++    }
++
+     /**
+      * Core p.56: a random side, kept for the turn, of a line to a building along the border of two hexes. It follows
+      * from the arguments, so that the server and every client find the same one.
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1778,6 +1778,10 @@ public class LosEffects {
+                   hex.terrainLevel(Terrains.FOLIAGE_ELEV),
+                   false);
+             int smokeLevel = Compute.smokeLevelForSight(hex);
++            int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, coords, ai.boardId);
++            if (fireSmokeLevels > 0) {
++                smokeLevel = CoreBuildingAttacks.addLightSmoke(smokeLevel);
++            }
+             boolean hasFoliage = (woodsLevel != Terrain.LEVEL_NONE) || (jungleLevel != Terrain.LEVEL_NONE);
+ 
+             if (hasFoliage || smokeLevel != Terrain.LEVEL_NONE) {
+@@ -1862,10 +1866,7 @@ public class LosEffects {
+                     if (smokeModifier > 0) {
+                         los.addInterveningSmoke(coords, smokeModifier);
+                     }
+-                    Entity attacker = game.getEntity(ai.attackerId);
+-                    if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {
+-                        los.bapReduceSmoke += smokeModifier;
+-                    }
++                    los.bapReduceSmoke += probeSmokeReduction(game, ai, coords, smokeModifier);
+                     // Check woods/jungle
+                     if ((woodsLevel == 1) || (jungleLevel == 1)) {
+                         los.lightWoods++;
+@@ -1878,6 +1879,14 @@ public class LosEffects {
+                     if (smokeLevel != Terrain.LEVEL_NONE || hasFoliage) {
+                         logger.debug("    -> {} 2-level smoke/foliage does NOT affect LOS (below line)", coords);
+                     }
++                    int smokeTop = hexEl + fireSmokeLevels;
++                    if ((fireSmokeLevels > 0) && ((smokeTop > maxUnitHeight)
++                          || ((smokeTop > ai.attackAbsHeight) && attackerAdjacent)
++                          || ((smokeTop > ai.targetAbsHeight) && targetAdjacent))) {
++                        los.lightSmoke++;
++                        los.addInterveningSmoke(coords, 1);
++                        los.bapReduceSmoke += probeSmokeReduction(game, ai, coords, 1);
++                    }
+                 }
+ 
+                 // Ultra woods/jungle rise 3 levels above the hex level
+@@ -1963,6 +1972,13 @@ public class LosEffects {
+         return los;
+     }
+ 
++    /** @return the part of the smoke modifier of this hex that the attacker's active probe ignores */
++    private static int probeSmokeReduction(Game game, AttackInfo ai, Coords coords, int smokeModifier) {
++        Entity attacker = game.getEntity(ai.attackerId);
++        return (attacker != null) && attacker.hasBAP(true)
++              && (ai.attackPos.distance(coords) <= attacker.getBAPRange()) ? smokeModifier : 0;
++    }
++
+     /**
+      * Returns a LosEffects object representing the LOS effects of anything at the specified coordinate on a Low
+      * Altitude map.
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3402,11 +3402,20 @@ public class Compute {
+      */
+     private static int targetSmokeModifier(Game game, Hex hex, @Nullable Entity entityTarget,
+           boolean underwaterWeapon) {
+-        boolean isAboveSmoke = (entityTarget == null)
+-              || (entityTarget.relHeight() + 1 > 2)
+-              || (smokeLevelForSight(hex) == Terrain.LEVEL_NONE);
+-        boolean isUnderwater = (entityTarget != null)
+-              && hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
++        if (entityTarget == null) {
++            return 0;
++        }
++        int height = entityTarget.relHeight() + 1;
++        int smoke = (height > 2) ? Terrain.LEVEL_NONE : smokeLevelForSight(hex);
++        int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, entityTarget.getPosition(),
++              entityTarget.getBoardId());
++        if ((fireSmokeLevels > 0) && (height <= fireSmokeLevels)) {
++            // Core p.136: no smoke modifier inside a burning building
++            smoke = (entityTarget.getElevation() < hex.terrainLevel(Terrains.BLDG_ELEV)) ? Terrain.LEVEL_NONE
++                  : CoreBuildingAttacks.addLightSmoke(smoke);
++        }
++        boolean isAboveSmoke = smoke == Terrain.LEVEL_NONE;
++        boolean isUnderwater = hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
+               && (entityTarget.getElevation() < hex.getLevel());
+         if (isAboveSmoke || isUnderwater || underwaterWeapon) {
+             return 0;
+@@ -3425,7 +3434,6 @@ public class Compute {
+         if (smokeRoom == 0) {
+             return 0;
+         }
+-        int smoke = smokeLevelForSight(hex);
+         switch (((smokeRoom == 1) && (smoke == SmokeCloud.SMOKE_HEAVY)) ? SmokeCloud.SMOKE_LIGHT : smoke) {
+             case SmokeCloud.SMOKE_LIGHT:
+             case SmokeCloud.SMOKE_LI_LIGHT:
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingFireSmokeSightTest.java
+@@ -0,0 +1,163 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.LosEffects;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.server.SmokeCloud;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.124, 136: light smoke from the ground of a burning building hex to two levels above its roof */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingFireSmokeSightTest {
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    private void burn(int row) {
++        h.game.getBoard().getHex(hex(row)).addTerrain(new Terrain(Terrains.FIRE, Terrains.FIRE_LVL_NORMAL));
++    }
++
++    private int laserAt(String rules, int levels, int elevation, boolean prone, boolean burning, int smoke) {
++        h = new CoreBuildingsHarness(rules, CLEAR, building(3, levels), CLEAR, CLEAR, CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 5, 0, 0);
++        Entity atlas = h.unit(ATLAS, 2, 1, 2, elevation, 3);
++        atlas.setProne(prone);
++        if (burning) {
++            burn(2);
++        }
++        if (smoke > 0) {
++            h.game.getBoard().getHex(hex(2)).addTerrain(new Terrain(Terrains.SMOKE, smoke));
++        }
++        h.game.setPhase(GamePhase.FIRING);
++        int laser = wolverine.getEquipmentNum(weapons(wolverine, "Medium Laser").get(0));
++        int value = new WeaponAttackAction(1, 2, laser).toHit(h.game).getValue();
++        h.close();
++        h = null;
++        return value;
++    }
++
++    @Test
++    void targetInsideOrOnTheRoofOfABurningBuilding() {
++        String core = OptionsConstants.RULES_CORE;
++        assertEquals(6, laserAt(core, 2, 0, false, true, 0), "p.136: +2 inside, no smoke modifier");
++        assertEquals(6, laserAt(core, 2, 0, false, true, SmokeCloud.SMOKE_LIGHT), "p.136: none at all inside");
++        assertEquals(5, laserAt(core, 1, 0, false, true, 0), "partial cover only");
++        assertEquals(5, laserAt(core, 2, 2, false, true, 0), "p.124: +1 on the roof");
++        assertEquals(6, laserAt(core, 2, 2, true, true, 0), "+1 prone, +1 smoke");
++        assertEquals(5, laserAt(core, 2, 2, false, true, SmokeCloud.SMOKE_LIGHT), "other smoke ends below the roof");
++        assertEquals(4, laserAt(core, 2, 2, false, false, 0));
++    }
++
++    @Test
++    void totalWarfareHasNoSmokeFromABurningBuilding() {
++        assertEquals(4, laserAt(OptionsConstants.RULES_TW, 2, 2, false, true, 0));
++    }
++
++    /** Both units on Level {@code ground}, with a building of {@code levels} on Level 0 between them */
++    private LosEffects across(String rules, int ground, int levels, boolean burning) {
++        String hill = ground + " \"\"";
++        h = new CoreBuildingsHarness(rules, hill, CLEAR, building(3, levels), CLEAR, hill);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 5, 0, 0);
++        Entity atlas = h.unit(ATLAS, 2, 1, 1, 0, 3);
++        if (burning) {
++            burn(3);
++        }
++        LosEffects los = LosEffects.calculateLOS(h.game, wolverine, atlas);
++        h.close();
++        h = null;
++        return los;
++    }
++
++    @Test
++    void smokeAboveTheRoofIntervenes() {
++        for (int ground = 0; ground <= 4; ground++) {
++            LosEffects los = across(OptionsConstants.RULES_CORE, ground, 2, true);
++            assertEquals(ground > 0, los.canSee(), "p.58: the building blocks up to Level 2, units on Level " + ground);
++            assertEquals(ground <= 2 ? 1 : 0, los.getLightSmoke(), "p.124: smoke up to Level 4, units on Level " + ground);
++            assertEquals(0, los.getHeavySmoke());
++        }
++        assertEquals(0, across(OptionsConstants.RULES_CORE, 1, 2, false).getLightSmoke());
++        assertEquals(0, across(OptionsConstants.RULES_TW, 1, 2, true).getLightSmoke());
++    }
++
++    @Test
++    void lowBuildingCountsItsSmokeOnce() {
++        LosEffects los = across(OptionsConstants.RULES_CORE, 0, 1, true);
++        assertTrue(los.canSee());
++        assertEquals(1, los.getLightSmoke());
++    }
++
++    @Test
++    void otherLightSmokeMakesItHeavyUpToTwoLevels() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, CLEAR, building(3, 1), CLEAR, CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 5, 0, 0);
++        Entity atlas = h.unit(ATLAS, 2, 1, 1, 0, 3);
++        burn(3);
++        Hex hex = h.game.getBoard().getHex(hex(3));
++        hex.addTerrain(new Terrain(Terrains.SMOKE, SmokeCloud.SMOKE_LIGHT));
++        LosEffects los = LosEffects.calculateLOS(h.game, wolverine, atlas);
++        assertEquals(1, los.getHeavySmoke(), "p.124: two instances of light smoke");
++        assertEquals(0, los.getLightSmoke());
++    }
++
++    @Test
++    void sightFromInsideIgnoresTheOwnFire() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR, CLEAR, CLEAR);
++        Entity inside = h.unit(ATLAS, 2, 1, 2, 0, 3);
++        Entity outside = h.unit(WOLVERINE, 1, 0, 5, 0, 0);
++        burn(2);
++        assertEquals(0, LosEffects.calculateLOS(h.game, inside, outside).getLightSmoke(), "p.57");
++        assertFalse(LosEffects.calculateLOS(h.game, inside, outside).isBlocked());
++    }
++}

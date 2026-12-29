@@ -1,0 +1,58 @@
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -204,6 +204,11 @@
+         return (entity.getElevation() == 0) && (type(game, entity, entity.getPosition()) > 0);
+     }
+ 
++    /** Core p.132: whether a jump that starts inside a building starts in this hex: the roof over it is not crossed */
++    public static boolean jumpsOutOf(Game game, Entity entity, Coords hex) {
++        return CoreBipedBuildings.biped(entity) && hex.equals(entity.getPosition()) && startsInside(game, entity);
++    }
++
+     /** Core p.132: whether a jump that ends here would go from the inside of one building to the inside of another */
+     public static boolean jumpsInsideAnother(Game game, Entity entity, Coords landing) {
+         return (type(game, entity, landing) == CoreBuildings.CIVILIAN) && !landing.equals(entity.getPosition())
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -613,7 +613,8 @@
+             Hex destHex = game.getBoard(step.getBoardId()).getHex(step.getPosition());
+             int building = destHex.terrainLevel(Terrains.BLDG_ELEV);
+             // Core p.132
+-            if (EntryRules.type(game, entity, step.getPosition()) == CoreBuildings.CIVILIAN) {
++            if ((EntryRules.type(game, entity, step.getPosition()) == CoreBuildings.CIVILIAN)
++                  || EntryRules.jumpsOutOf(game, entity, step.getPosition())) {
+                 building = 0;
+             }
+             if (building > 0) {
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4573,7 +4573,9 @@
+              (entity.getElevation() +
+               game.getBoard(boardId).getHex(entity.getPosition()).getLevel() +
+               getAvailableJumpMP(entity) +
+-              (type == MoveStepType.DFA ? 1 : 0)))) {
++              (type == MoveStepType.DFA ? 1 : 0))) &&
++            // Core p.132: a Mek jumps out of its building, so a turn in the hex it starts from crosses no roof
++            !(src.equals(dest) && EntryRules.jumpsOutOf(game, entity, dest))) {
+             return false;
+         }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreJumpFromInsideTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreJumpFromInsideTest.java
+@@ -88,6 +88,16 @@
+     }
+ 
+     @Test
++    void theHeightOfItsOwnBuildingDoesNotMatter() {
++        for (int levels : new int[] { 2, 5, 6, 9 }) {
++            assertTrue(legal(CLEAR, CLEAR, building(3, levels), JUMP, ON, ON), "straight on, levels " + levels);
++            assertTrue(legal(CLEAR, CLEAR, building(3, levels), JUMP, MoveStepType.TURN_LEFT, MoveStepType.TURN_RIGHT, ON, ON),
++                  "with turns first, levels " + levels);
++        }
++        assertFalse(legal(building(3, 6), CLEAR, CLEAR, JUMP, ON), "another building above its Jumping MP");
++    }
++
++    @Test
+     void noWallOrBridgeAsTheFirstHex() {
+         assertFalse(legal(wall(90, 1), CLEAR, building(1, 2), JUMP, ON, ON), "wall");
+         assertFalse(legal(bridge(2, 1), CLEAR, building(1, 2), JUMP, ON, ON), "bridge");

@@ -55,8 +55,8 @@ impl<'s> Decision<'s>{
         }else{self.reuses+=1;}
         let f=self.forecasts.iter_mut().find(|v|v.id==id).unwrap();
         if let Some(q)=f.score{return q}
-        let projection=PublicState{board:self.s.board.clone(),order:vec![],focus:self.s.focus,mechs:f.units.clone()};
-        let q=position_eval::evaluate_after_moves(&projection,self.s.team(),self.seed,32);
+        let mut projection=PublicState{board:self.s.board.clone(),order:vec![],focus:self.s.focus,mechs:f.units.clone()};
+        let q=position_eval::evaluate_after_moves(&mut projection,self.s.team(),self.seed,32);
         assert!(q.is_finite());
         f.score=Some(q);self.evaluations+=1;q
     }

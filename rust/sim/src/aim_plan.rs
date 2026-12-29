@@ -23,7 +23,11 @@ pub(crate) const HITS_PER_ROLL: f32 = (9.0 + 2.0 * 5.0 + 3.0) / 36.0;
 
 /// The same against `t`: reinforced structure takes 1 from the roll (Core pp.91, 205), so one hit on 9-10 and two on 11-12.
 pub(crate) fn hits_per_roll(t: &Mech) -> f32 {
-    if crate::struct6::check_mod(t) == 0 { HITS_PER_ROLL } else { (7.0 + 2.0 * 3.0) / 36.0 }
+    match crate::struct6::check_mod(t) {
+        2 => (11.0 + 2.0 * 9.0 + 3.0 * 5.0 + 4.0) / 36.0,
+        0 => HITS_PER_ROLL,
+        _ => (7.0 + 2.0 * 3.0) / 36.0,
+    }
 }
 
 /// BOT_AIM_CHOICE=0 turns it off: the aim of release 0.1 (`bot::plan_aim`). This one is better against a target within a few
@@ -56,6 +60,7 @@ struct Way {
     single: bool,
     damage: f32,
     groups: Vec<(f32, u8, [f32; 8])>,
+    floating: [f32; 8],
 }
 
 /// What the target's locations hold.
@@ -73,11 +78,11 @@ struct Place {
 
 /// Whether the loss of `l` destroys `t`.
 pub(crate) fn lethal(t: &Mech, l: usize) -> bool {
-    let sides = t.engine_type.side_torso_engine_hits();
+    let sides = t.slot_width(t.engine_type.side_torso_engine_hits());
     match l {
         LOC_CT => true,
         LOC_HD => !t.torso_cockpit(),
-        LOC_LT | LOC_RT => sides > 0 && t.engine_hits.saturating_add(sides) >= 3,
+        LOC_LT | LOC_RT => sides > 0 && t.engine_hits.saturating_add(sides) >= t.engine_limit(),
         _ => false,
     }
 }
@@ -126,6 +131,8 @@ fn places(t: &Mech, arc: Arc) -> [Option<Place>; 8] {
             match t.crits[l][k] {
                 CritSlot::Engine => engine += 1.0,
                 CritSlot::Cockpit => fatal += 1.0,
+                CritSlot::ExtendedFuelTank(first) if crate::mek_coverage_a::fuel_available(t, l, first)
+                    && blast_kills(t, l, crate::mek_coverage_a::FUEL_BLAST) => fatal += 1.0,
                 CritSlot::Ammo(b) => {
                     let b = t.ammo[b as usize];
                     let points = u32::from(b.shots) * crate::fire6::explosion_per_shot(&b);
@@ -150,7 +157,7 @@ fn places(t: &Mech, arc: Arc) -> [Option<Place>; 8] {
         Some(Place {
             armor,
             // The sixth injury kills the MechWarrior.
-            left: if l == LOC_HD && lethal(l) && t.pilot_hits >= 5 { 1 } else { armor + crate::struct6::structure_points(t, l) as usize },
+            left: if l == LOC_HD && lethal(l) && t.shared_hits_to_death()<=1 { 1 } else { armor + crate::struct6::structure_points(t, l) as usize },
             lethal: lethal(l),
             worth: if lethal(l) { 0.0 } else { leg.unwrap_or_else(|| GUNS * part(t, l)) },
             fatal: fatal / slots.max(1.0),
@@ -197,6 +204,9 @@ fn outcome(volley: &[&Way], places: &[Option<Place>; 8], engine_hits: u8, per_ro
         }
         if through == Some(l) {
             rolls += volley.iter().flat_map(|w| &w.groups).map(|g| g.0).sum::<f32>() / 36.0;
+        }
+        for w in volley.iter().filter(|w| w.floating[l] > 0.0) {
+            rolls += w.floating[l] * w.groups.iter().map(|g| g.0).sum::<f32>();
         }
         let gone = chance[p.left];
         let hits = rolls * per_roll;
@@ -246,16 +256,23 @@ fn parts(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, w: usize, in
 }
 
 /// The chance of each location for an unaimed hit.
-pub(crate) fn lands_on(board: &Board, a: &Mech, t: &Mech, w: usize, cover: bool, table: &[f32; 8], arc: Arc) -> [f32; 8] {
+pub(crate) fn lands_on(board: &Board, a: &Mech, t: &Mech, w: usize, cover: bool, table: &[f32; 8], arc: Arc) -> ([f32; 8], [f32; 8]) {
     let wet = crate::combat::strikes_wet_legs(board, a, t, w);
     let leg = |l: usize| t.is_leg(l);
     let kicks = crate::wet6::kick_shares(t, arc);
-    std::array::from_fn(|l| match (leg(l), wet, cover) {
+    let mut on = std::array::from_fn(|l| match (leg(l), wet, cover) {
         (true, true, _) if t.is_quad() => kicks[l],
         (true, true, _) => 0.5,
         (false, true, _) | (true, _, true) => 0.0,
         _ => table[l],
-    })
+    });
+    let mut tac = if board.floating_crits && !wet { crate::floating_crits::redistribute(&mut on, t, arc) } else { [0.0; 8] };
+    if board.floating_crits && t.x6().shield_size != [0; 2] {
+        for (loc, chance) in tac.iter_mut().enumerate() {
+            if crate::melee6::guards_location(t, loc, arc == Arc::Rear) { *chance = 0.0; }
+        }
+    }
+    (on, tac)
 }
 
 /// The chance that an unaimed volley destroys its target at once: by the damage to each location, the head included, and by ammunition,
@@ -271,12 +288,13 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
         let (tn, cover, indirect) = weapon_to_hit_full(board, mechs, a_idx, t_idx, w, twist, false)?;
         let wt = a.weapons[w].wtype;
         let double = is_rapid_fire(&wt.spec()) && single_mask >> w & 1 == 0 && a.ammo_for(wt) >= 2;
-        let (hit, plain) = (prob_2d6(tn), lands_on(board, a, t, w, cover, &table, arc));
+        let hit = prob_2d6(tn);
+        let (plain, floating) = lands_on(board, a, t, w, cover, &table, arc);
         let groups = parts(board, mechs, a_idx, t_idx, w, indirect, double).0.into_iter().filter(|g| g.1 > 0);
-        Some(Way { aim: None, switched: Reload::NONE, single: false, damage: 0.0, groups: groups.map(|(c, d)| (hit * c, d, plain)).collect() })
+        Some(Way { aim: None, switched: Reload::NONE, single: false, damage: 0.0, floating, groups: groups.map(|(c, d)| (hit * c, d, plain)).collect() })
     }).collect();
     let through = match arc { Arc::Left => LOC_LT, Arc::Right => LOC_RT, _ => LOC_CT };
-    outcome(&volley.iter().collect::<Vec<_>>(), &places(t, arc), t.engine_hits, hits_per_roll(t), Some(through))[0]
+    outcome(&volley.iter().collect::<Vec<_>>(), &places(t, arc), t.engine_hits, hits_per_roll(t), (!board.floating_crits).then_some(through))[0]
 }
 
 /// The aims for the weapons of `mask`; each weapon may have its own, an LB-X autocannon may change its load for it, and an
@@ -307,11 +325,11 @@ pub fn plan(
             let rapid = is_rapid_fire(&spec);
             let double = rapid && single_mask >> w & 1 == 0 && a.ammo_for(wt) >= 2;
             let (parts, one) = parts(board, mechs, a_idx, t_idx, w, indirect, double);
-            let plain = lands_on(board, a, t, w, cover, &table, arc);
+            let (plain, floating) = lands_on(board, a, t, w, cover, &table, arc);
             let lands: f32 = plain.iter().sum();
             let sum = |p: &[(f32, u8)]| p.iter().map(|x| x.0 * f32::from(x.1)).sum::<f32>();
             let hit = prob_2d6(tn);
-            ways.push(Way { aim: None, switched: turn, single: false, damage: hit * lands * sum(&parts),
+            ways.push(Way { aim: None, switched: turn, single: false, damage: hit * lands * sum(&parts), floating,
                 groups: parts.iter().map(|&(c, d)| (hit * c, d, plain)).collect() });
             if !rapid && rapid_fire_shots(a, w, single_mask >> w & 1 == 1) != 1 {
                 continue; // Core p.70: only a single shot can be aimed
@@ -320,7 +338,7 @@ pub fn plan(
                 let AimedShot::At(_, tn) = aimed_shot(board, a, t, w, loc as u8, 1, tn, cover, indirect) else { continue };
                 let hit = prob_2d6(tn);
                 let on = std::array::from_fn(|l| 0.5 * plain[l] / lands + 0.5 * f32::from(l == loc));
-                ways.push(Way { aim: Some(loc), switched: turn, single: double, damage: hit * f32::from(one), groups: vec![(hit, one, on)] });
+                ways.push(Way { aim: Some(loc), switched: turn, single: double, damage: hit * f32::from(one), groups: vec![(hit, one, on)], floating: floating.map(|p| 0.5 * p / lands) });
             }
         }
         if !ways.is_empty() {

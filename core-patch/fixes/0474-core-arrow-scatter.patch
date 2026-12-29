@@ -1,0 +1,106 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -34000,5 +34000,6 @@
+               && killer instanceof Mek && !flak && !asfFlak && !variableDamage
+               && ammo != null && ammo.getMunitionType().contains(Munitions.M_STANDARD)
+               && switch (ammo.getAmmoType()) {
++                  case ARROW_IV -> true;
+                   case THUMPER_CANNON, SNIPER_CANNON, LONG_TOM_CANNON -> falloff != null && falloff.coreCannon;
+                   default -> false;
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
+@@ -88,10 +88,24 @@
+     private static final long serialVersionUID = -1277649123562229298L;
+     boolean handledAmmoAndReport = false;
+     private int shootingBA = -1;
++    private Coords coreOrigin;
++    private int coreFacing;
++    private int coreArc;
++
++    static int coreDistance(int range, int margin) {
++        return range < 18 ? (margin + 1) / 2 : margin;
++    }
+ 
+     public ArtilleryWeaponDistantFireHandler(ToHitData t, WeaponAttackAction w, Game g, TWGameManager m)
+           throws EntityLoadingException {
+         super(t, w, g, m);
++        if (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
++              && attackingEntity instanceof megamek.common.units.Mek && ammoType != null
++              && ammoType.getAmmoType() == AmmoType.AmmoTypeEnum.ARROW_IV && !attackingEntity.isOffBoard()) {
++            coreOrigin = attackingEntity.getPosition();
++            coreFacing = megamek.common.compute.TurretFacing.weaponFacing(attackingEntity, w.getWeaponId());
++            coreArc = attackingEntity.getWeaponArc(w.getWeaponId());
++        }
+         if (w.getEntity(g) instanceof BattleArmor) {
+             shootingBA = ((BattleArmor) w.getEntity(g)).getNumberActiveTroopers();
+         }
+@@ -490,7 +504,8 @@
+         // According to the RAW you have to hit the right hex to hit even if the
+         // scatter hex has minefields
+         boolean mineClear = target.getTargetType() == Targetable.TYPE_MINEFIELD_CLEAR;
+-        if (mineClear && !isFlak && !bMissed) {
++        boolean coreClear = coreOrigin != null && !isFlak && !target.isOffBoard();
++        if (!coreClear && mineClear && !isFlak && !bMissed) {
+             r = new Report(3255);
+             r.indent(1);
+             r.subject = subjectId;
+@@ -503,7 +518,7 @@
+ 
+         Targetable updatedTarget = artilleryAttackAction.getTarget(game);
+         // Calculate blast damage and falloff
+-        DamageFalloff damageFalloff = AreaEffectHelper.calculateDamageFallOff(ammoType, shootingBA, mineClear);
++        DamageFalloff damageFalloff = AreaEffectHelper.calculateDamageFallOff(ammoType, shootingBA, mineClear && !coreClear);
+ 
+         // the attack's target may have been destroyed or fled since the attack was generated
+         // so we need to carry out offboard/null checks against the "current" version of the target.
+@@ -533,7 +548,9 @@
+ 
+         // artillery may unintentionally clear minefields, but only if it wasn't trying
+         // to
+-        if (!mineClear) {
++        if (coreClear) {
++            AreaEffectHelper.clearCoreImpact(finalPos, attackingEntity, vPhaseReport, game, gameManager);
++        } else if (!mineClear) {
+             AreaEffectHelper.clearMineFields(finalPos, Minefield.CLEAR_NUMBER_WEAPON_ACCIDENT,
+                   attackingEntity, vPhaseReport, game,
+                   gameManager);
+@@ -614,14 +631,15 @@
+             // Oblique Artilleryman reduces scatter distance by two hexes, minimum 0 (CamOps p.78, 5th printing).
+             int scatterReduction = attackingEntity.hasAbility(OptionsConstants.GUNNERY_OBLIQUE_ARTILLERY)
+                   ? Scatter.SPA_SCATTER_REDUCTION : 0;
+-            ScatterResult scatterResult = ScatterMethod.forGame(game)
+-                  .omnidirectional(targetPos, toHit.getMoS(), scatterReduction);
+-            targetPos = scatterResult.landing();
++            boolean core = coreOrigin != null && !isFlak && !target.isOffBoard();
++            ScatterResult scatterResult = core
++                  ? ScatterMethod.forGame(game).omnidirectional(targetPos,
++                        coreDistance(coreOrigin.distance(targetPos), Math.abs(toHit.getMoS())), toHit.getMoS(), 0)
++                  : ScatterMethod.forGame(game).omnidirectional(targetPos, toHit.getMoS(), scatterReduction);
++            targetPos = core ? ArtilleryCannonWeaponHandler.limitScatter(originalPosition,
++                  scatterResult.landing(), coreOrigin, coreFacing, coreArc) : scatterResult.landing();
+             if (game.getBoard().contains(targetPos)) {
+-                // A shot can miss and still come to rest on the hex it was aimed at, when the drift is shortened
+-                // to nothing - a narrow miss by an Oblique Artilleryman, say. Saying it "scatters to" the hex it
+-                // was aimed at reads like the drift was lost, so name the intended hex instead.
+-                boolean driftedOffTarget = scatterResult.distanceHexes() > 0;
++                boolean driftedOffTarget = !targetPos.equals(originalPosition);
+                 if (isFlak) {
+                     r = new Report(3192);
+                 } else {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/CoreArrowScatterTest.java
+@@ -0,0 +1,14 @@
++package megamek.common.weapons.handlers.artillery;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import org.junit.jupiter.api.Test;
++
++class CoreArrowScatterTest {
++    @Test
++    void lastCloseAndFirstDistant() {
++        assertEquals(3, ArtilleryWeaponDistantFireHandler.coreDistance(17, 5));
++        assertEquals(5, ArtilleryWeaponDistantFireHandler.coreDistance(18, 5));
++        assertEquals(2, ArtilleryWeaponDistantFireHandler.coreDistance(7, 4));
++    }
++}

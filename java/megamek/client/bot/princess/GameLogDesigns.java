@@ -76,14 +76,23 @@ final class GameLogDesigns {
         game.getOutOfGameEntitiesVector().forEach(unit -> units.put(unit.getId(), unit));
         game.getEntitiesVector().forEach(unit -> units.put(unit.getId(), unit));
         var numbers = new LinkedHashMap<String, Integer>();
+        var others = new LinkedHashMap<String, Integer>();
         var labels = new TreeMap<Integer, String>();
         for (Entity unit : units.values()) {
             String name = unit.getShortNameRaw();
-            if (unit instanceof Mek && !STOCK.contains(name)) {
+            if (!(unit instanceof Mek)) {
+                // Only Meks have a shipped stock-name list.
+                labels.put(unit.getId(), "Custom unit " + others.computeIfAbsent(name, ignored -> others.size() + 1));
+            } else if (!STOCK.contains(name)) {
                 labels.put(unit.getId(), "Custom Mek " + numbers.computeIfAbsent(name, ignored -> numbers.size() + 1));
             }
         }
         return labels;
+    }
+
+    /** Only U1 names a unit. W1 and B1 name equipment types from the game. */
+    static String publicSheet(String text) {
+        return text.replaceAll("(?m)^(U1\\t[^\\n]*?\\t)design=[^\\t\\n]*", "$1design=3f");
     }
 
     /** The text with the names of the players' own designs replaced, longest first. */
@@ -122,6 +131,8 @@ final class GameLogDesigns {
         }
         var headers = new HashSet<String>();
         for (int location = 0; location < mek.locations(); location++) {
+            if (mek.isFrankenMek() && (mek.getFrankenMekLocationSourceDisplayName(location).matches("(?s).*[\\r\\n].*")
+                  || mek.getFrankenMekLocationSourceType(location).matches("(?s).*[\\r\\n].*"))) return "";
             headers.add(mek.getLocationName(location) + ":");
         }
         var kept = new StringBuilder();
@@ -129,6 +140,7 @@ final class GameLogDesigns {
         int slots = 0;
         int weapons = 0;
         for (String line : mek.getMtf().lines().toList()) {
+            if (left == 0 && slots == 0) break;
             if (headers.contains(line)) {
                 kept.append('\n').append(line).append('\n');
                 slots = 12;  // MegaMek fills up with "-Empty-"
@@ -136,8 +148,6 @@ final class GameLogDesigns {
             } else if (slots > 0 && !line.isBlank()) {
                 kept.append(line).append('\n');
                 slots--;
-            } else if (left == 0) {
-                break;
             } else if (weapons > 0) {
                 kept.append(line).append('\n');
                 weapons--;

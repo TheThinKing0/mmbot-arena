@@ -17,7 +17,7 @@ use bot_sim::combat::{
     prob_2d6, torso_hit_fracs, weapon_to_hit_precomputed, WeaponDeclaration,
 };
 use bot_sim::hex::{Board, Coord};
-use bot_sim::los::{compute_los, hit_arc, Arc, LosResult};
+use bot_sim::los::{hit_arc, Arc, LosResult};
 use bot_sim::mech::{Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LT, LOC_RA, LOC_RT, MAX_WEAPONS};
 use bot_sim::movement::{enumerate_moves, MoveCandidate, MoveScratch};
 use bot_sim::queen_bot::{
@@ -244,7 +244,7 @@ struct ShareCtx {
 
 #[inline]
 fn set_hyp(h: &mut Mech, c: &MoveCandidate) {
-    h.pos = c.dest;
+    bot_sim::bldhit6::put(h, (c.dest, c.x6().stand));
     h.facing = c.facing;
     h.move_mode = c.mode;
     h.hexes_moved = c.hexes_moved;
@@ -264,7 +264,7 @@ fn stationary(m: &Mech) -> MoveCandidate {
         end_prone: m.prone,
         entered_water: false,
         run_path: Default::default(),
-        boost: 0, x6: Default::default(),
+        boost: 0, x6: bot_sim::x6::MoveX6 { stand: m.x6().stand, ..Default::default() },
     }
 }
 
@@ -285,7 +285,7 @@ fn evaluate_move(
     let fields = bot_sim::ecm6::movement(board, mechs);
     let w = &cfg.w;
     let pref_r = preferred_range(hyp);
-    let dest_hex = board.get(hyp.pos);
+    let dest_hex = bot_sim::bldbridge6::underfoot(board, hyp);
 
     let mut best_out_score = 0.0f32;
     let mut best_out_phys = 0.0f32;
@@ -333,13 +333,13 @@ fn evaluate_move(
 
         let (los_out, los_in) = if is_overridden {
             (
-                compute_los(board, hyp.pos, hyp.prone, enemy.pos, enemy.prone),
-                compute_los(board, enemy.pos, enemy.prone, hyp.pos, hyp.prone),
+                bot_sim::los::unit_los(board, hyp, enemy),
+                bot_sim::los::unit_los(board, enemy, hyp),
             )
         } else {
             (
-                los_cache.get_out(board, hyp.pos, hyp.prone, e_idx, enemy.pos, enemy.prone),
-                los_cache.get_in(board, hyp.pos, hyp.prone, e_idx, enemy.pos, enemy.prone),
+                los_cache.unit_out(board, hyp, e_idx, enemy),
+                los_cache.unit_in(board, hyp, e_idx, enemy),
             )
         };
 
@@ -351,7 +351,7 @@ fn evaluate_move(
                     if i == mech_idx || !m.alive || m.team != hyp.team || m.shutdown || m.pilot_unconscious {
                         continue;
                     }
-                    if compute_los(board, m.pos, m.prone, enemy.pos, enemy.prone).has_los {
+                    if bot_sim::los::unit_los(board, m, enemy).has_los {
                         let sm = m.spotter_move_mod();
                         bm = Some(bm.map_or(sm, |b| b.min(sm)));
                     }
@@ -407,7 +407,7 @@ fn evaluate_move(
         }
 
         let spot_in = if !los_in.has_los && has_ready_lrm(enemy) {
-            los_cache.spotter_mod_for_attackers(board, mechs, enemy.team, e_idx, hyp.pos, hyp.prone)
+            los_cache.spotter_mod_at(board, mechs, enemy.team, e_idx, bot_sim::bld6::place(hyp), hyp.prone)
         } else {
             None
         };
@@ -443,12 +443,13 @@ fn evaluate_move(
         }
     }
 
+    best_out_score += bot_sim::artillery_plan::pose(board, mechs, mech_idx, hyp, ovr);
     let psr_20_penalty = if let Some(sum) = &twenty {
         bot_sim::direct::fall_from_twenty(board, mechs, hyp, sum) * w[W_PSR20]
     } else if !hyp.prone && total_in_dmg_raw >= 15.0 {
         let p_20 = ((total_in_dmg_raw - 14.0) / 10.0).clamp(0.0, 1.0);
         let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + bot_sim::combat::psr_forecast_at(board, mechs, hyp) + 1);
-        p_20 * p_fail * ((hyp.fall_damage() as f32) + 6.0) * w[W_PSR20]
+        p_20 * p_fail * ((hyp.fall_damage() as f32) + bot_sim::terrain6::slide_loss(board, hyp) + 6.0) * w[W_PSR20]
     } else {
         0.0
     };
@@ -521,6 +522,7 @@ fn evaluate_move(
     } else if cand.mode == MoveMode::Run && cand.entered_water {
         score -= w[W_RUN_WATER];
     }
+    score -= w[W_IN] * bot_sim::bldmove6::price(board, mechs, &mechs[mech_idx], hyp, cand);
     if fall_risk.is_none() && cand.mode == MoveMode::Run && (hyp.gyro_hits > 0 || hyp.legs_forcing_running_psr() > 0) {
         score -= w[W_RISKY];
     }
@@ -562,7 +564,7 @@ fn compute_share_ctx(board: &Board, mechs: &[Mech], mech_idx: usize) -> ShareCtx
             if a_idx == mech_idx || !a.alive || a.team != team {
                 continue;
             }
-            let los = compute_los(board, e.pos, e.prone, a.pos, a.prone);
+            let los = bot_sim::los::unit_los(board, &e, a);
             if !los.has_los {
                 continue;
             }
@@ -896,10 +898,10 @@ pub fn choose_planned_move(
         for (j, ec) in scratch.enemy_cands.iter().enumerate() {
             set_hyp(&mut e_hyp, ec);
             let d_to_me = ec.dest.distance(me.pos);
-            let d_hex = board.get(ec.dest);
+            let d_hex = bot_sim::bldbridge6::underfoot(board, &e_hyp);
             let flank_hint = if hit_arc(me.pos, me.facing, ec.dest) == Arc::Rear { 5.0 } else { 0.0 };
-            let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
-            let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
+            let los_e_to_me = scratch.enemy_los_cache.unit_out(board, &e_hyp, mech_idx, me);
+            let los_me_to_e = scratch.enemy_los_cache.unit_in(board, &e_hyp, mech_idx, me);
             let spot_e = if !los_e_to_me.has_los && mech_idx < bot_sim::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
             let ecm_e = bot_sim::ecm6::pair(board, mechs, &e_hyp, me);
             let (ed, _, _, _) = best_salvo_vs_target_precomputed(board, &e_hyp, me, 13, los_e_to_me, spot_e, ecm_e);
@@ -922,6 +924,7 @@ pub fn choose_planned_move(
             if ec.end_prone {
                 es -= 4.5;
             }
+            es -= bot_sim::bldmove6::quick(board, mechs, enemy_orig, ec);
             scratch.e_scored.push((es, j));
         }
         weigh(cfg, enemy_orig, &scratch.enemy_cands, &mut scratch.e_scored);
@@ -942,7 +945,7 @@ pub fn choose_planned_move(
         for &ei in &e_short {
             let ec = scratch.enemy_cands[ei];
             set_hyp(&mut e_hyp, &ec);
-            let e_hex = board.get(e_hyp.pos);
+            let e_hex = bot_sim::bldbridge6::underfoot(board, &e_hyp);
             let mut b = (e_hex.shelter(ec.end_prone) as f32) * 1.2 + (e_hex.elevation as f32) * 0.45 + (ec.tmm() as f32) * 0.55
                 - (ec.heat as f32) * 0.15
                 - if ec.end_prone { 4.5 } else { 0.0 };
@@ -952,8 +955,8 @@ pub fn choose_planned_move(
                 if a_idx == mech_idx || !ally.alive || ally.team != me_team {
                     continue;
                 }
-                let los_a_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, a_idx, ally.pos, ally.prone);
-                let los_e_to_a = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, a_idx, ally.pos, ally.prone);
+                let los_a_to_e = scratch.enemy_los_cache.unit_in(board, &e_hyp, a_idx, ally);
+                let los_e_to_a = scratch.enemy_los_cache.unit_out(board, &e_hyp, a_idx, ally);
                 let (a_to_e, _, _, _) = best_salvo_vs_target_precomputed(
                     board,
                     ally,
@@ -1008,8 +1011,8 @@ pub fn choose_planned_move(
                     continue;
                 }
                 set_hyp(&mut e_hyp, ec);
-                let los_e_us = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
-                let los_us_e = compute_los(board, hyp.pos, hyp.prone, e_hyp.pos, e_hyp.prone);
+                let los_e_us = bot_sim::los::unit_los(board, &e_hyp, &hyp);
+                let los_us_e = bot_sim::los::unit_los(board, &hyp, &e_hyp);
                 let ecm_flag =
                     bot_sim::ecm6::pair(board, mechs, &e_hyp, &hyp);
                 let ecm_us =
@@ -1093,7 +1096,7 @@ pub fn danger_to_come(board: &Board, mechs: &[Mech], me: usize, mv: &MoveCandida
         let (mut e_hyp, mut worst) = (*e, 0.0f32);
         for c in &cands {
             set_hyp(&mut e_hyp, c);
-            let los = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
+            let los = bot_sim::los::unit_los(board, &e_hyp, &hyp);
             let ecm = bot_sim::ecm6::pair(board, mechs, &e_hyp, &hyp);
             let (d, _, _, _) = best_salvo_vs_target_precomputed(board, &e_hyp, &hyp, 13, los, None, ecm);
             worst = worst.max(d * arc_vulnerability_mult(&hyp, hit_arc(hyp.pos, hyp.facing, e_hyp.pos)));
@@ -1344,7 +1347,7 @@ pub fn pick_activation(
         // A new enemy position can block a path as well as a destination: compare only moves possible before and
         // after either reply.
         let key = |m: &MoveCandidate| (m.dest.x, m.dest.y, m.facing, m.mode as u8, m.hexes_moved,
-            m.mp_spent, m.heat, m.attempt_stand, m.end_prone, m.entered_water, m.boost);
+            m.mp_spent, m.heat, m.attempt_stand, m.end_prone, m.entered_water, m.boost, m.x6().stand);
         for reply in &replies {
             set_hyp(&mut sim[enemy], reply);
             sim[enemy].moved_this_turn = true;
@@ -1429,20 +1432,21 @@ fn mp_pen_at(h: i32) -> f32 {
     (h / 5).clamp(0, 5) as f32
 }
 #[inline]
-fn p_shutdown_at(h: i32) -> f32 {
-    bot_sim::heat_worth::shutdown_chance(h)
+fn p_shutdown_at(m:&Mech, h: i32) -> f32 {
+    bot_sim::heat_worth::shutdown_for(m,h)
 }
 #[inline]
-fn p_ammo_at(h: i32) -> f32 {
-    bot_sim::heat_worth::explosion_chance(h)
+fn p_ammo_at(m:&Mech, h: i32) -> f32 {
+    bot_sim::heat_worth::explosion_for(m,h)
 }
 
-fn heat_cost(w: &[f32; NW], end_heat: i32, has_ammo: bool) -> f32 {
+fn heat_cost(m:&Mech, w: &[f32; NW], end_heat: i32, has_ammo: bool) -> f32 {
     let h = end_heat.max(0);
-    w[W_HC_HIT] * fire_mod_at(h)
-        + w[W_HC_MP] * mp_pen_at(h)
-        + w[W_HC_SHUT] * p_shutdown_at(h)
-        + if has_ammo { w[W_HC_AMMO] * p_ammo_at(h) } else { 0.0 }
+    let next = bot_sim::mek_group_d::carried(m, h);
+    w[W_HC_HIT] * fire_mod_at(next)
+        + w[W_HC_MP] * mp_pen_at(next)
+        + w[W_HC_SHUT] * p_shutdown_at(m,h)
+        + if has_ammo { w[W_HC_AMMO] * p_ammo_at(m,h) } else { 0.0 }
 }
 
 /// (base heat this turn excluding weapons, cooling)
@@ -1463,6 +1467,10 @@ fn salvo_full(
         || bot_sim::combat::pod_blinded(board, mechs, attacker)
     {
         return (0.0, 0, 0, 0);
+    }
+    // Pair cache keys do not include friends inside a blast.
+    if attacker.weapons[..attacker.num_weapons as usize].iter().any(|w| bot_sim::area6::cannon(w.wtype)) {
+        return bot_sim::bot::best_salvo_vs_target_full(board,mechs,a_idx,None,t_idx,None,cap,None);
     }
     let los = bot_sim::los::fire_los(board, attacker, target);
     let spot = if !los.has_los && has_ready_lrm(attacker) {
@@ -1658,7 +1666,7 @@ fn team_fire_options(
                     }
                     let dscore = edmg * focus_mult * arc_mix;
                     let hcost = if cfg.heat_plan {
-                        heat_cost(w, base + heat as i32 - cooling, has_ammo) - heat_cost(w, base - cooling, has_ammo)
+                        heat_cost(a, w, base + heat as i32 - cooling, has_ammo) - heat_cost(a, w, base - cooling, has_ammo)
                     } else {
                         0.0
                     };
@@ -1785,6 +1793,7 @@ fn independent_or_greedy_targets(cfg: &PlannerConfig, mechs: &[Mech], opts: &[Ve
 
 fn fresh_moves(board:&Board,units:&[Mech],actor:usize,storage:&mut MoveScratch,out:&mut Vec<MoveCandidate>){
    enumerate_moves(board,units,actor,storage,out);
+   bot_sim::bldmove6::settle_failures(board,units,actor,out); // the score does not tell these variants apart
 }
 pub fn project(s:&move_planner::PublicState,m:&MoveCandidate,buf:&mut PlannerScratch,cfg:&PlannerConfig){
     let team=s.team(); let mut focus=[None;2];
@@ -1792,4 +1801,63 @@ pub fn project(s:&move_planner::PublicState,m:&MoveCandidate,buf:&mut PlannerScr
     focus[1-team as usize]=select_lance_focus_target_los(&s.board,&s.mechs,1-team);
     rollout_value(true,cfg,&s.board,&s.mechs,s.actor(),m,&s.order[1..],focus,
         &mut buf.roll_mechs,&mut buf.aux_move,&mut buf.aux_cands,&mut buf.aux_los_cache);
+}
+
+#[cfg(test)]
+#[test]
+fn cannon_friendly_ring_and_turret_in_fast_copy() {
+    use bot_sim::mech::{EngineType,LOC_LT,LOC_RT,WeaponType::LongTomCannon,QUAD,MOUNT_QUAD_TURRET};
+    let board=Board::new_flat(24,24);
+    let mut a=Mech::new_empty(0,0,0,"LT",100,1000,false,EngineType::Standard,false,4,0,30,[50;11],[true;2],[true;2]);
+    a.pos=Coord::new(10,14);
+    a.add_weapon(LongTomCannon,LOC_RT,false);
+    a.add_ammo(LongTomCannon,LOC_LT,1);
+    let mut t=a;
+    t.team=1;
+    t.id=1;
+    t.pos.y=9;
+    let mut friend=a;
+    friend.id=2;
+    friend.pos.y=8;
+    let mut cfg=PlannerConfig::default();
+    cfg.fire_coord=true;
+
+    let salvo=|ms:&[Mech]| salvo_full(&board,ms,0,1,20).1;
+    assert_eq!(salvo(&[a,t,friend]),0);
+    friend.pos.y=6;
+    assert_eq!(salvo(&[a,t,friend]),1);
+    friend.pos.y=8;
+    assert_eq!(salvo(&[a,t,friend]),0);
+    a.x6_mut().entity_kind=QUAD;
+    a.x6_mut().mounts[0].flags |= MOUNT_QUAD_TURRET;
+    a.x6_mut().turret_facing=1;
+    a.x6_mut().turret_locked=1;
+    t.pos=Coord::new(16,14);
+    let mut shots=vec![];
+    choose_planned_weapons(&cfg,&board,&[a,t],0,None,&mut shots);
+    assert_eq!((shots[0].weapon_mask, shots[0].torso_twist,shots[0].posture()),(1,0,9));
+}
+
+#[test]
+fn r4_cannon_free_turret_posture_is_switched() {
+    use bot_sim::mech::{EngineType,LOC_RT,WeaponType::MediumLaser,QUAD,MOUNT_QUAD_TURRET};
+    let mut a=Mech::new_empty(0,0,0,"quad",70,1000,false,EngineType::Standard,false,4,0,20,[50;11],[true;2],[true;2]);
+    a.pos=Coord::new(4,10);
+    a.add_weapon(MediumLaser,LOC_RT,false);
+    a.x6_mut().entity_kind=QUAD;
+    a.x6_mut().mounts[0].flags |= MOUNT_QUAD_TURRET;
+    a.x6_mut().turret_facing=1;
+    a.x6_mut().turret_locked=1;
+    let mut t=a;
+    t.id=1; t.team=1; t.pos.x=8;
+    let mut cfg=PlannerConfig::default();
+    cfg.fire_coord=true;
+    for (mask,expected) in [(0,(0,1)),(64,(0,1))] {
+        let mut b=Board::new_flat(18,18);
+        b.switches=bot_sim::equipment_switches::EquipmentSwitches::of(mask);
+        let mut shots=vec![];
+        choose_planned_weapons(&cfg,&b,&[a,t],0,None,&mut shots);
+        assert_eq!(shots[0].weapon_mask,1);
+        assert_eq!((shots[0].torso_twist,shots[0].x6().turret),expected);
+    }
 }

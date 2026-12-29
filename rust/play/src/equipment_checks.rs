@@ -149,7 +149,14 @@ fn equip(m: &mut Mech, item: Item) {
         m.x6_mut().sys_on |= bit;
     };
     match item {
-        CarriedOnly => m.push_crit(LOC_LT, CritSlot::Inert),
+        ArtilleryCannon => { gun(m, W::SniperCannon); }
+        ArrowIV => { gun(m, W::ArrowIV); }
+        CarriedOnly | UnloadedWorkGear | VehicularGear => m.push_crit(LOC_LT, CritSlot::Inert),
+        ExtendedFuelTank => m.push_crit(LOC_LT, CritSlot::ExtendedFuelTank(0)),
+        PulseModule => { let w = gun(m, W::ERMediumLaser); bot_sim::mek_group_d::fit_module(m, w); }
+        EmergencyCoolant => { m.push_crit(LOC_RT, CritSlot::EmergencyCoolant); bot_sim::mek_group_d::fit_coolant(m); }
+        AdvancedSinks => m.x6_mut().set_laser_sinks(true),
+        IndustrialMek => m.x6_mut().set_industrial(true),
         TripleStrengthMyomer => { m.has_tsm = true; m.heat = 9; }
         XxlEngine => m.engine_type = EngineType::XXL,
         HeavyDutyGyro => m.x6_mut().gyro_kind = 1,
@@ -170,6 +177,11 @@ fn equip(m: &mut Mech, item: Item) {
         Rifle => { gun(m, W::HeavyRifle); }
         ChemicalLaser => { gun(m, W::ClanChemicalMediumLaser); }
         OtherPlasmaRifle => { gun(m, W::LightPlasmaRifle); }
+        MekBWeapons => { gun(m, W::ImprovedLRM15); }
+        MekBPrimitivePpc => { gun(m, W::PrimitivePPC); }
+        MekBPrototypes => { gun(m, W::PrototypeERLarge); }
+        MekBTools => { gun(m, W::FluidGun); }
+        MekBMovement => m.x6_mut().jump_booster = 2,
         ActuatorEnhancement => m.x6_mut().aes = (1 << LOC_LL) | (1 << LOC_RL),
         Talons => m.x6_mut().talon = [0, 1],
         RotaryAutocannon => { gun(m, W::RAC5); }
@@ -208,6 +220,36 @@ fn equip(m: &mut Mech, item: Item) {
             if item == Apds { m.add_ammo(W::APDSAmmo, LOC_RT, 1); }
         }
         BombastLaser => { gun(m, W::BombastLaser); }
+        TsempAndTaser => { gun(m, W::Tsemp); }
+        ShortRangeEw => {
+            m.has_ecm = true;
+            m.has_bap = true;
+            m.probe_in_suite = true;
+            m.probe_range = 5;
+            m.x6_mut().ecm_kind = bot_sim::mech::ECM_NOVA;
+        }
+        DroneControl => m.x6_mut().mek_c1 |= bot_sim::mek_c::DRONE,
+        VehicleFlamerGun => { gun(m, W::VehicleFlamer); }
+        LaserEnhancement => { gun(m, W::RiscHyperLaser); }
+        RamPlate => m.push_crit(LOC_CT, CritSlot::RamPlate),
+        MekMortar => { gun(m, W::ClanMortar4); }
+        ImprovedAtm => { gun(m, W::IATM9); }
+        RiscOverride => m.x6_mut().mek_c1 |= bot_sim::mek_c::OVERRIDE,
+        LocalTurret => {
+            let w = gun(m, W::MediumLaser);
+            m.weapons[w].loc = LOC_LT as u8;
+            m.push_crit(LOC_LT, CritSlot::ShoulderTurret);
+            m.x6_mut().mounts[w].flags = MOUNT_QUAD_TURRET;
+            bot_sim::mek_turrets::install(m).unwrap();
+        }
+        C3Sensors => { gun(m, W::C3RemoteSensor); }
+        ExternalArmour => { m.push_crit(LOC_LT, bot_sim::mek_c::panel_slot(LOC_LT, 10)); m.x6_mut().mek_c1 |= bot_sim::mek_c::PLATES; },
+        DonorSections => m.internal[LOC_LA] = 11,
+        Patchwork => {
+            m.x6_mut().armor_kind = ARMOR_KIND_REACTIVE;
+            m.x6_mut().patchwork = 1 << LOC_LA;
+        }
+        InterfaceCockpit => m.cockpit = bot_sim::mech::COCKPIT_INTERFACE,
         MPod => { gun(m, W::MPod); }
         BlueShield => system(m, SYS_BLUE_SHIELD),
         Vibroblade => m.melee_weapon[1] = MeleeWeapon::VibroMedium,

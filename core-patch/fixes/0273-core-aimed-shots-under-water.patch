@@ -1,6 +1,6 @@
 --- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
 +++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
-@@ -652,7 +652,7 @@ public class ComputeToHit {
+@@ -652,7 +652,7 @@
          // Core pp.70, 200: the +3 for a computer-assisted aim applies against a mobile target
          if (aimingMode.isTargetingComputer() && (aimingAt != Entity.LOC_NONE)
                && (ae instanceof Mek) && (target instanceof Mek) && ae.hasTargComp()
@@ -9,7 +9,7 @@
                && Game.rulesManager.getRulesTarget().adjustsComputerAimByTarget()) {
              if ((aimingAt == Mek.LOC_HEAD) || !Compute.allowAimedShotWith(weapon, aimingMode)) {
                  return new ToHitData(TargetRoll.IMPOSSIBLE, "Location or weapon ineligible for targeting computer aim");
-@@ -772,11 +772,18 @@ public class ComputeToHit {
+@@ -772,11 +772,19 @@
                underWater,
                allECMInfo);
  
@@ -25,13 +25,14 @@
                && ((covered.isImmobile() && aimingMode.isImmobile())
                      || ((ae instanceof Mek) && ae.hasTargComp() && aimingMode.isTargetingComputer()))
 -              && !isIndirect && !underWater && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
-+              && !isIndirect && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
++              && !isIndirect && ((ae instanceof Mek) || !underWater)
++              && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
                && (toHit.getHitTable() == ToHitData.HIT_PARTIAL_COVER)
                && Game.rulesManager.getRulesTarget().aimAvoidsHorizontalCover()
                && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)
 --- /dev/null
 +++ b/megamek/unittests/megamek/common/actions/compute/SubmergedAimTest.java
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,217 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -71,6 +72,7 @@
 +import static org.junit.jupiter.api.Assertions.assertTrue;
 +
 +import megamek.common.Hex;
++import megamek.common.LosEffects;
 +import megamek.common.Player;
 +import megamek.common.ToHitData;
 +import megamek.common.actions.WeaponAttackAction;
@@ -87,7 +89,9 @@
 +import megamek.common.rolls.TargetRoll;
 +import megamek.common.rules.RulesManager;
 +import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementMode;
 +import megamek.common.units.Mek;
++import megamek.common.units.Tank;
 +import megamek.testUtilities.MMTestUtilities;
 +import org.junit.jupiter.api.AfterEach;
 +import org.junit.jupiter.api.Test;
@@ -218,5 +222,31 @@
 +    void totalWarfareKeepsItsBehaviour() throws Exception {
 +        setup(OptionsConstants.RULES_TW, "ISERMediumLaser", true, 2, 2);
 +        check(5, AimingMode.TARGETING_COMPUTER, Mek.LOC_LEFT_TORSO);
++    }
++
++    /** Another unit under water keeps MegaMek's aimed shot past the rise in the bed. */
++    @Test
++    void anotherUnitIsNotBoundByTheCoverRule() throws Exception {
++        setup(OptionsConstants.RULES_CORE, "ISERMediumLaser", true, 2, 1);
++        check(TargetRoll.IMPOSSIBLE, AimingMode.IMMOBILE, Mek.LOC_LEFT_LEG);
++        attacker.setPosition(new Coords(0, 0));
++        Entity boat = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        assertNotNull(boat);
++        boat.setId(3);
++        boat.setOwner(attacker.getOwner());
++        game.addEntity(boat);
++        boat.setMovementMode(EntityMovementMode.SUBMARINE);
++        boat.setPosition(new Coords(4, 6));
++        boat.setElevation(-1);
++        boat.setDeployed(true);
++        boat.setGameOptions();
++        for (int location = 0; location < boat.locations(); location++) {
++            boat.setLocationStatus(location, ILocationExposureStatus.WET);
++        }
++        laser = (WeaponMounted) boat.addEquipment(EquipmentType.get("ISERMediumLaser"), Tank.LOC_TURRET);
++        attacker = boat;
++        ToHitData toHit = shot(AimingMode.IMMOBILE, Mek.LOC_LEFT_LEG);
++        assertEquals(LosEffects.COVER_HORIZONTAL, toHit.getCover(), toHit.getDesc());
++        assertTrue(toHit.getValue() < TargetRoll.AUTOMATIC_FAIL, toHit.getDesc());
 +    }
 +}

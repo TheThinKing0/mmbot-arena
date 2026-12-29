@@ -76,6 +76,9 @@ public record GameManagerPacketHelper(AbstractGameManager gameManager) {
 
     /** @return A Packet instructing the Client to set the round number to the GameManager's game's current round. */
     public Packet createCurrentRoundNumberPacket() {
+        if (game() instanceof megamek.common.game.Game tw) {
+            return new Packet(ROUND_UPDATE, tw.getCurrentRound(), tw.getBuildingSightSeed());
+        }
         return new Packet(ROUND_UPDATE, game().getCurrentRound());
     }
 
@@ -131,6 +134,10 @@ public record GameManagerPacketHelper(AbstractGameManager gameManager) {
     }
 
     public Packet createTurnIndexPacket(int previousPlayerId, boolean refresh) {
+        return createTurnIndexPacket(previousPlayerId, refresh, null);
+    }
+
+    public Packet createTurnIndexPacket(int previousPlayerId, boolean refresh, Object token) {
         int mustLeave = -1;
         if (gameManager instanceof megamek.server.totalWarfare.TWGameManager tw
               && tw.getGame().getPhase().isMovement()
@@ -139,7 +146,7 @@ public record GameManagerPacketHelper(AbstractGameManager gameManager) {
             if (actor != null && actor.getPosition() != null && tw.isFallDominoStopRefused(actor,
                   new megamek.common.moves.MovePath(tw.getGame(), actor))) mustLeave = actor.getId();
         }
-        return new Packet(PacketCommand.TURN, game().getTurnIndex(), previousPlayerId, mustLeave, refresh);
+        return new Packet(PacketCommand.TURN, game().getTurnIndex(), previousPlayerId, mustLeave, refresh, token);
     }
 
     /**

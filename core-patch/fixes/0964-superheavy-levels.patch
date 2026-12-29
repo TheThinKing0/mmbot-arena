@@ -1,0 +1,374 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -36,6 +36,7 @@
+ 
+ import java.io.Serial;
+ import java.util.ListIterator;
++import java.util.OptionalInt;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+@@ -53,6 +54,7 @@
+ import megamek.common.moves.MoveStep;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesPhysical;
+ import megamek.common.units.*;
+ 
+ /**
+@@ -249,13 +251,19 @@
+             }
+         }
+ 
+-        // meks can only charge standing meks
++        // the level under each unit: its hex level plus its elevation there
++        int levels = targHex.getLevel() + te.getElevation() - srcHex.getLevel() - elevation;
++        OptionalInt levelTable = attackingEntity instanceof Mek
++              ? Game.rulesManager.getRulesPhysical().getDifferentLevelsTable(te, levels, RulesPhysical.LevelAttack.CHARGE)
++              : OptionalInt.empty();
++
++        // meks can only charge standing meks, or a prone superheavy one level lower (Core pp.76, 240)
+         if ((attackingEntity instanceof Mek) && !skid) {
+             if (!(te instanceof Mek)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is not a 'Mek");
+             }
+ 
+-            if (te.isProne()) {
++            if (te.isProne() && (levelTable.isEmpty() || (levelTable.getAsInt() == TargetRoll.IMPOSSIBLE))) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is prone");
+             }
+ 
+@@ -275,15 +283,14 @@
+         }
+ 
+         // target must be within 1 elevation level
+-        if ((attackerElevation > targetHeight)
+-              || (attackerHeight < targetElevation)) {
++        if (levelTable.isPresent() ? levelTable.getAsInt() == TargetRoll.IMPOSSIBLE
++              : (attackerElevation > targetHeight) || (attackerHeight < targetElevation)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target must be within 1 elevation level");
+         }
+ 
+-        // the level under each unit: its hex level plus its elevation there
+-        if (Game.rulesManager.getRulesPhysical().isChargeLimitedToOneLevel() && (attackingEntity instanceof Mek)
++        if (levelTable.isEmpty() && Game.rulesManager.getRulesPhysical().isChargeLimitedToOneLevel() && (attackingEntity instanceof Mek)
+               && (te instanceof Mek)
+-              && (Math.abs((srcHex.getLevel() + elevation) - (targHex.getLevel() + te.getElevation())) > 1)) {
++              && (Math.abs(levels) > 1)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target more than one level away");
+         }
+ 
+@@ -448,6 +455,8 @@
+               && !((attackingEntity instanceof Mek)
+                     && Game.rulesManager.getRulesPhysical().isChargeIntoWaterOnStandardTable())) {
+             toHit.setHitTable(ToHitData.HIT_PUNCH);
++        } else if (levelTable.isPresent()) {
++            toHit.setHitTable(levelTable.getAsInt());
+         } else if (attackingEntity.getHeight() < target.getHeight()) {
+             toHit.setHitTable(ToHitData.HIT_KICK);
+         } else {
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -35,6 +35,7 @@
+ package megamek.common.actions;
+ 
+ import java.io.Serial;
++import java.util.OptionalInt;
+ 
+ import megamek.client.ui.Messages;
+ import megamek.common.Hex;
+@@ -46,6 +47,7 @@
+ import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesPhysical;
+ import megamek.common.units.Dropship;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+@@ -152,7 +154,8 @@
+         }
+         Hex attHex = game.getHexOf(ae);
+         Hex targHex = game.getHexOf(target);
+-        int attackerHeight = ae.relHeight() + attHex.getLevel(); // The absolute level of the attacker's arms
++        int attackerHeight = attHex.getLevel() + ae.getElevation()
++              + Game.rulesManager.getRulesPhysical().getPhysicalReach(ae); // The absolute level of the attacker's arms
+         if (ae.isHullDown()) {
+             attackerHeight--;
+         }
+@@ -207,13 +210,16 @@
+ 
+         // check elevation; if target base is above attacker's arms or target top is
+         // below, cannot punch
+-        if ((targetElevation > attackerHeight) || (targetHeight < attackerHeight)) {
++        OptionalInt levelTable = Game.rulesManager.getRulesPhysical().getDifferentLevelsTable(target,
++              targetElevation - attHex.getLevel() - ae.getElevation(), RulesPhysical.LevelAttack.PUNCH);
++        if (levelTable.isPresent() ? levelTable.getAsInt() == TargetRoll.IMPOSSIBLE
++              : (targetElevation > attackerHeight) || (targetHeight < attackerHeight)) {
+             return "Target elevation not in range";
+         }
+ 
+         // Prone 'Meks can only be punched if they are one level higher than the attacker
+         // See BMM 7th Printing, Physical Attacks and Prone 'Meks
+-        if ((target instanceof Entity) && ((Entity) target).isProne()) {
++        if (levelTable.isEmpty() && (target instanceof Entity) && ((Entity) target).isProne()) {
+             int attackerLevel = attHex.getLevel() + ae.getElevation();
+             if (targetElevation != attackerLevel + 1) {
+                 return Messages.getString("PhysicalAttackAction.ProneMekPunch");
+@@ -284,7 +290,8 @@
+ 
+         Hex attHex = game.getHexOf(ae);
+         Hex targHex = game.getHexOf(target);
+-        final int attackerHeight = ae.relHeight() + attHex.getLevel(); // The absolute level of the attacker's arms
++        final int attackerHeight = attHex.getLevel() + ae.getElevation()
++              + Game.rulesManager.getRulesPhysical().getPhysicalReach(ae); // The absolute level of the attacker's arms
+         final int targetElevation = target.getElevation()
+               + targHex.getLevel(); // The absolute level of the target's arms
+         // Tripods can only punch targets in front arc per IO:AE p.158
+@@ -417,6 +424,10 @@
+             }
+         }
+ 
++        Game.rulesManager.getRulesPhysical().getDifferentLevelsTable(target,
++              targetElevation - attHex.getLevel() - ae.getElevation(), RulesPhysical.LevelAttack.PUNCH)
++              .ifPresent(toHit::setHitTable);
++
+         // What to do with grounded dropships? Awaiting rules clarification, but
+         // until then, we will assume that if the attacker height is less than half
+         // the target elevation, then use HIT_PUNCH, otherwise HIT_NORMAL
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -37,6 +37,7 @@
+ import java.io.Serial;
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.OptionalInt;
+ 
+ import megamek.client.ui.Messages;
+ import megamek.common.Hex;
+@@ -49,6 +50,7 @@
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesPhysical;
+ import megamek.common.units.Dropship;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
+@@ -317,12 +319,14 @@
+         final int range = attackingEntity.getPosition().distance(target.getPosition());
+ 
+         // check elevation
++        OptionalInt levelTable = Game.rulesManager.getRulesPhysical().getDifferentLevelsTable(target,
++              targetElevation - attackerElevation, RulesPhysical.LevelAttack.KICK);
+         if (target.isAirborneVTOLorWIGE()) {
+             if (targetElevation - attackerElevation != 0) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target elevation not in range");
+             }
+-        } else if ((attackerElevation < targetElevation)
+-              || (attackerElevation > targetHeight)) {
++        } else if (levelTable.isPresent() ? levelTable.getAsInt() == TargetRoll.IMPOSSIBLE
++              : (attackerElevation < targetElevation) || (attackerElevation > targetHeight)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE,
+                   "Target elevation not in range");
+         }
+@@ -350,7 +354,7 @@
+ 
+         // Prone 'Meks can only be kicked if they are at the same level as the attacker
+         // See BMM 7th Printing, Physical Attacks and Prone 'Meks
+-        if ((target instanceof Entity) && ((Entity) target).isProne()) {
++        if (levelTable.isEmpty() && (target instanceof Entity) && ((Entity) target).isProne()) {
+             if (targetElevation != attackerElevation) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       Messages.getString("PhysicalAttackAction.ProneMekKick"));
+@@ -424,6 +428,8 @@
+             }
+         }
+ 
++        levelTable.ifPresent(toHit::setHitTable);
++
+         // What to do with grounded dropships? Awaiting rules clarification, but
+         // until then, we will assume that if the attacker height is less than half
+         // the target elevation, then use HIT_KICK, otherwise HIT_NORMAL
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -35,6 +35,7 @@
+ package megamek.common.actions;
+ 
+ import java.io.Serial;
++import java.util.OptionalInt;
+ 
+ import megamek.client.ui.Messages;
+ import megamek.common.CriticalSlot;
+@@ -51,6 +52,7 @@
+ import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesPhysical;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+@@ -414,7 +416,7 @@
+         Hex attHex = game.getBoard().getHex(ae.getPosition());
+         Hex targHex = game.getBoard().getHex(target.getPosition());
+         final int attackerElevation = ae.getElevation() + attHex.getLevel();
+-        final int attackerHeight = attackerElevation + ae.height();
++        final int attackerHeight = attackerElevation + Game.rulesManager.getRulesPhysical().getPhysicalReach(ae);
+         final int targetElevation = target.getElevation()
+               + targHex.getLevel();
+         final int targetHeight = targetElevation + target.getHeight();
+@@ -526,6 +528,9 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Club is damaged");
+         }
+ 
++        OptionalInt levelTable = Game.rulesManager.getRulesPhysical().getDifferentLevelsTable(target,
++              targetElevation - attackerElevation, RulesPhysical.LevelAttack.CLUB);
++
+         // check elevation (target must be within one level, except for VTOL)
+         if (target.isAirborneVTOLorWIGE()) {
+             if (((targetElevation - attackerElevation) > 3)
+@@ -533,8 +538,8 @@
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Target elevation not in range");
+             }
+-        } else if ((targetHeight < attackerElevation)
+-              || (targetElevation > attackerHeight)) {
++        } else if (levelTable.isPresent() ? levelTable.getAsInt() == TargetRoll.IMPOSSIBLE
++              : (targetHeight < attackerElevation) || (targetElevation > attackerHeight)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE,
+                   "Target elevation not in range");
+         }
+@@ -574,7 +579,7 @@
+         }
+ 
+         // Can we club the prone mek?
+-        if ((target instanceof Entity) && ((Entity) target).isProne()) {
++        if (levelTable.isEmpty() && (target instanceof Entity) && ((Entity) target).isProne()) {
+             if (Game.rulesManager.getRulesPhysical().cannotClubProne(targetElevation, attackerElevation)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       Messages.getString("PhysicalAttackAction.ProneMekClub"));
+@@ -665,6 +670,14 @@
+             if (isConvertedQuadVee(target, game)) {
+                 toHit.setHitTable(ToHitData.HIT_PUNCH);
+             }
++        } else if (levelTable.isPresent() && (attackerElevation != targetElevation)) {
++            // As against other Meks: a hit location table may be chosen where the full one is used and the target is prone
++            boolean chosen = (aimTable != ToHitData.HIT_NORMAL) && target instanceof Entity entity && entity.isProne()
++                  && Game.rulesManager.getRulesPhysical().isHitTableChosenAgainstProneMekAbove();
++            toHit.setHitTable(chosen ? aimTable : levelTable.getAsInt());
++            if (chosen) {
++                toHit.addModifier(4, "called shot");
++            }
+         } else {
+             if (attackerElevation == targetElevation) {
+                 toHit.setHitTable(aimTable);
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -335,6 +335,14 @@
+             toHit.addModifier(-1, "AES modifier");
+         }
+ 
++        int chassisModifier = PhysicalAttackAction.bigMekDisplacementModifier(ae, te);
++        if (chassisModifier != 0) {
++            toHit.addModifier(chassisModifier, "tripod pilot and Large target");
++        }
++        if (PhysicalAttackAction.bigMekRules() && ((Mek) ae).isSuperHeavy()) {
++            toHit.addModifier(+1, "attacker is superheavy mek");
++        }
++
+         // attacker is spotting
+         if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
+               && Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks()) {
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -32,6 +32,8 @@
+  * affiliated with Microsoft.
+  */
+ 
++import java.util.OptionalInt;
++
+ import jakarta.annotation.Nullable;
+ import megamek.common.HitData;
+ import megamek.common.Report;
+@@ -44,6 +46,26 @@
+ import megamek.common.units.Targetable;
+ 
+ public abstract class RulesPhysical {
++    /** Attacks with a row in the Different Levels tables. A physical weapon counts as a club. */
++    public enum LevelAttack { CHARGE, CLUB, KICK, PUNCH }
++
++    /** Height of the attacker's arms above its base level, for the levels it reaches with a punch or a club. */
++    public int getPhysicalReach(Entity attacker) {
++        return attacker.height();
++    }
++
++    /**
++     * The table of a target with a Different Levels table of its own.
++     *
++     * @param levels Level of the target's base less that of the attacker's
++     *
++     * @return the hit location table, {@link megamek.common.rolls.TargetRoll#IMPOSSIBLE} if the attack cannot be made, or empty if the
++     *       ordinary table holds
++     */
++    public OptionalInt getDifferentLevelsTable(Targetable target, int levels, LevelAttack attack) {
++        return OptionalInt.empty();
++    }
++
+ 
+     /**
+      * Does a charge complete the charger's movement at impact? If false, the running rolls are made before the charge.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -32,6 +32,8 @@
+  * affiliated with Microsoft.
+  */
+ 
++import java.util.OptionalInt;
++
+ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
+@@ -47,13 +49,45 @@
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.rolls.Roll;
++import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesPhysical;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
+ 
+ public class CoreRulesPhysical extends RulesPhysical {
+ 
++    /** {@inheritDoc} Only a superheavy target changes the levels, Core p.240. A superheavy attacker reaches as others do, p.77 */
++    @Override
++    public int getPhysicalReach(Entity attacker) {
++        return (attacker instanceof Mek mek) && mek.isSuperHeavy() && !mek.isProne() ? 1 : super.getPhysicalReach(attacker);
++    }
++
++    /** {@inheritDoc} Different Levels Tables (Superheavy Meks), Core p.240 */
++    @Override
++    public OptionalInt getDifferentLevelsTable(Targetable target, int levels, LevelAttack attack) {
++        if (!(target instanceof Mek mek) || !mek.isSuperHeavy()) {
++            return OptionalInt.empty();
++        }
++        boolean prone = mek.isProne();
++        // What the attack uses on its own level: Core pp.78, 81, 82. A prone target takes a kick on the full table
++        int usual = switch (attack) {
++            case PUNCH -> ToHitData.HIT_PUNCH;
++            case KICK -> prone ? ToHitData.HIT_NORMAL : ToHitData.HIT_KICK;
++            case CLUB, CHARGE -> ToHitData.HIT_NORMAL;
++        };
++        return OptionalInt.of(switch (levels) {
++            case 0 -> prone && ((attack == LevelAttack.PUNCH) || (attack == LevelAttack.CHARGE)) ? TargetRoll.IMPOSSIBLE : usual;
++            case 1 -> (attack == LevelAttack.KICK) || (prone && (attack == LevelAttack.CHARGE)) ? TargetRoll.IMPOSSIBLE
++                  : prone ? usual : ToHitData.HIT_KICK;
++            case -1 -> usual;
++            case -2 -> prone || (attack == LevelAttack.PUNCH) ? TargetRoll.IMPOSSIBLE
++                  : (attack == LevelAttack.CHARGE) ? usual : ToHitData.HIT_PUNCH;
++            default -> TargetRoll.IMPOSSIBLE;
++        });
++    }
++
+     /** {@inheritDoc} Core pp.78, 110-111 */
+     @Override
+     public boolean chargeCompletesMovement() {

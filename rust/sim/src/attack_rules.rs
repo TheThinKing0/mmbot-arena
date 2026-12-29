@@ -43,7 +43,7 @@ pub const SUBMERSION_FLOODS: u32 = 131072;
 pub const AIRBORNE_IS_DRY: u32 = 262144;
 /// Core p.50: a DFA launched from Depth 1 cannot use leg jets.
 pub const NO_LEG_JETS_IN_WATER: u32 = 524288;
-/// A charge or DFA is cancelled if the attacker or target has left its declared hex.
+/// A charge or DFA is cancelled if the attacker has left its declared hex, and fails if the target has.
 pub const CANCEL_IF_MOVED: u32 = 1048576;
 /// Core p.79: a DFA attacker in the air occupies no hex.
 pub const AIRBORNE_HOLDS_NO_HEX: u32 = 2097152;

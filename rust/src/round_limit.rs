@@ -6,13 +6,16 @@ use bot_sim::mech::MOST_UNITS;
 pub struct Clock {
     /// Rounds remaining AFTER the round simulated by the search.
     pub after: u32,
-    // UNIT and GONE slots stay in the same order, even when FIRE flips both teams.
-    initial: [u16; MOST_UNITS],
+    // UNIT and GONE slots stay in the same order, even when FIRE flips both teams. `None`: MegaMek's own turn limit, after which an
+    // undecided game is a draw whoever has more left.
+    initial: Option<[u16; MOST_UNITS]>,
 }
 
 thread_local! { static CLOCK: std::cell::Cell<Option<Clock>> = const { std::cell::Cell::new(None) }; }
 pub fn current() -> Option<Clock> { CLOCK.with(|c| c.get()) }
 pub fn set(clock: Option<Clock>) { CLOCK.with(|c| c.set(clock)); }
+/// No round follows once `rounds` have been played from here, the present one among them.
+pub fn over(rounds: u32) -> bool { current().is_some_and(|c| rounds > c.after) }
 
 impl Clock {
     pub fn new(after: u32, values: impl Iterator<Item = u16>, count: usize) -> Result<Self, &'static str> {
@@ -23,24 +26,30 @@ impl Clock {
             *v = values.next().filter(|x| *x > 0).ok_or("LIMIT starting BV")?;
         }
         if values.next().is_some() { return Err("LIMIT extra BV"); }
-        Ok(Self { after, initial })
+        Ok(Self { after, initial: Some(initial) })
     }
 
     pub fn parse(row: &[&str], round: u32, count: usize) -> Result<Self, &'static str> {
-        let ["LIMIT", n, "bv5", start] = row else { return Err("LIMIT fields or rule") };
+        let (n, start) = match row {
+            ["LIMIT", n, "bv5", start] => (n, Some(start)),
+            ["LIMIT", n, "draw"] => (n, None),
+            _ => return Err("LIMIT fields or rule"),
+        };
         let n = n.parse::<u32>().map_err(|_| "LIMIT rounds")?;
         let after = n.checked_sub(round).ok_or("LIMIT expired")?;
+        let Some(start) = start else { return Ok(Self { after, initial: None }) };
         Self::new(after, start.split(',').map(|x| x.parse().unwrap_or(0)), count)
     }
 
-    pub fn tally(self, units: &[Mech]) -> Tally {
+    /// `None` if nothing is counted at the end.
+    pub fn tally(self, units: &[Mech]) -> Option<Tally> {
         let mut bv = Tally { left: [0; 2], total: [0; 2] };
-        for (m, v) in units.iter().zip(self.initial) {
+        for (m, v) in units.iter().zip(self.initial?) {
             let t = m.team as usize;
             bv.total[t] += i64::from(v);
             if m.alive { bv.left[t] += i64::from(v); }
         }
-        bv
+        Some(bv)
     }
 }
 
@@ -80,6 +89,12 @@ mod tests {
         assert_eq!(parse("3", "bv5", "1200,800").unwrap().after, 0);
         assert!(parse("2", "bv5", "1,2").is_err());
         assert!(parse("3", "other", "1,2").is_err());
+        assert!(parse("3", "draw", "1,2").is_err());
+        let own = Clock::parse(&["LIMIT", "4", "draw"], 3, 2).unwrap();
+        assert!(own.after == 1 && own.tally(&[]).is_none());
+        assert!(Clock::parse(&["LIMIT", "2", "draw"], 3, 2).is_err());
+        let past = |rounds| { set(Some(own)); let v = over(rounds); set(None); v };
+        assert_eq!([past(1), past(2), over(99)], [false, true, false]);
         for bad in ["1", "1,2,3", "0,2", "65536,1", "1,x"] { assert!(parse("3", "bv5", bad).is_err()); }
     }
 }

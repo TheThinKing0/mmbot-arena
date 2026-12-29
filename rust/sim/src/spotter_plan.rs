@@ -1,24 +1,34 @@
-//! Spotters of indirect fire, named with the attack (Core pp.62, 70). The name is stored in bits 24-29 of
-//! `single_mask`: 0 = none, k + 1 = unit k.
+//! Spotters of indirect fire (Core pp.62, 70). FA01 stores the name in
+//! single_mask bits 24..29. FA02 dedicates a separate byte to it.
 use crate::combat::{prob_2d6, weapon_to_hit_planned, SpotPlan, WeaponDeclaration};
 use crate::hex::Board;
+use crate::target6::{Target,Binding,SpotOrder};
 use crate::mech::{Mech, MAX_WEAPONS};
 
 const SHIFT: u32 = 24;
 const FIELD: u32 = 63 << SHIFT;
-/// The target of a spot order for something that is not a unit, such as a hex.
-pub const NO_UNIT: usize = usize::MAX;
+/// Pre-v6 -1. Never a wildcard and never a known hex.
+pub const NO_UNIT: Target = Target::Unknown;
 
 /// The spotter named by `d`.
 #[inline]
 pub fn named(d: &WeaponDeclaration) -> Option<usize> {
-    let v = (d.single_mask & FIELD) >> SHIFT;
+    let v = if crate::mek_b_records::wide() {
+        u32::from(d.x6().spotter)
+    } else {
+        (d.single_mask & FIELD) >> SHIFT
+    };
     (v != 0).then(|| v as usize - 1)
 }
 
 /// Name unit `k` as the spotter of `d`'s indirect volleys; None clears it.
 #[inline]
 pub fn set_named(d: &mut WeaponDeclaration, k: Option<usize>) {
+    if crate::mek_b_records::wide() {
+        let v = k.map_or(0, |i| (i as u8 + 1) & 63);
+        if v != d.x6().spotter { d.x6_mut().spotter = v; }
+        return;
+    }
     d.single_mask = (d.single_mask & !FIELD) | k.map_or(0, |k| ((k as u32 + 1) & 63) << SHIFT);
 }
 
@@ -34,7 +44,8 @@ pub fn weapon_bits(mask: u32) -> u32 {
 /// no switch, since no unit of 0.1.3 can carry a pod.
 pub fn eligible(board: &Board, mechs: &[Mech], attacker: usize, s: usize, target: usize) -> bool {
     let (a, m) = (&mechs[attacker], &mechs[s]);
-    s != attacker && m.alive && m.team == a.team && (!m.ally || a.ally) && !m.shutdown && !m.pilot_unconscious && m.charge.is_none()
+    !(crate::alternating_turns::indirect_plan() && crate::alternating_turns::club_finders().contains(&s))
+        && s != attacker && m.alive && m.team == a.team && (!m.ally || a.ally) && !m.shutdown && !m.pilot_unconscious && m.charge.is_none()
         && (!board.switches.on(crate::equipment_switches::TAG_STEP) || crate::tag6::may_spot(m, target))
         && !crate::narc6::carries(m, crate::narc6::HAYWIRE)
         && crate::los::combat_los(board, m, &mechs[target]).has_los
@@ -48,7 +59,9 @@ pub fn indirect_volleys(board: &Board, mechs: &[Mech], d: &WeaponDeclaration) ->
         Some(s) if s != d.target_idx => Some((s, d.secondary_weapon_mask & !d.weapon_mask)),
         _ => None,
     };
-    for (t, mask) in std::iter::once((d.target_idx, d.weapon_mask)).chain(sec) {
+    let extra = d.has_more().then(|| d.groups(mechs));
+    let ordinary = std::iter::once((d.target_idx, d.weapon_mask)).chain(sec).filter(|_| extra.is_none());
+    for (t, mask) in ordinary.chain(extra.iter().flatten().map(|g| (g.0, g.1))) {
         let mask = weapon_bits(mask);
         if mask == 0 || t == d.attacker_idx || !mechs[t].alive {
             continue;
@@ -77,28 +90,45 @@ pub fn plan(board: &Board, mechs: &[Mech], decls: &[WeaponDeclaration]) -> SpotP
     plan_with_hex(board, mechs, decls, &[], &[])
 }
 
+/// Binds the units that spot a structure for the shots of `hex`.
+pub(crate) fn spot_structures(p: &mut SpotPlan, hex: &[crate::fire_smoke::HexAttack]) {
+    for a in hex.iter().filter(|a| a.x6().spotter != 0 && a.x6().kind != crate::bldfire6::AT_GROUND) {
+        p.spots[usize::from(a.x6().spotter) - 1].get_or_insert(a.target());
+    }
+}
+
 /// `orders`: the units that spot by an order of their own, each with its target. Such a unit spots that target whether or not
 /// a volley uses it, and no other (Core p.62).
 pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
-                     hex:&[crate::fire_smoke::HexAttack], orders:&[(usize,usize)]) -> SpotPlan {
+                     hex:&[crate::fire_smoke::HexAttack], orders:&[SpotOrder]) -> SpotPlan {
     let attacking: Vec<bool> = (0..mechs.len())
-        .map(|i| hex.iter().any(|a|a.attacker==i) || decls.iter().any(|d| d.attacker_idx == i && weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0))
+        .map(|i| hex.iter().any(|a|a.attacker==i) || decls.iter().any(|d| d.attacker_idx == i && (weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0 || d.x6().launches != 0)))
         .collect();
-    let mut p = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new() };
+    let mut p = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new(), bindings: Vec::new() };
     for (s, m) in mechs.iter().enumerate() {
-        p.spots[s] = m.tagged;
+        p.spots[s] = m.tagged.map(Target::Unit);
     }
     for &(s, t) in orders {
         p.spots[s] = Some(t);
+    }
+    spot_structures(&mut p, hex);
+    for (s, t) in crate::alternating_turns::arrow_spots() {
+        if let Some(spot @ None) = p.spots.get_mut(s) { *spot = Some(t); }
     }
     for d in decls {
         let a = &mechs[d.attacker_idx];
         if !a.alive || a.shutdown || a.pilot_unconscious || a.charge.is_some() {
             continue;
         }
-        for (t, _) in indirect_volleys(board, mechs, d) {
+        for (t, mask) in indirect_volleys(board, mechs, d) {
+            // The server has already bound this public shot. Never give the
+            // spotter a Mek slot, or ask our planner to choose a substitute.
+            if usize::from(d.x6().outside_target) == t + 1 {
+                p.pairs.push((d.attacker_idx, t, i32::from(d.x6().outside_mod)));
+                continue;
+            }
             let Some(s) = named(d) else { continue };
-            if s >= mechs.len() || !eligible(board, mechs, d.attacker_idx, s, t) || p.spots[s].is_some_and(|x| x != t)
+            if s >= mechs.len() || !eligible(board, mechs, d.attacker_idx, s, t) || p.spots[s].is_some_and(|x| x != Target::Unit(t))
                 || p.pairs.iter().any(|q| q.0 == d.attacker_idx && q.1 == t)
             {
                 continue;
@@ -106,11 +136,39 @@ pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
             let m = &mechs[s];
             let los = crate::los::combat_los(board, m, &mechs[t]);
             let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
-                - crate::probe::spotter_relief(board, a, m, &mechs[t])
+                - crate::probe::spotter_relief(board, a, m, &mechs[t]) - crate::bldsight6::hidden_mod(board, &mechs[t])
                 + i32::from(attacking[s] && m.tagged.is_none() && !crate::equipment_rules::console_active(m)); // Core p.203
-            p.spots[s] = Some(t);
+            p.spots[s] = Some(Target::Unit(t));
+            for mount in (0..a.num_weapons as usize).filter(|&w| mask >> w & 1 != 0 && crate::area6::cannon(a.weapons[w].wtype)) {
+                p.bindings.push((Binding { shooter:d.attacker_idx, mount, target:Target::Unit(t), spotter:s },cost));
+            }
             p.pairs.push((d.attacker_idx, t, cost));
         }
+    }
+    // The server binds one spotter per shooter and typed target. Keep
+    // that name on each mount and never infer a missing public binding.
+    if !crate::target6::representable(hex) {return p;}
+    for h in hex.iter().filter(|h| h.x6().spotter != 0 && h.x6().kind == crate::bldfire6::AT_GROUND) {
+        let s = usize::from(h.x6().spotter - 1);
+        let Some(m) = mechs.get(s) else { continue };
+        let a = &mechs[h.attacker];
+        if s == h.attacker || !m.alive || m.team != a.team || m.ally && !a.ally || m.shutdown
+            || m.pilot_unconscious || m.charge.is_some() || crate::narc6::carries(m,crate::narc6::HAYWIRE)
+            || !board.in_bounds(h.hex) || !board.in_bounds(m.pos) || h.w_idx >= a.num_weapons as usize
+            || !crate::area6::cannon(a.weapons[h.w_idx].wtype) { continue; }
+        let target = h.target();
+        // A successful unit TAG (p.200, E05) binds the Mek, not its hex.
+        if p.spots[s].is_some_and(|other| other != target) { continue; }
+        if !crate::fire_smoke::line_known(board,m,h.hex)
+            || !crate::fire_smoke::line_known(board,a,h.hex) {continue;}
+        let los = crate::fire_smoke::hex_sight(board,m,h.hex);
+        if !los.has_los || crate::fire_smoke::hex_sight(board,a,h.hex).has_los { continue; }
+        let t = crate::fire_smoke::hex_target(board,m,h.hex);
+        let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods)
+            - i32::from(los.partial_cover) - crate::probe::spotter_relief(board,a,m,&t)
+            + i32::from(attacking[s] && !crate::equipment_rules::console_active(m));
+        p.spots[s] = Some(target);
+        p.bindings.push((h.binding().unwrap(),cost));
     }
     p
 }
@@ -122,7 +180,7 @@ pub fn value(board: &Board, mechs: &[Mech], decls: &[WeaponDeclaration]) -> f32 
 
 // Unit targets only. The spotter modifier counts once, however many shots the spotter fires.
 pub fn value_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
-                      hex:&[crate::fire_smoke::HexAttack], orders:&[(usize,usize)]) -> f32 {
+                      hex:&[crate::fire_smoke::HexAttack], orders:&[SpotOrder]) -> f32 {
     let p = plan_with_hex(board, mechs, decls, hex, orders);
     let mut v = 0.0;
     let mut heats: Vec<_> = mechs.iter().map(|t| crate::heat_worth::Heats::on(board, t)).collect();
@@ -157,21 +215,42 @@ fn volley_values(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, p: &SpotP
             let (t, is_sec) = if d.weapon_mask & (1 << w) != 0 {
                 (d.target_idx, false)
             } else if sec.is_some() && d.secondary_weapon_mask & (1 << w) != 0 {
-                (sec.unwrap(), true)
+                (d.secondary_for(w).unwrap(), true)
             } else {
                 continue;
             };
             if !mechs[t].alive || crate::stealth6::split_refused(mechs, d, t) {
                 continue;
             }
-            let sec_non_front = is_sec && !crate::quad6::in_forward_arc(a, d.posture(), mechs[t].pos);
+            let second = if d.has_more() || crate::stealth6::true_roles() { crate::stealth6::is_secondary(mechs, d, t) }
+                else { is_sec && !crate::mek_turrets::front(a, d, mechs[t].pos) };
             let units = crate::fire6::firing(mechs, d.attacker_idx, w, d.bin[w]);
-            let Some((tn, _, indirect)) = weapon_to_hit_planned(board, &units, d.attacker_idx, t, w, d.posture(), sec_non_front, p) else { continue };
-            out.push(Shot(prob_2d6(tn) * crate::fire6::expected(board, &units, &units[d.attacker_idx], &mechs[t], w, d.x6().shots[w], indirect),
-                t, a.weapons[w].wtype, prob_2d6(tn)));
+            let Some((tn, cover, indirect)) = weapon_to_hit_planned(board, &units, d.attacker_idx, t, w, d.posture(), second, p) else { continue };
+            let hit = prob_2d6(tn);
+            let wt = a.weapons[w].wtype;
+            let heat_hit = if crate::heat_worth::flamer_cover(wt, cover) {
+                hit * (1.0 - crate::quad6::leg_hit_frac(&mechs[t], crate::los::combat_arc(board, a, &mechs[t])))
+            } else { hit };
+            out.push(Shot(hit * crate::fire6::expected(board, &units, &units[d.attacker_idx], &mechs[t], w, d.x6().shots[w], indirect),
+                t, wt, heat_hit));
         }
     }
     out
+}
+
+/// Expected damage of this shooter only, with the other shots present
+/// for the spotter's attack modifier and any earlier target binding.
+pub(crate) fn planned_damage(board: &Board, ms: &[Mech], d: &WeaponDeclaration, joint: &[WeaponDeclaration]) -> f32 {
+    let mut side: Vec<_> = joint.iter().copied().filter(|x| x.attacker_idx != d.attacker_idx
+        && ms[x.attacker_idx].team == ms[d.attacker_idx].team).collect();
+    let at = side.len();
+    side.push(*d);
+    if named(d).is_none() && d.x6().outside_target == 0 && !indirect_volleys(board,ms,d).is_empty() {
+        assign_fixed(board,ms,&mut side,at);
+    }
+    let p = plan_with_hex(board,ms,&side,&crate::alternating_turns::hex_attacks(),&crate::alternating_turns::spot_orders());
+    let mut heats: Vec<_> = ms.iter().map(|t| crate::heat_worth::Heats::on(board,t)).collect();
+    volley_values(board,ms,&side[at],&p).into_iter().map(|x| x.points(&mut heats)).sum()
 }
 
 /// What one declaration holds while the spotters are chosen: its two weapon masks and its named spotter.
@@ -229,7 +308,7 @@ impl<'a> Values<'a> {
                 let cost = *self.costs[k][n][s].get_or_insert_with(|| eligible(board, mechs, d.attacker_idx, s, t).then(|| {
                     let los = crate::los::combat_los(board, m, &mechs[t]);
                     m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
-                        - crate::probe::spotter_relief(board, a, m, &mechs[t])
+                        - crate::probe::spotter_relief(board, a, m, &mechs[t]) - crate::bldsight6::hidden_mod(board, &mechs[t])
                 }));
                 let Some(cost) = cost else { continue };
                 if self.spots[s].is_some_and(|x| x != t) {
@@ -246,8 +325,8 @@ impl<'a> Values<'a> {
         for (k, d) in self.base.iter().enumerate() {
             let key: WorthKey = (now[k].first, now[k].second, mods[k], self.spots[d.attacker_idx].is_some());
             let known = self.worth[k].iter().position(|w| w.0 == key).unwrap_or_else(|| {
-                let mut plan = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new() };
-                plan.spots[d.attacker_idx] = self.spots[d.attacker_idx];
+                let mut plan = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new(), bindings: Vec::new() };
+                plan.spots[d.attacker_idx] = self.spots[d.attacker_idx].map(Target::Unit);
                 for (t, m) in [Some(d.target_idx), d.secondary_target_idx].into_iter().zip(mods[k]) {
                     if let (Some(t), Some(m)) = (t, m) {
                         plan.pairs.push((d.attacker_idx, t, m));
@@ -258,7 +337,7 @@ impl<'a> Values<'a> {
                 self.worth[k].len() - 1
             });
             for &Shot(damage, t, w, hit) in &self.worth[k][known].1 {
-                if !w.rolls_heat() {
+                if !crate::heat_worth::values_heat(w) {
                     v += damage;
                     continue;
                 }
@@ -282,7 +361,7 @@ pub fn assign(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaration]) {
     // the open choices: (declaration, indirect volley target, its LRM mask, candidate spotters)
     let mut open: Vec<(usize, usize, u32, Vec<usize>)> = Vec::new();
     for (k, d) in decls.iter().enumerate() {
-        if named(d).is_some() {
+        if named(d).is_some() || d.x6().outside_target != 0 {
             continue;
         }
         for (t, lrm) in indirect_volleys(board, mechs, d) {
@@ -312,8 +391,9 @@ pub fn assign(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaration]) {
             c /= r;
             let d = &mut ds[o.0];
             if pick == o.3.len() {
-                d.first &= !o.2;
-                d.second &= !o.2;
+                let need = crate::mek_mortars::required(&mechs[base[o.0].attacker_idx], o.2);
+                d.first &= !need;
+                d.second &= !need;
                 changes += 1;
             } else {
                 let s = o.3[pick];
@@ -394,6 +474,7 @@ pub fn assign_fixed(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaratio
     let hex=crate::alternating_turns::hex_attacks();
     let orders=crate::alternating_turns::spot_orders();
     let bound = plan_with_hex(board, mechs, &decls[..fixed], &hex, &orders).spots;
+    let finders = crate::alternating_turns::club_finders();
     let indirect = volleys.iter().fold(0u32, |mask, &(_, bits)| mask | bits);
     let mut best: Option<(f32, usize, WeaponDeclaration)> = None;
     let mut consider = |candidate: WeaponDeclaration, changes: usize| {
@@ -411,7 +492,7 @@ pub fn assign_fixed(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaratio
     let mut offered = false;
     for &(target, keep) in volleys.iter().rev() {
         for (s, &prior) in bound.iter().enumerate() {
-            if requested.is_some_and(|k| k != s) || prior.is_some_and(|t| t != target)
+            if finders.contains(&s) || requested.is_some_and(|k| k != s) || prior.is_some_and(|t| t != Target::Unit(target))
                 || !eligible(board, mechs, actor, s, target)
             {
                 continue;
@@ -424,7 +505,10 @@ pub fn assign_fixed(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaratio
     }
     // An explicit name cannot be replaced. If it is ineligible, refuse the indirect part.
     if requested.is_none() || !offered {
-        consider(withdraw_weapons(proposal, indirect), volleys.len());
+        let need = crate::mek_mortars::required(&mechs[actor], indirect);
+        let mut unspotted = withdraw_weapons(proposal, need);
+        set_named(&mut unspotted, None);
+        consider(unspotted, volleys.len());
     }
     // The actor may already have been named: value its own hold too, with the +1 saved by earlier LRMs.
     if bound[actor].is_some() && requested.is_none() {
@@ -434,6 +518,10 @@ pub fn assign_fixed(board: &Board, mechs: &[Mech], decls: &mut [WeaponDeclaratio
 }
 
 pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponDeclaration {
+    if remove != 0 && !d.x6_empty() {
+        let mut x = d.x6_mut();
+        for w in 0..MAX_WEAPONS { if remove >> w & 1 != 0 { x.clear(w); } }
+    }
     d.weapon_mask &= !remove;
     d.secondary_weapon_mask &= !remove;
     if d.weapon_mask | d.secondary_weapon_mask == 0 {
@@ -442,7 +530,9 @@ pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponD
         *d.x6_mut() = kept;
         return d;
     }
-    if remove != 0 && d.weapon_mask == 0 {
+    if remove != 0 && d.has_more() {
+        d.compact_groups();
+    } else if remove != 0 && d.weapon_mask == 0 {
         // A surviving secondary target becomes the primary, or it would cost a split-fire penalty.
         d.target_idx = d.secondary_target_idx.expect("secondary shot needs a target");
         d.weapon_mask = d.secondary_weapon_mask;
@@ -459,10 +549,6 @@ pub(crate) fn withdraw_weapons(mut d: WeaponDeclaration, remove: u32) -> WeaponD
             d.aim[w] = crate::combat::AIM_NONE;
             d.bin[w] = crate::combat::BIN_AUTO;
         }
-    }
-    if !d.x6_empty() {
-        let mut x = d.x6_mut();
-        (0..MAX_WEAPONS).filter(|w| remove >> w & 1 == 1).for_each(|w| x.clear(w));
     }
     d
 }
@@ -686,7 +772,7 @@ mod spotter_tests {
 
     #[test]
     fn empty_prefix_matches_single_assign_and_debits_both_launchers() {
-        let (b, mut ms) = setup();
+        let (mut b, mut ms) = setup();
         let mut ds = [shot(0, 4)];
         let mut old = ds;
         assign(&b, &ms, &mut old);
@@ -694,14 +780,14 @@ mod spotter_tests {
         assert_eq!(crate::alternating_turns::key(&ds[0]), crate::alternating_turns::key(&old[0]));
         assert_eq!(named(&ds[0]), Some(1));
         let before = ms[0].ammo[0].shots;
-        crate::combat::resolve_weapon_phase(&b, &mut ms, &ds, &mut crate::rng::Rng::new(5));
+        crate::combat::resolve_weapon_phase(&mut b, &mut ms, &ds, &mut crate::rng::Rng::new(5));
         assert_eq!(ms[0].ammo[0].shots, before - 2);
         assert_eq!(ms[0].weapon_heat_this_turn, 8);
     }
 
     #[test]
     fn no_eligible_spotter_means_no_public_bins_or_incoming_shots() {
-        let (b, mut ms) = setup();
+        let (mut b, mut ms) = setup();
         ms[1].shutdown = true;
         let mut ds = [shot(0, 4)];
         assert_eq!(crate::alternating_turns::incoming_declared(&b, &ms, &ds, 4).shots, 2);
@@ -709,7 +795,7 @@ mod spotter_tests {
         held(&ds[0]);
         assert_eq!(crate::alternating_turns::incoming_declared(&b, &ms, &ds, 4).shots, 0);
         let before = ms[0].ammo[0].shots;
-        crate::combat::resolve_weapon_phase(&b, &mut ms, &ds, &mut crate::rng::Rng::new(5));
+        crate::combat::resolve_weapon_phase(&mut b, &mut ms, &ds, &mut crate::rng::Rng::new(5));
         assert_eq!(ms[0].ammo[0].shots, before);
         assert_eq!(ms[0].weapon_heat_this_turn, 0);
     }
@@ -723,7 +809,7 @@ mod spotter_tests {
             let mut ds = [first[0], shot(2, t)];
             assign_fixed(&b, &ms, &mut ds, 1);
             assert_eq!(crate::alternating_turns::key(&ds[0]), crate::alternating_turns::key(&first[0]));
-            assert_eq!(plan(&b, &ms, &ds).spots[1], Some(4));
+            assert_eq!(plan(&b, &ms, &ds).spots[1], Some(Target::Unit(4)));
             if t == 3 {
                 held(&ds[1]);
             } else {
@@ -823,4 +909,16 @@ mod spotter_tests {
         let (b, ms) = setup();
         assign_fixed(&b, &ms, &mut [shot(0, 4), shot(1, 4)], 0);
     }
+}
+
+/// Committed unit, standalone and hex bindings all preclude a club (pp.62,79).
+pub fn bound(board:&Board, mechs:&[Mech], actor:usize, made:&[WeaponDeclaration]) -> bool {
+    if crate::alternating_turns::arrow_spots().iter().any(|&(s, _)| s == actor) { return true; }
+    let hex=crate::alternating_turns::hex_attacks();
+    let orders=crate::alternating_turns::spot_orders();
+    if mechs[actor].tagged.is_none() && orders.is_empty() && !hex.iter().any(|h| h.x6().spotter != 0)
+        && !made.iter().any(|d| named(d)==Some(actor)) { return false; }
+    plan_with_hex(board,mechs,made,&hex,&orders).spots[actor].is_some()
+        || made.iter().any(|d| named(d)==Some(actor))
+        || hex.iter().any(|h|h.binding().is_some_and(|b|b.spotter==actor))
 }

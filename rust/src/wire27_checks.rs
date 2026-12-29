@@ -27,7 +27,7 @@ fn fix27_quickdraw_inferno() {
     for seed in 0..100 {
         let mut pair = [m, target];
         bot_sim::combat::begin_round(&mut pair);
-        bot_sim::combat::resolve_weapon_phase(&s.b, &mut pair, &[d], &mut bot_sim::rng::Rng::new(seed));
+        bot_sim::combat::resolve_weapon_phase(&mut s.b.clone(), &mut pair, &[d], &mut bot_sim::rng::Rng::new(seed));
         assert_eq!(pair[1].armor, target.armor);
         assert_eq!(pair[0].ammo, bins);
         assert!(!pair[0].weapon_ready(w));
@@ -294,7 +294,8 @@ fn fix27_load_matrix() {
 #[test]
 fn fix28_fixed_rounds() {
     use bot_sim::{fire_smoke::HexAttack, mech::WeaponType};
-    for gun in WeaponType::all().filter(|g| g.spec().one_shot) {
+    // The one-shot TSEMP has no integral missile. Its EMP bridge and spent state are checked separately.
+    for gun in WeaponType::all().filter(|g| g.spec().one_shot && *g != WeaponType::TsempOneShot) {
         let code = if gun == WeaponType::MPod { 133 } else { 128 };
         for spent in [0, 1] {
             let mut m = fix27_launcher(0);

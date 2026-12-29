@@ -1,0 +1,119 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -2894,7 +2894,12 @@
+      */
+     public static ToHitData getSecondaryTargetMod(Game game, Entity attacker,
+           Targetable target) {
+-
++        return getSecondaryTargetMod(game, attacker, target, game.getActions());
++    }
++
++    /** Preview a volley without publishing its proposed attacks to the game or its listeners. */
++    public static ToHitData getSecondaryTargetMod(Game game, Entity attacker, Targetable target,
++          Enumeration<? extends EntityAction> declarations) {
+         // large craft do not get secondary target mod
+         // http://www.classicbattletech.com/forums/index.php/topic,37661.0.html
+         if (attacker.getCrew().getCrewType().getMaxPrimaryTargets() < 0) {
+@@ -2913,14 +2918,16 @@
+         // Core pp.62,64. Hex IDs include the board, but not the kind.
+         record Key(int type, int id) { }
+         boolean typed = attacker instanceof Mek
+-              && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && hasCannon(game);
++              && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
++              && (hasCannon(game) || attacker.getWeaponList().stream().anyMatch(w ->
++                    w.getType() instanceof megamek.common.weapons.artillery.ArrowIV));
+         Key current = new Key(typed ? target.getTargetType() : 0, target.getId());
+         Key primaryTarget = null;
+         boolean primaryInFrontArc = false;
+         // Track # of targets, for secondary modifiers w/ multi-crew vehicles
+         Set<Key> targIds = new HashSet<>();
+-        for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
+-            Object o = i.nextElement();
++        while (declarations.hasMoreElements()) {
++            EntityAction o = declarations.nextElement();
+             if (!(o instanceof WeaponAttackAction prevAttack)) {
+                 continue;
+             }
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -1876,7 +1876,7 @@
+             if (visibleTargets != null) {
+                 // Set last target ID, so next/prev target behaves correctly
+                 for (int i = 0; i < visibleTargets.length; i++) {
+-                    if (visibleTargets[i].getId() == target.getId()) {
++                    if (Targetable.isSameTarget(visibleTargets[i], target)) {
+                         lastTargetID = i;
+                         break;
+                     }
+@@ -2223,7 +2223,8 @@
+                         List<EntityAction> actions = game.getActionsVector();
+                         for (EntityAction action : actions) {
+                             if (action instanceof AttackAction aa) {
+-                                if ((action.getEntityId() == currentEntity) && (aa.getTargetId() == entTarg.getId())) {
++                                if ((action.getEntityId() == currentEntity) && aa.getTargetType() == Targetable.TYPE_ENTITY
++                                      && (aa.getTargetId() == entTarg.getId())) {
+                                     alreadyShotAt = true;
+                                 }
+                             }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreArrowSecondaryTest.java
+@@ -0,0 +1,59 @@
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++import java.util.ArrayList;
++import java.util.List;
++import megamek.common.HexTarget;
++import megamek.common.actions.ArtilleryAttackAction;
++import megamek.common.actions.EntityAction;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++class CoreArrowSecondaryTest extends CoreCannonBench {
++    @ParameterizedTest
++    @CsvSource({"false,12","false,11","true,12","true,11"})
++    void secondary(boolean simultaneous, int gridX) throws Exception {
++        EquipmentType.initializeTypes();
++        game.getOptions().getOption(OptionsConstants.INIT_SIMULTANEOUS_FIRING).setValue(simultaneous);
++        var shooter = place(new BipedMek(), new Coords(11, 10), 1);
++        var enemy = mek(new Coords(11, 7));
++        assertEquals(11, enemy.getId());
++        var tube = (WeaponMounted) shooter.addEquipment(EquipmentType.get("CLArrowIV"), Mek.LOC_RIGHT_TORSO);
++        var bin = (AmmoMounted) shooter.addEquipment(EquipmentType.get("CLArrowIVAmmo"), Mek.LOC_LEFT_TORSO);
++        var gun = (WeaponMounted) shooter.addEquipment(EquipmentType.get("ISMediumLaser"), Mek.LOC_CENTER_TORSO);
++        assertTrue(shooter.loadWeapon(tube, bin));
++        shooter.setGameOptions();
++        assertFalse(Compute.hasCannon(game));
++        var hex = new HexTarget(new Coords(gridX, 0), 0, Targetable.TYPE_HEX_ARTILLERY);
++        var arrow = new ArtilleryAttackAction(shooter.getId(), hex.getTargetType(), hex.getId(), shooter.getEquipmentNum(tube), game);
++        arrow.setAmmoId(shooter.getEquipmentNum(bin));
++        arrow.setAmmoCarrier(shooter.getId());
++        arrow.setAmmoMunitionType(bin.getType().getMunitionType());
++        var laser = new WeaponAttackAction(shooter.getId(), enemy.getId(), shooter.getEquipmentNum(gun));
++        var single = laser.toHit(game);
++        assertEquals(gridX, hex.getId());
++        assertEquals(1, Compute.getSecondaryTargetMod(game, shooter, enemy,
++              java.util.Collections.enumeration(List.of(arrow))).getValue());
++        assertTrue(game.getActionsVector().isEmpty());
++        assertTrue(single.getValue() < 13, single.getDesc());
++        assertTrue(arrow.toHit(game).getValue() < 13, arrow.toHit(game).getDesc());
++        var process = TWGameManager.class.getDeclaredMethod("processAttack", Entity.class, List.class);
++        process.setAccessible(true);
++        process.invoke(manager, shooter, new ArrayList<EntityAction>(List.of(arrow, laser)));
++        assertEquals(List.of(arrow, laser), game.getActionsVector());
++        var after = laser.toHit(game);
++        assertEquals(single.getValue() + 1, after.getValue());
++    }
++}

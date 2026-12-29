@@ -126,7 +126,9 @@ impl Sights {
         let mut near = vec![99; b.width as usize * b.height as usize];
         for y in 0..b.height { for x in 0..b.width {
             if x % 16 == 0 && ponder::cancelled() { return Self(near); }
-            me.pos = Coord::new(x, y);
+            let c = Coord::new(x, y);
+            // The place it would have in that hex, not the one it has now: `me` is a copy of a unit that may stand on a roof.
+            if b.has_bld() { bot_sim::bldhit6::put(&mut me, (c, bot_sim::bldfall6::start_stand(b, c, false))); } else { me.pos = c; }
             let deep = |c: Coord| b.get(c).water >= 2;
             near[y as usize * b.width as usize + x as usize] = foes.iter().map(|&j| &s.mechs[j])
                 .filter(|e| e.pos != me.pos && deep(e.pos) == deep(me.pos) && bot_sim::los::combat_los(b, &me, e).has_los)
@@ -149,7 +151,7 @@ impl Sights {
             // The step is made from `from` into `into`, against the direction of the search.
             let into = Coord::new((i % b.width as usize) as i16, (i / b.width as usize) as i16);
             let h = b.get(into);
-            if h.pit { continue; }
+            if h.pit || h.impassable { continue; }
             for side in 0..6u8 {
                 let from = into.neighbor(side);
                 if !b.in_bounds(from) { continue; }
@@ -262,6 +264,23 @@ mod tests {
         assert_eq!(settle(0, &trace, &[Some(0), Some(4), Some(9)]), 1);
         assert_eq!(settle(0, &trace, &[Some(0), None, Some(9)]), 0);
         assert_eq!(settle(0, &trace, &[Some(5), Some(4), Some(9)]), 0);
+    }
+    /// A unit that begins inside a building sees from every other hex what it sees on a plain board.
+    #[test]
+    fn the_sights_of_a_hex_do_not_depend_on_where_the_unit_stands_now() {
+        use bot_sim::{bld6::{HEAVY, INSIDE}, x6::Bld};
+        let sights = |built: bool| {
+            let mut board = Board::new_flat(8, 8);
+            let (mut me, mut foe) = (Mech::from_template(1, 0, 0), Mech::from_template(2, 1, 0));
+            (me.pos, foe.pos) = (Coord::new(0, 0), Coord::new(6, 6));
+            if built {
+                *board.bld_mut(me.pos) = Bld { class: HEAVY, levels: 3, ..Default::default() };
+                me.x6_mut().stand = INSIDE;
+            }
+            Sights::new(&PublicState { board, mechs: vec![me, foe], order: vec![], focus: [None; 2] }, 0).0
+        };
+        // The corner hex itself lies on no line between the others.
+        assert_eq!(sights(true)[1..], sights(false)[1..]);
     }
     /// MegaMek game of 25 December 2026: a Hoplite lay in water beside two enemies for 139 rounds, out of sight, and no move counted as shorter.
     #[test]

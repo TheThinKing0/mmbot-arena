@@ -2,7 +2,6 @@
 //! hex.
 use crate::combat::{weapon_to_hit_precomputed, WeaponDeclaration};
 use crate::hex::{Board, Coord, Hex, FIRE_NEW, FIRE_OLD};
-use crate::los::compute_los;
 use crate::mech::{Mech, MoveMode};
 use crate::movement::MoveCandidate;
 use crate::rng::Rng;
@@ -45,7 +44,7 @@ thread_local! {
 /// Recompute what a unit sees in `h`: the mission's smoke, one level more if burning, at most heavy; none under Wind
 /// (p.121).
 pub fn set_haze(h: &mut Hex) {
-    h.haze = if crate::game_rules::options().wind { 0 } else { (h.smoke + u8::from(h.fire != 0)).min(2) };
+    h.haze = if h.wind || crate::game_rules::options().wind { 0 } else { (h.smoke + u8::from(h.fire != 0)).min(2) };
 }
 
 /// p.123: woods or jungle without a building, ice or water.
@@ -58,6 +57,12 @@ pub fn flammable(h: Hex) -> bool {
 #[inline]
 pub fn ignitable(h: Hex) -> bool {
     flammable(h) && h.fire == 0 && !h.rain && !crate::game_rules::options().rain
+}
+
+/// `ignitable`, on its board: what grows where a structure stands burns only with the structure (p.136, Mixed Hexes).
+#[inline]
+pub fn lightable(board: &Board, c: Coord) -> bool {
+    ignitable(board.get(c)) && !crate::bldburn6::owns_hex(board, c)
 }
 
 /// True when some hex burns.
@@ -78,6 +83,13 @@ pub fn burn_heat(h: Hex) -> u8 {
         FIRE_NEW if crate::game_rules::options().fire_now => BURN_HEAT,
         _ => 0,
     }
+}
+
+/// `burn_heat` of a hex of the board: a structure heats its hex in the turn it catches fire (p.136).
+#[inline]
+pub fn burn_heat_at(board: &Board, c: Coord) -> u8 {
+    let h = board.get(c);
+    if h.fire == FIRE_NEW && crate::bldburn6::burns_at_once(board, c) { BURN_HEAT } else { burn_heat(h) }
 }
 
 /// Burning hexes `mv` enters: every ground step, or a jump's landing hex. The start hex does not count.
@@ -107,7 +119,8 @@ pub fn extra(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
     if crate::armour6::fireproof(mech) {
         return 0;
     }
-    ENTRY_HEAT * entered(board, mech, mv) + burn_heat(board.get(mv.dest))
+    (ENTRY_HEAT * entered(board, mech, mv) + burn_heat_at(board, mv.dest))
+        .min(outside_room(mech).saturating_sub(mech.outside_heat))
         + crate::ground::heat_left(board, mech, None, mv, u8::MAX) + crate::ground::magma_heat(board, mech, mv.dest)
 }
 
@@ -178,10 +191,15 @@ pub fn outside_due(board: &Board, mech: &Mech) -> i16 { outside(board, mech).0 }
 pub(crate) fn outside_parts(board: &Board, mech: &Mech) -> (u8, u8, u8) {
     // Heat-dissipating armour keeps out the heat of fire and of magma (p.202).
     let (burn, magma) = if crate::armour6::fireproof(mech) { (0, 0) } else {
-        (burn_heat(board.get(mech.pos)), mech.magma_heat.saturating_add(crate::ground::magma_heat(board, mech, mech.pos)))
+        (burn_heat_at(board, mech.pos), mech.magma_heat.saturating_add(crate::ground::magma_heat(board, mech, mech.pos)))
     };
     let total = mech.outside_heat.saturating_add(burn);
-    (total.min(OUTSIDE_CAP), magma, burn)
+    // Core pp.103, 121. Climate is already in cooling6::balance and base_cooling.
+    (total.min(outside_room(mech)), magma, burn)
+}
+
+pub(crate) fn outside_room(mech: &Mech) -> u8 {
+    OUTSIDE_CAP.saturating_sub(2 * mech.weather.extreme.max(0) as u8)
 }
 
 /// `outside` in the Heat Phase; clears the counts.
@@ -199,7 +217,7 @@ pub fn heat_phase_outside(board: &Board, mech: &mut Mech) -> i16 {
 
 /// Target number of `att`'s weapon `w_idx` against `hex` (Core pp.63-65, 123): immobile target -4, no terrain of the
 /// target hex, `secondary` +1. None if it cannot fire at it.
-pub fn hex_to_hit(board: &Board, att: &Mech, w_idx: usize, hex: Coord, twist: i8, secondary: bool) -> Option<i32> {
+fn equipment_hex_to_hit(board: &Board, att: &Mech, w_idx: usize, hex: Coord, twist: i8, secondary: bool) -> Option<i32> {
     if !board.in_bounds(hex) || hex == att.pos {
         return None;
     }
@@ -209,16 +227,13 @@ pub fn hex_to_hit(board: &Board, att: &Mech, w_idx: usize, hex: Coord, twist: i8
     if board.get(hex).water > 0 && !below {
         let mut dry = board.clone();
         dry.get_mut(hex).water = 0;
-        return hex_to_hit(&dry, att, w_idx, hex, twist, secondary);
+        return equipment_hex_to_hit(&dry, att, w_idx, hex, twist, secondary);
     }
-    let los = compute_los(board, att.pos, att.prone, hex, true);
+    let los = crate::los::place_los(board, crate::bld6::place(att), att.prone, (hex, crate::bld6::GROUND), true);
     if !los.has_los {
         return None;
     }
-    // The hex stands in as a unit of its own, so that nothing of the shooter counts for the target (pp.63-65).
-    let mut t = Mech::new_empty(0, 1 - att.team.min(1), 0, "hex", 20, 0, false, crate::mech::EngineType::Standard, false, 0, 0, 0, [0; 11], [true; 2], [true; 2]);
-    t.pos = hex;
-    t.shutdown = true; // immobile: -4
+    let t = stand_in(att, hex);
     let flat = crate::los::LosResult {
         modifier: los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover),
         target_woods: 0,
@@ -226,6 +241,113 @@ pub fn hex_to_hit(board: &Board, att: &Mech, w_idx: usize, hex: Coord, twist: i8
         ..los
     };
     weapon_to_hit_precomputed(board, att, &t, w_idx, twist, secondary, flat, None, crate::ecm6::own(att)).map(|(tn, ..)| tn)
+}
+
+/// A hex or a structure stands in as a unit of its own, so that nothing of the shooter counts for the target (pp.63-65).
+pub(crate) fn stand_in(att: &Mech, hex: Coord) -> Mech {
+    let mut t = Mech::new_empty(0, 1 - att.team.min(1), 0, "hex", 20, 0, false, crate::mech::EngineType::Standard, false, 0, 0, 0, [0; 11], [true; 2], [true; 2]);
+    t.pos = hex;
+    t.shutdown = true; // immobile: -4
+    t
+}
+
+/// Authority entry point for a declaration against an uncontrolled hex.
+/// The choice is made before the indirect/direct veto. A second mount,
+/// a repeat query or a later spot order reads the same side (Core p.56).
+pub fn declare_hex(board:&mut Board, units:&[Mech], declarations:&[WeaponDeclaration],
+                   prior:&[HexAttack], orders:&[crate::target6::SpotOrder], h:&mut HexAttack,
+                   rng:&mut Rng) -> Result<i32,&'static str> {
+    let a=units.get(h.attacker).ok_or("unknown gunner")?;
+    if !board.in_bounds(h.hex) || h.w_idx>=a.num_weapons as usize {return Err("invalid hex or mount");}
+    let mut rows=prior.to_vec();
+    if rows.iter().any(|r|r.attacker==h.attacker && r.w_idx==h.w_idx) {return Err("repeated mount");}
+    if crate::area6::armed(a) {
+        board.prepare_hex(units,h,rng)?;
+    }
+    rows.push(*h);
+    if !crate::target6::representable(&rows) {return Err("conflicting hex spotters");}
+    let p=crate::spotter_plan::plan_with_hex(board,units,declarations,&rows,orders);
+    planned_hex(board,a,h,Some(&p)).ok_or("illegal hex attack or missing spotter")
+}
+
+/// Read-only query. Use declare_hex for the first query of a divided
+/// cannon line. A forecast without the turn's side may use a result only
+/// when both alternatives agree. A cannon never gets the immobile -4.
+pub fn hex_to_hit(board: &Board, att: &Mech, w_idx: usize, hex: Coord, twist: i8, secondary: bool) -> Option<i32> {
+    hex_tn(board,att,w_idx,hex,twist,secondary,None)
+}
+
+pub(crate) fn hex_sight(board: &Board, m: &Mech, at: Coord) -> crate::los::LosResult {
+    if board.get(at).water != 0 {
+        let mut surface = board.clone();
+        surface.get_mut(at).water = 0;
+        crate::los::anonymous(&surface,m,at,board.hex_side(m,at))
+    } else { crate::los::anonymous(board,m,at,board.hex_side(m,at)) }
+}
+
+pub(crate) fn line_known(board:&Board,m:&Mech,at:Coord)->bool {
+    board.hex_side(m,at)!=0 || !crate::target6::split(board,m.pos,at)
+        || crate::los::anonymous(board,m,at,1)==crate::los::anonymous(board,m,at,2)
+}
+
+pub(crate) fn hex_target(board:&Board,att:&Mech, hex:Coord) -> Mech {
+    let mut t = stand_in(att, hex);
+    if board.hex_side(att,hex)!=0 {t.id=att.id;} // Probe relief on the chosen line.
+    t
+}
+
+/// Called by both public validation and committed resolution. Missing or
+/// ineligible bindings never become automatic choices (Core pp.62,70).
+pub fn planned_hex(board:&Board, att:&Mech, h:&HexAttack, p:Option<&crate::combat::SpotPlan>) -> Option<i32> {
+    if h.x6().kind != crate::bldfire6::AT_GROUND || board.has_bld() && crate::bldburn6::owns_hex(board, h.hex) {
+        // A structure: its number has what its spotter adds and the level of a Bombast laser in it.
+        return crate::bldfire6::attack_to_hit(board,att,h).map(|tn| tn + p.map_or(0, |p| hex_spot_penalty(att,h.attacker,p)));
+    }
+    let cost = if h.x6().spotter == 0 { None } else {
+        Some(p?.bindings.iter().find(|(binding,_)| Some(*binding) == h.binding())?.1)
+    };
+    let tn = hex_tn(board,att,h.w_idx,h.hex,h.twist,h.secondary,cost)?;
+    Some(tn + p.map_or(0, |p| hex_spot_penalty(att,h.attacker,p)))
+}
+
+fn hex_tn(board:&Board,att:&Mech,w_idx:usize,hex:Coord,twist:i8,secondary:bool,spot:Option<i32>) -> Option<i32> {
+    if att.weapons[w_idx].wtype == crate::mech::WeaponType::MekTaser { return None; }
+    // A hex order does not request a turret turn.
+    if crate::mek_turrets::mounted(att, w_idx)
+        && !crate::mek_turrets::in_current_arc(att, w_idx, twist, hex) { return None; }
+    if !crate::area6::armed(att) {
+        return equipment_hex_to_hit(board,att,w_idx,hex,twist,secondary);
+    }
+    if !board.in_bounds(hex) || hex == att.pos {
+        return None;
+    }
+    // A water hex is attacked at its surface, as MegaMek's hex targets are; nothing can burn there (p.123).
+    // A weapon under water attacks the hex under water (Core pp.62, 127).
+    let below = board.switches.on(crate::equipment_switches::HEX_SHOTS) && crate::combat::is_location_submerged(board, att, att.weapons[w_idx].loc as usize);
+    if board.get(hex).water > 0 && !below {
+        let mut dry = board.clone();
+        dry.get_mut(hex).water = 0;
+        return hex_tn(&dry, att, w_idx, hex, twist, secondary, spot);
+    }
+    if crate::area6::armed(att)
+        && !line_known(board,att,hex) {return None;}
+    let los = hex_sight(board,att,hex);
+    if los.has_los == spot.is_some() { return None; }
+    let t = hex_target(board,att,hex);
+    // The unit calculator adds the occupant's terrain for indirect fire.
+    // A hex itself has no such modifier or probe relief (pp.63-65).
+    let spot = spot.map(|cost| cost - i32::from(board.get(hex).shelter(false))
+        + crate::probe::relief(board,att,&t,&los,true));
+    let flat = crate::los::LosResult {
+        modifier: los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover),
+        target_woods: 0,
+        partial_cover: false,
+        ..los
+    };
+    let attack = || weapon_to_hit_precomputed(board, att, &t, w_idx, twist, secondary, flat, spot, crate::ecm6::own(att))
+        .map(|(tn, ..)| tn);
+    // A declared cannon shot still needs its margin on an automatic miss (pp.72, 183).
+    if crate::area6::cannon(att.weapons[w_idx].wtype) { crate::attack_rules::uncapped(attack) } else { attack() }
 }
 
 #[inline]
@@ -271,7 +393,7 @@ fn supplied(m: &Mech, d: &WeaponDeclaration, hex: u32) -> bool {
     })
 }
 
-fn stay_turns(e: &Mech) -> f32 {
+pub(crate) fn stay_turns(e: &Mech) -> f32 {
     if e.is_immobile() { 3.0 } else if e.prone { 1.0 } else { 0.25 }
 }
 
@@ -295,7 +417,7 @@ pub(crate) fn plan_simultaneous(board: &Board, mechs: &[Mech], decls: &[WeaponDe
         }
     }
     if !(0..2).any(|s| n[s] >= 2 && mechs.iter().any(|e| e.alive && e.team as usize != s && board.in_bounds(e.pos)
-        && ignitable(board.get(e.pos)))) {
+        && lightable(board, e.pos))) {
         return None;
     }
     let mut out = decls.to_vec();
@@ -319,7 +441,7 @@ pub(crate) fn plan_simultaneous(board: &Board, mechs: &[Mech], decls: &[WeaponDe
         let mut best: Option<(f32, Coord, Vec<(usize, usize, bool)>)> = None;
         for e in mechs.iter().filter(|e| e.alive && e.team != side) {
             let h = e.pos;
-            if !ignitable(board.get(h)) || mechs.iter().any(|f| f.alive && f.team == side && f.pos == h) {
+            if !lightable(board, h) || mechs.iter().any(|f| f.alive && f.team == side && f.pos == h) {
                 continue;
             }
             let gain: f32 = mechs
@@ -343,8 +465,8 @@ pub(crate) fn plan_simultaneous(board: &Board, mechs: &[Mech], decls: &[WeaponDe
                 let others = (d.weapon_mask | sec_mask) & !bit;
                 let twist = d.posture();
                 let secondary = if others != 0 {
-                    let hex_front = crate::quad6::in_forward_arc(a, twist, h);
-                    let tgt_front = mechs.get(d.target_idx).is_some_and(|t| crate::quad6::in_forward_arc(a, twist, t.pos));
+                    let hex_front = crate::mek_turrets::front(a, &d, h);
+                    let tgt_front = mechs.get(d.target_idx).is_some_and(|t| crate::mek_turrets::front(a, &d, t.pos));
                     if hex_front && !tgt_front {
                         continue;
                     }
@@ -386,7 +508,8 @@ pub(crate) fn plan_simultaneous(board: &Board, mechs: &[Mech], decls: &[WeaponDe
                 let bit = 1u32 << w;
                 d.weapon_mask &= !bit;
                 d.secondary_weapon_mask &= !bit;
-                attacks.push(HexAttack { attacker: d.attacker_idx, w_idx: w, hex: h, secondary, twist: d.posture(), x6: Default::default() });
+                attacks.push(HexAttack { attacker: d.attacker_idx, w_idx: w, hex: h, secondary, twist: d.posture(),
+                    x6: crate::x6::HexAttackX6 { ignite:crate::area6::armed(&mechs[d.attacker_idx]), ..Default::default() } });
             }
         }
     }
@@ -406,7 +529,7 @@ pub(crate) fn plan_fixed(board: &Board, mechs: &[Mech], decls: &[WeaponDeclarati
         }
     }
     if !(0..2).any(|s| n[s] >= 2 && mechs.iter().any(|e| e.alive && e.team as usize != s && board.in_bounds(e.pos)
-        && ignitable(board.get(e.pos)))) {
+        && lightable(board, e.pos))) {
         return None;
     }
     // Only an earlier commitment can bind the actor as a spotter.
@@ -441,7 +564,7 @@ pub(crate) fn plan_fixed(board: &Board, mechs: &[Mech], decls: &[WeaponDeclarati
             if prior.iter().any(|a| a.hex != h) {
                 continue; // at most one hex per side
             }
-            if !ignitable(board.get(h)) || mechs.iter().any(|f| f.alive && f.team == side && f.pos == h) {
+            if !lightable(board, h) || mechs.iter().any(|f| f.alive && f.team == side && f.pos == h) {
                 continue;
             }
             let gain: f32 = mechs
@@ -502,7 +625,7 @@ pub(crate) fn plan_fixed(board: &Board, mechs: &[Mech], decls: &[WeaponDeclarati
                     // first target.
                     let secondary = remaining[di] != 0;
                     if secondary {
-                        let front = |pos| crate::quad6::in_forward_arc(a, d.posture(), pos);
+                        let front = |pos| crate::mek_turrets::front(a, d, pos);
                         if front(h) && !front(mechs[d.target_idx].pos) { continue 'subset; }
                     }
                     let Some(tn) = hex_to_hit(board, a, w, h, d.posture(), secondary)
@@ -544,7 +667,8 @@ pub(crate) fn plan_fixed(board: &Board, mechs: &[Mech], decls: &[WeaponDeclarati
                 let bit = 1u32 << w;
                 d.weapon_mask &= !bit;
                 d.secondary_weapon_mask &= !bit;
-                attacks.push(HexAttack { attacker: d.attacker_idx, w_idx: w, hex: h, secondary, twist: d.posture(), x6: Default::default() });
+                attacks.push(HexAttack { attacker: d.attacker_idx, w_idx: w, hex: h, secondary, twist: d.posture(),
+                    x6: crate::x6::HexAttackX6 { ignite:crate::area6::armed(&mechs[d.attacker_idx]), ..Default::default() } });
             }
         }
     }
@@ -558,6 +682,11 @@ pub(crate) fn expected_stay(e: &Mech) -> f32 {
 
 /// Clear the phase's hex totals.
 pub fn begin_phase() {
+    begin_on(true);
+}
+
+pub(crate) fn begin_on(structures: bool) {
+    if structures { crate::bldburn6::swap(vec![]); }
     PENDING.with(|p| p.borrow_mut().clear());
     crate::munition6::clear_hexes();
     LAST.with(|p| p.borrow_mut().clear());
@@ -574,6 +703,37 @@ pub fn hex_spot_penalty(m:&Mech, i:usize, p:&crate::combat::SpotPlan) -> i32 {
 
 pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
                           attacks:&[HexAttack],rng:&mut Rng,spots:Option<&crate::combat::SpotPlan>) {
+    resolve_in_phase(board,snapshot,mechs,attacks,rng,spots,&mut Default::default())
+}
+
+/// `ledger`: the phase's damage to structures.
+pub(crate) fn resolve_in_phase(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],attacks:&[HexAttack],rng:&mut Rng,
+                               spots:Option<&crate::combat::SpotPlan>,ledger:&mut crate::bldfire6::Ledger) {
+    let mut shells = Vec::new();
+    let chosen = crate::target6::firing_board(board,snapshot,attacks,rng);
+    let board = chosen.as_ref();
+    // This entry point has no unit rows. Honor first target appearance
+    // within each shooter without disturbing the legacy ignition path.
+    if attacks.len()>1 && attacks.iter().any(|h|
+        crate::area6::cannon(snapshot[h.attacker].weapons[h.w_idx].wtype)) {
+        let mut grouped=attacks.to_vec();
+        grouped.sort_by_key(|h| (
+            attacks.iter().position(|p|p.attacker==h.attacker),
+            attacks.iter().position(|p|p.attacker==h.attacker && p.target()==h.target())));
+        roll_hexes(board,snapshot,mechs,&grouped,rng,spots,&mut shells,ledger);
+    } else {
+        roll_hexes(board,snapshot,mechs,attacks,rng,spots,&mut shells,ledger);
+    }
+    for (i, mount, shell) in shells {
+        crate::keyed_dice::split(rng, crate::keyed_dice::For::Damage, i, mount);
+        shell.resolve(board, snapshot, mechs, i, mount, None, ledger, rng);
+    }
+}
+
+/// Defer shell damage until every declared weapon has paid for its shot. `ledger`: the phase's damage to structures.
+pub(crate) fn roll_hexes(board: &Board, snapshot: &[Mech], mechs: &mut [Mech], attacks: &[HexAttack],
+    rng: &mut Rng, spots: Option<&crate::combat::SpotPlan>, shells: &mut Vec<(usize, usize, crate::area6::Shell)>,
+    ledger: &mut crate::bldfire6::Ledger) {
     for a in attacks {
         let att = &snapshot[a.attacker];
         if !att.alive || att.shutdown || att.pilot_unconscious || att.charge.is_some() {
@@ -583,9 +743,11 @@ pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
         if !board.in_bounds(a.hex) {
             continue;
         }
-        let Some(tn) = hex_to_hit(board, att, a.w_idx, a.hex, a.twist, a.secondary) else { continue };
-        let tn = tn + spots.map_or(0, |p| hex_spot_penalty(att,a.attacker,p));
-        if std::env::var_os("BOT_COST_LOG").is_some() {
+        // Declared is declared: a spotter that fired after all may have lifted the number past 12, which is a miss that costs its round and heat.
+        let planned = || planned_hex(board,att,a,spots);
+        let tn = crate::attack_rules::uncapped(planned);
+        let Some(tn) = tn else { continue };
+        if crate::combat::cost_log() {
             eprintln!("COST hex {} {} {tn}",a.attacker,a.w_idx);
         }
         let w = att.weapons[a.w_idx];
@@ -594,20 +756,29 @@ pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
         let m = &mut mechs[a.attacker];
         crate::quad6::turn_turret(m, a.twist);
         if a.twist != crate::combat::ARMS_REVERSED && !att.prone && !att.is_quad() && a.twist != 0 {
-            m.torso_twist = a.twist.clamp(-1, 1);
+            m.torso_twist = att.twist_limit(a.twist);
             m.twisted_in_weapon_phase = true;
         }
-        if !crate::special6::igniter(board.switches, w.wtype) && !inferno && board.switches.on(crate::equipment_switches::HEX_SHOTS) {
+        if a.x6().kind != crate::bldfire6::AT_GROUND {
             crate::game_rules::count(crate::game_rules::C_HEX_ATTACK);
             LAST.with(|p| p.borrow_mut().push(*a));
-            crate::heat6::fire(m, att, a, tn, rng);
+            if let Some(margin) = crate::bldfire6::shoot(m, att, a, tn, ledger, rng) {
+                shells.push((a.attacker, a.w_idx, crate::area6::Shell::grid(board, att, a, margin)));
+            }
+            continue;
+        }
+        if !crate::area6::cannon(w.wtype) && !crate::special6::igniter(board.switches, w.wtype) && !inferno && board.switches.on(crate::equipment_switches::HEX_SHOTS) {
+            crate::game_rules::count(crate::game_rules::C_HEX_ATTACK);
+            LAST.with(|p| p.borrow_mut().push(*a));
+            crate::heat6::fire_on(board, m, att, a, tn, rng);
             continue;
         }
         if spec.uses_ammo && crate::heat6::take_rounds(m, att, a, 1) == 0 {
-            LAST.with(|p| p.borrow_mut().push(*a));
+            if !crate::area6::cannon(w.wtype) { LAST.with(|p| p.borrow_mut().push(*a)); }
             continue;
         }
         m.weapon_heat_this_turn = m.weapon_heat_this_turn.saturating_add(spec.heat);
+        crate::mek_b_weapons::extra_heat(m, a.w_idx, rng);
         crate::cooling6::note_shot(m);
         if w.limb() == crate::mech::LOC_LA {
             m.arm_fired_this_turn[0] = true;
@@ -618,7 +789,13 @@ pub fn resolve_with_spots(board:&Board,snapshot:&[Mech],mechs:&mut [Mech],
         }
         crate::game_rules::count(crate::game_rules::C_HEX_ATTACK);
         LAST.with(|p| p.borrow_mut().push(*a));
-        if i32::from(rng.roll_2d6()) >= tn {
+        if crate::area6::cannon(w.wtype) {
+            crate::keyed_dice::split(rng, crate::keyed_dice::For::HitRoll, a.attacker, a.w_idx);
+        }
+        let roll = i32::from(rng.roll_2d6());
+        if crate::area6::cannon(w.wtype) {
+            shells.push((a.attacker, a.w_idx, crate::area6::Shell::grid(board,att,a,tn-roll)));
+        } else if roll >= tn {
             if inferno {
                 crate::munition6::strike_hex(a.hex, crate::munition6::hex_hits(att, a, rng));
                 continue;
@@ -650,7 +827,7 @@ pub fn end_ranged_phase(board: &mut Board) -> Vec<Coord> {
         return lit;
     }
     for (c, heat) in pending {
-        if heat >= IGNITE_HEAT && board.in_bounds(c) && ignitable(board.get(c)) {
+        if heat >= IGNITE_HEAT && board.in_bounds(c) && lightable(board, c) {
             let h = board.get_mut(c);
             h.fire = FIRE_NEW;
             set_haze(h);
@@ -658,12 +835,17 @@ pub fn end_ranged_phase(board: &mut Board) -> Vec<Coord> {
             lit.push(c);
         }
     }
+    if board.has_bld() { lit.extend(crate::bldburn6::light(board)); }
     lit
 }
 
 /// End Phase: a fire lit this turn counts as burning since an earlier turn.
 pub fn end_turn(board: &mut Board) {
-    for h in board.hexes.iter_mut() {
+    board.sight_round = board.sight_round.saturating_add(1);
+    board.hex_lines.clear();
+    board.incoming.clear();
+    let Some(first) = board.hexes.iter().position(|h| h.fire == FIRE_NEW) else { return };
+    for h in &mut board.hexes[first..] {
         if h.fire == FIRE_NEW {
             h.fire = FIRE_OLD;
         }
@@ -672,17 +854,20 @@ pub fn end_turn(board: &mut Board) {
 
 pub(crate) struct ScopeGuard {
     pending: Vec<(Coord,u8)>,
+    structures: Option<Vec<(Coord,u32)>>,
     last: Vec<HexAttack>,
 }
 impl Drop for ScopeGuard {
     fn drop(&mut self) {
         PENDING.with(|v| v.replace(std::mem::take(&mut self.pending)));
+        if let Some(rows) = self.structures.take() { crate::bldburn6::swap(rows); }
         LAST.with(|v| v.replace(std::mem::take(&mut self.last)));
     }
 }
-pub(crate) fn scoped() -> ScopeGuard {
+pub(crate) fn scoped(board: &Board) -> ScopeGuard {
     ScopeGuard {
         pending: PENDING.with(|v| v.replace(vec![])),
+        structures: board.has_bld().then(|| crate::bldburn6::swap(vec![])),
         last: LAST.with(|v| v.replace(vec![])),
     }
 }

@@ -1,0 +1,56 @@
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -59,6 +59,18 @@
+     @Serial
+     private static final long serialVersionUID = -4702357516725749181L;
+ 
++    static boolean bigMekRules() {
++        return Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager;
++    }
++
++    static int bigMekDisplacementModifier(Entity attacker, Targetable target) {
++        if (!bigMekRules()) {
++            return 0;
++        }
++        int pilot = attacker instanceof TripodMek ? (attacker.getCrew().hasDedicatedPilot() ? -1 : 2) : 0;
++        return pilot - (target instanceof Mek m && m.isSuperHeavy() ? 1 : 0);
++    }
++
+     public PhysicalAttackAction(int entityId, int targetId) {
+         super(entityId, targetId);
+     }
+@@ -268,6 +280,8 @@
+ 
+         if ((ae instanceof TripodMek) && ae.getCrew().hasDedicatedPilot()) {
+             toHit.addModifier(-1, "attacker is tripod with dedicated pilot");
++        } else if (ae instanceof TripodMek && bigMekRules()) {
++            toHit.addModifier(2, "dedicated pilot incapacitated");
+         }
+ 
+         // If it has a torso-mounted cockpit and two head sensor hits or three
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -349,6 +349,10 @@
+         // Core p.124: an active probe ignores the smoke of the target's hex
+         toHit.append(Compute.getProbeTargetSmokeModifier(game, attackingEntity, te, false));
+ 
++        int chassisModifier = PhysicalAttackAction.bigMekDisplacementModifier(attackingEntity, te);
++        if (chassisModifier != 0) {
++            toHit.addModifier(chassisModifier, "tripod pilot and Large target");
++        }
+         if ((attackingEntity instanceof Mek) && attackingEntity.isSuperHeavy()) {
+             toHit.addModifier(+1, "attacker is superheavy mek");
+         }
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -349,6 +349,10 @@
+             toHit.addModifier(1, "battle armor target");
+         }
+ 
++        int chassisModifier = PhysicalAttackAction.bigMekDisplacementModifier(ae, te);
++        if (chassisModifier != 0) {
++            toHit.addModifier(chassisModifier, "tripod pilot and Large target");
++        }
+         if ((ae instanceof Mek) && ae.isSuperHeavy()) {
+             toHit.addModifier(1, "attacker is superheavy mek");
+         }

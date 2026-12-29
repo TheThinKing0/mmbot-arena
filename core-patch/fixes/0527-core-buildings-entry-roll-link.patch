@@ -1,0 +1,362 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -1885,5 +1885,8 @@ report.unknownOwner=Unknown owner
+ 8104=<data> (<data>) cannot force its way into the building in hex <data> and does not follow.
+ 
+ # Core buildings: entry and roof movement
++8130=<data> (<data>) fails the piloting roll for its forced entry into hex <data> without dice.
++8131=Hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
++8132=Hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data>): it stands.
+ 
+ # Core buildings: fire in buildings
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -36,6 +36,7 @@ import java.util.LinkedHashSet;
+ import java.util.Set;
+ import java.util.Vector;
+ 
++import jakarta.annotation.Nullable;
+ import megamek.common.CoreBipedBuildings;
+ import megamek.common.EntryRules;
+ import megamek.common.Hex;
+@@ -58,54 +59,98 @@ final class EntryResolver {
+ 
+     private EntryResolver() {}
+ 
++    /**
++     * What an entry has done
++     *
++     * @param collapsed whether a building has collapsed around the unit
++     * @param displaced where the collapse has moved the unit to, or null
++     */
++    record Entry(boolean collapsed, @Nullable Coords displaced) {
++        private static final Entry NOTHING = new Entry(false, null);
++    }
++
+     /** Core p.135. @return where the collapse has moved the unit to, or null */
+-    static Coords destroy(TWGameManager gameManager, Entity mover, Coords destination, int bonus,
++    static @Nullable Coords destroy(TWGameManager gameManager, Entity mover, Coords destination, int bonus,
++          Vector<Report> reports) {
++        Coords original = mover.getPosition();
++        mover.setPosition(destination);
++        Coords displaced = destroyCheck(gameManager, mover, destination, bonus, reports);
++        if ((displaced == null) && !destination.equals(original) && !mover.isProne()) {
++            mover.setPosition(original);
++        }
++        return displaced;
++    }
++
++    /** The unit stays where it is. @return where a collapse has moved it to, or null */
++    private static @Nullable Coords destroyCheck(TWGameManager gameManager, Entity mover, Coords coords, int bonus,
+           Vector<Report> reports) {
+         Game game = gameManager.getGame();
+-        int kind = EntryRules.structure(game, mover, destination);
++        int kind = EntryRules.structure(game, mover, coords);
+         if (kind == 0) {
+             return null;
+         }
+         // Core p.132
+-        if ((kind != CoreBuildings.CIVILIAN) && (Compute.d6(2) + bonus < CoreBuildings.destroyTarget(kind))) {
+-            return null;
+-        }
+-        Coords original = mover.getPosition();
+-        mover.setPosition(destination);
+-        gameManager.collapseCoreHex(game.getBoard(mover).getBuildingAt(destination), destination, kind, reports);
+-        if (!destination.equals(mover.getPosition())) {
+-            return mover.getPosition();
+-        }
+-        if (!destination.equals(original) && !mover.isProne()) {
+-            mover.setPosition(original);
++        if (kind != CoreBuildings.CIVILIAN) {
++            Roll diceRoll = Compute.rollD6(2);
++            boolean destroyed = diceRoll.getIntValue() + bonus >= CoreBuildings.destroyTarget(kind);
++            Report report = new Report(destroyed ? 8131 : 8132);
++            report.subject = mover.getId();
++            report.indent(2);
++            report.add(coords.getBoardNum(), true);
++            report.add(CoreBuildings.destroyTarget(kind));
++            report.add(diceRoll);
++            report.add(bonus);
++            reports.add(report);
++            if (!destroyed) {
++                return null;
++            }
+         }
+-        return null;
++        Coords position = mover.getPosition();
++        gameManager.collapseCoreHex(game.getBoard(mover).getBuildingAt(coords), coords, kind, reports);
++        return position.equals(mover.getPosition()) ? null : mover.getPosition();
+     }
+ 
+-    /** Core pp.133-135. @return where a collapse has moved the unit to, or null */
+-    static Coords step(TWGameManager gameManager, Entity mover, Coords start, Coords destination,
+-          EntityMovementType moveType, boolean careful, boolean deliberate) {
+-        int kind = EntryRules.type(gameManager.getGame(), mover, destination);
++    /**
++     * Core pp.133-135
++     *
++     * @param elevation the elevation of the step in its destination
++     * @param fell      whether another piloting roll for this step has made the unit fall, in either hex
++     */
++    static Entry step(TWGameManager gameManager, Entity mover, Coords start, Coords destination, int elevation,
++          EntityMovementType moveType, boolean careful, boolean deliberate, boolean fell) {
++        Game game = gameManager.getGame();
++        int kind = EntryRules.type(game, mover, destination);
+         if ((kind == 0) || start.equals(destination)) {
+-            return null;
++            return Entry.NOTHING;
+         }
+-        if (mover.getElevation() > 0) {
++        if (elevation > 0) {
+             roof(gameManager, mover, destination);
+-            return null;
+-        }
+-        if (kind == CoreBuildings.CIVILIAN) {
+-            // Core p.132
+-            return destroy(gameManager, mover, destination, 0, gameManager.getMainPhaseReport());
+-        }
+-        if (careful) {
+-            return null;
++            return Entry.NOTHING;
+         }
+-        PilotingRollData roll = mover.getBasePilotingRoll(moveType);
+-        roll.addModifier(1, "forced building entry");
+-        if (deliberate || (gameManager.doSkillCheckWhileMoving(mover, 0, start, destination, roll, false) > 0)) {
+-            return destroy(gameManager, mover, destination, 0, gameManager.getMainPhaseReport());
++        Vector<Report> reports = gameManager.getMainPhaseReport();
++        if (kind != CoreBuildings.CIVILIAN) {
++            // Core p.133: the entry roll of a careful entry always succeeds
++            if (careful) {
++                return Entry.NOTHING;
++            }
++            if (deliberate || fell) {
++                Report report = new Report(8130);
++                report.subject = mover.getId();
++                report.addDesc(mover);
++                report.add(destination.getBoardNum(), true);
++                reports.add(report);
++            } else {
++                PilotingRollData roll = mover.getBasePilotingRoll(moveType);
++                roll.addModifier(1, "forced building entry");
++                if (gameManager.doSkillCheckWhileMoving(mover, 0, start, destination, roll, false) == 0) {
++                    return Entry.NOTHING;
++                }
++            }
+         }
+-        return null;
++        Coords displaced = fell ? destroyCheck(gameManager, mover, destination, 0, reports)
++              : destroy(gameManager, mover, destination, 0, reports);
++        boolean collapsed = (kind != CoreBuildings.CIVILIAN) && (EntryRules.type(game, mover, destination) == 0);
++        return new Entry(collapsed, displaced);
+     }
+ 
+     /** Core p.132. @param landing null if the landing is resolved elsewhere */
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -5081,14 +5081,17 @@ class MovePathHandler extends AbstractTWRuleHandler {
+             }
+ 
+             // Handle non-infantry moving into a building.
++            boolean collapsedAroundUnit = false;
+             if (EntryRules.type(getGame(), entity, curPos) > 0) {
+                 if ((stepMoveType != EntityMovementType.MOVE_JUMP) && !lastPos.equals(curPos)) {
+-                    Coords displaced = EntryResolver.step(gameManager, entity, lastPos, curPos, overallMoveType,
+-                          step.coreCarefulEntry(), step.coreDeliberateEntry());
++                    EntryResolver.Entry entry = EntryResolver.step(gameManager, entity, lastPos, curPos,
++                          step.getElevation(), overallMoveType, step.coreCarefulEntry(), step.coreDeliberateEntry(),
++                          !wasProne && entity.isProne());
+                     if (entity.isDoomed()) {
+                         return;
+                     }
+-                    if (displaced != null) {
++                    collapsedAroundUnit = entry.collapsed();
++                    if (entry.displaced() != null) {
+                         // Core pp.113, 133, 137: a lone displacement roll is made now; several wait for the usual resolver
+                         List<PilotingRollData> pending = Collections.list(getGame().getPSRs()).stream()
+                               .filter(roll -> roll.getEntityId() == entity.getId())
+@@ -5538,6 +5541,13 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                 break;
+             }
+ 
++            // Core p.133: after surviving the collapse the unit may go on, on a new path
++            if (collapsedAroundUnit) {
++                mpUsed = step.getMpUsed();
++                fellDuringMovement = true;
++                break;
++            }
++
+             // dropping prone intentionally?
+             if (step.getType() == MoveStepType.GO_PRONE) {
+                 mpUsed = step.getMpUsed();
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreEntryRollLinkTest.java
+@@ -0,0 +1,169 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.ATLAS;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.CLEAR;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.WOLVERINE;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.armorAndStructure;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.building;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.civilian;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.damageTaken;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.hex;
++import static megamek.server.totalWarfare.CoreBuildingsHarnessM.process;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.enums.MoveStepType;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.133: the entry roll fails with any other roll of the entry; after a collapse the Mek may go on */
++class CoreEntryRollLinkTest {
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity backing(String building, String start) {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building, start, CLEAR);
++        return h.unit(WOLVERINE, 1, 0, 3, 0, 3);
++    }
++
++    /** The failed roll, the side, the damage groups of a fall without height and the pilot's roll */
++    private void fall() {
++        h.dice.totals(4);
++        h.dice.faces(2);
++        h.dice.totals(6, 8, 12);
++    }
++
++    @Test
++    void backwardUpALevelFallsAndFailsTheEntry() {
++        Entity unit = backing(building(1, 2).replaceFirst("^0", "1"), CLEAR);
++        fall();
++        h.dice.totals(6);
++        MovePath path = h.move(unit, MoveStepType.BACKWARDS);
++        assertEquals(3, path.getMpUsed());
++        assertTrue(unit.isProne());
++        assertEquals(hex(3), unit.getPosition(), "in the lower hex");
++        assertEquals(0, unit.getElevation());
++        assertTrue(h.hasBuilding(2), "Destroy Check 6 against 7");
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void theBuildingFallsWithoutTheMekThatFellOutside() {
++        Entity unit = backing(building(1, 4).replaceFirst("^0", "1"), CLEAR);
++        int before = armorAndStructure(unit);
++        fall();
++        h.dice.totals(7);
++        h.move(unit, MoveStepType.BACKWARDS);
++        assertTrue(h.hasRubble(2));
++        assertEquals(hex(3), unit.getPosition());
++        assertEquals(6, damageTaken(unit, before), "the fall alone");
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void aCivilianBuildingFallsWithoutMovingTheFallenMek() {
++        Entity unit = backing(civilian(2).replaceFirst("^0", "1"), CLEAR);
++        fall();
++        h.move(unit, MoveStepType.BACKWARDS);
++        assertFalse(h.hasBuilding(2));
++        assertEquals(hex(3), unit.getPosition());
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void aBackwardLevelChangeThatSucceedsLeavesTheEntryRoll() {
++        Entity unit = backing(building(1, 2).replaceFirst("^0", "1"), CLEAR);
++        h.dice.totals(5, 6);
++        h.move(unit, MoveStepType.BACKWARDS);
++        assertEquals(hex(2), unit.getPosition());
++        assertEquals(0, unit.getElevation());
++        assertFalse(unit.isProne());
++        assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void theMekStopsInTheRubbleAndMayMoveOn() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, CLEAR, building(1, 3), CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 4, 0, 0);
++        MovePath path = h.path(atlas);
++        path.declareCoreEntry(false, true);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        h.dice.totals(7, 7);
++        process(h, atlas, path);
++        assertEquals(hex(3), atlas.getPosition(), "p.133: the path ends");
++        assertEquals(2, atlas.mpUsed);
++        assertFalse(atlas.isDone());
++        assertTrue(atlas.turnWasInterrupted());
++        MovePath next = h.path(atlas, MoveStepType.TURN_LEFT);
++        assertTrue(next.isMoveLegal());
++        assertEquals(3, next.getMpUsed());
++    }
++
++    @Test
++    void aCollapseWithNoMpLeftEndsTheMove() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(1, 2), CLEAR, CLEAR, CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 4, 0, 0);
++        atlas.setOriginalWalkMP(2);
++        MovePath path = h.path(atlas, MoveStepType.FORWARDS);
++        path.declareCoreEntry(false, true);
++        path.addStep(MoveStepType.FORWARDS);
++        h.dice.totals(7);
++        process(h, atlas, path);
++        assertTrue(h.hasRubble(2));
++        assertEquals(hex(2), atlas.getPosition());
++        assertFalse(atlas.turnWasInterrupted());
++    }
++
++    @Test
++    void aCarefulEntryPassesAfterAnotherFailedRoll() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(1, 2), CLEAR);
++        Entity unit = h.unit(WOLVERINE, 1, 0, 3, 0, 0);
++        EntryResolver.Entry entry = EntryResolver.step(h.gameManager, unit, hex(3), hex(2), 0,
++              EntityMovementType.MOVE_RUN, true, false, true);
++        assertFalse(entry.collapsed(), "p.133: no Destroy Check");
++        assertEquals(0, h.dice.used.size());
++    }
++}

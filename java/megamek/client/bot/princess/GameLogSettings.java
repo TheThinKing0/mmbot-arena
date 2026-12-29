@@ -21,12 +21,18 @@ public final class GameLogSettings {
     private final boolean saveLogs;
     private final boolean autoUpload;
     private final String anonPlayerId;
+    private final String outputFolder;
 
     public GameLogSettings(boolean prompted, boolean saveLogs, boolean autoUpload, String anonPlayerId) {
+        this(prompted, saveLogs, autoUpload, anonPlayerId, "");
+    }
+
+    private GameLogSettings(boolean prompted, boolean saveLogs, boolean autoUpload, String anonPlayerId, String outputFolder) {
         this.prompted = prompted;
         this.autoUpload = autoUpload;
         this.saveLogs = autoUpload || saveLogs;
         this.anonPlayerId = validOrNewUuid(anonPlayerId);
+        this.outputFolder = outputFolder;
     }
 
     public boolean prompted() {
@@ -43,6 +49,29 @@ public final class GameLogSettings {
 
     public String anonPlayerId() {
         return anonPlayerId;
+    }
+
+    Path outputPath(Path defaultOutput) {
+        if (outputFolder.isEmpty()) return defaultOutput;
+        try {
+            Path path = Path.of(outputFolder);
+            if (path.isAbsolute() && Files.isDirectory(path) && Files.isReadable(path) && Files.isWritable(path)) return path;
+        } catch (RuntimeException invalid) {
+            // A path saved on a different system may not parse here.
+        }
+        return defaultOutput;
+    }
+
+    static GameLogSettings saveOutput(Path folder) throws IOException {
+        Path absolute = folder.toRealPath();
+        if (!Files.isDirectory(absolute)) {
+            throw new IOException("Invalid Game Log folder");
+        }
+        Files.delete(Files.createTempFile(absolute, ".game-log-", ".tmp"));
+        Path path = defaultPath();
+        GameLogSettings current = load(path);
+        return write(path, new GameLogSettings(current.prompted, current.saveLogs, current.autoUpload,
+                current.anonPlayerId, absolute.toString()));
     }
 
     public static Path defaultPath() {
@@ -74,7 +103,7 @@ public final class GameLogSettings {
             boolean autoUpload = node.path("autoUpload").asBoolean(false);
             boolean saveLogs = autoUpload || node.path("saveLogs").asBoolean(false);
             String rawId = node.path("anonPlayerId").asText("");
-            return new GameLogSettings(prompted, saveLogs, autoUpload, rawId);
+            return new GameLogSettings(prompted, saveLogs, autoUpload, rawId, node.path("outputFolder").asText(""));
         } catch (IOException | RuntimeException unreadable) {
             return defaults();
         }
@@ -91,7 +120,10 @@ public final class GameLogSettings {
             boolean saveLogs,
             boolean autoUpload,
             String anonPlayerId) throws IOException {
-        GameLogSettings updated = new GameLogSettings(prompted, saveLogs, autoUpload, anonPlayerId);
+        return write(path, new GameLogSettings(prompted, saveLogs, autoUpload, anonPlayerId, load(path).outputFolder));
+    }
+
+    private static GameLogSettings write(Path path, GameLogSettings updated) throws IOException {
         Path parent = path.toAbsolutePath().getParent();
         if (parent != null) {
             Files.createDirectories(parent);
@@ -101,6 +133,7 @@ public final class GameLogSettings {
                 .put("saveLogs", updated.saveLogs)
                 .put("autoUpload", updated.autoUpload)
                 .put("anonPlayerId", updated.anonPlayerId);
+        if (!updated.outputFolder.isEmpty()) node.put("outputFolder", updated.outputFolder);
         byte[] bytes = (node.toPrettyString() + "\n").getBytes(StandardCharsets.UTF_8);
         Path tmp = Files.createTempFile(parent, ".settings-", ".tmp");
         try {

@@ -41,7 +41,9 @@ public final class BotDecisionLog {
             String botType,
             boolean fallback,
             String reason,
-            String summary) {}
+            String summary,
+            String decider,
+            int turn) {}
 
     public record DrainResult(List<Entry> entries, long cursor) {}
 
@@ -56,13 +58,34 @@ public final class BotDecisionLog {
             boolean fallback,
             String reason,
             String summary) {
+        record(game, round, phase, entityId, botType, fallback, reason, summary, "", -1);
+    }
+
+    static void order(Game game, int entityId, String botType, String decider, boolean fallback, String reason, String summary) {
+        try {
+            record(game, game.getCurrentRound(), game.getPhase().name(), entityId, botType, fallback,
+                  reason, summary, decider, BlindFire.active(game) && game.getEntity(entityId) != null
+                        ? BlindFire.remaining(game, game.getEntity(entityId).getOwnerId()) : game.getTurnIndex());
+        } catch (Throwable ignored) { /* Recording must never disturb play. */ }
+    }
+
+    // The turn is read now. A volley of simultaneous fire is stored when the phase is resolved.
+    private static void record(Game game, int round, String phase, int entityId, String botType,
+          boolean fallback, String reason, String summary, String decider, int turn) {
         try {
             UUID match = GameLogEvents.key(game);
+            BlindFire.after(game, () -> store(match, round, phase, entityId, botType, fallback, reason, summary, decider, turn));
+        } catch (Throwable ignored) { /* Recording must never disturb play. */ }
+    }
+
+    private static void store(UUID match, int round, String phase, int entityId, String botType,
+          boolean fallback, String reason, String summary, String decider, int turn) {
+        try {
             synchronized (LOCK) {
                 if (!recording.containsKey(match) && !Boolean.getBoolean("megamek.bots.diagnostics")) return;
                 Entry stored = new Entry(nextSeq++, round, sanitize(phase, 40), entityId,
                         sanitize(botType, 40), fallback, sanitize(reason, MAX_REASON_LEN),
-                        sanitize(summary, MAX_SUMMARY_LEN));
+                        sanitize(summary, MAX_SUMMARY_LEN), decider, turn);
                 int index = (head + size) % CAPACITY;
                 matches[index] = match;
                 if (size == CAPACITY) {

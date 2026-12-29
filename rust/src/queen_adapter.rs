@@ -177,7 +177,7 @@ fn spatial(s: &PublicState, seed: u64) -> (MoveCandidate, Vec<(usize, f64)>) {
     for &id in &m.finalists {
         fast::project(s, &m.legal[id], &mut buf, &cfg);
         projected.mechs.clone_from(&buf.roll_mechs);
-        let v = evaluator::evaluate_after_moves(&projected, s.team(), seed, 32);
+        let v = evaluator::evaluate_after_moves(&mut projected, s.team(), seed, 32);
         assert!(v.is_finite());
         scores.push((id, v));
     }

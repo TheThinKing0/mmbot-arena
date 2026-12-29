@@ -1,0 +1,133 @@
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -1725,6 +1725,34 @@
+         }
+     }
+ 
++    // Core p.204. Store counts, never references to slots. Old saves and games without
++    // a pending replot have no field in XML. A server manager does not survive a reload.
++    private Map<Integer, Map<Integer, Integer>> heldBoosterCriticalSlots;
++
++    public void holdBoosterHits(int unitId, int location, int hits) {
++        if (heldBoosterCriticalSlots == null) {
++            heldBoosterCriticalSlots = new HashMap<>();
++        }
++        heldBoosterCriticalSlots.computeIfAbsent(unitId, id -> new HashMap<>())
++              .merge(location, hits, Integer::sum);
++    }
++
++    public List<Integer> unitsWithHeldBoosterHits() {
++        return heldBoosterCriticalSlots == null ? List.of() : new ArrayList<>(heldBoosterCriticalSlots.keySet());
++    }
++
++    /** Consume once, before resolving any damage that might itself end the movement. */
++    public Map<Integer, Integer> takeBoosterHits(int unitId) {
++        if (heldBoosterCriticalSlots == null) {
++            return null;
++        }
++        Map<Integer, Integer> hits = heldBoosterCriticalSlots.remove(unitId);
++        if (heldBoosterCriticalSlots.isEmpty()) {
++            heldBoosterCriticalSlots = null;
++        }
++        return hits;
++    }
++
+     /** Fixes the line for all attacks between the two units for the rest of the turn (Core p.56) */
+     public synchronized void chooseSightLine(SplitSightLine open, List<Coords> hexes) {
+         if (!open.accepts(hexes) || (open.round() != getRoundCount())
+@@ -1756,6 +1784,7 @@
+     @Override
+     public synchronized void reset() {
+         super.reset();
++        heldBoosterCriticalSlots = null;
+         sightLines = null;
+         uuid = UUID.randomUUID();
+         buildingSightSeed = uuid.hashCode();
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -7005,9 +7005,6 @@
+         return false;
+     }
+ 
+-    /** Critical hits of a failed booster held until the end of the movement, counted by unit id and location */
+-    private Map<Integer, Map<Integer, Integer>> heldBoosterCriticalSlots = new HashMap<>();
+-
+     /**
+      * Holds a failed booster's critical hits until the end of the movement and gives the unit a new plot. Core p.204
+      *
+@@ -7017,20 +7014,14 @@
+         if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().isFailedMPBoosterWithoutBonus()) {
+             return false;
+         }
+-        if (heldBoosterCriticalSlots == null) {
+-            heldBoosterCriticalSlots = new HashMap<>();
+-        }
+-        Map<Integer, Integer> held = heldBoosterCriticalSlots.computeIfAbsent(entity.getId(),
+-              id -> new HashMap<>());
+-        crits.forEach((loc, slots) -> held.merge(loc, slots.size(), Integer::sum));
++        crits.forEach((loc, slots) -> game.holdBoosterHits(entity.getId(), loc, slots.size()));
+         md.clear();
+         return true;
+     }
+ 
+     /** Applies the held critical hits and resolves any Piloting Skill Roll they cause. Core p.204 */
+     void applyHeldBoosterCriticalSlots(Entity entity) {
+-        Map<Integer, Integer> held = (heldBoosterCriticalSlots == null) ? null
+-              : heldBoosterCriticalSlots.remove(entity.getId());
++        Map<Integer, Integer> held = game.takeBoosterHits(entity.getId());
+         if (held == null) {
+             return;
+         }
+@@ -7132,13 +7123,10 @@
+      * out.
+      */
+     void applyAllHeldBoosterCriticalSlots() {
+-        if ((heldBoosterCriticalSlots == null) || heldBoosterCriticalSlots.isEmpty()) {
+-            return;
+-        }
+-        for (Integer entityId : new ArrayList<>(heldBoosterCriticalSlots.keySet())) {
++        for (Integer entityId : game.unitsWithHeldBoosterHits()) {
+             Entity entity = game.getEntity(entityId);
+             if (entity == null) {
+-                heldBoosterCriticalSlots.remove(entityId);
++                game.takeBoosterHits(entityId);
+             } else {
+                 applyHeldBoosterCriticalSlots(entity);
+             }
+--- a/megamek/unittests/megamek/server/totalWarfare/FailedMPBoosterTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/FailedMPBoosterTest.java
+@@ -59,6 +59,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.RulesManager;
+ import megamek.common.units.Entity;
++import megamek.common.util.SerializationHelper;
+ import megamek.testUtilities.MMTestUtilities;
+ import megamek.utils.BoardLoader;
+ import org.junit.jupiter.api.AfterEach;
+@@ -251,4 +252,26 @@
+         assertTrue(damagedSlots() > 0, "Total Warfare control: the critical hits at once");
+         assertTrue(new Coords(0, 3).equals(mek.getPosition()), "Total Warfare control: the 8 hexes at MASC speed");
+     }
++
++    @Test
++    void coreHeldHitsSurviveSavingBeforeTheNewPlot() {
++        place(OptionsConstants.RULES_CORE, false);
++        assertFalse(SerializationHelper.getSaveGameXStream().toXML(game).contains("heldBoosterCriticalSlots"));
++        runWithFailedMASC();
++        int id = mek.getId();
++        String xml = SerializationHelper.getSaveGameXStream().toXML(game);
++        game = (Game) SerializationHelper.getLoadSaveGameXStream().fromXML(xml);
++        gameManager = new OfflineGameManager();
++        gameManager.setGame(game);
++        mek = game.getEntity(id);
++        assertTrue(mek.isMASCFailed());
++        assertTrue(damagedSlots() == 0);
++        assertFalse(forwards(7).isMoveLegal());
++        new MovePathHandler(gameManager, mek, forwards(6), null).processMovement();
++        int after = damagedSlots();
++        assertTrue(after > 0, "Core p.204: the failed roll still causes hits on the new plot");
++        gameManager.applyAllHeldBoosterCriticalSlots();
++        assertTrue(after == damagedSlots());
++        assertFalse(SerializationHelper.getSaveGameXStream().toXML(game).contains("heldBoosterCriticalSlots"));
++    }
+ }

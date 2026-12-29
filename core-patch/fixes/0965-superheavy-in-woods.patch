@@ -1,0 +1,70 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3387,6 +3387,11 @@
+         return smoke;
+     }
+ 
++    /** The level that a target reaches in its hex, for the modifiers of woods, jungle and smoke. */
++    private static int topInTerrain(Entity target) {
++        return target.getElevation() + Game.rulesManager.getRulesTarget().getHeightInTerrain(target) + 1;
++    }
++
+     /**
+      * The smoke part of the target terrain modifier (0, 1 or 2), after the cap it shares with woods. Core p.124
+      *
+@@ -3405,7 +3410,7 @@
+         if (entityTarget == null) {
+             return 0;
+         }
+-        int height = entityTarget.relHeight() + 1;
++        int height = topInTerrain(entityTarget);
+         int smoke = (height > 2) ? Terrain.LEVEL_NONE : smokeLevelForSight(hex);
+         int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, entityTarget.getPosition(),
+               entityTarget.getBoardId());
+@@ -3421,7 +3426,7 @@
+             return 0;
+         }
+         boolean hasWoods = hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE);
+-        boolean isAboveWoods = (entityTarget.relHeight() + 1 > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
++        boolean isAboveWoods = (topInTerrain(entityTarget) > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
+               || entityTarget.isAirborne()
+               || !hasWoods;
+         int woodsLevel = Math.max(hex.terrainLevel(Terrains.WOODS), hex.terrainLevel(Terrains.JUNGLE));
+@@ -3512,7 +3517,7 @@
+         // Standard meks should not benefit from 1 level high woods
+ 
+         boolean isAboveWoods = (entityTarget == null)
+-              || (entityTarget.relHeight() + 1 > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
++              || (topInTerrain(entityTarget) > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
+               || entityTarget.isAirborne()
+               || !hasWoods;
+         boolean isAboveStructures = (entityTarget != null) &&
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -255,6 +255,11 @@
+      */
+     public int getSecondaryTargetModifier() {return 1;}
+ 
++    /** The target's height above its base for the modifiers of the woods, jungle or smoke it stands in. */
++    public int getHeightInTerrain(Entity target) {
++        return target.height();
++    }
++
+     /** Whether a rear-mounted weapon may fire from a location behind a raised shield (Core p.195). */
+     public boolean isRearWeaponFreeOfRaisedShield() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -131,6 +131,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Three levels tall, a superheavy still has the modifier of terrain two levels tall. Core p.240 */
++    @Override
++    public int getHeightInTerrain(Entity target) {
++        return (target instanceof Mek mek) && mek.isSuperHeavy() ? Math.min(1, mek.height()) : super.getHeightInTerrain(target);
++    }
++
+     /**
+      * {@inheritDoc}
+      * Secondary arcs are +1. Core p.64

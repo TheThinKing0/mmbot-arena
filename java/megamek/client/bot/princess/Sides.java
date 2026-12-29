@@ -25,6 +25,7 @@ final class Sides {
 
     /** Two players on two teams. The programs work the turn order of such a game out themselves. */
     static boolean two(Game g) {
+        if (MixedUnits.active(g)) return false;
         // A player whose last unit is gone may only watch from then on, but the game stays what it was.
         var players = new LinkedHashSet<Player>(WirePhase.seats(g));
         g.getEntitiesVector().forEach(u -> players.add(u.getOwner()));
@@ -55,6 +56,7 @@ final class Sides {
     /** The players of this phase's turns in order, and the number of the present turn, without the turns of ejected crews. */
     record Turns(List<Integer> players, int index) {
         static Turns of(Game g) {
+            if (MixedUnits.active(g)) return MixedUnits.turns(g);
             var players = new ArrayList<Integer>();
             g.getTurnsList().forEach(t -> players.add(t.playerId()));
             int index = g.getTurnIndex();
@@ -76,7 +78,7 @@ final class Sides {
 
     /** The units on the bot's side that another player moves. */
     static String allies(Game g, Entity own, Collection<Entity> units) {
-        var ids = units.stream().filter(u -> u instanceof Mek && u.getOwnerId() != own.getOwnerId() && !own.isEnemyOf(u))
+        var ids = units.stream().filter(u -> MixedUnits.roster(u) && !own.isEnemyOf(u) && (u.getOwnerId() != own.getOwnerId() || Guests.is(u)))
               .map(Entity::getId).toList();
         return two(g) || ids.isEmpty() ? "" : row("ALLY", ids);
     }
@@ -92,14 +94,19 @@ final class Sides {
 
     /** The side that took the phase's first turn counts as the one that lost the initiative. */
     static int first(Game g, Entity own) {
-        return of(g, g.getTurnsList().getFirst().playerId(), own);
+        var turns = g.getTurnsList();
+        if (MixedUnits.active(g)) {
+            for (var turn : turns) if (!MixedTurns.special(turn)) return of(g, turn.playerId(), own);
+            throw new IllegalArgumentException("no ordinary movement turn");
+        }
+        return of(g, turns.getFirst().playerId(), own);
     }
 
     /** MOVECTX and SEAT rows. */
     static String movement(Game g, Entity own) {
         var turn = g.getTurn();
-        var ids = g.getEntitiesVector().stream().filter(e -> e == own || e instanceof Mek && e.getOwnerId() == own.getOwnerId()
-                    && !e.isDone() && !e.isOffBoard() && !e.isImmobile() && turn.isValid(e.getOwnerId(), e, g)
+        var ids = g.getEntitiesVector().stream().filter(e -> e == own || MixedUnits.commanded(e) && e.getOwnerId() == own.getOwnerId()
+                    && MixedTurns.available(g, e) && !e.isDone() && !e.isOffBoard() && !e.isImmobile() && turn.isValid(e.getOwnerId(), e, g)
                     && (BotWire.waiting(g, e) || e.isDeployed() && e.getPosition() != null))
               .map(Entity::getId).sorted().toList();
         return "MOVECTX\t0\t" + first(g, own) + "\n" + seat(g, ids);
@@ -107,7 +114,7 @@ final class Sides {
 
     /** A Mek that is done may have had a turn in this attack phase. One that is shut down or whose MechWarrior is unconscious gets none. */
     static boolean tookTurn(Game g, Entity unit) {
-        return unit instanceof Mek && unit.isDone() && unit.isEligibleFor(g.getPhase()) && !unit.isShutDown() && !unit.getCrew().isUnconscious();
+        return MixedUnits.roster(unit) && unit.isDone() && unit.isEligibleFor(g.getPhase()) && !unit.isShutDown() && !unit.getCrew().isUnconscious();
     }
 
     /**
@@ -115,10 +122,10 @@ final class Sides {
      * server does not say which unit took such a turn, only which player; any unit of that player that is done will do.
      */
     static List<int[]> holds(Game g, Entity own) {
-        var actions = Collections.list(g.getActions());
+        var actions = MixedUnits.ordinaryActions(g);
         var declared = new LinkedHashMap<Integer, Integer>();
         for (int k = 0; k < actions.size(); k++) {
-            if (g.getEntity(actions.get(k).getEntityId()) instanceof Mek unit) declared.putIfAbsent(unit.getId(), k);
+            if (g.getEntity(actions.get(k).getEntityId()) instanceof Mek unit && MixedUnits.roster(unit)) declared.putIfAbsent(unit.getId(), k);
         }
         var idle = new HashMap<Integer, Iterator<Integer>>();
         var turns = Turns.of(g);

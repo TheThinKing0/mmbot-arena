@@ -1,0 +1,1315 @@
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -4580,6 +4580,9 @@
+ PlanetaryConditionsDialog.labGrav=Gravity (g)
+ PlanetaryConditionsDialog.labLight=Light
+ PlanetaryConditionsDialog.labTemp=Temperature (deg C)
++PlanetaryConditionsDialog.temperatureNormal=Normal
++PlanetaryConditionsDialog.temperatureCold=Cold {0}
++PlanetaryConditionsDialog.temperatureHeat=Heat {0}
+ PlanetaryConditionsDialog.labWeather=Weather
+ PlanetaryConditionsDialog.labWind=Wind
+ PlanetaryConditionsDialog.labMinWind=between
+--- a/megamek/src/megamek/client/ui/dialogs/clientDialogs/PlanetaryConditionsDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/clientDialogs/PlanetaryConditionsDialog.java
+@@ -50,7 +50,10 @@
+ import java.io.File;
+ import javax.swing.*;
+ import javax.swing.border.EmptyBorder;
+-
++import javax.swing.event.DocumentEvent;
++import javax.swing.event.DocumentListener;
++
++import megamek.common.rules.core.CoreWeather;
+ import megamek.client.ui.Messages;
+ import megamek.client.ui.buttons.DialogButton;
+ import megamek.client.ui.clientGUI.CancelAction;
+@@ -152,6 +155,8 @@
+     private final JCheckBox chkShiftWindStr = new JCheckBox();
+     private final JTextField fldTemp = new JTextField(4);
+     private final JLabel labTemp = new TipLabel(Messages.getString(PCD + "labTemp"), SwingConstants.RIGHT);
++    /** Core pp.120-121: the level that the temperature stands for. */
++    private final JLabel labTempLevel = new JLabel();
+     private final JTextField fldGrav = new JTextField(4);
+     private final JLabel labGrav = new TipLabel(Messages.getString(PCD + "labGrav"), SwingConstants.RIGHT);
+     private final JLabel labEMI = new JLabel(Messages.getString(PCD + "EMI"), SwingConstants.RIGHT);
+@@ -207,7 +212,31 @@
+         Content panContent = new Content(new GridLayout(7, 2, 10, 5));
+         result.add(panContent);
+         panContent.add(labTemp);
+-        panContent.add(fldTemp);
++        JPanel temperature = new JPanel(new BorderLayout(8, 0));
++        temperature.setOpaque(false);
++        temperature.add(fldTemp, BorderLayout.CENTER);
++        temperature.add(labTempLevel, BorderLayout.LINE_END);
++        labTempLevel.setText(temperatureLevel(-3)); // room for the longest text
++        labTempLevel.setPreferredSize(labTempLevel.getPreferredSize());
++        labTempLevel.setVisible(CoreWeather.enabled());
++        panContent.add(temperature);
++        fldTemp.getDocument().addDocumentListener(new DocumentListener() {
++            @Override
++            public void insertUpdate(DocumentEvent e) {
++                refreshTemperatureLevel();
++            }
++
++            @Override
++            public void removeUpdate(DocumentEvent e) {
++                refreshTemperatureLevel();
++            }
++
++            @Override
++            public void changedUpdate(DocumentEvent e) {
++                refreshTemperatureLevel();
++            }
++        });
++        comWeather.addActionListener(e -> refreshTemperatureLevel());
+         panContent.add(labGrav);
+         panContent.add(fldGrav);
+         panContent.add(labLight);
+@@ -221,6 +250,20 @@
+         panContent.add(labTerrainAffected);
+         panContent.add(chkTerrainAffected);
+         return result;
++    }
++
++    private void refreshTemperatureLevel() {
++        Weather weather = comWeather.getItemAt(comWeather.getSelectedIndex());
++        // An empty or half-typed field counts as setConditions reads it.
++        labTempLevel.setText(temperatureLevel(CoreWeather.level(weather, StringUtil.toInt(fldTemp.getText(), 25))));
++    }
++
++    /** "Normal", "Cold 1" to "Cold 3" or "Heat 1" to "Heat 3" */
++    static String temperatureLevel(int level) {
++        if (level == 0) {
++            return Messages.getString(PCD + "temperatureNormal");
++        }
++        return Messages.getString(PCD + (level < 0 ? "temperatureCold" : "temperatureHeat"), Math.abs(level));
+     }
+ 
+     private JPanel weatherSection() {
+@@ -385,12 +428,12 @@
+         }
+ 
+         // The following temperature checks are not exactly what the rules demand, but see the comment above.
+-        if (weather.isLightSnowOrSleetOrLightHailOrHeavyHail() && (temp > -40)) {
++        if (!CoreWeather.snow(weather) && weather.isLightSnowOrSleetOrLightHailOrHeavyHail() && (temp > -40)) {
+             tempTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.lightSnowTemp"));
+             weatherTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.lightSnowTemp"));
+         }
+ 
+-        if (weather.isModerateSnowOrHeavySnowOrSnowFlurries() && (temp > -50)) {
++        if (!CoreWeather.snow(weather) && weather.isModerateSnowOrHeavySnowOrSnowFlurries() && (temp > -50)) {
+             tempTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.modSnowTemp"));
+             weatherTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.modSnowTemp"));
+         }
+@@ -462,7 +505,7 @@
+             // There is no air in a vacuum for a taint to be carried in.
+             comAtmosphericTaint.setSelectedItem(AtmosphericTaint.BREATHABLE);
+         }
+-        if (weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm()) {
++        if ((weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm() && !CoreWeather.precipitation(weather))) {
+             chkShiftWindStr.setSelected(false);
+             switch (weather) {
+                 case LIGHTNING_STORM:
+@@ -482,14 +525,14 @@
+         comFog.setEnabled(isDense);
+         labAtmosphericTaint.setEnabled(!isVacuum);
+         comAtmosphericTaint.setEnabled(!isVacuum);
+-        labWind.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
+-        comWind.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
++        labWind.setEnabled(!isVacuum && !(weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm() && !CoreWeather.precipitation(weather)));
++        comWind.setEnabled(!isVacuum && !(weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm() && !CoreWeather.precipitation(weather)));
+         labBlowingSands.setEnabled(!isVacuum);
+         chkBlowingSands.setEnabled(!isVacuum);
+         labShiftWindDir.setEnabled(!isVacuum);
+         chkShiftWindDir.setEnabled(!isVacuum);
+-        labShiftWindStr.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
+-        chkShiftWindStr.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
++        labShiftWindStr.setEnabled(!isVacuum && !(weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm() && !CoreWeather.precipitation(weather)));
++        chkShiftWindStr.setEnabled(!isVacuum && !(weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm() && !CoreWeather.precipitation(weather)));
+         comWindDirection.setEnabled(!isVacuum);
+         labWindDirection.setEnabled(!isVacuum);
+         refreshWindShift();
+@@ -497,6 +540,9 @@
+ 
+     /** Sets the temperature to at most -40, -50 or -60 for snow conditions. */
+     private void adaptTemperature() {
++        if (CoreWeather.snow(comWeather.getItemAt(comWeather.getSelectedIndex()))) {
++            return;
++        }
+         Weather weather = comWeather.getItemAt(comWeather.getSelectedIndex());
+         int maxTemp = switch (weather) {
+             case LIGHT_SNOW, SLEET, LIGHT_HAIL, HEAVY_HAIL -> -40;
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
+@@ -96,2 +96,3 @@
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.units.*;
+@@ -957,4 +958,5 @@
++        boolean coreHeat = (game != null) && (en instanceof Mek) && CoreWeather.enabled();
++        int outside = en.heatFromExternal;
+         int currentHeatBuildup = (en.heat // heat from last round
+               + en.getEngineCritHeat() // heat engine crits will add
+-              + Math.min(max_ext_heat, en.heatFromExternal) // heat from external sources
+               + en.heatFromMagma
+@@ -966,3 +968,7 @@
+             if (en.infernos.isStillBurning()) { // hit with inferno ammo
+-                currentHeatBuildup += en.infernos.getHeat();
++                if (coreHeat) {
++                    outside += en.infernos.getHeat();
++                } else {
++                    currentHeatBuildup += en.infernos.getHeat();
++                }
+             }
+@@ -970,3 +976,7 @@
+             // extreme temperatures.
+-            if ((game != null) && (game.getPlanetaryConditions().getTemperature() > 0)) {
++            if (coreHeat) {
++                int climate = 2 * CoreWeather.level(game, en);
++                outside += Math.max(0, climate);
++                currentHeatBuildup += Math.min(0, climate);
++            } else if ((game != null) && (game.getPlanetaryConditions().getTemperature() > 0)) {
+                 int buildup = game.getPlanetaryConditions().getTemperatureDifference(50, -30);
+@@ -982,3 +992,8 @@
+                 if (hex.containsTerrain(Terrains.FIRE) && (hex.getFireTurn() > 0)) {
+-                    currentHeatBuildup += Game.rulesManager.getRulesArmor().reduceNonLocationHeat(en, 5);
++                    int fire = Game.rulesManager.getRulesArmor().reduceNonLocationHeat(en, 5);
++                    if (coreHeat) {
++                        outside += fire;
++                    } else {
++                        currentHeatBuildup += fire;
++                    }
+                 }
+@@ -995,1 +1010,2 @@
++        currentHeatBuildup += Math.min(coreHeat ? 15 : max_ext_heat, outside);
+         if ((((en instanceof Mek) || (en instanceof Aero)) && en.isStealthActive())
+--- a/megamek/src/megamek/common/actions/compute/ComputeEnvironmentalToHitMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeEnvironmentalToHitMods.java
+@@ -32,6 +32,7 @@
+  */
+ package megamek.common.actions.compute;
+ 
++import megamek.common.rules.core.CoreWeather;
+ import megamek.client.ui.Messages;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.AbstractAttackAction;
+@@ -90,7 +91,9 @@
+             }
+ 
+             // wind mods, TO:AR p.59
+-            if (conditions.getWind().isModerateGale()) {
++            if (CoreWeather.windy(conditions)) {
++                // Core p.121 applies Wind to piloting and falls, never to weapon fire.
++            } else if (conditions.getWind().isModerateGale()) {
+                 if (isMissile) {
+                     weatherToHitMods.addModifier(1, conditions.getWind().toString());
+                 }
+@@ -123,7 +126,7 @@
+             }
+ 
+             // fog mods
+-            if (!isLowVisibilityFlat && isEnergy && conditions.getFog().isFogHeavy()) {
++            if (!CoreWeather.windy(conditions) && !isLowVisibilityFlat && isEnergy && conditions.getFog().isFogHeavy()) {
+                 weatherToHitMods.addModifier(1, Messages.getString("WeaponAttackAction.HeavyFog"));
+             }
+ 
+--- a/megamek/src/megamek/common/board/postprocess/TWBoardTransformer.java
++++ b/megamek/src/megamek/common/board/postprocess/TWBoardTransformer.java
+@@ -34,6 +34,7 @@
+ 
+ package megamek.common.board.postprocess;
+ 
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.Configuration;
+ import megamek.common.board.Board;
+ import megamek.common.loaders.MapSettings;
+@@ -97,7 +98,7 @@
+     }
+ 
+     private static void setupPlanetaryConditions(PlanetaryConditions planetaryConditions, Board newBoard) {
+-        if (planetaryConditions.isTerrainAffected()) {
++        if (!CoreWeather.setup(planetaryConditions, newBoard) && planetaryConditions.isTerrainAffected()) {
+             BoardUtilities.addWeatherConditions(newBoard, planetaryConditions.getWeather(),
+                   planetaryConditions.getWind());
+         }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -40,6 +40,7 @@
+ import java.util.*;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.MMConstants;
+ import megamek.common.CoreBipedBuildings;
+ import megamek.common.EntryRules;
+@@ -3430,7 +3431,7 @@
+      */
+     private static int targetSmokeModifier(Game game, Hex hex, @Nullable Entity entityTarget,
+           boolean underwaterWeapon) {
+-        if (entityTarget == null) {
++        if ((entityTarget == null) || CoreWeather.windy(game.getPlanetaryConditions())) {
+             return 0;
+         }
+         int height = topInTerrain(entityTarget);
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -64,6 +64,7 @@
+     /** Core pp.124, 136: the levels of light smoke above the ground of a burning building hex, or 0 */
+     public static int fireSmokeLevels(Game game, Hex hex, @Nullable Coords coords, int boardId) {
+         if (!hex.containsTerrain(Terrains.FIRE)
++              || megamek.common.rules.core.CoreWeather.windy(game.getPlanetaryConditions())
+               || !isStructure(game, coords, boardId)) {
+             return 0;
+         }
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -39,6 +39,7 @@
+ import java.util.Map;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.client.ui.Messages;
+ import megamek.common.board.Board;
+ import megamek.common.board.BoardHelper;
+@@ -1813,7 +1814,9 @@
+             int foliageElev = Terrains.getTerrainElevation(Terrains.FOLIAGE_ELEV,
+                   hex.terrainLevel(Terrains.FOLIAGE_ELEV),
+                   false);
+-            int smokeLevel = Compute.smokeLevelForSight(hex);
++            // Core p.121: no smoke in Wind
++            int smokeLevel = CoreWeather.windy(game.getPlanetaryConditions())
++                  ? Terrain.LEVEL_NONE : Compute.smokeLevelForSight(hex);
+             int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, coords, ai.boardId);
+             if (fireSmokeLevels > 0) {
+                 smokeLevel = CoreBuildingAttacks.addLightSmoke(smokeLevel);
+--- a/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
++++ b/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
+@@ -43,6 +43,7 @@
+ 
+ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.Messages;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Board;
+@@ -339,6 +340,9 @@
+      * to-hit penalty for weather
+      */
+     public int getWeatherHitPenalty(Entity en) {
++        if (CoreWeather.precipitation(weather)) {
++            return 0; // Core p.121 names no modifier for attacks, whoever makes them
++        }
+         if (getWeather().isLightRainOrLightSnow() && en.isConventionalInfantry()) {
+             return 1;
+         } else if (getWeather().isModerateRainOrHeavyRainOrGustingRainOrModerateSnowOrSnowFlurriesOrHeavySnowOrSleetOrLightningStorm()) {
+@@ -375,6 +379,9 @@
+      * piloting penalty for wind
+      */
+     public int getWindPilotPenalty(Entity en) {
++        if (en instanceof Mek && CoreWeather.windy(this)) {
++            return 1; // not inside a building: Entity.addConditionBonuses
++        }
+         int penalty = 0;
+ 
+         switch (wind) {
+@@ -1059,6 +1066,9 @@
+     }
+ 
+     public static int setTempFromWeather(Weather weather, int temperature) {
++        if (CoreWeather.snow(weather)) {
++            return temperature;
++        }
+         return switch (weather) {
+             case SLEET, LIGHT_SNOW, LIGHT_HAIL, HEAVY_HAIL -> -40;
+             case MOD_SNOW, SNOW_FLURRIES, HEAVY_SNOW -> -50;
+@@ -1072,6 +1082,9 @@
+     }
+ 
+     public static Wind setWindFromWeather(Weather weather, Wind wind) {
++        if (CoreWeather.precipitation(weather)) {
++            return wind;
++        }
+         return switch (weather) {
+             case ICE_STORM, SNOW_FLURRIES, LIGHTNING_STORM -> Wind.MOD_GALE;
+             case GUSTING_RAIN -> Wind.STRONG_GALE;
+--- /dev/null
++++ b/megamek/src/megamek/common/rules/core/CoreWeather.java
+@@ -0,0 +1,173 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import megamek.common.Hex;
++import megamek.common.board.Board;
++import megamek.common.compute.Compute;
++import megamek.common.game.Game;
++import megamek.common.planetaryConditions.Fog;
++import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.planetaryConditions.Weather;
++import megamek.common.planetaryConditions.Wind;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++
++/** Core pp.120-125. Unmapped host-only presets retain their own rules. */
++public final class CoreWeather {
++    /** On for every game under the Core rules. BOT_CORE_WEATHER=0 replays games from before it. */
++    private static final boolean REQUESTED = !"0".equals(System.getenv("BOT_CORE_WEATHER"));
++
++    private CoreWeather() {
++    }
++
++    public static boolean enabled() {
++        return REQUESTED && Game.rulesManager instanceof CoreRulesManager;
++    }
++
++    public static boolean rain(Weather w) {
++        return enabled() && (w.isLightRain() || w.isModerateRain() || w.isHeavyRainOrDownpour() || w.isGustingRain());
++    }
++
++    public static boolean snow(Weather w) {
++        return enabled() && (w.isLightSnow() || w.isModerateSnow() || w.isHeavySnow() || w.isSnowFlurries());
++    }
++
++    public static boolean precipitation(Weather w) {
++        return rain(w) || snow(w);
++    }
++
++    public static boolean windy(PlanetaryConditions sky) {
++        return enabled() && (sky != null) && (sky.getWind().isLightGaleOrModerateGale() || sky.getWind().isStrongGaleOrStorm());
++    }
++
++    public static boolean outdoorWind(Game game, Entity unit) {
++        return enabled() && game != null && unit instanceof Mek && !unit.isSpaceborne() && windy(game.getPlanetaryConditions())
++              && !Compute.isInBuilding(game, unit);
++    }
++
++    /** First ten degrees, or fraction, beyond the existing normal band is level one. */
++    public static int level(PlanetaryConditions sky) {
++        return level(sky.getWeather(), sky.getTemperature());
++    }
++
++    /** Less than 0 for Extreme Cold, more for Extreme Heat. */
++    public static int level(Weather weather, int degrees) {
++        if (!enabled() || rain(weather)) {
++            return 0;
++        }
++        if (degrees < -30) {
++            return -Math.min(3, (-30 - degrees + 9) / 10);
++        }
++        return ((degrees > 50) && !snow(weather)) ? Math.min(3, (degrees - 50 + 9) / 10) : 0;
++    }
++
++    public static int level(Game game, Entity unit) {
++        return enabled() && unit instanceof Mek && !unit.isSpaceborne() ? level(game.getPlanetaryConditions()) : 0;
++    }
++
++    /** Core level, Wind, precipitation. The board already carries mud, snow and ice. */
++    public static int[] effects(PlanetaryConditions sky) {
++        if (!enabled()) {
++            return new int[0];
++        }
++        return new int[] { level(sky), windy(sky) ? 1 : 0, precipitation(sky.getWeather()) ? 1 : 0 };
++    }
++
++    public static int lifeSupport(int level, int heat, boolean torso, int normal) {
++        if (level < 0 && !torso) {
++            int prevented = heat >= 21 ? 3 : heat >= 11 ? 2 : heat >= 5 ? 1 : 0;
++            return Math.max(0, -level - prevented);
++        }
++        return normal > 0 ? normal + Math.max(0, level) : 0;
++    }
++
++    /** Called once on a fresh board, never on a loaded save. Return false for host weather. */
++    public static boolean setup(PlanetaryConditions sky, Board board) {
++        if (!enabled() || !board.isGround()) {
++            return false;
++        }
++        boolean rain = rain(sky.getWeather());
++        boolean snow = snow(sky.getWeather());
++        boolean wind = windy(sky);
++        int level = level(sky);
++        if (!rain && !snow && !wind && level == 0) {
++            return false;
++        }
++        if (wind) {
++            sky.setFog(Fog.FOG_NONE);
++        }
++        for (int y = 0; y < board.getHeight(); y++) {
++            for (int x = 0; x < board.getWidth(); x++) {
++                Hex hex = board.getHex(x, y);
++                if (hex == null) {
++                    continue;
++                }
++                int depth = Math.max(0, hex.terrainLevel(Terrains.WATER));
++                if (wind) {
++                    hex.removeTerrain(Terrains.SMOKE);
++                }
++                if (rain || snow) {
++                    hex.removeTerrain(Terrains.FIRE);
++                }
++                if (rain && depth == 0 && !hex.containsTerrain(Terrains.ROAD)
++                      && !hex.containsTerrain(Terrains.PAVEMENT) && !hex.containsTerrain(Terrains.BUILDING)) {
++                    hex.addTerrain(new Terrain(Terrains.MUD, 1));
++                }
++                if (snow && depth == 0) {
++                    hex.addTerrain(new Terrain(Terrains.SNOW, 1));
++                }
++                if (level < 0 && hex.containsTerrain(Terrains.WATER)) {
++                    hex.addTerrain(new Terrain(Terrains.ICE, 1));
++                } else if (level > 0) {
++                    hex.setLevel(hex.getLevel() - depth);
++                    // A bridge over the dry bed stays where it was.
++                    int deck = hex.terrainLevel(Terrains.BRIDGE_ELEV);
++                    if ((depth > 0) && (deck != Terrain.LEVEL_NONE)) {
++                        hex.addTerrain(new Terrain(Terrains.BRIDGE_ELEV, deck + depth, hex.getTerrain(Terrains.BRIDGE_ELEV).hasExitsSpecified(),
++                              hex.getTerrain(Terrains.BRIDGE_ELEV).getExits()));
++                    }
++                    hex.removeTerrain(Terrains.WATER);
++                    hex.removeTerrain(Terrains.SWAMP);
++                    hex.removeTerrain(Terrains.RAPIDS);
++                    hex.removeTerrain(Terrains.ICE);
++                    hex.removeTerrain(Terrains.BLACK_ICE);
++                    hex.removeTerrain(Terrains.SNOW);
++                }
++            }
++        }
++        return true;
++    }
++}
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -46,6 +46,7 @@
+ 
+ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.MMConstants;
+ import megamek.client.bot.princess.FireControl;
+ import megamek.client.ui.Base64Image;
+@@ -9061,7 +9062,8 @@
+             roll.addModifier(2, "Sprinting");
+         }
+         // check weather conditions for all entities
+-        int weatherMod = conditions.getWeatherPilotPenalty();
++        int weatherMod = CoreWeather.precipitation(conditions.getWeather())
++              ? 0 : conditions.getWeatherPilotPenalty();
+         boolean hasAllWeather = (crew == null) || !hasAbility(OptionsConstants.UNOFFICIAL_ALL_WEATHER);
+         if ((weatherMod != 0) && !isSpaceborne() && hasAllWeather) {
+             roll.addModifier(weatherMod, conditions.getWeather().toString());
+--- a/megamek/src/megamek/server/totalWarfare/CoreBuildingFire.java
++++ b/megamek/src/megamek/server/totalWarfare/CoreBuildingFire.java
+@@ -149,7 +149,7 @@
+     /** Core pp.121, 136 */
+     private static boolean isRaining(Game game) {
+         Weather weather = game.getPlanetaryConditions().getWeather();
+-        return weather.isLightRain() || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
++        return megamek.common.rules.core.CoreWeather.snow(weather) || weather.isLightRain() || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
+               || weather.isGustingRain() || weather.isLightningStorm();
+     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -37,6 +37,7 @@
+ import java.util.List;
+ import java.util.Vector;
+ 
++import megamek.common.rules.core.CoreWeather;
+ import megamek.MMConstants;
+ import megamek.client.ui.clientGUI.GUIPreferences;
+ import megamek.codeUtilities.StringUtility;
+@@ -401,7 +402,13 @@
+             // If a Mek is in extreme Temperatures, add or subtract one
+             // heat per 10 degrees (or fraction of 10 degrees) above or
+             // below 50 or -30 degrees Celsius
+-            adjustHeatExtremeTemp(entity, gameManager.getMainPhaseReport());
++            int climate = CoreWeather.level(getGame(), entity);
++            if (!CoreWeather.enabled()) {
++                adjustHeatExtremeTemp(entity, gameManager.getMainPhaseReport());
++            } else if (climate > 0) {
++                // Core pp.103, 120, 202. Armour stops fire but not the climate.
++                entity.heatFromExternal += 2 * climate;
++            }
+ 
+             // Add +5 Heat if the hex you're in is on fire
+             // and was on fire for the full round.
+@@ -463,7 +470,7 @@
+             // Add heat from external sources to the heat buildup
+             int max_ext_heat = getGame().getOptions().intOption(OptionsConstants.ADVANCED_COMBAT_MAX_EXTERNAL_HEAT);
+             // Check Game Options
+-            if (max_ext_heat < 0) {
++            if (CoreWeather.enabled() || max_ext_heat < 0) {
+                 max_ext_heat = 15; // standard value specified in TW p.159
+             }
+             entity.changeHeatBuildup(Math.min(max_ext_heat, entity.heatFromExternal),
+@@ -498,6 +505,10 @@
+ 
+             // how much heat can we sink?
+             int toSink = entity.getHeatCapacityWithWater() + radicalHSBonus;
++            if (climate < 0) {
++                toSink -= 2 * climate;
++                entity.getHeatBreakdown().addDissipation(-2 * climate, "Extreme cold");
++            }
+             // Record where the dissipation comes from for the heat-report "sinks" tooltip.
+             entity.getHeatBreakdown().addDissipation(entity.getHeatCapacity(), Messages.getString("HeatBreakdown.heatSinks"));
+             int snowDissipation = mek.getSnowDissipation();
+@@ -586,7 +597,7 @@
+                         } else {
+                             // roll for startup
+                             // always the plain Avoid number; the Avoiding Shutdown rule covers only avoiding one
+-                            int startup = HeatShutdownTargets.restart(entity.heat, hotDogMod).getValue();
++                            int startup = HeatShutdownTargets.restart(entity.heat, hotDogMod).getValue() + climate;
+                             Roll diceRoll = Compute.rollD6(2);
+                             report = new Report(5050);
+                             report.subject = entity.getId();
+@@ -792,6 +803,9 @@
+                 if (lifeSupportHeat != null) {
+                     heatLimitDesc = lifeSupportHeat.heatLevel();
+                     damageToCrew = lifeSupportHeat.damageAmount();
++                }
++                damageToCrew = CoreWeather.lifeSupport(climate, entity.heat, torsoMountedCockpit, damageToCrew);
++                if (damageToCrew > 0) {
+                     report = new Report(5070);
+                     report.subject = entity.getId();
+                     report.addDesc(entity);
+@@ -1320,6 +1334,10 @@
+         boolean usesAvoidingShutdown = Game.rulesManager.getRulesHeat().usesAvoidingShutdown(isAvoidingShutdownOptionOn);
+         TargetRoll target = HeatShutdownTargets.shutdownAvoidance(entity.heat, entity.getCrew().getPiloting(),
+               hotDogModifier, usesAvoidingShutdown);
++        int climate = CoreWeather.level(getGame(), entity);
++        if (climate != 0) {
++            target.addModifier(climate, "Extreme temperature");
++        }
+         LOGGER.debug("[HeatShutdown] {} at heat {}: avoid on {} ({}); Avoiding Shutdown option {}, in play {}",
+               entity.getDisplayName(), entity.heat, target.getValue(), target.getDesc(), isAvoidingShutdownOptionOn,
+               usesAvoidingShutdown);
+@@ -1337,7 +1355,7 @@
+               (entity.heat >= 14 ? 2 : 0) +
+               (entity.heat >= 19 ? 2 : 0) +
+               (entity.heat >= 23 ? 2 : 0) +
+-              (entity.heat >= 28 ? 2 : 0)) - hotDogMod;
++              (entity.heat >= 28 ? 2 : 0)) - hotDogMod + CoreWeather.level(getGame(), entity);
+         Roll diceRoll = Compute.rollD6(2);
+         int rollValue = diceRoll.getIntValue();
+         Report report = new Report(5040);
+@@ -1376,7 +1394,7 @@
+               && (!Game.rulesManager.getRulesHeat().isHeatAmmoRollOnlyWithLiveAmmo()
+               || entity.isAero() || entity.getAmmo().stream().anyMatch(bin -> !bin.isHit() && !bin.isOneShotAmmo()
+               && (bin.getHittableShotsLeft() > 0) && bin.getType().isExplosive(bin)))) {
+-            int boom = (4 + (entity.heat >= 23 ? 2 : 0) + (entity.heat >= 28 ? 2 : 0)) - hotDogMod;
++            int boom = (4 + (entity.heat >= 23 ? 2 : 0) + (entity.heat >= 28 ? 2 : 0)) - hotDogMod + CoreWeather.level(getGame(), entity);
+             if (getGame().getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_HEAT)) {
+                 boom += (entity.heat >= 35 ? 2 : 0) + (entity.heat >= 40 ? 2 : 0) + (entity.heat >= 45 ? 2 : 0);
+                 // Last line is a crutch; 45 heat should be no roll
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1707,6 +1707,8 @@
+             if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+                 gameManager.doSkillCheckInPlace(entity, rollTarget);
+             }
++
++            gameManager.checkCoreWindLanding(entity);
+ 
+             // check for prototype JJs
+             rollTarget = entity.checkLandingWithPrototypeJJ(overallMoveType);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -48,6 +48,7 @@
+ import java.util.stream.Collectors;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.client.bot.AIType;
+ import megamek.client.bot.princess.BehaviorSettings;
+ import megamek.client.ui.Messages;
+@@ -7560,6 +7561,9 @@
+      * @param coords the <code>Coords</code> where to deliver
+      */
+     public void deliverMissileSmoke(Coords coords, int smokeType, Vector<Report> vPhaseReport) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         Report r;
+         if (smokeType == SmokeCloud.SMOKE_GREEN) {
+             r = new Report(5184, Report.PUBLIC);
+@@ -7578,6 +7582,9 @@
+     }
+ 
+     public void deliverSmokeGrenade(Coords coords, Vector<Report> vPhaseReport) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         Report r = new Report(5200, Report.PUBLIC);
+         r.indent(2);
+         r.add(coords.getBoardNum());
+@@ -7589,6 +7596,9 @@
+     }
+ 
+     public void deliverSmokeMortar(Coords coords, Vector<Report> vPhaseReport, int duration) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         Report r = new Report(5185, Report.PUBLIC);
+         r.indent(2);
+         r.add(coords.getBoardNum());
+@@ -7600,6 +7610,9 @@
+     }
+ 
+     public void deliverChaffGrenade(Coords coords, Vector<Report> vPhaseReport) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         Report r = new Report(5187, Report.PUBLIC);
+         r.indent(2);
+         r.add(coords.getBoardNum());
+@@ -7616,6 +7629,9 @@
+      * @param coords the <code>Coords</code> where to deliver
+      */
+     public void deliverArtillerySmoke(Coords coords, Vector<Report> vPhaseReport) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         Report r = new Report(5185, Report.PUBLIC);
+         r.indent(2);
+         r.add(coords.getBoardNum());
+@@ -7651,6 +7667,9 @@
+      * @param coords the <code>Coords</code> where to deliver
+      */
+     public void deliverLISmoke(Coords coords, Vector<Report> vPhaseReport) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         Report r = new Report(5186, Report.PUBLIC);
+         r.indent(2);
+         r.add(coords.getBoardNum());
+@@ -7771,6 +7790,9 @@
+     }
+ 
+     private boolean isRaining() {
++        if (CoreWeather.snow(game.getPlanetaryConditions().getWeather())) {
++            return true;
++        }
+         Weather weather = game.getPlanetaryConditions().getWeather();
+         return weather.isLightRain() || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
+               || weather.isGustingRain() || weather.isLightningStorm();
+@@ -9658,6 +9680,20 @@
+      * @return true if check succeeds, false otherwise.
+      */
+     boolean doSkillCheckInPlace(Entity entity, PilotingRollData roll, Vector<Report> skillReport) {
++        return doSkillCheckInPlace(entity, roll, skillReport, false);
++    }
++
++    /** Core p.121. The base roll already includes the single outdoor Wind modifier. */
++    void checkCoreWindLanding(Entity entity) {
++        if (!entity.isProne() && CoreWeather.outdoorWind(game, entity)) {
++            PilotingRollData roll = entity.getBasePilotingRoll(EntityMovementType.MOVE_JUMP);
++            entity.addPilotingModifierForTerrain(roll);
++            doSkillCheckInPlace(entity, roll, mainPhaseReport, true);
++        }
++    }
++
++    private boolean doSkillCheckInPlace(Entity entity, PilotingRollData roll, Vector<Report> skillReport,
++          boolean windLanding) {
+         if (roll.getValue() == TargetRoll.AUTOMATIC_SUCCESS) {
+             return true;
+         }
+@@ -9698,7 +9734,8 @@
+                 }
+             }
+             if (!entity.isHullDown() || (entity.isHullDown() && !entity.canGoHullDown())) {
+-                skillReport.addAll(doEntityFall(entity, roll));
++                skillReport.addAll(windLanding
++                      ? doEntityFall(entity, entity.getPosition(), 1, roll) : doEntityFall(entity, roll));
+             } else {
+                 ServerHelper.sinkToBottom(entity);
+ 
+@@ -13406,6 +13443,9 @@
+     public boolean tryIgniteHex(Coords c, int boardId, int entityId, boolean bHotGun, boolean bInferno,
+           TargetRoll nTargetRoll,
+           boolean bReportAttempt, int accidentTarget, Vector<Report> vPhaseReport) {
++        if (CoreWeather.precipitation(game.getPlanetaryConditions().getWeather())) {
++            return false;
++        }
+ 
+         Hex hex = game.getHex(c, boardId);
+         Report r;
+@@ -13609,6 +13649,9 @@
+ 
+     /** Core p.123, Flammable Hexes. Buildings are left out (p.136). */
+     private boolean isFlammableByPhaseHeatTotal(Hex hex) {
++        if (CoreWeather.precipitation(game.getPlanetaryConditions().getWeather())) {
++            return false;
++        }
+         Weather weather = game.getPlanetaryConditions().getWeather();
+         return (hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE))
+               && !hex.containsTerrain(Terrains.BUILDING) && !hex.containsTerrain(Terrains.ICE)
+@@ -13752,6 +13795,7 @@
+      * Handle all physical attacks for the round
+      */
+     void resolvePhysicalAttacks() {
++        windDfaLandings = new HashSet<>();
+         // Physical phase header
+         addReport(new Report(4000, Report.PUBLIC));
+ 
+@@ -18810,8 +18854,14 @@
+               new PilotingRollData(attacker.getId(), modifier, "executed death from above"), modifier);
+     }
+ 
++    // Only the attacker gets the extra level, including on deferred landing rolls.
++    private Set<Integer> windDfaLandings;
++
+     /** Lands the attacker of a successful death from above in the target's hex. */
+     private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest, boolean coreInside) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            windDfaLandings.add(ae.getId());
++        }
+         ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+         setCoreLandingLevel(ae, dest, coreInside);
+         // HACK: to avoid automatic falls, displace from dest to dest
+@@ -18925,7 +18975,8 @@
+         ae.setDisplacementAttack(null);
+         setCoreLandingLevel(ae, dest, coreInside);
+         int slides = slideCount(ae);
+-        addReport(doEntityFall(ae, dest, 2, 3, ae.getBasePilotingRoll(), false, false), 1);
++        addReport(doEntityFall(ae, dest,
++              CoreWeather.windy(game.getPlanetaryConditions()) ? 3 : 2, 3, ae.getBasePilotingRoll(), false, false), 1);
+         Entity violation = hasSlidOutOf(ae, dest, slides) ? null
+               : Compute.stackingViolation(game, ae, dest, null, ae.climbMode(), false);
+         if (violation != null) {
+@@ -19153,7 +19204,7 @@
+                 addReport(r);
+                 // entity isn't DFA-ing anymore
+                 ae.setDisplacementAttack(null);
+-                addReport(doEntityFall(ae, dest, 2, 3, ae.getBasePilotingRoll(), false, false), 1);
++                addReport(doEntityFall(ae, dest, CoreWeather.windy(game.getPlanetaryConditions()) ? 3 : 2, 3, ae.getBasePilotingRoll(), false, false), 1);
+                 Entity violation = Compute.stackingViolation(game, ae, dest, null, ae.climbMode(), false);
+                 if (violation != null) {
+                     // target gets displaced
+@@ -19493,6 +19544,7 @@
+                 }
+             }
+             rollForJumpInUnusualGravity(attacker, mainPhaseReport, 0);
++            checkCoreWindLanding(attacker);
+             if (deferredFall && !attacker.isProne()) {
+                 // the deferred fall, from where it stands (0 levels, p.114)
+                 addReport(doEntityFall(attacker, attacker.getBasePilotingRoll()));
+@@ -27142,6 +27194,11 @@
+             return vPhaseReport;
+         }
+ 
++        if (windDfaLandings != null && game.getPhase().isPhysical() && windDfaLandings.remove(entity.getId())
++              && CoreWeather.windy(game.getPlanetaryConditions())) {
++            fallHeight++;
++        }
++
+         // facing after fall
+         String side;
+         int table = switch (facing) {
+@@ -28281,6 +28338,9 @@
+      * @param coords The <code>Coords</code> x-coordinate of the hex
+      */
+     public void addSmoke(List<Coords> coords, Board board, boolean bInferno) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
+         // if a tornado, then no smoke!
+         if (game.getPlanetaryConditions().getWind().isStrongerThan(Wind.STORM)) {
+             return;
+--- a/megamek/src/megamek/server/WeatherProcessor.java
++++ b/megamek/src/megamek/server/WeatherProcessor.java
+@@ -36,6 +36,7 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.Hex;
+ import megamek.common.Report;
+ import megamek.common.board.Board;
+@@ -89,7 +90,7 @@
+         boolean deepSnow = false;
+         boolean ice = false;
+ 
+-        if (!conditions.isTerrainAffected()) {
++        if (CoreWeather.precipitation(conditions.getWeather()) || !conditions.isTerrainAffected()) {
+             return;
+         }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/ChargeDfaMovesAfterAllAttacksTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/ChargeDfaMovesAfterAllAttacksTest.java
+@@ -42,6 +42,7 @@
+ import java.util.List;
+ import java.util.concurrent.TimeUnit;
+ 
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.Report;
+@@ -402,4 +403,25 @@
+         assertEquals(-1, firstReport(MOVES_LATER), "the vehicle's charge moves the units when it is resolved");
+         assertEquals(-1, firstReport(CHARGE_MOVES));
+     }
++
++    @Test
++    void windAddsOneLevelToTheMissedDfaFall() {
++        board(OptionsConstants.RULES_CORE);
++        game.getPlanetaryConditions().setWind(megamek.common.planetaryConditions.Wind.STRONG_GALE);
++        Entity attacker = wolverine(1, hex(0), NORTH);
++        Entity target = atlas(2, hex(1));
++        // The scripted dice repeatedly hit the same rear location. Isolate
++        // fall damage from any destroyed torso, detached arm or explosion.
++        for (int loc = 0; loc < attacker.locations(); loc++) {
++            attacker.setArmor(40, loc);
++            if (attacker.hasRearArmor(loc)) {
++                attacker.setArmor(40, loc, true);
++            }
++        }
++        int before = attacker.getTotalArmor() + attacker.getTotalInternal();
++        deathFromAbove(attacker, target);
++        resolve(1, 1);
++        assertTrue(attacker.isProne());
++        assertEquals(CoreWeather.enabled() ? 24 : 18, before - attacker.getTotalArmor() - attacker.getTotalInternal());
++    }
+ }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWeatherTest.java
+@@ -0,0 +1,408 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.actions.compute.ComputeEnvironmentalToHitMods;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponType;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.planetaryConditions.Fog;
++import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.planetaryConditions.Weather;
++import megamek.common.planetaryConditions.Wind;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreWeather;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++
++class CoreWeatherTest {
++    private final RulesManager previous = Game.rulesManager;
++    private final boolean active = !"0".equals(System.getenv("BOT_CORE_WEATHER"));
++    private final TWGameManager manager = new TWGameManager() {
++        @Override public void send(Packet packet) { }
++        @Override public void send(int id, Packet packet) { }
++        @Override void sendReport() { }
++    };
++    private final Game game = manager.getGame();
++
++    @BeforeAll
++    static void equipment() {
++        EquipmentType.initializeTypes();
++    }
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++        Compute.setRNG(MMRandom.R_DEFAULT);
++    }
++
++    private PlanetaryConditions core() {
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        return game.getPlanetaryConditions();
++    }
++
++    private Board board(String... terrain) {
++        StringBuilder text = new StringBuilder("size 1 " + terrain.length + "\n");
++        for (int i = 0; i < terrain.length; i++) {
++            text.append("hex 010").append(i + 1).append(" 0 \"").append(terrain[i]).append("\" \"\"\n");
++        }
++        Board b = BoardLoader.initializeBoard(text.append("end").toString());
++        game.setBoard(b);
++        return b;
++    }
++
++    private Mek place() {
++        Player owner = new Player(1, "Side");
++        game.addPlayer(1, owner);
++        Mek unit = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        unit.setId(1);
++        unit.setOwner(owner);
++        game.addEntity(unit);
++        unit.setPosition(new Coords(0, 0));
++        unit.setDeployed(true);
++        return unit;
++    }
++
++    @Test
++    void rainExclusionsAndNoDerivedWind() {
++        var sky = core();
++        for (Weather rain : new Weather[] { Weather.LIGHT_RAIN, Weather.MOD_RAIN, Weather.HEAVY_RAIN,
++              Weather.GUSTING_RAIN, Weather.DOWNPOUR }) {
++            sky.setWeather(rain);
++            Board b = board("woods:1;fire:1", "water:0", "water:1", "pavement:1", "road:1",
++                  "building:1;bldg_elev:1;bldg_cf:10", "rough:1");
++            assertEquals(active, CoreWeather.setup(sky, b));
++            for (int i = 0; i < 7; i++) {
++                assertEquals(active && (i == 0 || i == 1 || i == 6), b.getHex(0, i).containsTerrain(Terrains.MUD));
++            }
++            assertEquals(!active, b.getHex(0, 0).containsTerrain(Terrains.FIRE));
++            if (active) {
++                assertTrue(CoreWeather.rain(sky.getWeather()));
++                assertEquals(Wind.CALM, PlanetaryConditions.setWindFromWeather(rain, Wind.CALM));
++            }
++        }
++    }
++
++    @Test
++    void snowIsImmediateWithoutColdOrWind() {
++        var sky = core();
++        for (Weather snow : new Weather[] { Weather.LIGHT_SNOW, Weather.MOD_SNOW, Weather.HEAVY_SNOW,
++              Weather.SNOW_FLURRIES }) {
++            var input = new PlanetaryConditions();
++            input.setWeather(snow);
++            sky.alterConditions(input);
++            Board b = board("woods:1", "water:1", "road:1", "pavement:1", "water:0");
++            assertEquals(active, CoreWeather.setup(sky, b));
++            for (int i = 0; i < 5; i++) {
++                assertEquals(active && i != 1, b.getHex(0, i).containsTerrain(Terrains.SNOW));
++            }
++            if (active) {
++                assertEquals(25, sky.getTemperature());
++                assertEquals(Wind.CALM, sky.getWind());
++                assertFalse(b.getHex(0, 1).containsTerrain(Terrains.ICE));
++            }
++        }
++    }
++
++    @Test
++    void noShotModifiersAndOneOutdoorRoll() {
++        var sky = core();
++        Board b = board("smoke:2");
++        Mek unit = place();
++        sky.setWeather(Weather.DOWNPOUR);
++        sky.setFog(Fog.FOG_HEAVY);
++        sky.setWind(Wind.STORM);
++        CoreWeather.setup(sky, b);
++        assertEquals(active ? 1 : 3, sky.getWindPilotPenalty(unit));
++        var base = new megamek.common.rolls.PilotingRollData(1, 0, "weather");
++        assertEquals(active ? 1 : 5, unit.addConditionBonuses(base,
++              megamek.common.units.EntityMovementType.MOVE_NONE).getValue());
++        assertEquals(!active, b.getHex(0, 0).containsTerrain(Terrains.SMOKE));
++        if (active) {
++            assertEquals(Fog.FOG_NONE, sky.getFog());
++            for (String name : new String[] { "ISMediumLaser", "ISAC5", "ISLRM5", "ISMachine Gun" }) {
++                WeaponType gun = (WeaponType) EquipmentType.get(name);
++                assertNotNull(gun);
++                assertEquals(0, ComputeEnvironmentalToHitMods.compileEnvironmentalToHitMods(game, unit, unit, gun,
++                      null, null, false).getValue());
++            }
++        }
++    }
++
++    @Test
++    void failedJumpFallsOneLevel() {
++        var sky = core();
++        board("");
++        Mek unit = place();
++        game.setPhase(GamePhase.MOVEMENT);
++        sky.setWind(Wind.LIGHT_GALE);
++        unit.getCrew().setPiloting(5, 0);
++        int before = unit.getTotalArmor() + unit.getTotalInternal();
++        Compute.setRNG(new MMRandom() {
++            private int seen;
++            @Override public int randomInt(int limit) { return (seen++ == 0 ? 1 : 2) % limit; }
++            @Override public float randomFloat() { return 0.5f; }
++        });
++        manager.checkCoreWindLanding(unit);
++        assertEquals(active, unit.isProne());
++        assertEquals(active ? 12 : 0, before - unit.getTotalArmor() - unit.getTotalInternal());
++    }
++
++    @Test
++    void temperatureBoundariesAndTerrain() {
++        var sky = core();
++        for (int[] row : new int[][] { {-99,-3}, {-51,-3}, {-50,-2}, {-40,-1}, {-31,-1}, {-30,0},
++              {50,0}, {51,1}, {60,1}, {61,2}, {70,2}, {71,3}, {110,3} }) {
++            sky.setTemperature(row[0]);
++            int level = active ? row[1] : 0;
++            assertEquals(level, CoreWeather.level(sky));
++            Board b = board("water:2", "swamp:1");
++            CoreWeather.setup(sky, b);
++            assertEquals(level < 0, b.getHex(0, 0).containsTerrain(Terrains.ICE));
++            assertEquals(level <= 0, b.getHex(0, 0).containsTerrain(Terrains.WATER));
++            assertEquals(level <= 0, b.getHex(0, 1).containsTerrain(Terrains.SWAMP));
++            assertEquals(level > 0 ? -2 : 0, b.getHex(0, 0).getLevel());
++        }
++    }
++
++    @Test
++    void coldRemovesCarriedHeatAndLowersAvoidance() {
++        var sky = core();
++        board("");
++        Mek unit = place();
++        game.setPhase(GamePhase.END);
++        sky.setTemperature(-50);
++        unit.heat = 14;
++        assertEquals(active ? 2 : 4, manager.heatResolver.shutdownAvoidanceTarget(unit, 0).getValue());
++        unit.heat = unit.getHeatCapacity() + 5;
++        manager.heatResolver.resolveHeat();
++        assertEquals(active ? 1 : 5, unit.heat);
++    }
++
++    @Test
++    void lifeSupportBandsAndTorsoException() {
++        for (int[] row : new int[][] { {4,3}, {5,2}, {10,2}, {11,1}, {20,1}, {21,0} }) {
++            assertEquals(row[1], CoreWeather.lifeSupport(-3, row[0], false, 2));
++            assertEquals(2, CoreWeather.lifeSupport(-3, row[0], true, 2));
++        }
++        assertEquals(0, CoreWeather.lifeSupport(2, 9, false, 0));
++        assertEquals(4, CoreWeather.lifeSupport(2, 20, false, 2));
++    }
++
++    @Test
++    void totalWarfareKeepsItsWeather() {
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
++        var sky = game.getPlanetaryConditions();
++        sky.setWeather(Weather.HEAVY_SNOW);
++        sky.setTemperature(-50);
++        assertFalse(CoreWeather.setup(sky, board("")));
++        assertEquals(0, CoreWeather.level(sky));
++        assertEquals(1, sky.getWeatherPilotPenalty());
++        assertEquals(-50, PlanetaryConditions.setTempFromWeather(Weather.HEAVY_SNOW, 25));
++    }
++
++    @Test
++    void noAttackModifierForVehiclesEither() {
++        var sky = core();
++        board("");
++        var tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        tank.setGame(game);
++        sky.setWeather(Weather.DOWNPOUR);
++        sky.setWind(Wind.STORM);
++        // Core p.121 names none for rain, snow or wind; the heat points are for 'Mechs only (p.120).
++        assertEquals(active ? 0 : 2, sky.getWeatherHitPenalty(tank));
++        WeaponType missiles = (WeaponType) EquipmentType.get("ISLRM5");
++        assertEquals(active ? 0 : 5, ComputeEnvironmentalToHitMods.compileEnvironmentalToHitMods(game, tank, tank, missiles,
++              null, null, false).getValue());
++        assertEquals(0, sky.getWindPilotPenalty(tank));
++        assertEquals(0, CoreWeather.level(game, tank));
++    }
++
++    @Test
++    void heatAddsTwoPerLevel() {
++        var sky = core();
++        board("");
++        Mek unit = place();
++        game.setPhase(GamePhase.END);
++        sky.setTemperature(71);
++        unit.heatBuildup = unit.getHeatCapacity();
++        manager.heatResolver.resolveHeat();
++        assertEquals(active ? 6 : 3, unit.heat);
++    }
++
++    @Test
++    void extremeHeatClearsImportedIceAndSnow() {
++        var sky = core();
++        sky.setTemperature(65);
++        Board b = board("water:2;ice:1", "snow:2", "ice:1", "pavement:1");
++        b.getHex(0, 3).addTerrain(new megamek.common.units.Terrain(Terrains.BLACK_ICE, 1));
++        assertEquals(active, CoreWeather.setup(sky, b));
++        assertEquals(active ? -2 : 0, b.getHex(0, 0).getLevel());
++        assertEquals(!active, b.getHex(0, 0).containsTerrain(Terrains.WATER));
++        assertEquals(!active, b.getHex(0, 0).containsTerrain(Terrains.ICE));
++        assertEquals(!active, b.getHex(0, 1).containsTerrain(Terrains.SNOW));
++        assertEquals(!active, b.getHex(0, 2).containsTerrain(Terrains.ICE));
++        assertEquals(!active, b.getHex(0, 3).containsTerrain(Terrains.BLACK_ICE));
++        assertTrue(b.getHex(0, 3).containsTerrain(Terrains.PAVEMENT));
++    }
++
++    @Test
++    void precipitationExcludesIncompatibleTemperaturesAtSetup() {
++        var sky = core();
++        for (Weather w : new Weather[] { Weather.MOD_RAIN, Weather.MOD_SNOW }) {
++            for (int degrees : new int[] { -60, 80 }) {
++                sky.setWeather(w);
++                sky.setTemperature(degrees);
++                Board b = board("water:2", "");
++                CoreWeather.setup(sky, b);
++                boolean frozen = active && w == Weather.MOD_SNOW && degrees < 0;
++                assertEquals(frozen ? -3 : 0, CoreWeather.level(sky));
++                assertEquals(2, b.getHex(0, 0).terrainLevel(Terrains.WATER));
++                assertEquals(frozen, b.getHex(0, 0).containsTerrain(Terrains.ICE));
++                assertEquals(active, b.getHex(0, 1).containsTerrain(w == Weather.MOD_RAIN ? Terrains.MUD : Terrains.SNOW));
++            }
++        }
++    }
++
++    @Test
++    void outsideHeatIncludesClimateBeforeTheCap() {
++        var sky = core();
++        board("");
++        Mek unit = place();
++        game.setPhase(GamePhase.END);
++        sky.setTemperature(80);
++        unit.heatFromExternal = 15;
++        manager.heatResolver.resolveHeat();
++        assertEquals(15 - unit.getHeatCapacity(), unit.heat);
++        assertEquals(0, unit.heatFromExternal);
++    }
++
++    @Test
++    void shutdownStillCountsClimateAndFireWithHitsAndThenMagma() {
++        var sky = core();
++        Board b = board("fire:1");
++        b.getHex(0, 0).incrementFireTurn();
++        Mek unit = place();
++        game.setPhase(GamePhase.END);
++        sky.setTemperature(71);
++        unit.setShutDown(true);
++        unit.addOutsideHeat(6);
++        unit.addMagmaHeat(5);
++        manager.heatResolver.resolveHeat();
++        assertEquals((active ? 15 : 14) + 5 - unit.getHeatCapacity(), unit.heat);
++        assertEquals(0, unit.heatFromMagma + unit.heatFromExternal);
++    }
++
++    @Test
++    void heatDissipatingArmorStopsFireAndMagmaButNotClimate() {
++        var sky = core();
++        Board b = board("fire:1");
++        b.getHex(0, 0).incrementFireTurn();
++        Mek unit = place();
++        unit.setArmorType(EquipmentType.T_ARMOR_HEAT_DISSIPATING);
++        game.setPhase(GamePhase.END);
++        sky.setTemperature(71);
++        unit.heatBuildup = unit.getHeatCapacity();
++        unit.addMagmaHeat(5);
++        manager.heatResolver.resolveHeat();
++        assertEquals(active ? 6 : 3, unit.heat);
++    }
++
++    @Test
++    void bridgeStaysWhereItWasOverADryBed() {
++        var sky = core();
++        sky.setTemperature(65);
++        Board b = board("water:2;bridge:1:9;bridge_elev:1:9;bridge_cf:40", "swamp:1");
++        CoreWeather.setup(sky, b);
++        var hex = b.getHex(0, 0);
++        assertEquals(1, hex.getLevel() + hex.terrainLevel(Terrains.BRIDGE_ELEV));
++        assertEquals(active ? 3 : 1, hex.terrainLevel(Terrains.BRIDGE_ELEV));
++        assertTrue(hex.containsTerrainExit(Terrains.BRIDGE_ELEV, 0) && hex.containsTerrainExit(Terrains.BRIDGE_ELEV, 3));
++    }
++
++    @Test
++    void snowOnRoofsAndNoSmokeOverABurningBuildingInWind() {
++        var sky = core();
++        sky.setWeather(Weather.HEAVY_SNOW);
++        Board b = board("bldg_elev:2;building:2;bldg_cf:40", "");
++        CoreWeather.setup(sky, b);
++        assertEquals(active, b.getHex(0, 0).containsTerrain(Terrains.SNOW));
++        Mek unit = place();
++        unit.setElevation(2);
++        assertEquals(active ? 2 : 0, unit.getSnowDissipation());
++        unit.setElevation(0);
++        assertEquals(0, unit.getSnowDissipation());
++        // Out of the wind inside, exposed on the roof
++        sky.setWeather(Weather.CLEAR);
++        sky.setWind(Wind.LIGHT_GALE);
++        assertEquals(0, windPart(unit));
++        unit.setElevation(2);
++        assertEquals(active ? 1 : 0, windPart(unit));
++        var hex = b.getHex(0, 0);
++        hex.addTerrain(new megamek.common.units.Terrain(Terrains.FIRE, 1));
++        assertEquals(active ? 0 : 4, megamek.common.CoreBuildingAttacks.fireSmokeLevels(game, hex, new Coords(0, 0), 0));
++    }
++
++    private int windPart(Mek unit) {
++        return unit.addConditionBonuses(new megamek.common.rolls.PilotingRollData(1, 0, "weather"),
++              megamek.common.units.EntityMovementType.MOVE_NONE).getValue();
++    }
++
++    @Test
++    void levelsOfTheLobby() {
++        core();
++        int[][] rows = { { -200, -3 }, { -41, -2 }, { -31, -1 }, { -30, 0 }, { 25, 0 }, { 50, 0 }, { 51, 1 }, { 61, 2 }, { 71, 3 } };
++        for (int[] row : rows) {
++            assertEquals(active ? row[1] : 0, CoreWeather.level(Weather.CLEAR, row[0]));
++            assertEquals(0, CoreWeather.level(Weather.MOD_RAIN, row[0]));
++            assertEquals(active ? Math.min(row[1], 0) : 0, CoreWeather.level(Weather.MOD_SNOW, row[0]));
++        }
++        assertEquals("Cold 2", megamek.client.ui.Messages.getString("PlanetaryConditionsDialog.temperatureCold", 2));
++        assertEquals("Heat 1", megamek.client.ui.Messages.getString("PlanetaryConditionsDialog.temperatureHeat", 1));
++    }
++}

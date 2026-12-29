@@ -1,0 +1,98 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -5050,6 +5050,7 @@
+                 }
+             }
+ 
++            boolean stayedBelow = false;
+             // moving backwards over elevation change
+             if ((entity instanceof Mek) && !movesAsVehicle && isBackwardLevelChange(step, curHex)) {
+                 // Core p.115
+@@ -5083,6 +5084,7 @@
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
+                     if (byStandingHeight && entity.isProne()) {
++                        stayedBelow = lastPos.equals(entity.getPosition());
+                         distance = distanceBeforeStep;
+                     }
+                 }
+@@ -5094,7 +5096,7 @@
+             final boolean entersHex = !lastPos.equals(curPos)
+                   || ((step.getType() == MoveStepType.DEPLOY) && !md.isJumping());
+             if (EntryRules.type(getGame(), entity, curPos) > 0) {
+-                if ((stepMoveType != EntityMovementType.MOVE_JUMP) && entersHex) {
++                if (!stayedBelow && (stepMoveType != EntityMovementType.MOVE_JUMP) && entersHex) {
+                     EntryResolver.Entry entry = EntryResolver.step(gameManager, entity, lastPos, curPos,
+                           step.getElevation(), overallMoveType, step.coreCarefulEntry(), step.coreDeliberateEntry(),
+                           !wasProne && entity.isProne());
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreEntryRollLinkTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreEntryRollLinkTest.java
+@@ -76,40 +76,60 @@
+     }
+ 
+     @Test
+-    void backwardUpALevelFallsAndFailsTheEntry() {
++    void backwardUpALevelFallsShortOfTheEntry() {
+         Entity unit = backing(building(1, 2).replaceFirst("^0", "1"), CLEAR);
+         fall();
+-        h.dice.totals(6);
+         MovePath path = h.move(unit, MoveStepType.BACKWARDS);
+         assertEquals(3, path.getMpUsed());
+         assertTrue(unit.isProne());
+         assertEquals(hex(3), unit.getPosition(), "in the lower hex");
+         assertEquals(0, unit.getElevation());
+-        assertTrue(h.hasBuilding(2), "Destroy Check 6 against 7");
++        assertTrue(h.hasBuilding(2), "the upper hex is untouched");
+         assertEquals(0, h.dice.left(), h.dice.used.toString());
+     }
+ 
+     @Test
+-    void theBuildingFallsWithoutTheMekThatFellOutside() {
++    void fallingShortLeavesTheBuildingAlone() {
+         Entity unit = backing(building(1, 4).replaceFirst("^0", "1"), CLEAR);
+         int before = armorAndStructure(unit);
+         fall();
+-        h.dice.totals(7);
+         h.move(unit, MoveStepType.BACKWARDS);
+-        assertTrue(h.hasRubble(2));
++        assertTrue(h.hasBuilding(2));
+         assertEquals(hex(3), unit.getPosition());
+         assertEquals(6, damageTaken(unit, before), "the fall alone");
+         assertEquals(0, h.dice.left(), h.dice.used.toString());
+     }
+ 
+     @Test
+-    void aCivilianBuildingFallsWithoutMovingTheFallenMek() {
++    void aCivilianBuildingAlsoSurvivesAFailedClimb() {
+         Entity unit = backing(civilian(2).replaceFirst("^0", "1"), CLEAR);
+         fall();
+         h.move(unit, MoveStepType.BACKWARDS);
+-        assertFalse(h.hasBuilding(2));
++        assertTrue(h.hasBuilding(2));
+         assertEquals(hex(3), unit.getPosition());
+         assertEquals(0, h.dice.left(), h.dice.used.toString());
++    }
++
++    @Test
++    void backingDownAndFallingDestroysACivilianBuilding() {
++        Entity unit = backing(civilian(2), "1 \"\"");
++        fall();
++        h.move(unit, MoveStepType.BACKWARDS);
++        assertEquals(hex(2), unit.getPosition());
++        assertFalse(h.hasBuilding(2));
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void backingDownAndFallingFailsTheEntryWithoutAnotherRoll() {
++        Entity unit = backing(building(1, 2), "1 \"\"");
++        fall();
++        h.dice.totals(6); // Destroy Check against 7
++        h.move(unit, MoveStepType.BACKWARDS);
++        assertEquals(hex(2), unit.getPosition());
++        assertTrue(unit.isProne());
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left());
+     }
+ 
+     @Test

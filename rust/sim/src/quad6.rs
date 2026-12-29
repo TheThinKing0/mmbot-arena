@@ -18,7 +18,7 @@ pub const LEGS: [usize; 4] = [LOC_RA, LOC_LA, LOC_RL, LOC_LL];
 const BIPED_LEGS: [usize; 2] = [LOC_LL, LOC_RL];
 
 pub fn legs(m: &Mech) -> &'static [usize] {
-    if m.is_quad() { &LEGS } else { &BIPED_LEGS }
+    if m.is_tripod() { &[LOC_LL, LOC_RL, crate::big_meks::CL] } else if m.is_quad() { &LEGS } else { &BIPED_LEGS }
 }
 
 const fn side(loc: usize) -> usize {
@@ -35,6 +35,7 @@ pub struct Leg {
 }
 
 pub fn leg(m: &Mech, loc: usize) -> Leg {
+    if loc==crate::big_meks::CL { return m.center_damage(); }
     let k = side(loc);
     if matches!(loc, LOC_LA | LOC_RA) {
         let f = m.x6().front_leg[k];
@@ -60,6 +61,7 @@ pub(crate) fn front_leg_flooded(m: &Mech, loc: usize) -> bool {
 }
 
 pub(crate) fn set_flooded(m: &mut Mech, loc: usize) {
+    if loc==crate::big_meks::CL { m.x6_mut().center_leg[4]=1; return; }
     if matches!(loc, LOC_LA | LOC_RA) {
         m.x6_mut().front_leg[side(loc)].flooded = 1;
     } else {
@@ -109,7 +111,7 @@ pub(crate) fn walk_mp(m: &Mech) -> u8 {
         let actuators: i32 = usable(m).map(|(_, l)| i32::from(l.actuators) + i32::from(l.foot)).sum();
         i32::from(m.base_walk) - i32::from(lost > 0) - hip_effects(m) as i32 - actuators
     };
-    mp = mp.max(1) - i32::from(m.heat_mp_penalty());
+    mp = mp.max(1) - i32::from(m.heat_mp_penalty()) - crate::mek_c::walk_loss(m);
     if m.tsm_active() {
         mp += 2;
     }
@@ -162,7 +164,7 @@ pub fn stands_without_roll(m: &Mech) -> bool {
 
 /// A usable leg without armour: it floods wherever it is under water (Core p.127).
 pub fn bare_leg(m: &Mech) -> bool {
-    legs(m).iter().any(|&l| m.armor[l] == 0 && !m.leg_unusable(l))
+    legs(m).iter().any(|&l| m.leg_armor(l) == 0 && !m.leg_unusable(l))
 }
 
 /// Piloting rolls the injuries of an attack phase force, for the legs; `None`: a leg was lost and the unit falls
@@ -198,7 +200,7 @@ pub fn punch_location(t: &Mech, arc: Arc, rng: &mut Rng) -> (usize, bool) {
 /// Core p.239, Quad 'Mech Kick Location Table.
 pub fn kick_location(t: &Mech, arc: Arc, rng: &mut Rng) -> usize {
     if !t.is_quad() {
-        return roll_kick_location(arc, rng);
+        return crate::big_meks::reroll(t,arc,roll_kick_location(arc,rng),rng);
     }
     let (low, high) = match arc {
         Arc::Front => (LOC_RA, LOC_LA),
@@ -214,15 +216,15 @@ pub fn kick_with_facing(t: &Mech, arc: Arc, rng: &mut Rng) -> (usize, bool) {
 }
 
 /// `roll_physical_location` on the tables of `t`'s kind.
-pub fn physical_location(t: &Mech, table: PhysTable, arc: Arc, rng: &mut Rng) -> (usize, bool, bool) {
+pub fn physical_location(board: &Board, t: &Mech, table: PhysTable, arc: Arc, rng: &mut Rng) -> (usize, bool, bool) {
     match table {
         PhysTable::Kick => (kick_location(t, arc, rng), arc == Arc::Rear, false),
         PhysTable::Punch => {
             let (loc, rear) = punch_location(t, arc, rng);
             (loc, rear, false)
         }
-        PhysTable::Full => roll_on(t, arc, rng),
-        PhysTable::FullRear => roll_on(t, Arc::Rear, rng),
+        PhysTable::Full => roll_on(board, t, arc, rng),
+        PhysTable::FullRear => roll_on(board, t, Arc::Rear, rng),
     }
 }
 
@@ -238,9 +240,9 @@ pub fn leg_hit_frac(t: &Mech, arc: Arc) -> f32 {
 }
 
 /// Core p.238: a quad standing in Depth 1 has cover against physical attacks from above the water, the Punch
-/// Location Table included.
+/// Location Table included. Not on a deck or a roof above that water.
 pub fn water_cover(board: &Board, t: &Mech) -> bool {
-    t.is_quad() && !t.prone && board.get(t.pos).water == 1
+    t.is_quad() && !t.prone && crate::bldsight6::water(board, t) == 1
 }
 
 /// Core p.238: prone with four legs and four hips it fires as if standing.
@@ -250,7 +252,7 @@ pub fn prone_free(m: &Mech) -> bool {
 
 /// A biped's prone fire (Core p.67): one arm props, and its weapons are silent.
 pub fn props_on_arm(m: &Mech) -> bool {
-    m.prone && !m.is_quad()
+    m.prone && !m.is_quad() && !m.tripod_props()
 }
 
 /// May a prone quad fire `w`? Reading Q-R5: propped on a leg, it fires no leg-mounted weapon, whichever leg props.
@@ -269,6 +271,8 @@ pub fn twists(m: &Mech) -> &'static [i8] {
         turret_postures(m)
     } else if m.prone {
         &[0]
+    } else if m.is_tripod() {
+        if m.can_reverse_arms() { &[0,-1,1,-2,2,3,ARMS_REVERSED] } else { &[0,-1,1,-2,2,3] }
     } else if m.can_reverse_arms() {
         &[0, -1, 1, ARMS_REVERSED]
     } else {
@@ -301,18 +305,19 @@ pub(crate) fn quad_kick_to_hit(board: &Board, a: &Mech, t: &Mech, side: usize) -
     {
         return None;
     }
-    let (from, to) = (board.get(a.pos).floor_elevation(), board.get(t.pos).floor_elevation());
+    let (from, to) = (crate::bld6::floor(board, a), crate::bld6::floor(board, t));
     if to != from && (t.prone || to != from - 1) {
         return None;
     }
     let actuators: i32 = legs.iter().map(|&l| leg(a, l)).map(|l| 2 * i32::from(l.actuators) + i32::from(l.foot)).sum();
-    let tn = i32::from(a.piloting) + a.sensor_physical_mod() - 1
+    let tn = i32::from(a.piloting) + a.sensor_physical_mod() + a.industrial_attack_mod() + i32::from(crate::mek_c::modular(a)) - 1
         + a.attacker_move_mod()
         + i32::from(a.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + actuators
         + t.tmm() - if t.prone { 2 } else { 0 }
         + contact_modifier(board, a, t, Contact::Kick)?
         + crate::probe::target_cover(board, a, t)
+        + crate::bldhit6::contact_mod(board, a, t, PhysTable::Kick)
         + crate::gear6::legs_mod(a);
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }
 }
@@ -335,7 +340,7 @@ pub fn kick_with(a: &Mech, t: &Mech, side: usize) -> u8 {
     }
     let talons = if front { crate::melee6::talon(a, side + 2) } else { (0..2).all(|k| crate::melee6::talon(a, k)) };
     let base = if talons { (3 * (a.tonnage / 5)).div_ceil(2) } else { a.tonnage / 5 };
-    let base = base.saturating_mul(if a.tsm_active() { 2 } else { 1 });
+    let base = base.saturating_mul(if a.physical_tsm() { 2 } else { 1 });
     let halvings: u8 = legs.iter().map(|l| l.actuators).sum();
     (base >> halvings.min(7)).max(1)
 }
@@ -407,7 +412,7 @@ const SHIFTS: [Shift; 4] =
 
 /// Core p.238: lateral shifts need four legs.
 pub fn can_shift(m: &Mech) -> bool {
-    m.is_quad() && legs_lost(m) == 0
+    (m.is_quad() || m.is_tripod()) && legs_lost(m) == 0
 }
 
 /// The lateral shifts open to `m`: two forward, then two backward; none for a biped. A ground search asks once, before its loop,
@@ -429,7 +434,7 @@ pub const TURRET: i8 = 8;
 static POSTURES: [i8; 6] = [0, TURRET + 1, TURRET + 2, TURRET + 3, TURRET + 4, TURRET + 5];
 
 pub fn has_turret(m: &Mech) -> bool {
-    m.is_quad() && (0..m.num_weapons as usize).any(|w| m.mount(w).flags & MOUNT_QUAD_TURRET != 0)
+    m.is_quad() && !crate::mek_turrets::independent(m) && (0..m.num_weapons as usize).any(|w| m.mount(w).flags & MOUNT_QUAD_TURRET != 0)
 }
 
 /// Reading QT-R1: a prone quad may turn its turret; p.62 bars only torso twists.
@@ -473,6 +478,7 @@ pub fn in_forward_arc(m: &Mech, posture: i8, to: Coord) -> bool {
     let turret = turret_facing(m, posture);
     firing_arc(m.pos, m.facing, twist, to) == Arc::Front
         || turret != 0 && relative_arc(m.pos, (m.facing + turret) % 6, to) == Arc::Front
+        || crate::mek_turrets::independent(m) && crate::mek_turrets::in_arc(m, twist, m.x6().turret_facing, to)
 }
 
 pub(crate) fn turn_turret(m: &mut Mech, posture: i8) {
@@ -501,7 +507,7 @@ impl WeaponDeclaration {
     /// The twist argument of the to-hit functions: torso twist, `ARMS_REVERSED`, or a turned turret.
     pub fn posture(&self) -> i8 {
         match (self.x6().turret, self.torso_twist) {
-            (0, twist) => twist,
+            (0 | crate::mek_turrets::ORDER..=221, twist) => twist,
             (f, 0) => TURRET + f as i8,
             _ => i8::MAX,
         }
@@ -510,6 +516,7 @@ impl WeaponDeclaration {
     pub fn set_posture(&mut self, posture: i8) {
         let (twist, x6) = declared(posture);
         self.torso_twist = twist;
+        if self.x6().turret >= crate::mek_turrets::ORDER && x6.turret == 0 { return; }
         if self.x6().turret != x6.turret {
             self.x6_mut().turret = x6.turret;
         }

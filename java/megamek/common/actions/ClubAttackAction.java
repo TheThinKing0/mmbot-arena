@@ -35,6 +35,7 @@
 package megamek.common.actions;
 
 import java.io.Serial;
+import java.util.OptionalInt;
 
 import megamek.client.ui.Messages;
 import megamek.common.CriticalSlot;
@@ -51,6 +52,7 @@ import megamek.common.game.Game;
 import megamek.common.interfaces.ILocationExposureStatus;
 import megamek.common.options.OptionsConstants;
 import megamek.common.rolls.TargetRoll;
+import megamek.common.rules.RulesPhysical;
 import megamek.common.units.Entity;
 import megamek.common.units.Mek;
 import megamek.common.units.Targetable;
@@ -414,7 +416,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
         Hex attHex = game.getBoard().getHex(ae.getPosition());
         Hex targHex = game.getBoard().getHex(target.getPosition());
         final int attackerElevation = ae.getElevation() + attHex.getLevel();
-        final int attackerHeight = attackerElevation + ae.height();
+        final int attackerHeight = attackerElevation + Game.rulesManager.getRulesPhysical().getPhysicalReach(ae);
         final int targetElevation = target.getElevation()
               + targHex.getLevel();
         final int targetHeight = targetElevation + target.getHeight();
@@ -526,6 +528,9 @@ public class ClubAttackAction extends PhysicalAttackAction {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Club is damaged");
         }
 
+        OptionalInt levelTable = Game.rulesManager.getRulesPhysical().getDifferentLevelsTable(target,
+              targetElevation - attackerElevation, RulesPhysical.LevelAttack.CLUB);
+
         // check elevation (target must be within one level, except for VTOL)
         if (target.isAirborneVTOLorWIGE()) {
             if (((targetElevation - attackerElevation) > 3)
@@ -533,8 +538,8 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Target elevation not in range");
             }
-        } else if ((targetHeight < attackerElevation)
-              || (targetElevation > attackerHeight)) {
+        } else if (levelTable.isPresent() ? levelTable.getAsInt() == TargetRoll.IMPOSSIBLE
+              : (targetHeight < attackerElevation) || (targetElevation > attackerHeight)) {
             return new ToHitData(TargetRoll.IMPOSSIBLE,
                   "Target elevation not in range");
         }
@@ -574,7 +579,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
         }
 
         // Can we club the prone mek?
-        if ((target instanceof Entity) && ((Entity) target).isProne()) {
+        if (levelTable.isEmpty() && (target instanceof Entity) && ((Entity) target).isProne()) {
             if (Game.rulesManager.getRulesPhysical().cannotClubProne(targetElevation, attackerElevation)) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       Messages.getString("PhysicalAttackAction.ProneMekClub"));
@@ -665,6 +670,14 @@ public class ClubAttackAction extends PhysicalAttackAction {
             if (isConvertedQuadVee(target, game)) {
                 toHit.setHitTable(ToHitData.HIT_PUNCH);
             }
+        } else if (levelTable.isPresent() && (attackerElevation != targetElevation)) {
+            // As against other Meks: a hit location table may be chosen where the full one is used and the target is prone
+            boolean chosen = (aimTable != ToHitData.HIT_NORMAL) && target instanceof Entity entity && entity.isProne()
+                  && Game.rulesManager.getRulesPhysical().isHitTableChosenAgainstProneMekAbove();
+            toHit.setHitTable(chosen ? aimTable : levelTable.getAsInt());
+            if (chosen) {
+                toHit.addModifier(4, "called shot");
+            }
         } else {
             if (attackerElevation == targetElevation) {
                 toHit.setHitTable(aimTable);
@@ -695,6 +708,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
 
         // done!
+        applyBuildingCover(toHit, game, ae, target);
         return deferCover ? applyWaterCover(toHit, ae, target, club.getLocation()) : toHit;
     }
 

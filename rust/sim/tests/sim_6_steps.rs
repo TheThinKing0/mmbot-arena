@@ -110,11 +110,11 @@ fn a_rotary_autocannon_fires_at_a_named_rate() {
 /// The functions that every loop calls: for units of the release no die, no change.
 #[test]
 fn a_round_of_the_release_has_no_steps() {
-    let (board, mut ms) = (Board::new_flat(10, 20), four());
+    let (mut board, mut ms) = (Board::new_flat(10, 20), four());
     let (before, mut rng) = (ms.clone(), Rng::new(7));
     assert!(steps6::idle(&board, &ms));
     steps6::before_movement(true, &board, &mut ms, 0, &mut Shared);
-    steps6::before_fire(&board, &mut ms, 0, &mut Shared, &mut rng);
+    steps6::before_fire(&mut board, &mut ms, 0, &mut Shared, &mut rng);
     steps6::before_physical(&board, &mut ms, 0, &mut Shared);
     steps6::before_heat(&board, &mut ms, 0, &mut Shared);
     assert!(ms == before && steps6::answers(Step::End, &board, &ms, 0, 0, &mut Shared).is_empty());
@@ -122,9 +122,57 @@ fn a_round_of_the_release_has_no_steps() {
     // The end of the round is main's.
     let mut main = ms.clone();
     let (mut a, mut b) = (Rng::new(9), Rng::new(9));
-    steps6::end_round(&board, &mut ms, 1, &mut Shared, &mut a);
+    steps6::end_round(&mut board, &mut ms, 1, &mut Shared, &mut a);
     bot_sim::combat::resolve_end_phase(&board, &mut main, &mut b);
     assert!(ms == main && a.next_u64() == b.next_u64());
+}
+
+/// The roll for 20 points of damage stands at the end of the Movement Phase (Core p.110), on every board, and once.
+#[test]
+fn the_movement_phase_ends_before_the_fire() {
+    for built in [false, true] {
+        let (mut board, mut ms) = (Board::new_flat(10, 20), four());
+        if built {
+            *board.bld_mut(bot_sim::hex::Coord::new(9, 19)) = bot_sim::x6::Bld { class: bot_sim::bld6::LIGHT, levels: 1, ..Default::default() };
+        }
+        // No roll of two dice saves this pilot.
+        (ms[0].damage_taken_this_phase, ms[0].piloting) = (20, 13);
+        ms.iter_mut().skip(1).for_each(|m| m.moved_this_turn = true);
+        let mut menu = vec![];
+        bot_sim::movement::with_scratch(|s| bot_sim::movement::enumerate_moves(&board, &ms, 0, s, &mut menu));
+        let stay = *menu.iter().find(|c| c.mode == MoveMode::Stationary).unwrap();
+        let mut rng = Rng::new(3);
+        bot_sim::combat::apply_move(&mut board, &mut ms, 0, stay, &mut rng);
+        assert_eq!(ms.iter().map(|m| m.prone).collect::<Vec<_>>(), [true, false, false, false]);
+        let before = (ms.clone(), rng);
+        assert!(steps6::idle(&board, &ms));
+        steps6::before_fire(&mut board, &mut ms, 0, &mut Shared, &mut rng);
+        assert!(ms == before.0 && rng.next_u64() == { before.1 }.next_u64());
+    }
+}
+
+/// A switch that says what a board may hold leaves the board as it was: no step, no question, no die. A structure changes nothing in that.
+#[test]
+fn a_switch_of_the_board_leaves_the_board_idle() {
+    use bot_sim::equipment_switches::{AVALANCHE, ROADS, STRUCTURES, WALK_ON_PATHS};
+    let on = EquipmentSwitches::of(STRUCTURES | ROADS | WALK_ON_PATHS);
+    let (mut board, mut ms) = (Board::new_flat(10, 20), four());
+    board.switches = on;
+    assert!(steps6::idle(&board, &ms) && !board.has_records());
+    assert!(STEPS.iter().all(|&s| ms.iter().all(|m| steps6::questions(s, on, m).is_empty())));
+    let (before, mut rng) = (ms.clone(), Rng::new(7));
+    steps6::before_movement(true, &board, &mut ms, 0, &mut Shared);
+    steps6::before_fire(&mut board, &mut ms, 0, &mut Shared, &mut rng);
+    steps6::before_physical(&board, &mut ms, 0, &mut Shared);
+    steps6::before_heat(&board, &mut ms, 0, &mut Shared);
+    assert!(ms == before && rng.next_u64() == Rng::new(7).next_u64());
+    // New equipment is still asked.
+    assert!(!steps6::idle(&board, &hidden()) && !steps6::questions(Step::End, on, &hidden()[0]).is_empty());
+    let mut slope = board.clone();
+    slope.switches = EquipmentSwitches::of(AVALANCHE);
+    assert!(!steps6::idle(&slope, &ms), "no cheap test says that nothing can slide");
+    *board.bld_mut(Coord::new(9, 19)) = bot_sim::x6::Bld { class: bot_sim::bld6::LIGHT, levels: 1, ..Default::default() };
+    assert!(steps6::idle(&board, &ms) && board.has_records());
 }
 
 /// A unit with Null-Signature, cool and under long-range fire.
@@ -137,7 +185,7 @@ fn hidden() -> Vec<Mech> {
 
 #[test]
 fn systems_come_on_in_the_first_round_and_at_the_end_of_each() {
-    let board = Board::new_flat(10, 20);
+    let mut board = Board::new_flat(10, 20);
     let mut ms = hidden();
     steps6::before_movement(false, &board, &mut ms, 0, &mut Shared);
     assert_eq!(bot_sim::stealth6::active(&ms[0]), 0, "not before the End Phase");
@@ -146,7 +194,7 @@ fn systems_come_on_in_the_first_round_and_at_the_end_of_each() {
     assert_eq!(bot_sim::stealth6::active(&ms[0]), SYS_NULL);
     assert_eq!(steps6::answers(Step::End, &board, &late, 0, 0, &mut Shared), [(0, Question::System(SYS_NULL), 1)]);
     assert!(steps6::answers(Step::End, &board, &late, 0, 1, &mut Shared).is_empty(), "the other side has no such system");
-    steps6::end_round(&board, &mut late, 0, &mut Shared, &mut Rng::new(1));
+    steps6::end_round(&mut board, &mut late, 0, &mut Shared, &mut Rng::new(1));
     assert_eq!(bot_sim::stealth6::active(&late[0]), SYS_NULL);
     // No End step when the game is over.
     let mut won = hidden();
@@ -157,7 +205,7 @@ fn systems_come_on_in_the_first_round_and_at_the_end_of_each() {
             panic!("asked at {step:?}")
         }
     }
-    steps6::end_round(&board, &mut won, 0, &mut Never, &mut Rng::new(1));
+    steps6::end_round(&mut board, &mut won, 0, &mut Never, &mut Rng::new(1));
 }
 
 #[test]

@@ -53,8 +53,8 @@ fn jam_by_rate_and_natural_roll() {
     for rate in 1..=6u8 {
         for seed in 0..400 {
             for dist in [5, 15] {
-                let (b, mut ms) = field(rac(20), dist);
-                combat::resolve_weapon_phase(&b, &mut ms, &[burst(rate)], &mut Rng::new(seed));
+                let (mut b, mut ms) = field(rac(20), dist);
+                combat::resolve_weapon_phase(&mut b, &mut ms, &[burst(rate)], &mut Rng::new(seed));
                 let jam = ms[0].mount(0).flags & MOUNT_JAMMED != 0;
                 let limit = match rate { 1 => 0, 2 | 3 => 2, 4 | 5 => 3, _ => 4 };
                 assert_eq!(jam, first_roll(seed) <= limit, "{rate} shots, roll {}", first_roll(seed));
@@ -71,9 +71,9 @@ fn jam_by_rate_and_natural_roll() {
 fn a_certain_hit_still_rolls_for_the_jam() {
     let mut both = 0;
     for seed in 0..400 {
-        let (b, mut ms) = field(rac(20), 5);
+        let (mut b, mut ms) = field(rac(20), 5);
         ms[1].shutdown = true;
-        combat::resolve_weapon_phase(&b, &mut ms, &[burst(6)], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[burst(6)], &mut Rng::new(seed));
         let jam = ms[0].mount(0).flags & MOUNT_JAMMED != 0;
         assert_eq!(jam, first_roll(seed) <= 4);
         both += u32::from(jam && ms[0].total_damage_dealt > 0);

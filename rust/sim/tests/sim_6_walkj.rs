@@ -108,7 +108,7 @@ fn edge(change: impl Fn(&mut bot_sim::hex::Hex)) -> Board {
     b
 }
 
-fn play(b: &Board, m: Mech, mv: MoveCandidate, rng: &mut Rng) -> (Mech, u8) {
+fn play(b: &mut Board, m: Mech, mv: MoveCandidate, rng: &mut Rng) -> (Mech, u8) {
     let (mut mechs, mut paid) = (vec![m], 0);
     combat::apply_move_recorded(b, &mut mechs, 0, mv, rng, &mut paid);
     (mechs[0], paid)
@@ -120,7 +120,7 @@ fn no_entry(menu: &[MoveCandidate]) -> bool {
 
 #[test]
 fn walking_1_enters_heavy_woods() {
-    let (b, m) = (edge(|h| h.woods = 2), slow(1));
+    let (mut b, m) = (edge(|h| h.woods = 2), slow(1));
     let mut other = slow(4);
     (other.id, other.walk_on, other.pos) = (1, 0, Coord::new(3, SOUTH));
     let menu = menu(&b, &[m, other]);
@@ -128,7 +128,7 @@ fn walking_1_enters_heavy_woods() {
     for (i, c) in menu.iter().enumerate() {
         assert!(!menu[..i].contains(c) && c.dest != other.pos && c.dest.y == SOUTH);
         assert_eq!((c.mode, c.hexes_moved, c.mp_spent, c.heat), (MoveMode::Run, 1, 3, 2));
-        let (now, paid) = play(&b, m, *c, &mut Rng::new(1));
+        let (now, paid) = play(&mut b, m, *c, &mut Rng::new(1));
         assert_eq!((now.walk_on, now.pos, now.facing, paid), (0, c.dest, c.facing, 3));
         assert_eq!((now.move_mode, now.hexes_moved, now.movement_heat), (MoveMode::Run, 1, 2));
         assert!(now.alive && !now.prone && now.used_minimum_movement && now.mwin.is_none());
@@ -147,12 +147,12 @@ fn a_hex_within_the_running_mp_gets_no_second_entry() {
 
 #[test]
 fn a_fall_in_the_water_ends_a_minimum_entry() {
-    let (b, m) = (edge(|h| h.water = 2), slow(1)); // 1 + 2 MP: the step is from a hex of the same depth (Core p.224)
+    let (mut b, m) = (edge(|h| h.water = 2), slow(1)); // 1 + 2 MP: the step is from a hex of the same depth (Core p.224)
     let menu = menu(&b, &[m]);
     assert!(menu.len() == 12 * 6 && menu.iter().all(|c| c.mp_spent == 3 && c.entered_water));
     let (mut stood, mut fell) = (0, 0);
     for seed in 1..200 {
-        let (now, paid) = play(&b, m, menu[0], &mut Rng::new(seed));
+        let (now, paid) = play(&mut b, m, menu[0], &mut Rng::new(seed));
         assert_eq!((now.walk_on, now.pos, paid), (0, menu[0].dest, 3));
         assert!(now.mwin.is_none(), "no MP are left after the fall");
         *(if now.prone { &mut fell } else { &mut stood }) += 1;
@@ -176,11 +176,11 @@ fn a_failed_booster_leaves_the_minimum_entry() {
         let mut r = *r;
         r.roll_2d6() == 2 && r.roll_2d6() < 8
     }).expect("no such dice");
-    let (failed, _) = play(&b, m, boosted, &mut rng);
+    let (failed, _) = play(&mut b, m, boosted, &mut rng);
     assert!(failed.walk_on != 0 && failed.run_only);
     let again = menu(&b, &[failed]);
     assert!(again.len() == 12 * 6 && again.iter().all(|c| c.boost == 0 && c.mp_spent == 4));
-    let (now, paid) = play(&b, failed, again[0], &mut rng);
+    let (now, paid) = play(&mut b, failed, again[0], &mut rng);
     assert_eq!((now.walk_on, now.pos, paid), (0, again[0].dest, 4));
     assert!(now.alive && now.used_minimum_movement && now.mwin.is_none() && !now.mid_move());
 }

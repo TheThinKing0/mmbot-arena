@@ -62,7 +62,7 @@ fn heat_of_a_move() {
 #[test]
 fn the_menu_and_the_heat_phase_agree() {
     for (xxl, improved) in [(true, false), (false, true), (true, true)] {
-        let board = Board::new_flat(17, 17);
+        let mut board = Board::new_flat(17, 17);
         let mut ms = pair(unit(xxl, improved));
         ms[1].moved_this_turn = true;
         ms[1].pos = Coord::new(8, 11);
@@ -75,7 +75,7 @@ fn the_menu_and_the_heat_phase_agree() {
         for mode in [Stationary, Walk, Run, Jump] {
             let mv = *menu(&board, &ms).iter().find(|c| c.mode == mode && !c.end_prone).unwrap();
             let mut now = ms.clone();
-            combat::apply_move(&board, &mut now, 0, mv, &mut lucky(4));
+            combat::apply_move(&mut board, &mut now, 0, mv, &mut lucky(4));
             now[0].heat = 20;
             combat::resolve_end_phase(&board, &mut now, &mut Rng::new(1));
             assert_eq!(now[0].heat, 20 - 10 + i16::from(mv.heat), "{mode:?}");
@@ -154,12 +154,12 @@ fn heavy_duty_gyro_rolls() {
         let p = i32::from(m.piloting);
         let all = menu(&board, &ms);
         let run = *all.iter().find(|c| c.mode == Run && !c.end_prone).unwrap();
-        assert!(rolls(|| combat::apply_move(&board, &mut ms.clone(), 0, run, &mut lucky(3))).is_empty());
+        assert!(rolls(|| combat::apply_move(&mut board, &mut ms.clone(), 0, run, &mut lucky(3))).is_empty());
         let jump = *all.iter().find(|c| c.mode == Jump && c.hexes_moved == 3).unwrap();
-        assert_eq!(rolls(|| combat::apply_move(&board, &mut ms.clone(), 0, jump, &mut lucky(3))), [p + 2]);
+        assert_eq!(rolls(|| combat::apply_move(&mut board, &mut ms.clone(), 0, jump, &mut lucky(3))), [p + 2]);
         board.get_mut(jump.dest).water = 1;
         let wet = *menu(&board, &ms).iter().find(|c| c.mode == Jump && c.dest == jump.dest && c.facing == jump.facing).unwrap();
-        assert_eq!(rolls(|| combat::apply_move(&board, &mut ms.clone(), 0, wet, &mut lucky(3))), [p + 2, p + i32::from(hits)], "E6-R4");
+        assert_eq!(rolls(|| combat::apply_move(&mut board, &mut ms.clone(), 0, wet, &mut lucky(3))), [p + 2, p + i32::from(hits)], "E6-R4");
     }
 }
 

@@ -25,13 +25,14 @@
  
 --- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
 +++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
-@@ -251,7 +251,8 @@
+@@ -251,7 +251,9 @@
  
          // if we're spotting for indirect fire, add +1
          if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
 -              && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)) {
 +              && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)
-+              && Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks()) {
++              && (!(ae instanceof Mek)
++              || Game.rulesManager.getRulesPhysical().isSpottingModifierOnPhysicalAttacks())) {
              toHit.addModifier(+1, "attacker is spotting for indirect LRM fire");
          }
  
@@ -81,7 +82,7 @@
       * @param entity the entity attacking
 --- /dev/null
 +++ b/megamek/unittests/megamek/common/actions/SpotterPhysicalAttackTest.java
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,211 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -271,5 +272,25 @@
 +        }
 +        assertEquals(tagged ? 0 : 1, spottingModifier(this::laserAtTheTarget),
 +              "p.70: +1 on the spotter's own attacks in the Ranged Attack Phase, none when it spots by TAG");
++    }
++
++    /** A ProtoMek's grapple takes the common modifiers of a physical attack. */
++    @Test
++    void coreAProtoMekKeepsTheSpottingModifier() {
++        place(OptionsConstants.RULES_CORE, GamePhase.PHYSICAL);
++        spotter.setPosition(null);
++        Entity mek = spotter;
++        spotter = MMTestUtilities.getEntityForUnitTesting("Minotaur", true);
++        assertNotNull(spotter);
++        spotter.setId(3);
++        spotter.setOwner(mek.getOwner());
++        game.addEntity(spotter);
++        spotter.setPosition(new Coords(0, 1));
++        spotter.setDeployed(true);
++        assertEquals(1, spottingModifier(() -> {
++            ToHitData toHit = new ToHitData(5, "base");
++            PhysicalAttackAction.setCommonModifiers(toHit, game, spotter, target);
++            return toHit;
++        }), "a non-'Mek attacker takes +1 for spotting");
 +    }
 +}

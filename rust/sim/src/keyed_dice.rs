@@ -109,11 +109,15 @@ fn two_dice(mut n: u32, mirror: bool) -> u8 {
 /// A hit that would kill `target` if it struck the head, one time in 36. True: the head must not be rolled.
 #[inline]
 pub fn fatal_head(target: usize) -> bool {
+    fatal_head_chance(target, 1.0 / 36.0)
+}
+
+pub(crate) fn fatal_head_chance(target: usize, chance: f64) -> bool {
     if !mode().is_some_and(|m| m.heads) { return false; }
     HEADS.with(|h| {
         let mut h = h.borrow_mut();
         let k = h.iter().position(|x| x.0 == target).unwrap_or_else(|| { h.push((target, 1.0)); h.len() - 1 });
-        h[k].1 *= 35.0 / 36.0;
+        h[k].1 *= 1.0 - chance;
     });
     true
 }

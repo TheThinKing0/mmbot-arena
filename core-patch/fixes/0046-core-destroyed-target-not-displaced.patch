@@ -11,8 +11,8 @@
 +    }
 +
      /**
-      * A Mek's charge is halved per damage group in the damage code (Core p.77); other units have the whole charge
-      * halved.
+      * A Mek's charge, and a charge at a Mek, is halved per damage group in the damage code (Core p.77). Between other
+      * units the whole charge is halved.
 --- a/megamek/src/megamek/common/rules/RulesPhysical.java
 +++ b/megamek/src/megamek/common/rules/RulesPhysical.java
 @@ -199,6 +199,14 @@

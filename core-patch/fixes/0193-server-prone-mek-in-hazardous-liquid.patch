@@ -1,16 +1,17 @@
 --- a/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
 +++ b/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
-@@ -134,6 +134,9 @@
+@@ -134,6 +134,10 @@
              toHitTable = ToHitData.HIT_BELOW;
          }
  
-+        // The full hit location tables know no random side
-+        int side = (toHitTable == ToHitData.HIT_NORMAL) ? Compute.randomInt(4) : ToHitData.SIDE_RANDOM;
++        // A Mek's full hit location table knows no random side
++        int side = ((entity instanceof Mek) && (toHitTable == ToHitData.HIT_NORMAL)) ? Compute.randomInt(4)
++              : ToHitData.SIDE_RANDOM;
 +
          //Calculate damage per TO:AR p. 47 "HAZARDOUS LIQUID POOLS TABLE"
          int totalDamage = Math.floorDiv(Compute.d6(hazardousLiquidClass.numberOfDice), hazardousLiquidClass.divisor)
                + hazardousLiquidClass.staticExtraDamage;
-@@ -145,7 +148,7 @@
+@@ -145,7 +149,7 @@
          while (totalDamage > 0) {
              int damage = Math.min(totalDamage, 5);
              totalDamage = (Math.max(totalDamage - 5, 0));
@@ -21,7 +22,7 @@
          }
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/HazardousLiquidProneMekTest.java
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,181 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -64,6 +65,7 @@
 +
 +import megamek.common.MMRandom;
 +import megamek.common.Player;
++import megamek.common.ToHitData;
 +import megamek.common.board.Coords;
 +import megamek.common.compute.Compute;
 +import megamek.common.enums.GamePhase;
@@ -73,10 +75,12 @@
 +import megamek.common.options.OptionsConstants;
 +import megamek.common.rules.RulesManager;
 +import megamek.common.units.Entity;
++import megamek.common.util.HazardousLiquidPoolUtil;
 +import megamek.testUtilities.MMTestUtilities;
 +import megamek.utils.BoardLoader;
 +import org.junit.jupiter.api.AfterEach;
 +import org.junit.jupiter.api.Test;
++import org.mockito.Mockito;
 +
 +/** A Mek that lies in hazardous liquid is damaged on a drawn side; the server must not stop. */
 +class HazardousLiquidProneMekTest {
@@ -172,5 +176,31 @@
 +        for (int seed = 0; seed < 50; seed++) {
 +            assertTrue(isHurt(false, seed), "seed " + seed);
 +        }
++    }
++
++    @Test
++    void anotherUnitDrawsItsSideForEveryGroup() {
++        place(OptionsConstants.RULES_CORE, 0);
++        Entity tank = MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        assertNotNull(tank);
++        tank.setId(2);
++        tank.setOwner(mek.getOwner());
++        game.addEntity(tank);
++        tank.setPosition(new Coords(0, 6));
++        tank.setDeployed(true);
++        Entity spy = Mockito.spy(tank);
++        Compute.setRNG(new MMRandom() {
++            @Override
++            public int randomInt(int maxValue) {
++                return maxValue - 1;
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        });
++        HazardousLiquidPoolUtil.getHazardousLiquidDamage(spy, false, 0, manager);
++        Mockito.verify(spy, Mockito.atLeastOnce()).rollHitLocation(ToHitData.HIT_NORMAL, ToHitData.SIDE_RANDOM);
 +    }
 +}

@@ -103,11 +103,19 @@ impl Place {
                 CritSlot::Engine => engine += 1.0,
                 CritSlot::Gyro => gyro += 1.0,
                 CritSlot::Cockpit if !console => fatal += 1.0,
+                CritSlot::ExtendedFuelTank(first) if crate::mek_coverage_a::fuel_available(t, l, first) => {
+                    if t.pilot_hits >= 5 && !console {
+                        fatal += 1.0;
+                    } else {
+                        bins += 1.0;
+                        blast = blast.max(crate::mek_coverage_a::FUEL_BLAST.min(cap));
+                    }
+                }
                 CritSlot::Ammo(b) => {
                     let b = t.ammo[b as usize];
                     let points = u32::from(b.shots) * crate::fire6::explosion_per_shot(&b);
                     if b.destroyed || points == 0 {
-                    } else if t.pilot_hits >= 5 && !console {
+                    } else if t.feedback_kills() && !console {
                         fatal += 1.0; // the feedback of any explosion is the sixth hit
                     } else {
                         bins += 1.0;
@@ -120,13 +128,17 @@ impl Place {
         let limb = matches!(l, LOC_HD | LOC_LA | LOC_RA | LOC_LL | LOC_RL);
         let lethal = lethal(t, l);
         let mut roll = [[0.0; 4]; 4];
-        let reinforced = crate::struct6::check_mod(t) != 0;
-        let counts = if reinforced { [(1u8, 7.0f32), (2, 3.0), (3, 0.0)] } else { [(1, 9.0), (2, 5.0), (3, 1.0)] };
-        roll[0][0] = if reinforced { 26.0 / 36.0 } else { 21.0 / 36.0 };
+        let (miss, counts) = match crate::struct6::check_mod(t) {
+            2 => (10.0, [(1, 11.0), (2, 9.0), (3, 5.0), (4, 1.0)]),
+            -1 => (26.0, [(1, 7.0), (2, 3.0), (3, 0.0), (4, 0.0)]),
+            _ => (21.0, [(1, 9.0), (2, 5.0), (3, 1.0), (4, 0.0)]),
+        };
+        roll[0][0] = miss / 36.0;
         for (c, ways) in counts {
+            if ways == 0.0 { continue; }
             // A 12 blows a head or limb off (Core p.91): the end with the head, nothing more than its loss with a limb.
-            let hits = if c == 3 && limb { draw(0, 0.0, 0.0, 0.0, 0.0, 0.0) } else { draw(c, slots, engine, fatal, bins, gyro) };
-            if c == 3 && l == LOC_HD && lethal {
+            let hits = if c >= 3 && limb { draw(0, 0.0, 0.0, 0.0, 0.0, 0.0) } else { draw(c, slots, engine, fatal, bins, gyro) };
+            if c >= 3 && l == LOC_HD && lethal {
                 continue;
             }
             for j in 0..4 {
@@ -137,7 +149,7 @@ impl Place {
         }
         // When the location goes, a roll picks among the slots that are left (`combat::check_lost_section`).
         let mut counts = counts;
-        if limb { counts[2].1 = 0.0; }
+        if limb { counts[2].1 = 0.0; counts[3].1 = 0.0; }
         let second = if bins < 2.0 { 0.0 } else {
             counts.iter()
                 .map(|&(c, ways)| ways / 36.0 * draw(c, slots - 1.0, 0.0, 0.0, bins - 1.0, 0.0).iter().map(|x| x[1]).sum::<f32>()).sum()
@@ -154,8 +166,8 @@ impl Place {
             left: armor + crate::struct6::structure_points(t, l) as usize,
             lethal,
             head: l == LOC_HD && !t.torso_cockpit(),
-            fatal_hits: if console { usize::MAX } else { 6usize.saturating_sub(usize::from(t.pilot_hits)) },
-            need: 3usize.saturating_sub(usize::from(t.engine_hits)),
+            fatal_hits: if console { usize::MAX } else { usize::from(t.shared_hits_to_death()) },
+            need: usize::from(t.engine_limit()).saturating_sub(usize::from(t.engine_hits)),
             tac: 0.0,
             through: if l == through && table[l] > 0.0 { 1.0 / 36.0 } else { 0.0 },
             roll,
@@ -436,14 +448,14 @@ impl Chain {
 
 /// Chance that the target lives, from the locations as the volley left them: with its gyro not hit by the volley, and hit.
 fn lives(t: &Mech, places: &[Place], chain: Option<&Chain>) -> [f32; 2] {
-    if t.engine_hits >= 3 {
+    if t.engine_hits >= t.engine_limit() {
         return [0.0; 2];
     }
     let side = |torso: usize, arm: usize, leg: usize| {
         let mut s = places[torso].clone();
         s.with(&places[arm].beyond(0), false);
         s.with(&places[leg].beyond(0), false);
-        s.beyond(if t.internal[torso] == 0 { 0 } else { usize::from(t.engine_type.side_torso_engine_hits()) })
+        s.beyond(if t.internal[torso] == 0 { 0 } else { usize::from(t.slot_width(t.engine_type.side_torso_engine_hits())) })
     };
     let mut ct = chain.map_or_else(|| places[LOC_CT].clone(), |c| c.center(places));
     if chain.is_none_or(|c| c.side != LOC_LT) {
@@ -511,14 +523,17 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
     let mut key = Key(0xcbf2_9ce4_8422_2325, 0x1234_5678_9abc_def1);
     for w in (0..a.num_weapons as usize).filter(|w| mask >> w & 1 == 1) {
         let Some((tn, cover, indirect)) = weapon_to_hit_full(board, mechs, a_idx, t_idx, w, twist, false) else { continue };
-        let on = lands_on(board, a, t, w, cover, &table, arc);
+        let (on, floating) = lands_on(board, a, t, w, cover, &table, arc);
         let range = crate::combat::damage_distance(board, a, w, t);
         let cmod = planned_cluster_mod(a, w, t, ecm, indirect);
         let n = crate::combat::rapid_fire_shots(a, w, single_mask >> w & 1 == 1);
         if prob_2d6(tn) > 0.0 {
             key.add(a.weapons[w].wtype as u64 | (tn as u64 & 0xff) << 8 | (range as u64 & 0xff) << 16 | (cmod as u64 & 0xff) << 24 | u64::from(n) << 32
                 | on.iter().fold(0u64, |h, x| h.wrapping_mul(31) ^ u64::from(x.to_bits())) << 36);
-            shots.push((w, prob_2d6(tn), on, range, cmod, n));
+            if board.floating_crits {
+                for p in floating { key.add(u64::from(p.to_bits())); }
+            }
+            shots.push((w, prob_2d6(tn), on, floating, range, cmod, n));
         }
     }
     if shots.is_empty() {
@@ -555,7 +570,7 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
     let mut chain = Chain::new(t, &places);
     let chain_side = chain.as_ref().map(|c| c.side);
     let chained = |l: usize| chain_side.is_some_and(|s| l == s || l == LOC_CT);
-    for &(w, hit, on, range, cmod, n) in &shots {
+    for &(w, hit, on, floating, range, cmod, n) in &shots {
         let (ways, count) = outcomes(a, w, t, range, cmod, n, ecm, 0);
         if count == 0 {
             continue;
@@ -563,6 +578,11 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
         sum.weapon(&ways[..count], hit, on.iter().sum());
         // Where the weapon's hits land, with the locations that the weapons before it may have destroyed.
         let on = passing(on, &gone);
+        if board.floating_crits {
+            let tac = passing(floating, &gone);
+            for (place, p) in places.iter_mut().zip(tac) { place.through = p; }
+            if let Some(c) = chain.as_mut() { c.ct.through = tac[LOC_CT]; }
+        }
         if let Some(c) = chain.as_mut() {
             let before = c.clone();
             let mut after: Vec<Vec<f32>> = before.rows.iter().map(|r| r.iter().map(|x| x * (1.0 - hit)).collect()).collect();
@@ -613,7 +633,9 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
     } else {
         let base = u32::from(t.fall_damage_on_terra());
         let points = crate::armour6::fall(t, t.weather.fall(if water { base / 2 } else { base }) as f32).round() as usize;
-        let front = passing(crate::aiming::shares(Arc::Front), &gone);
+        let mut front = crate::aiming::shares(Arc::Front);
+        let fall_tac = board.floating_crits.then(|| passing(crate::floating_crits::redistribute(&mut front, t, Arc::Front), &gone));
+        let front = passing(front, &gone);
         let unbelted = if t.is_immobile() { 1.0 } else { 1.0 - prob_2d6(i32::from(t.piloting)) };
         // Once for the volleys that left the gyro alone and once for those that hit it: they fall by different chances.
         let mut alive = 0.0;
@@ -625,7 +647,7 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
                 }
             }
             for (l, place) in fallen.iter_mut().enumerate().filter(|x| !chained(x.0)) {
-                place.through = if l == LOC_CT { 1.0 / 36.0 } else { 0.0 };
+                place.through = fall_tac.map_or(if l == LOC_CT { 1.0 / 36.0 } else { 0.0 }, |tac| tac[l]);
                 place.groups(points, 5, front[l]);
             }
             let fallen_chain = chain.clone().map(|mut c| {
@@ -636,7 +658,7 @@ pub fn kill_chance(board: &Board, mechs: &[Mech], a_idx: usize, t_idx: usize, tw
                         }
                     }
                 }
-                c.ct.through = 1.0 / 36.0;
+                c.ct.through = fall_tac.map_or(1.0 / 36.0, |tac| tac[LOC_CT]);
                 c.groups(points, 5, front[LOC_CT], front[c.side], front[c.arm]);
                 c
             });

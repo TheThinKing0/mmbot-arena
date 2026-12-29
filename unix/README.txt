@@ -16,7 +16,8 @@ You need
 
 Install
 -------
-In a terminal, in the folder with the download and SHA256SUMS-unix.txt, run:
+Close the game before upgrading. In a terminal, in the folder with the download
+and SHA256SUMS-unix.txt, run:
 
   shasum -a 256 -c SHA256SUMS-unix.txt
   tar -xzf @ARCHIVE_ROOT@-Unix.tar.gz
@@ -54,7 +55,7 @@ Run play.sh in the installed folder. The installer shows the full command.
 Remove
 ------
 Delete the installed folder and the shortcut. Game Logs are in the folder "Game Log"
-inside the installed folder.
+inside the installed folder unless you chose another one.
 
 Game Log (optional)
 -------------------

@@ -1,0 +1,426 @@
+--- a/megamek/src/megamek/common/rules/core/CoreBuildings.java
++++ b/megamek/src/megamek/common/rules/core/CoreBuildings.java
+@@ -210,7 +210,7 @@ public final class CoreBuildings {
+         return true;
+     }
+ 
+-    /** Whether a fall into a building hex ends at its ground level (Core p.133) */
++    /** Core p.116: no, as in MegaMek: a faller that misses lands on the roof of a lower building */
+     public static boolean scatterLandsAtGroundLevel() {
+         return false;
+     }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10126,16 +10126,64 @@
+         return doEntityFallsInto(entity, entitySrcElevation, origSrc, origDest, roll, causeAffa, fallReduction, false);
+     }
+ 
++    /** Where a fall ends: MegaMek's choice, or the named hex, on what stands there or at its ground level */
++    private enum Landing { LOWER_HEX, NAMED_HEX, NAMED_HEX_GROUND_LEVEL }
++
++    /**
++     * Core pp.113, 116, 133: a fall into another hex. In a building the unit lands at the ground level, and the hex then takes
++     * its Destroy Check.
++     *
++     * @param kind the class of the building or destroyed wall the unit falls into, or 0
++     * @param wall whether it is a wall that has been destroyed already
++     */
++    private Vector<Report> doCoreFallInto(Entity entity, int elevation, Coords src, Coords dest, PilotingRollData roll,
++          boolean causeAffa, int kind, boolean wall) {
++        IBuilding building = game.getBoard(entity).getBuildingAt(dest);
++        Vector<Report> reports = doEntityFallsInto(entity, elevation, src, dest, roll, causeAffa, 0, false,
++              (kind > 0) ? Landing.NAMED_HEX_GROUND_LEVEL : Landing.NAMED_HEX);
++        if ((kind > 0) && (building != null) && building.isIn(dest) && !game.isOutOfGame(entity)
++              && dest.equals(entity.getPosition()) && (wall || coreEntryDestroys(entity, dest, kind, reports))) {
++            collapseCoreHex(building, dest, kind, reports);
++        }
++        return reports;
++    }
++
++    /**
++     * Core pp.116, 137: a random adjacent hex for a unit that fell with a roof and missed the one inside, an empty hex if
++     * there is one
++     */
++    private @Nullable Coords coreHexBesideCollapse(Entity entity, Coords hex) {
++        List<Coords> legal = new ArrayList<>();
++        List<Coords> offBoard = new ArrayList<>();
++        for (int direction = 0; direction < 6; direction++) {
++            Coords next = hex.translated(direction);
++            if (Compute.isValidDisplacement(game, entity.getId(), hex, next)) {
++                (game.getBoard(entity).contains(next) ? legal : offBoard).add(next);
++            }
++        }
++        List<Coords> empty = legal.stream().filter(next -> game.getEntitiesVector(next, entity.getBoardId()).isEmpty())
++              .toList();
++        List<Coords> choice = !empty.isEmpty() ? empty : !legal.isEmpty() ? legal : offBoard;
++        return choice.isEmpty() ? null : choice.get(Compute.randomInt(choice.size()));
++    }
++
+     /** @param coreOccupiedRoof the unit falls with the roof onto the unit inside (Core pp.116-117, 137) */
+     Vector<Report> doEntityFallsInto(Entity entity, int entitySrcElevation, Coords origSrc, Coords origDest,
+           PilotingRollData roll, boolean causeAffa, int fallReduction, boolean coreOccupiedRoof) {
++        return doEntityFallsInto(entity, entitySrcElevation, origSrc, origDest, roll, causeAffa, fallReduction,
++              coreOccupiedRoof, Landing.LOWER_HEX);
++    }
++
++    private Vector<Report> doEntityFallsInto(Entity entity, int entitySrcElevation, Coords origSrc, Coords origDest,
++          PilotingRollData roll, boolean causeAffa, int fallReduction, boolean coreOccupiedRoof, Landing landing) {
++        final boolean coreGroundLevel = landing == Landing.NAMED_HEX_GROUND_LEVEL;
+         Vector<Report> vPhaseReport = new Vector<>();
+         // use the entity's board ID; can't image an x-board MovePath that includes a fall opportunity (aero unit!)
+         Hex srcHex = game.getHex(origSrc, entity.getBoardId());
+         Hex destHex = game.getHex(origDest, entity.getBoardId());
+         Coords src, dest;
+         // We need to fall into the lower of the two hexes, TW pg 68
+-        if (srcHex.getLevel() < destHex.getLevel()) {
++        if ((landing == Landing.LOWER_HEX) && (srcHex.getLevel() < destHex.getLevel())) {
+             Hex swapHex = destHex;
+             destHex = srcHex;
+             srcHex = swapHex;
+@@ -10154,14 +10202,19 @@
+             return vPhaseReport;
+         }
+         final int srcHeightAboveFloor = entitySrcElevation + srcHex.depth(false);
++        // Core pp.115, 132: a Mek that does not come from a roof is at the ground level of the building and falls no levels in it
++        final boolean coreInside = coreGroundLevel || ((landing == Landing.LOWER_HEX) && (entity instanceof Mek)
++              && CoreBipedBuildings.active(game) && destHex.containsTerrain(Terrains.BLDG_ELEV)
++              && ((entitySrcElevation <= 0) || (srcHex.getLevel() + entitySrcElevation
++                    < destHex.getLevel() + destHex.terrainLevel(Terrains.BLDG_ELEV))));
+         int fallElevation = Math.abs((srcHex.floor() + srcHeightAboveFloor) -
+               (destHex.containsTerrain(Terrains.ICE) ?
+                     destHex.getLevel() :
+                     destHex.floor())) - fallReduction;
+-        if (destHex.containsTerrain(Terrains.BLDG_ELEV)) {
++        if (destHex.containsTerrain(Terrains.BLDG_ELEV) && !coreInside) {
+             fallElevation -= destHex.terrainLevel(Terrains.BLDG_ELEV);
+         }
+-        if (destHex.containsTerrain(Terrains.BLDG_BASEMENT_TYPE)) {
++        if (destHex.containsTerrain(Terrains.BLDG_BASEMENT_TYPE) && !coreInside) {
+             if (entity.getElevation() == 0) { // floor 0 falling into basement
+                 fallElevation = destHex.depth(true);
+             }
+@@ -10188,6 +10241,9 @@
+         if (affaTarget == null) {
+             r.newlines = 1;
+             vPhaseReport.add(r);
++            if (coreGroundLevel) {
++                entity.setElevation(0);
++            }
+             // If we rolled for the direction, we want to use that for the fall
+             if (src.equals(dest)) {
+                 vPhaseReport.addAll(doEntityFall(entity,
+@@ -10220,6 +10276,9 @@
+                 // roll
+                 PilotingRollData pilotRoll = entity.getBasePilotingRoll();
+                 pilotRoll.append(roll);
++                if (coreGroundLevel) {
++                    entity.setElevation(0);
++                }
+                 vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, 3, pilotRoll, false, false));
+                 vPhaseReport.addAll(doEntityDisplacementMinefieldCheck(entity, src, dest, entity.getElevation()));
+                 displaceUnitFallenOn(entity, dest, direction, vPhaseReport);
+@@ -10227,7 +10286,9 @@
+             }
+             // ok, we missed, let's fall into a valid other hex and not cause an
+             // AFFA while doing so
+-            Coords targetDest = Compute.getAccidentalFallDisplacement(game, entity.getId(), dest, direction, true);
++            final boolean coreFall = CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(entity);
++            Coords targetDest = (coreFall && src.equals(dest)) ? coreHexBesideCollapse(entity, dest)
++                  : Compute.getAccidentalFallDisplacement(game, entity.getId(), dest, direction, true);
+             if ((targetDest != null) && !game.getBoard(entity).contains(targetDest)) {
+                 // Off the board there is no hex to fall into: the unit is forced from the field
+                 vPhaseReport.addAll(doEntityDisplacement(entity, dest, targetDest, null));
+@@ -10237,12 +10298,22 @@
+                       && Game.rulesManager.getRulesPilot().isSeatbeltRolledAfterMissedFallFromAbove())
+                       ? new PilotingRollData(entity.getId(), 0, "fall after a missed fall from above")
+                       : new PilotingRollData(entity.getId(), TargetRoll.IMPOSSIBLE, "pushed off a cliff");
+-                vPhaseReport.addAll(doEntityFallsInto(entity,
+-                      entitySrcElevation,
+-                      src,
+-                      targetDest,
+-                      coreOccupiedRoof ? entity.getBasePilotingRoll() : missedFallRoll,
+-                      false));
++                if (coreFall) {
++                    Hex hex = game.getHex(targetDest, entity.getBoardId());
++                    boolean ontoRoof = !CoreBuildings.scatterLandsAtGroundLevel()
++                          && (srcHex.getLevel() + entitySrcElevation
++                                >= hex.getLevel() + hex.terrainLevel(Terrains.BLDG_ELEV));
++                    vPhaseReport.addAll(doCoreFallInto(entity, entitySrcElevation, src, targetDest,
++                          coreOccupiedRoof ? entity.getBasePilotingRoll() : missedFallRoll, false,
++                          ontoRoof ? 0 : EntryRules.type(game, entity, targetDest), false));
++                } else {
++                    vPhaseReport.addAll(doEntityFallsInto(entity,
++                          entitySrcElevation,
++                          src,
++                          targetDest,
++                          missedFallRoll,
++                          false));
++                }
+                 // Update the entity's position on the client.
+                 entityUpdate(entity.getId());
+             } else {
+@@ -10256,6 +10327,9 @@
+             }
+         } else {
+             // damage as normal
++            if (coreGroundLevel) {
++                entity.setElevation(0);
++            }
+             vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, roll));
+             Entity violation = Compute.stackingViolation(game, entity, dest, null, entity.climbMode(), false);
+             if ((entity instanceof Mek) && (violation instanceof Mek) && game.getPhase().isMovement()
+@@ -10451,7 +10525,11 @@
+             if (roll == null) {
+                 roll = entity.getBasePilotingRoll();
+             }
+-            if (!(entity.isAirborneVTOLorWIGE())) {
++            if (!src.equals(dest) && CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(entity)) {
++                displacementReport.addAll(doCoreFallInto(entity, entity.getElevation(), src, dest, roll, true,
++                      coreIntoWall ? CoreBuildings.wallClass(destHex) : EntryRules.type(game, entity, dest),
++                      coreIntoWall));
++            } else if (!(entity.isAirborneVTOLorWIGE())) {
+                 displacementReport.addAll(doEntityFallsInto(entity, entity.getElevation(), src, dest, roll, true));
+             } else {
+                 entity.setPosition(dest);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreRoofFallTest.java
+@@ -0,0 +1,239 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.113-116, 132-133, 137: falls from a roof and inside a building */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreRoofFallTest {
++
++    private static final String ENTRY_CHECK = "coreEntryDestroys";
++    private static final String FALL_ATTACK = "resolveAccidentalFallFromAboveHit";
++
++    private CoreBuildingsHarnessC h;
++    private DiceByMethod dice;
++    private Entity wolverine;
++    private int start;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private int damage() {
++        return damageTaken(wolverine, start);
++    }
++
++    /** A Wolverine on the roof of the Heavy building at 0102, which is destroyed */
++    private void collapseUnder(String rules, String north, boolean occupied, int... destroyChecks) {
++        h = new CoreBuildingsHarnessC(rules, north, building(3, 3));
++        wolverine = h.unit(WOLVERINE, 1, 0, 2, 3, 0);
++        start = armorAndStructure(wolverine);
++        dice = new DiceByMethod().totals(ENTRY_CHECK, destroyChecks);
++        if (occupied) {
++            h.unit(ARCHER, 2, 1, 2, 0, 0);
++            dice.totals(FALL_ATTACK, 6);
++        }
++        h.roll(dice);
++        h.game.setPhase(GamePhase.FIRING);
++        h.doom(2);
++        h.endPhase();
++        assertFalse(h.hasBuilding(2));
++        assertTrue(dice.allUsed(), "every given roll is made");
++    }
++
++    @Test
++    void aloneOnTheRoof() {
++        collapseUnder(OptionsConstants.RULES_CORE, CLEAR, false);
++        assertEquals(24, damage(), "p.137: a fall of 3 levels, 6 x 4");
++        assertTrue(wolverine.isProne());
++        assertTrue(h.hasRubble(2));
++        assertEquals(hex(2), wolverine.getPosition());
++        assertEquals(0, wolverine.getElevation());
++    }
++
++    @Test
++    void aMissOntoClearGround() {
++        collapseUnder(OptionsConstants.RULES_CORE, CLEAR, true);
++        assertEquals(hex(1), wolverine.getPosition(), "p.116: 6 against 7 misses, an adjacent hex");
++        assertEquals(24, damage());
++        assertEquals(0, wolverine.getElevation());
++    }
++
++    @Test
++    void aMissOntoALowerRoof() {
++        collapseUnder(OptionsConstants.RULES_CORE, building(3, 1), true);
++        assertEquals(hex(1), wolverine.getPosition());
++        assertEquals(1, wolverine.getElevation(), "on the roof");
++        assertEquals(18, damage(), "p.115: from Level 3 to Level 1, 6 x 3");
++        assertTrue(h.hasBuilding(1), "p.134: Heavy carries it, no check");
++    }
++
++    @Test
++    void aMissOntoARoofOfTheSameLevel() {
++        collapseUnder(OptionsConstants.RULES_CORE, building(2, 3), true);
++        assertEquals(3, wolverine.getElevation());
++        assertEquals(6, damage(), "p.115: a fall of no levels");
++        assertTrue(h.hasBuilding(1));
++    }
++
++    @Test
++    void aMissOntoHigherGround() {
++        collapseUnder(OptionsConstants.RULES_CORE, "2 \"\"", true);
++        assertEquals(hex(1), wolverine.getPosition(), "p.116: not back into the hex it fell from");
++        assertEquals(12, damage(), "from Level 3 to Level 2, 6 x 2");
++    }
++
++    @Test
++    void totalWarfareLandsOnTheRoof() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_TW, building(3, 1), building(3, 3));
++        wolverine = h.unit(WOLVERINE, 1, 0, 2, 3, 0);
++        start = armorAndStructure(wolverine);
++        h.roll(new DiceByMethod());
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.gameManager.doEntityDisplacement(wolverine, hex(2), hex(1), null);
++        assertEquals(1, wolverine.getElevation());
++        assertEquals(18, damage());
++    }
++
++    private void displaceFromRoof(String north, int... destroyChecks) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, north, building(3, 3));
++        wolverine = h.unit(WOLVERINE, 1, 0, 2, 3, 0);
++        start = armorAndStructure(wolverine);
++        dice = new DiceByMethod().totals(ENTRY_CHECK, destroyChecks);
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.gameManager.doEntityDisplacement(wolverine, hex(2), hex(1), null);
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(hex(1), wolverine.getPosition());
++        assertEquals(0, wolverine.getElevation(), "p.133: always to the ground level");
++        assertTrue(wolverine.isProne(), "p.114: an automatic fall");
++    }
++
++    @Test
++    void displacedFromARoofIntoABuildingFallsTheFullHeight() {
++        displaceFromRoof(building(3, 2), 9);
++        assertEquals(24, damage());
++        assertTrue(h.hasBuilding(1), "p.133: a Destroy Check also after a fall, 9 against 10");
++    }
++
++    @Test
++    void displacedFromARoofIntoABuildingItDestroys() {
++        displaceFromRoof(building(3, 2), 10);
++        assertEquals(24 + 7, damage(), "the fall, then one level above a prone Mek");
++        assertFalse(h.hasBuilding(1));
++    }
++
++    /** A Wolverine on Level 2 ground is displaced into 0102, at Level 0 */
++    private void displaceFromHigherGround(String structure, int... destroyChecks) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, structure, "2 \"\"");
++        wolverine = h.unit(WOLVERINE, 1, 0, 3, 0, 0);
++        start = armorAndStructure(wolverine);
++        dice = new DiceByMethod().totals(ENTRY_CHECK, destroyChecks);
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.gameManager.doEntityDisplacement(wolverine, hex(3), hex(2), null);
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(hex(2), wolverine.getPosition());
++        assertEquals(0, wolverine.getElevation());
++        assertTrue(wolverine.isProne());
++    }
++
++    @Test
++    void displacedFromHigherGroundIntoATallBuilding() {
++        displaceFromHigherGround(building(3, 4), 9);
++        assertEquals(18, damage(), "p.114: a fall of 2 levels, whatever the height of the building");
++        assertTrue(h.hasBuilding(2));
++        h.close();
++        displaceFromHigherGround(building(2, 3), 9);
++        assertEquals(18 + 10, damage(), "p.133: also the Destroy Check, then two levels above a prone Mek");
++        assertFalse(h.hasBuilding(2));
++    }
++
++    @Test
++    void displacedFromHigherGroundIntoACivilianBuilding() {
++        displaceFromHigherGround(civilian(2));
++        assertEquals(18, damage());
++        assertFalse(h.hasBuilding(2), "p.130");
++        assertFalse(h.hasRubble(2));
++    }
++
++    /** A Wolverine at 0102 fails a roll of its movement, made in its hex or on coming from the hex of the given row */
++    private int fallWhileMoving(String rules, String structure, int elevation, int fromRow) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, structure, CLEAR);
++        wolverine = h.unit(WOLVERINE, 1, 0, 2, elevation, 0);
++        start = armorAndStructure(wolverine);
++        h.roll(new DiceByMethod());
++        h.game.setPhase(GamePhase.MOVEMENT);
++        h.gameManager.doSkillCheckWhileMoving(wolverine, elevation, hex(fromRow), hex(2),
++              new PilotingRollData(1, 20, "test"), true);
++        assertTrue(wolverine.isProne());
++        assertEquals(elevation, wolverine.getElevation());
++        assertTrue(h.hasBuilding(2));
++        int damage = damage();
++        h.close();
++        return damage;
++    }
++
++    @Test
++    void aFallInsideABuildingIsAFallOfNoLevels() {
++        for (int levels = 1; levels <= 3; levels++) {
++            assertEquals(6, fallWhileMoving(OptionsConstants.RULES_CORE, building(2, levels), 0, 2),
++                  "p.115: 6 x 1 inside a Level " + levels + " building");
++            assertEquals(6, fallWhileMoving(OptionsConstants.RULES_CORE, building(2, levels), 0, 3),
++                  "p.115: the same on entering it");
++        }
++        assertEquals(6, fallWhileMoving(OptionsConstants.RULES_CORE, building(2, 2), 2, 2), "the same on the roof");
++        assertEquals(0, fallWhileMoving(OptionsConstants.RULES_TW, building(4, 2), 0, 2), "Total Warfare control");
++    }
++
++    @Test
++    void displacedFromARoofOntoHigherGround() {
++        displaceFromRoof("1 \"\"");
++        assertEquals(18, damage(), "p.114: from Level 3 to Level 1, 6 x 3");
++    }
++}

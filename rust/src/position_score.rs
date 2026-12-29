@@ -13,7 +13,7 @@ include!("round_limit_weights.rs");
 pub fn at_limit(s: &PublicState, team: u8, clock: round_limit::Clock) -> Option<f64> {
     let k = clock.after as usize;
     if k > LIMIT.len() { return None; }
-    let bv = clock.tally(&s.mechs);
+    let bv = clock.tally(&s.mechs)?;
     let result = f64::from(bv.result());
     let v = if k == 0 || bv.left.contains(&0) {
         result
@@ -48,7 +48,7 @@ fn guns(m: &Mech) -> [[f64; 3]; 2] {
     let n = m.num_weapons as usize;
     let mut row = [(0f32, 0f32); bot_sim::mech::MAX_WEAPONS];
     let ready: Vec<_> = (0..n).filter(|&w| m.weapon_ready(w)).map(|w| { let t = m.weapons[w].wtype; (t, t.spec()) }).collect();
-    let cooling = (f32::from(m.base_cooling()) - 5.0 * f32::from(m.engine_hits)).max(0.0);
+    let cooling = (f32::from(m.base_cooling()) - f32::from(m.engine_heat())).max(0.0);
     for (k, &d) in RANGES.iter().enumerate() {
         let (band, share) = match k { 0..=2 => (0, 3.0), 3..=5 => (1, 3.0), _ => (2, 4.0) };
         let mut c = 0;
@@ -90,8 +90,9 @@ fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
         let t = m.team as usize;
         let sum = |a: &[u8]| f64::from(a.iter().map(|&x| u32::from(x)).sum::<u32>());
         let f = |x: bool| f64::from(u8::from(x));
-        let (armor, structure) = (sum(&m.armor), sum(&m.internal));
-        let w = f64::from(m.bv) * (0.4 * armor / sum(&m.max_armor).max(1.0) + 0.6 * structure / sum(&m.max_internal).max(1.0));
+        let cl=m.x6().center_leg;
+        let (armor, structure) = (sum(&m.armor)+f64::from(cl[0]), sum(&m.internal)+f64::from(cl[1]));
+        let w = f64::from(m.bv) * (0.4 * armor / (sum(&m.max_armor)+f64::from(cl[2])).max(1.0) + 0.6 * structure / (sum(&m.max_internal)+f(m.is_tripod())*f64::from(m.max_internal[6])).max(1.0));
         let left = |l: usize| f64::from(m.armor[l]) + f64::from(m.internal[l]);
         let top = |l: usize| (f64::from(m.max_armor[l]) + f64::from(m.max_internal[l])).max(1.0);
         let act = !m.shutdown && !m.pilot_unconscious;
@@ -100,7 +101,7 @@ fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
         let best = (0..n).map(|j| shot[row(j)]).fold(0.0, f32::max);
         let speed = if act { f64::from(m.effective_run_mp().max(m.active_jump_jets)) } else { 0.0 };
         worth[t] += w;
-        let add = [w, armor + structure, structure, 1.0, left(1), left(2) + left(3), left(2).min(left(3)), left(6).min(left(7)),
+        let add = [w, armor + structure, structure, 1.0, left(1), left(2) + left(3), left(2).min(left(3)), left(6).min(left(7)).min(if m.is_tripod() {f64::from(cl[0])+f64::from(cl[1])} else {f64::INFINITY}),
             sum(&m.armor[8..11]), left(0), g[0][0], g[1][0], g[0][1], g[1][1], g[0][2], g[1][2], f64::from(best), speed * w];
         for (x, y) in logs[t].iter_mut().zip(add) { *x += y; }
         let (mut risk, mut bare) = (0f64, false);
@@ -134,8 +135,8 @@ fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
         let open = |a: std::ops::Range<usize>| f64::from(a.filter(|&l| m.armor[l] == 0).count() as u32);
         let avg = [f(m.prone), f(!act), f(m.is_immobile()), (f64::from(m.heat) - 4.0).clamp(0.0, 10.0) / 10.0, (f64::from(m.heat) - 13.0).clamp(0.0, 16.0) / 10.0,
             f64::from(m.pilot_hits), f64::from(m.gunnery), f64::from(m.piloting), f64::from(m.engine_hits), f64::from(m.gyro_hits.min(2)),
-            f64::from(m.sensor_hits.min(2)), f64::from(m.psr_damage_mod()), f(m.internal[6].min(m.internal[7]) == 0),
-            f64::from((2..4).filter(|&l| m.internal[l] == 0).count() as u32), open(1..2), open(2..4), open(6..8), open(0..1), left(1) / top(1),
+            f64::from(m.sensor_hits.min(2)), f64::from(m.psr_damage_mod()), f(m.internal[6].min(m.internal[7]) == 0 || m.is_tripod() && cl[1]==0),
+            f64::from((2..4).filter(|&l| m.internal[l] == 0).count() as u32), open(1..2), open(2..4), open(6..8)+f(m.is_tripod() && cl[0]==0), open(0..1), left(1) / top(1),
             f64::from(m.internal[1]) / f64::from(m.max_internal[1].max(1)), (1..4).map(|l| left(l) / top(l)).fold(f64::MAX, f64::min),
             risk, f(bare), f64::from(dry / all.max(0.1)), f(hex.woods > 0), f(hex.water > 0), f64::from(hex.elevation),
             f((0..n).any(|j| hits[row(j)])), f(rear), f(flank), 0.0, f64::from(near.clamp(0, 20)) / 10.0];

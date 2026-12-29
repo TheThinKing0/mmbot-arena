@@ -10,11 +10,12 @@ fn xxl(m: &Mech) -> bool {
 /// The unit's movement heat differs from a standard 'Mech's.
 #[inline]
 fn own_heat(m: &Mech) -> bool {
-    xxl(m) || crate::cooling6::own_heat(m)
+    m.x6().industrial() || xxl(m) || crate::cooling6::own_heat(m)
 }
 
 /// Heat of a whole move (Core pp.44-45, 102, 204).
 pub fn movement_heat(m: &Mech, mode: MoveMode, hexes: u8) -> u8 {
+    if m.x6().industrial() && matches!(mode, MoveMode::Walk | MoveMode::Run) { return u8::from(crate::mek_group_d::coolant_damaged(m)); }
     if mode != MoveMode::Jump && crate::cooling6::cooled_myomer(m) {
         return crate::cooling6::moving_heat(m, mode);
     }
@@ -51,7 +52,7 @@ pub(crate) fn heat_phase_movement(m: &Mech) -> u8 {
 /// Walking MP on one leg: base 1 (Core p.90), then heat and, by reading E6-R6, active myomer.
 pub(crate) fn one_leg_walk(m: &Mech) -> u8 {
     let bonus = if m.tsm_active() { 2 } else { 0 };
-    (1 + bonus - i32::from(m.heat_mp_penalty())).max(0) as u8
+    (1 + bonus - i32::from(m.heat_mp_penalty()) - crate::mek_c::walk_loss(m)).max(0) as u8
 }
 
 /// What `heat` more points this turn are worth to active myomer next turn; `without` is the end heat without them.

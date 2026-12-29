@@ -1,0 +1,20 @@
+Improved Large Laser		8	8	0	5	10	15	1	0	0
+Light Blazer		6	7	0	3	6	9	2	0	0
+CLWERPPC		15	12	0	7	14	23	3	0	0
+Improved LRM 15	ClanImprovedLRM15Ammo	5	1	6	7	14	21	2	15	8
+Improved LRM 20	ClanImprovedLRM20Ammo	6	1	6	7	14	21	4	20	6
+Improved SRM 6	CLImpAmmoSRM6	4	2	0	4	8	12	2	6	15
+Primitive Prototype PPC		15	10	3	6	12	18	3	0	0
+Improved Autocannon/5	CLIMPAmmoAC5	1	5	3	6	12	18	2	0	20
+Improved Gauss Rifle	CLImpGaussAmmo	1	15	2	7	15	22	6	0	8
+Hyper Velocity Auto Cannon/10	IS Ammo HVAC/10	7	10	0	6	12	20	6	0	8
+Autocannon/10 Primitive	IS Ammo AC/10 Primitive	3	10	0	5	10	15	7	0	8
+ISGaussRiflePrototype	IS Gauss Ammo	1	15	2	7	15	22	8	0	8
+ISLBXAC10Prototype	IS LB 10-X AC Ammo	2	10	0	6	12	18	7	0	10
+CLUltraAC10Prototype	Clan Ultra AC/10 Ammo	4	10	0	6	12	18	8	0	10
+CLStreakSRM4Prototype	Clan Streak SRM 4 Ammo	3	2	0	3	6	9	2	4	25
+CLStreakSRM6Prototype	Clan Streak SRM 6 Ammo	4	2	0	3	6	9	2	6	15
+CLERMediumLaserPrototype		5	5	0	4	8	12	1	0	0
+CLERSmallLaserPrototype		2	3	0	2	4	5	1	0	0
+ISERLargeLaserPrototype		12	8	0	7	14	19	2	0	0
+ISMediumPulseLaserPrototype		4	6	0	2	4	6	1	0	0

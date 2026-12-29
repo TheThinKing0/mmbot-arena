@@ -1,0 +1,247 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -103,6 +103,14 @@
+     }
+ 
+     /**
++     * Does a charge or death from above fail if its target has been moved out of its hex? If false, the charger still
++     * goes to that hex and the other falls into it. Core pp.78, 80
++     */
++    public boolean isAttackAtMovedTargetFailed() {
++        return false;
++    }
++
++    /**
+      * Do shields boost punch damage.
+      *
+      * @param entity the entity attacking
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -393,6 +393,12 @@
+         return -1;
+     }
+ 
++    /** {@inheritDoc} Core pp.78, 80 */
++    @Override
++    public boolean isAttackAtMovedTargetFailed() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.77, 127 */
+     @Override
+     public boolean isPhysicalDamageHalvedByStruckLocation() {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17243,7 +17243,10 @@
+             r = new Report(4215);
+             r.subject = ae.getId();
+             addReport(r);
+-            addReport(doAttackerOwnMove(ae, ae.getPosition(), caa.getTargetPos(), null));
++            // Core p.78: a charger that fails stays in its hex
++            if (!Game.rulesManager.getRulesPhysical().isAttackAtMovedTargetFailed()) {
++                addReport(doAttackerOwnMove(ae, ae.getPosition(), caa.getTargetPos(), null));
++            }
+             // entity isn't charging anymore
+             ae.setDisplacementAttack(null);
+             return;
+@@ -19077,6 +19080,18 @@
+             r = new Report(4215);
+             r.subject = ae.getId();
+             addReport(r);
++            if ((targetEntity != null) && Game.rulesManager.getRulesPhysical().isAttackAtMovedTargetFailed()) {
++                // Core p.80: the fall of a miss, in the hex it aimed at
++                final Entity movedTarget = targetEntity;
++                Runnable landing = () -> moveAfterMissedDfa(ae, movedTarget, daa.getTargetPos(), direction, false);
++                if (isPhysicalAttackMoveDeferred(ae, targetEntity)) {
++                    queuePhysicalAttackMove(ae.getId(), landing);
++                    reportPhysicalAttackMovesLater(ae);
++                } else {
++                    landing.run();
++                }
++                return;
++            }
+             ae.setDisplacementAttack(null);
+             // entity isn't DFA-ing anymore
+             addReport(doEntityFallsInto(ae,
+--- a/megamek/unittests/megamek/server/totalWarfare/DfaLandingElevationTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/DfaLandingElevationTest.java
+@@ -425,9 +425,9 @@
+         assertEquals(1, gameManager.waterRolls);
+     }
+ 
+-    /** A charger that advances onto a bridge over water; its target has been moved out of that hex */
+-    @Test
+-    void coreWaterRollOfAChargerThatAdvancesOntoABridgeIsNotChanged() {
++    /** The target has been moved off a bridge over water. Core p.78: the charger stays where it is. */
++    @Test
++    void coreAChargerWhoseTargetWasMovedDoesNotGoOntoTheBridge() {
+         land(OptionsConstants.RULES_CORE, "0 \"\"", "0 \"\"", Target.STANDS);
+         Coords bridge = new Coords(0, 2);
+         layBridgeOverWater(bridge);
+@@ -440,9 +440,9 @@
+         game.addDisplacementAttack(charge);
+         gameManager.waterRolls = 0;
+         gameManager.resolvePhysicalAttacks();
+-        assertEquals(bridge, attacker.getPosition());
++        assertEquals(TARGET_HEX, attacker.getPosition());
+         assertEquals(0, attacker.getElevation());
+-        assertEquals(1, gameManager.waterRolls);
++        assertEquals(0, gameManager.waterRolls);
+     }
+ 
+     private void layBridgeOverWater(Coords coords) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/MovedTargetFailsTheAttackTest.java
+@@ -0,0 +1,152 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.actions.DisplacementAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/**
++ * Core pp.78, 80, 114: a Wolverine in the southern hex of a column attacks an Atlas, which a domino effect has moved two hexes
++ * further north before the Physical Attack Phase.
++ */
++@Timeout(value = 30, unit = TimeUnit.SECONDS)
++class MovedTargetFailsTheAttackTest {
++
++    private static final int AIMED_AT = 4;
++    private static final int START = 5;
++
++    private CoreBuildingsHarnessC h;
++    private Entity wolverine;
++    private Entity atlas;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, CLEAR, CLEAR, CLEAR, CLEAR);
++        wolverine = h.unit(WOLVERINE, 2, 0, START, 0, 0);
++        atlas = h.unit(ATLAS, 1, 1, AIMED_AT, 0, 0);
++        atlas.setDone(true);
++    }
++
++    private void resolve(DisplacementAttackAction attack) {
++        wolverine.moved = attack instanceof DfaAttackAction ? EntityMovementType.MOVE_JUMP
++              : EntityMovementType.MOVE_RUN;
++        wolverine.delta_distance = 1;
++        wolverine.setDisplacementAttack(attack);
++        h.game.addDisplacementAttack(attack);
++        atlas.setPosition(hex(2));
++        h.gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
++        assertTrue(wolverine.getDisplacementAttack() == attack, "the attack fails in the phase, it is not cancelled");
++        h.roll(new DiceByMethod().totals("preTreatPhysicalAttack", 12).totals("resolvePilotingRolls", 12, 12));
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.endPhase();
++        assertEquals(hex(2), atlas.getPosition());
++        assertFalse(wolverine.hasDisplacementAttack());
++    }
++
++    private void charge(String rules) {
++        place(rules);
++        resolve(new ChargeAttackAction(2, Targetable.TYPE_ENTITY, 1, hex(AIMED_AT)));
++    }
++
++    private void deathFromAbove() {
++        resolve(new DfaAttackAction(2, Targetable.TYPE_ENTITY, 1, hex(AIMED_AT)));
++    }
++
++    @Test
++    void theChargerStaysInItsHex() {
++        charge(OptionsConstants.RULES_CORE);
++        assertEquals(hex(START), wolverine.getPosition(), "p.78");
++        assertFalse(wolverine.isProne());
++    }
++
++    @Test
++    void totalWarfareSendsTheChargerIntoTheEmptyHex() {
++        charge(OptionsConstants.RULES_TW);
++        assertEquals(hex(AIMED_AT), wolverine.getPosition());
++    }
++
++    @Test
++    void theJumperFallsTwoLevelsInTheHexItAimedAt() {
++        place(OptionsConstants.RULES_CORE);
++        int start = armorAndStructure(wolverine);
++        deathFromAbove();
++        assertEquals(hex(AIMED_AT), wolverine.getPosition(), "p.80");
++        assertTrue(wolverine.isProne());
++        assertEquals(0, wolverine.getElevation());
++        assertEquals(18, damageTaken(wolverine, start), "p.80: a fall of 2 levels");
++    }
++
++    /** Core p.121: an attacker that falls upon a death from above falls one level more in Wind. */
++    @Test
++    void windAddsALevelToThatFall() {
++        place(OptionsConstants.RULES_CORE);
++        h.game.getPlanetaryConditions().setWind(megamek.common.planetaryConditions.Wind.STRONG_GALE);
++        int start = armorAndStructure(wolverine);
++        deathFromAbove();
++        assertTrue(wolverine.isProne());
++        assertEquals(24, damageTaken(wolverine, start));
++    }
++
++    @Test
++    void aUnitThatStandsThereByNowIsMovedOn() {
++        place(OptionsConstants.RULES_CORE);
++        Entity archer = h.unit(ARCHER, 3, 1, AIMED_AT, 0, 0);
++        archer.setDone(true);
++        int start = armorAndStructure(archer);
++        deathFromAbove();
++        assertEquals(hex(AIMED_AT), wolverine.getPosition());
++        assertTrue(wolverine.isProne());
++        assertEquals(hex(AIMED_AT - 1), archer.getPosition(), "the domino effect of a fall in its hex");
++        assertEquals(0, damageTaken(archer, start), "no fall from above on it");
++    }
++}

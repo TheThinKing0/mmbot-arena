@@ -1,0 +1,577 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -43,6 +43,7 @@ import java.io.File;
+ import java.time.LocalDateTime;
+ import java.util.*;
+ import java.util.concurrent.ConcurrentLinkedQueue;
++import java.util.function.Function;
+ import java.util.function.Predicate;
+ import java.util.stream.Collectors;
+ 
+@@ -10074,6 +10075,9 @@ public class TWGameManager extends AbstractGameManager {
+             }
+             Coords displacedTo = Compute.getAccidentalFallDisplacement(game, violation.getId(), fallPosition,
+                   direction, violation == faller, (violation == faller) ? null : attackerAdvanceHex);
++            final Entity displaced = violation;
++            displacedTo = coreHexPastWalls(violation, fallPosition, displacedTo, violation.getElevation(),
++                  held -> coreRandomHex(displaced, fallPosition, held), reports);
+             if (displacedTo != null) {
+                 reports.addAll(doEntityDisplacement(violation, fallPosition, displacedTo, displacementRoll));
+                 // Update the violating entity's position on the
+@@ -10135,18 +10139,25 @@ public class TWGameManager extends AbstractGameManager {
+     }
+ 
+     /**
+-     * Core pp.116, 137: a random adjacent hex for a unit that fell with a roof and missed the one inside, an empty hex if
+-     * there is one
++     * Core pp.116, 137: a random hex beside the unit that was missed, as close as possible to the hex the faller comes from (all
++     * six if it fell with the roof), and an empty hex if there is one
++     *
++     * @param without hexes that are left out
+      */
+-    private @Nullable Coords coreHexBesideCollapse(Entity entity, Coords hex) {
++    private @Nullable Coords coreHexForMissedFall(Entity entity, Coords src, Coords hex, Set<Coords> without) {
+         List<Coords> legal = new ArrayList<>();
+         List<Coords> offBoard = new ArrayList<>();
+         for (int direction = 0; direction < 6; direction++) {
+             Coords next = hex.translated(direction);
+-            if (Compute.isValidDisplacement(game, entity.getId(), hex, next)) {
++            if (!next.equals(src) && !without.contains(next)
++                  && Compute.isValidDisplacement(game, entity.getId(), hex, next)) {
+                 (game.getBoard(entity).contains(next) ? legal : offBoard).add(next);
+             }
+         }
++        if (!src.equals(hex) && !legal.isEmpty()) {
++            int closest = legal.stream().mapToInt(next -> next.distance(src)).min().getAsInt();
++            legal.removeIf(next -> next.distance(src) > closest);
++        }
+         List<Coords> empty = legal.stream().filter(next -> game.getEntitiesVector(next, entity.getBoardId()).isEmpty())
+               .toList();
+         List<Coords> choice = !empty.isEmpty() ? empty : !legal.isEmpty() ? legal : offBoard;
+@@ -10273,8 +10284,10 @@ public class TWGameManager extends AbstractGameManager {
+             // ok, we missed, let's fall into a valid other hex and not cause an
+             // AFFA while doing so
+             final boolean coreFall = CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(entity);
+-            Coords targetDest = (coreFall && src.equals(dest)) ? coreHexBesideCollapse(entity, dest)
++            Coords targetDest = (coreFall && src.equals(dest)) ? coreHexForMissedFall(entity, src, dest, Set.of())
+                   : Compute.getAccidentalFallDisplacement(game, entity.getId(), dest, direction, true);
++            targetDest = coreHexPastWalls(entity, src, targetDest, entitySrcElevation,
++                  held -> coreHexForMissedFall(entity, src, dest, held), vPhaseReport);
+             if ((targetDest != null) && !game.getBoard(entity).contains(targetDest)) {
+                 // Off the board there is no hex to fall into: the unit is forced from the field
+                 vPhaseReport.addAll(doEntityDisplacement(entity, dest, targetDest, null));
+@@ -10289,9 +10302,11 @@ public class TWGameManager extends AbstractGameManager {
+                     boolean ontoRoof = !CoreBuildings.scatterLandsAtGroundLevel()
+                           && (srcHex.getLevel() + entitySrcElevation
+                                 >= hex.getLevel() + hex.terrainLevel(Terrains.BLDG_ELEV));
++                    boolean intoWall = coreWallEntries.remove(entity.getId());
+                     vPhaseReport.addAll(doCoreFallInto(entity, entitySrcElevation, src, targetDest,
+                           coreOccupiedRoof ? entity.getBasePilotingRoll() : missedFallRoll, false,
+-                          ontoRoof ? 0 : EntryRules.type(game, entity, targetDest), false));
++                          intoWall ? CoreBuildings.wallClass(hex)
++                                : ontoRoof ? 0 : EntryRules.type(game, entity, targetDest), intoWall));
+                 } else {
+                     vPhaseReport.addAll(doEntityFallsInto(entity,
+                           entitySrcElevation,
+@@ -10470,6 +10485,28 @@ public class TWGameManager extends AbstractGameManager {
+             LOGGER.error("Can not displace {} from {} to {}.", entity.getShortName(), src, dest);
+             return displacementReport;
+         }
++        if (!src.equals(dest) && (entity != attackerOnItsOwnMove) && !coreWallEntries.contains(entity.getId())
++              && !coreWallGivesWay(entity, src, dest, entity.getElevation(), displacementReport)) {
++            // Core p.131: it stays, unless another unit has its hex
++            if (Compute.stackingViolation(game, entity, src, null, entity.climbMode(), false) == null) {
++                if ((roll != null) && entity.canFall()) {
++                    game.addPSR(roll);
++                    noteRefusedDisplacementRoll(entity, dest, roll);
++                }
++                return displacementReport;
++            }
++            Coords other = coreHexPastWalls(entity, src, coreNearestHex(entity, src, direction, Set.of(dest)),
++                  entity.getElevation(), held -> {
++                      held.add(dest);
++                      return coreNearestHex(entity, src, direction, held);
++                  }, displacementReport);
++            if (other == null) {
++                displacementReport.addAll(destroyEntity(entity, "impossible displacement"));
++                return displacementReport;
++            }
++            displacementReport.addAll(doEntityDisplacement(entity, src, other, roll, rollLast, failedRoll));
++            return displacementReport;
++        }
+         int bldgElev = destHex.containsTerrain(Terrains.BLDG_ELEV) ? destHex.terrainLevel(Terrains.BLDG_ELEV) : 0;
+         // Core p.133
+         final boolean coreIntoBuilding = EntryRules.type(game, entity, dest) > 0;
+@@ -10742,9 +10779,10 @@ public class TWGameManager extends AbstractGameManager {
+                           && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
+                         displacementReport.addAll(destroyEntity(violation, "no legal domino displacement"));
+                     } else {
+-                        displacementReport.addAll(doEntityDisplacement(violation, dest, next, null, false,
++                        displacementReport.addAll(displaceByDomino(violation, dest, next, null,
+                               passed ? null : dodgeRoll));
+-                        if (!passed && !game.isOutOfGame(violation) && violation.canFall() && !violation.isProne()) {
++                        if (!passed && !game.isOutOfGame(violation) && !violation.isDoomed() && violation.canFall()
++                              && !violation.isProne()) {
+                             displacementReport.addAll(doEntityFall(violation, next, 0, dodgeRoll));
+                         }
+                     }
+@@ -10803,16 +10841,18 @@ public class TWGameManager extends AbstractGameManager {
+                                 r.subject = violation.getId();
+                                 r.addDesc(violation);
+                                 displacementReport.add(r);
+-                                displacementReport.addAll(doEntityDisplacement(violation,
++                                displacementReport.addAll(displaceByDomino(violation,
+                                       dest,
+                                       dest.translated(direction),
++                                      null,
+                                       null));
+                             }
+                         } else { // If no responses, treat as no action
+-                            displacementReport.addAll(doEntityDisplacement(violation,
++                            displacementReport.addAll(displaceByDomino(violation,
+                                   dest,
+                                   dest.translated(direction),
+-                                  new PilotingRollData(violation.getId(), 0, "domino effect")));
++                                  new PilotingRollData(violation.getId(), 0, "domino effect"),
++                                  null));
+                         }
+                     }
+                 }
+@@ -10831,10 +10871,11 @@ public class TWGameManager extends AbstractGameManager {
+                       && !Compute.isValidDisplacement(game, violation.getId(), dest, next)) {
+                     displacementReport.addAll(destroyEntity(violation, "no legal domino displacement"));
+                 } else {
+-                    displacementReport.addAll(doEntityDisplacement(violation,
++                    displacementReport.addAll(displaceByDomino(violation,
+                           dest,
+                           next,
+-                          new PilotingRollData(violation.getId(), 0, "domino effect")));
++                          new PilotingRollData(violation.getId(), 0, "domino effect"),
++                          null));
+                 }
+             }
+             // Update the violating entity's position on the client,
+@@ -16242,7 +16283,7 @@ public class TWGameManager extends AbstractGameManager {
+             }
+         } else if (((ae instanceof Mek && coreOccupiedLevel(te, src, dest))
+               || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction))
+-              && coreWallGivesWay(te, src, dest)) {
++              && coreWallGivesWay(te, src, dest, te.getElevation(), mainPhaseReport)) {
+             r = new Report(4170);
+             r.subject = ae.getId();
+             r.newlines = 0;
+@@ -17846,7 +17887,7 @@ public class TWGameManager extends AbstractGameManager {
+             }
+         } else if (((ae instanceof Mek && coreOccupiedLevel(te, src, dest))
+               || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction))
+-              && coreWallGivesWay(te, src, dest)) {
++              && coreWallGivesWay(te, src, dest, te.getElevation(), mainPhaseReport)) {
+             addNewLines();
+             // a Mek charger advances into src
+             attackerAdvanceHex = (attackerAdvances && (ae instanceof Mek)) ? src : null;
+@@ -18489,11 +18530,17 @@ public class TWGameManager extends AbstractGameManager {
+             if (targetDest == null) {
+                 targetDest = Compute.getValidDisplacement(game, te.getId(), dest, direction);
+             }
++            PilotingRollData dfaRoll = new PilotingRollData(te.getId(), 2, "hit by death from above");
++            targetDest = coreHexPastWalls(te, dest, targetDest, te.getElevation(),
++                  held -> {
++                      Coords next = coreDisplacementNearest(ae, te, dest, direction, held);
++                      return (next != null) ? next : coreNearestHex(te, dest, direction, held);
++                  }, mainPhaseReport);
+             if (targetDest != null) {
+                 addReport(doEntityDisplacement(te,
+                       dest,
+                       targetDest,
+-                      new PilotingRollData(te.getId(), 2, "hit by death from above"),
++                      dfaRoll,
+                       true,
+                       null));
+             } else {
+@@ -18540,7 +18587,8 @@ public class TWGameManager extends AbstractGameManager {
+         reportPhysicalAttackMoves(ae, te, 4198);
+         Report r;
+         if (dest.equals(te.getPosition()) && !te.isDoomed() && !te.isDestroyed()) {
+-            Coords targetDest = missedDfaHex(ae, te, dest, direction, Set.of());
++            Coords targetDest = coreHexPastWalls(te, dest, missedDfaHex(ae, te, dest, direction, Set.of()),
++                  te.getElevation(), held -> missedDfaHex(ae, te, dest, direction, held), mainPhaseReport);
+             if (targetDest == null) {
+                 ae.setDisplacementAttack(null);
+                 addReport(destroyEntity(ae, "impossible displacement", ae instanceof Mek, ae instanceof Mek));
+@@ -27189,8 +27237,14 @@ public class TWGameManager extends AbstractGameManager {
+               roll);
+     }
+ 
+-    /** Core p.131: the Destroy Check of a wall. @return false if the wall holds and the Mek stays */
+-    private boolean coreWallGivesWay(Entity displaced, Coords src, Coords dest) {
++    /**
++     * Core p.131: the Destroy Check of a wall that a unit is forced into at its ground level
++     *
++     * @param elevation the elevation of the unit in the hex it comes from
++     *
++     * @return false if the wall holds and the unit does not enter
++     */
++    private boolean coreWallGivesWay(Entity displaced, Coords src, Coords dest, int elevation, Vector<Report> reports) {
+         int kind = CoreBipedBuildings.biped(displaced)
+               ? CoreBipedBuildings.wallKind(game, dest, displaced.getBoardId()) : 0;
+         if (kind == 0) {
+@@ -27199,7 +27253,7 @@ public class TWGameManager extends AbstractGameManager {
+         Hex srcHex = game.getBoard(displaced).getHex(src);
+         Hex destHex = game.getBoard(displaced).getHex(dest);
+         int wallTop = destHex.getLevel() + destHex.terrainLevel(Terrains.BLDG_ELEV);
+-        if (srcHex.getLevel() + displaced.getElevation() >= wallTop) {
++        if (srcHex.getLevel() + elevation >= wallTop) {
+             return true; // onto the wall's top or above it: not into its ground level
+         }
+         int target = CoreBuildings.destroyTarget(kind);
+@@ -27214,11 +27268,76 @@ public class TWGameManager extends AbstractGameManager {
+         if (!destroyed) {
+             r.addDesc(displaced);
+         }
+-        addReport(r);
++        reports.add(r);
+         (destroyed ? coreWallEntries : coreHeldDisplacements).add(displaced.getId());
+         return destroyed;
+     }
+ 
++    /**
++     * Core pp.80, 116, 131: the hex for a unit that cannot stay where it is. A wall takes its Destroy Check first, and a wall that
++     * holds is prohibited like any hex the unit cannot enter.
++     *
++     * @param first     the hex chosen for the unit, or null
++     * @param elevation the elevation of the unit in the hex it comes from
++     * @param others    gives the next hex, or null, from the hexes whose walls have held
++     *
++     * @return the hex the unit goes to, or null if there is none
++     */
++    private @Nullable Coords coreHexPastWalls(Entity displaced, Coords src, @Nullable Coords first, int elevation,
++          Function<Set<Coords>, Coords> others, Vector<Report> reports) {
++        Set<Coords> held = new HashSet<>();
++        Coords next = first;
++        while ((next != null) && game.getBoard(displaced).contains(next)
++              && !coreWallGivesWay(displaced, src, next, elevation, reports)) {
++            held.add(next);
++            next = others.apply(held);
++        }
++        if (!held.isEmpty()) {
++            // Core p.131: only a unit that does not move falls one level more
++            coreHeldDisplacements.remove(displaced.getId());
++        }
++        return next;
++    }
++
++    /** Core p.80: the legal hex nearest to the direction, without the given hexes */
++    private @Nullable Coords coreNearestHex(Entity displaced, Coords src, int direction, Set<Coords> without) {
++        for (int offset : new int[] { 0, 1, 5, 2, 4, 3 }) {
++            Coords next = src.translated((direction + offset) % 6);
++            if (!without.contains(next) && Compute.isValidDisplacement(game, displaced.getId(), src, next)) {
++                return next;
++            }
++        }
++        return null;
++    }
++
++    /** Core p.116: a random legal hex, without the given hexes; the hex a unit advances into only if no other is left */
++    private @Nullable Coords coreRandomHex(Entity displaced, Coords src, Set<Coords> without) {
++        List<Coords> legal = new ArrayList<>();
++        for (int direction = 0; direction < 6; direction++) {
++            Coords next = src.translated(direction);
++            if (!without.contains(next) && Compute.isValidDisplacement(game, displaced.getId(), src, next)) {
++                legal.add(next);
++            }
++        }
++        if (legal.size() > 1) {
++            legal.remove(attackerAdvanceHex);
++        }
++        return legal.isEmpty() ? null : legal.get(Compute.randomInt(legal.size()));
++    }
++
++    /** Core pp.114, 131: a domino effect. With a wall that holds in the way, there is no legal hex and the unit is destroyed. */
++    private Vector<Report> displaceByDomino(Entity violation, Coords src, Coords dest, PilotingRollData roll,
++          @Nullable PilotingRollData failedRoll) {
++        Vector<Report> reports = new Vector<>();
++        if (game.getBoard(violation).contains(dest)
++              && !coreWallGivesWay(violation, src, dest, violation.getElevation(), reports)) {
++            reports.addAll(destroyEntity(violation, "no legal domino displacement"));
++        } else {
++            reports.addAll(doEntityDisplacement(violation, src, dest, roll, false, failedRoll));
++        }
++        return reports;
++    }
++
+     /** Core p.131: only a failure of this roll falls one level more */
+     private void noteRefusedDisplacementRoll(Entity displaced, Coords dest, PilotingRollData roll) {
+         if (CoreBuildings.refusesDisplacement(EntryRules.type(game, displaced, dest))
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWallInvoluntaryEntryTest.java
+@@ -0,0 +1,270 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Targetable;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.80, 114, 116, 131: every displacement into a wall at its ground level. A Heavy wall is destroyed on 10. */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreWallInvoluntaryEntryTest {
++
++    private static final String PSR = "resolvePilotingRolls";
++    private static final String WALL_CHECK = "coreWallGivesWay";
++    private static final String TO_HIT = "preTreatPhysicalAttack";
++    private static final String DOMINO = "resolveDominoEffect";
++    private static final String FALL_ATTACK = "resolveAccidentalFallFromAboveHit";
++    private static final Coords TARGET_HEX = new Coords(1, 2);
++    private static final int NORTH = 0;
++    private static final int NORTHEAST = 1;
++    private static final int SOUTH = 3;
++
++    private CoreBuildingsHarnessC h;
++    private DiceByMethod dice;
++    private Entity atlas;
++    private int start;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private int damage() {
++        return damageTaken(atlas, start);
++    }
++
++    private boolean wallStands(Coords hex) {
++        return h.game.getBoard().getBuildingAt(hex) != null;
++    }
++
++    private void displaceNorth(String rules, String unit, int destroyCheck) {
++        displaceNorth(rules, unit, destroyCheck, CLEAR);
++    }
++
++    private void displaceNorth(String rules, String unit, int destroyCheck, String from) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, wall(90, 4), from, CLEAR);
++        atlas = h.unit(unit, 1, 0, 3, 0, 0);
++        start = armorAndStructure(atlas);
++        dice = new DiceByMethod().totals(WALL_CHECK, destroyCheck);
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.gameManager.doEntityDisplacement(atlas, hex(3), hex(2), null);
++    }
++
++    @Test
++    void anyDisplacementMakesTheCheck() {
++        displaceNorth(OptionsConstants.RULES_CORE, ATLAS, 9);
++        assertEquals(hex(3), atlas.getPosition(), "p.131: the wall holds and nobody moves");
++        assertTrue(h.hasBuilding(2));
++        h.close();
++        displaceNorth(OptionsConstants.RULES_CORE, ATLAS, 10);
++        assertEquals(hex(2), atlas.getPosition());
++        assertFalse(h.hasBuilding(2));
++        assertEquals(14, damage(), "p.131: two levels");
++    }
++
++    @Test
++    void fromHigherGroundTheMekFallsAndTheWallCollapsesOnIt() {
++        displaceNorth(OptionsConstants.RULES_CORE, ATLAS, 10, "2 \"\"");
++        assertEquals(hex(2), atlas.getPosition());
++        assertFalse(h.hasBuilding(2), "p.131: a wall reported as destroyed is gone");
++        assertEquals(30 + 21, damage(), "p.114: a fall of 2 levels, then three levels above a prone Mek");
++        h.close();
++        displaceNorth(OptionsConstants.RULES_CORE, ATLAS, 9, "2 \"\"");
++        assertEquals(hex(3), atlas.getPosition());
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, damage());
++    }
++
++    @Test
++    void totalWarfareAndQuadsKeepTheirDisplacement() {
++        displaceNorth(OptionsConstants.RULES_TW, ATLAS, 9);
++        assertEquals(hex(2), atlas.getPosition());
++        assertFalse(dice.allUsed(), "no Destroy Check");
++        h.close();
++        displaceNorth(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 9);
++        assertEquals(hex(2), atlas.getPosition());
++        assertFalse(dice.allUsed(), "no Destroy Check");
++    }
++
++    /** A Wolverine south of an Atlas makes a death from above; a wall stands north of the Atlas */
++    private void deathFromAbove(int toHit, int destroyCheck, int atlasRoll) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR);
++        StringBuilder board = new StringBuilder("size 3 5\n");
++        for (int y = 1; y <= 5; y++) {
++            for (int x = 1; x <= 3; x++) {
++                boolean isWall = (x == 2) && (y == 2);
++                board.append(String.format("hex %02d%02d %s \"\"\n", x, y, isWall ? wall(90, 4) : CLEAR));
++            }
++        }
++        h.game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        atlas = h.unit(ATLAS, 1, 1, 1, 0, NORTH);
++        atlas.setPosition(TARGET_HEX);
++        atlas.setDone(true);
++        start = armorAndStructure(atlas);
++        Entity wolverine = h.unit(WOLVERINE, 2, 0, 1, 0, NORTH);
++        wolverine.setPosition(TARGET_HEX.translated(SOUTH));
++        wolverine.moved = EntityMovementType.MOVE_JUMP;
++        wolverine.delta_distance = 2;
++        dice = new DiceByMethod().totals(TO_HIT, toHit).totals(WALL_CHECK, destroyCheck);
++        if (atlasRoll > 0) {
++            dice.totals(PSR, atlasRoll, 12);
++        }
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        DfaAttackAction dfa = new DfaAttackAction(2, Targetable.TYPE_ENTITY, 1, TARGET_HEX);
++        wolverine.setDisplacementAttack(dfa);
++        h.game.addDisplacementAttack(dfa);
++        h.endPhase();
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(TARGET_HEX, wolverine.getPosition(), "p.80: the attacker lands in the hex of the target");
++    }
++
++    @Test
++    void deathFromAboveAgainstAWallThatHoldsTakesTheNextHex() {
++        deathFromAbove(12, 9, 6);
++        assertTrue(wallStands(TARGET_HEX.translated(NORTH)));
++        assertEquals(TARGET_HEX.translated(NORTHEAST), atlas.getPosition(), "p.80: the hex closest to the first one");
++        assertEquals(17 + 10, damage(), "the failed roll, 6 against 7: a fall of no levels, since it has moved");
++    }
++
++    @Test
++    void deathFromAboveThroughAWallRollsLast() {
++        deathFromAbove(12, 10, 2);
++        assertFalse(wallStands(TARGET_HEX.translated(NORTH)));
++        assertEquals(TARGET_HEX.translated(NORTH), atlas.getPosition());
++        assertEquals(17 + 14 + 10, damage(), "pp.78, 80: the collapse on a standing Mek, then the fall");
++    }
++
++    @Test
++    void missedDeathFromAboveAgainstAWallThatHoldsTakesAnotherHex() {
++        deathFromAbove(2, 9, 0);
++        assertTrue(wallStands(TARGET_HEX.translated(NORTH)));
++        assertFalse(atlas.getPosition().equals(TARGET_HEX) || atlas.getPosition().equals(TARGET_HEX.translated(NORTH)));
++        assertEquals(0, damage());
++    }
++
++    private void domino(int destroyCheck) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, wall(90, 4), CLEAR, CLEAR, CLEAR);
++        atlas = h.unit(ATLAS, 1, 1, 3, 0, 0);
++        Entity pushed = h.unit(ATLAS, 2, 1, 4, 0, 0);
++        Entity pusher = h.unit(WOLVERINE, 3, 0, 5, 0, 0);
++        start = armorAndStructure(atlas);
++        dice = new DiceByMethod().totals(TO_HIT, 12).totals(DOMINO, 4).totals(WALL_CHECK, destroyCheck).totals(PSR, 12);
++        h.roll(dice);
++        h.push(pusher, pushed);
++        h.endPhase();
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(hex(3), pushed.getPosition());
++        assertEquals(hex(4), pusher.getPosition());
++    }
++
++    @Test
++    void dominoIntoAWallThatGivesWayFallsAfterTheCollapse() {
++        domino(10);
++        assertEquals(hex(2), atlas.getPosition());
++        assertEquals(14 + 10, damage(), "two levels on a standing Mek, then the fall");
++        assertTrue(h.hasRubble(2));
++    }
++
++    @Test
++    void dominoIntoAWallThatHoldsDestroysTheLastUnit() {
++        domino(9);
++        assertTrue(h.hasBuilding(2));
++        assertTrue(atlas.isDoomed() || atlas.isDestroyed() || h.game.isOutOfGame(atlas), "p.114: no legal hex");
++    }
++
++    /** The building at 0102 collapses with an Archer inside and a Wolverine on the roof, a wall at 0101 */
++    private Entity collapseBesideWall(String wall, int fallAttack, int destroyCheck, int... rolls) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, wall, building(3, 3), CLEAR);
++        Entity archer = h.unit(ARCHER, 1, 0, 2, 0, 0);
++        Entity wolverine = h.unit(WOLVERINE, 2, 1, 2, 3, 0);
++        atlas = (fallAttack >= 7) ? archer : wolverine;
++        start = armorAndStructure(atlas);
++        dice = new DiceByMethod().totals(FALL_ATTACK, fallAttack).totals(WALL_CHECK, destroyCheck).totals(PSR, rolls);
++        h.roll(dice);
++        h.game.setPhase(GamePhase.FIRING);
++        h.doom(2);
++        h.endPhase();
++        assertTrue(dice.allUsed(), "every given roll is made");
++        return atlas;
++    }
++
++    @Test
++    void fallenOnBesideAWallThatHolds() {
++        Entity archer = collapseBesideWall(wall(90, 4), 7, 9, 6);
++        assertEquals(hex(3), archer.getPosition(), "p.116: another legal hex");
++        assertEquals(7 + 6 + 7, damage(), "the failed roll, 6 against 7: a fall of no levels, since it has moved");
++    }
++
++    @Test
++    void fallenOnAndDisplacedIntoAWallThatGivesWay() {
++        // two rolls at 5 + 2 + 1: the fall from above and 20 points of damage
++        Entity archer = collapseBesideWall(wall(90, 3), 7, 10, 8, 8);
++        assertEquals(hex(1), archer.getPosition());
++        assertEquals(7 + 6 + 7, damage(), "p.131: one level of the wall");
++        assertFalse(h.hasBuilding(1));
++    }
++
++    @Test
++    void missedFallBesideAWallThatHolds() {
++        Entity wolverine = collapseBesideWall(wall(90, 4), 6, 9);
++        assertEquals(hex(3), wolverine.getPosition(), "p.116: another adjacent hex");
++        assertEquals(24, damage());
++        assertTrue(h.hasBuilding(1));
++    }
++
++    @Test
++    void missedFallIntoAWallThatGivesWay() {
++        Entity wolverine = collapseBesideWall(wall(15, 4), 6, 7);
++        assertEquals(hex(1), wolverine.getPosition());
++        assertEquals(24 + 12, damage(), "the fall, then three levels of a Light wall");
++        assertFalse(h.hasBuilding(1));
++    }
++}

@@ -80,7 +80,7 @@ fn attack(kind: PhysicalKind, x6: PhysicalX6) -> PhysicalDeclaration {
     PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind, physical_twist: 0, table: PhysTable::Full, x6 }
 }
 
-fn play(board: &Board, mechs: &[Mech], d: PhysicalDeclaration, seed: u64) -> Vec<Mech> {
+fn play(board: &mut Board, mechs: &[Mech], d: PhysicalDeclaration, seed: u64) -> Vec<Mech> {
     let mut m = mechs.to_vec();
     combat::resolve_physical_phase(board, &mut m, &[d], &mut Rng::new(seed));
     m
@@ -220,11 +220,11 @@ fn foreign_choices_are_refused() {
 /// Core pp.79, 196: a weapon's hit forces no roll; an activated vibroblade does its own damage and heats, on a miss too.
 #[test]
 fn a_vibroblade_forces_no_roll_and_takes_its_points() {
-    let (b, m) = pair(&[(LOC_RA, Melee(MeleeWeapon::VibroMedium))], &[], 1);
+    let (mut b, m) = pair(&[(LOC_RA, Melee(MeleeWeapon::VibroMedium))], &[], 1);
     for (active, damage, heat) in [(false, 7, 0), (true, 10, 5)] {
         let (mut hits, mut fell) = (0, 0);
         for seed in 0..300 {
-            let after = play(&b, &m, attack(PhysicalKind::MeleeRight, PhysicalX6 { active, ..NONE }), seed);
+            let after = play(&mut b, &m, attack(PhysicalKind::MeleeRight, PhysicalX6 { active, ..NONE }), seed);
             let lost = points(&m[1]) - points(&after[1]);
             // A critical hit through the armour can take the head off.
             assert!(lost == 0 || lost == damage || after[1].prone || after[1].internal[LOC_HD] == 0, "seed {seed}: {lost}");
@@ -244,7 +244,7 @@ fn blade_breaks_one_time_in_six() {
     let punch = attack(PhysicalKind::PunchRight, PhysicalX6 { extend: [0, 255], ..NONE });
     let (mut hits, mut broken) = (0, 0);
     for seed in 0..1200 {
-        let after = play(&b, &m, punch, seed);
+        let after = play(&mut b, &m, punch, seed);
         hits += u32::from(points(&after[1]) < points(&m[1]));
         if after[0].melee_weapon[1] == MeleeWeapon::None {
             broken += 1;
@@ -253,7 +253,7 @@ fn blade_breaks_one_time_in_six() {
     }
     assert!((hits / 10..=hits / 4).contains(&broken), "{broken} of {hits}");
     let plain = attack(PhysicalKind::PunchRight, NONE);
-    assert!((0..300).all(|s| play(&b, &m, plain, s)[0].melee_weapon[1] == MeleeWeapon::RetractableBlade));
+    assert!((0..300).all(|s| play(&mut b, &m, plain, s)[0].melee_weapon[1] == MeleeWeapon::RetractableBlade));
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn charges(b: &Board, m: &[Mech]) -> Vec<MoveCandidate> {
 
 #[test]
 fn a_charge_names_one_weapon() {
-    let (b, m) = pair(&[(LOC_RA, Melee(MeleeWeapon::Lance)), (LOC_CT, Spikes)], &[], 3);
+    let (mut b, m) = pair(&[(LOC_RA, Melee(MeleeWeapon::Lance)), (LOC_CT, Spikes)], &[], 3);
     let menu = charges(&b, &m);
     let of = |w: u8| menu.iter().filter(|c| c.x6().charge_weapon == w).count();
     assert!(of(0) > 0 && of(0) == of(CHARGE_LANCE) && of(0) == of(CHARGE_SPIKES) && menu.len() == 3 * of(0));
@@ -300,9 +300,9 @@ fn a_charge_names_one_weapon() {
     m2[1].moved_this_turn = true;
     let c = *menu.iter().find(|c| c.x6().charge_weapon == CHARGE_SPIKES).unwrap();
     let mut rng = Rng::new(1);
-    combat::apply_move(&b, &mut m2, 0, c, &mut rng);
+    combat::apply_move(&mut b, &mut m2, 0, c, &mut rng);
     assert!(m2[0].charge.is_some() && m2[0].x6().charge_weapon == CHARGE_SPIKES);
-    combat::resolve_physical_phase(&b, &mut m2, &[], &mut rng);
+    combat::resolve_physical_phase(&mut b, &mut m2, &[], &mut rng);
     assert_eq!(m2[0].x6().charge_weapon, 0, "the weapon goes with the charge");
     let (b, m) = pair(&[], &[], 3);
     assert!(charges(&b, &m).iter().all(|c| c.x6().charge_weapon == 0));
@@ -317,16 +317,16 @@ fn clubs_beside_a_built_in_weapon_reading_e7_r4() {
     assert_eq!(equipment_rules::findable_club(&b, &m[0]), None);
     let swing = attack(PhysicalKind::Club, NONE);
     assert!(options(&b, &m[0], &m[1], 0, 1).iter().any(|d| d.kind == PhysicalKind::Club));
-    let after = (0..50).map(|s| play(&b, &m, swing, s)).find(|a| points(&a[1]) < points(&m[1])).expect("a hit");
+    let after = (0..50).map(|s| play(&mut b, &m, swing, s)).find(|a| points(&a[1]) < points(&m[1])).expect("a hit");
     assert_eq!(after[0].melee_weapon, [MeleeWeapon::None, MeleeWeapon::Lance, MeleeWeapon::None], "the tree is gone, the lance stays");
 }
 
 #[test]
 fn spikes_blunt_and_prick() {
-    let (b, m) = pair(&[], &[(LOC_LL, Spikes), (LOC_RL, Spikes)], 1);
+    let (mut b, m) = pair(&[], &[(LOC_LL, Spikes), (LOC_RL, Spikes)], 1);
     for (leg, own) in [(1, LOC_LL), (2, LOC_RL)] {
         let kick = attack(PhysicalKind::Kick, PhysicalX6 { leg, ..NONE });
-        let after = (0..200).map(|s| play(&b, &m, kick, s)).find(|a| points(&a[1]) < points(&m[1]) && !a[1].prone).expect("a hit");
+        let after = (0..200).map(|s| play(&mut b, &m, kick, s)).find(|a| points(&a[1]) < points(&m[1]) && !a[1].prone).expect("a hit");
         assert_eq!(points(&m[1]) - points(&after[1]), 7);
         assert_eq!((points(&m[0]) - points(&after[0]), m[0].armor[own] - after[0].armor[own]), (2, 2));
     }
@@ -379,9 +379,9 @@ fn a_hatchet_on_spikes_and_on_a_shield() {
     let hatchet = [(LOC_RA, Melee(MeleeWeapon::Hatchet))];
     let everywhere: Vec<_> = (0..8).map(|l| (l, Spikes)).collect();
     for (target, taken) in [(&none[..], 11), (&everywhere[..], 7)] {
-        let (b, m) = pair(&hatchet, target, 1);
+        let (mut b, m) = pair(&hatchet, target, 1);
         let swing = attack(PhysicalKind::MeleeRight, NONE);
-        let hits: Vec<_> = (0..200).map(|s| play(&b, &m, swing, s))
+        let hits: Vec<_> = (0..200).map(|s| play(&mut b, &m, swing, s))
             .filter(|a| points(&a[1]) < points(&m[1]) && a[1].internal == m[1].internal && !a[1].prone).collect();
         assert!(hits.len() > 100 && hits.iter().all(|a| points(&m[1]) - points(&a[1]) == taken));
         assert!(hits.iter().all(|a| points(&a[0]) == points(&m[0])), "p.196: nothing back to a weapon");
@@ -390,13 +390,13 @@ fn a_hatchet_on_spikes_and_on_a_shield() {
 
 #[test]
 fn shields_take_their_share() {
-    let (b, mut m) = pair(&[(LOC_RT, Gun(WeaponType::PPC))], &[(LOC_LA, Shield(1))], 4);
+    let (mut b, mut m) = pair(&[(LOC_RT, Gun(WeaponType::PPC))], &[(LOC_LA, Shield(1))], 4);
     let shot = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
     for raised in [0, 1] {
         m[1].x6_mut().shield_raised = raised;
         for seed in 0..200 {
             let mut after = m.clone();
-            combat::resolve_weapon_phase(&b, &mut after, &[shot], &mut Rng::new(seed));
+            combat::resolve_weapon_phase(&mut b, &mut after, &[shot], &mut Rng::new(seed));
             let lost: Vec<u32> = (0..11).map(|l| u32::from(m[1].armor[l] - after[1].armor[l])).collect();
             if after[1].prone {
                 continue;
@@ -460,7 +460,7 @@ fn bots_choose_and_the_ledger_accepts() {
             let (d, v) = bot::best_physical(&b, &m, 0);
             assert!(d.kind != PhysicalKind::None && v > 0.0, "{items:?} facing {facing}");
             assert_eq!(check(&b, &m[0], &m[1], &d), Ok(()));
-            let played = phase_history::physical_continuation(&b, &mut m, 0, &mut Rng::new(3)).unwrap_or_else(|e| panic!("{items:?}: {e}"));
+            let played = phase_history::physical_continuation(&mut b, &mut m, 0, &mut Rng::new(3)).unwrap_or_else(|e| panic!("{items:?}: {e}"));
             assert_eq!(played.len(), 2);
             assert!(alternating_turns::physical_key(&d).contains(&format!("{:?}", d.kind)));
         }

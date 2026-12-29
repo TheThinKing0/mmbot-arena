@@ -1,0 +1,249 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -394,8 +394,8 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+      */
+     void collapseBuilding(IBuilding bldg, Map<BoardLocation, List<Entity>> positionMap, Coords coords,
+           Vector<Report> vPhaseReport) {
+-        collapseBuilding(bldg, positionMap, coords, vPhaseReport, CoreBipedBuildings.active(getGame())
+-              ? CoreBipedBuildings.structureKind(getGame(), coords, bldg.getBoardId()) : 0);
++        collapseBuilding(bldg, positionMap, coords, vPhaseReport, CoreStructureDamage.kind(getGame(), coords,
++              bldg.getBoardId()));
+     }
+ 
+     /** Collapses one hex by the values of a Core class (pp.136-137), or by construction factor if it is 0 */
+--- a/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
++++ b/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
+@@ -48,8 +48,9 @@ import megamek.common.rolls.Roll;
+ import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
++import megamek.common.units.Infantry;
+ 
+-/** The damage each attacker deals to each building or bridge hex in one attack phase (Core pp.131, 135) */
++/** The damage each attacker deals to each building, bridge or wall hex in one attack phase (Core pp.131, 135) */
+ final class CoreStructureDamage {
+ 
+     private final Map<Integer, Integer> unresolved = new HashMap<>();
+@@ -62,8 +63,13 @@ final class CoreStructureDamage {
+ 
+     /** Do the Core building rules cover the building, bridge or wall in this hex? */
+     static boolean covers(Game game, Coords coords, int boardId) {
+-        return (CoreBipedBuildings.structureKind(game, coords, boardId) > 0)
+-              || (CoreBipedBuildings.wallKind(game, coords, boardId) > 0);
++        return kind(game, coords, boardId) > 0;
++    }
++
++    /** @return the Core class of the building, bridge or wall in this hex, or 0 */
++    static int kind(Game game, Coords coords, int boardId) {
++        int kind = CoreBipedBuildings.structureKind(game, coords, boardId);
++        return (kind > 0) ? kind : CoreBipedBuildings.wallKind(game, coords, boardId);
+     }
+ 
+     void begin(Game currentGame) {
+@@ -95,13 +101,22 @@ final class CoreStructureDamage {
+     boolean add(Game currentGame, IBuilding building, int points, Coords coords) {
+         if ((attacker == Entity.NONE) || !isCurrent(currentGame) || (points <= 0) || (building == null)
+               || !(phase.isFiring() || phase.isPhysical())
+-              || !CoreBipedBuildings.biped(game.getEntity(attacker)) || !CoreBipedBuildings.active(game)) {
++              || !CoreBipedBuildings.active(game)) {
+             return false;
+         }
+-        int kind = CoreBipedBuildings.structureKind(game, coords, building.getBoardId());
++        int kind = kind(game, coords, building.getBoardId());
+         if ((kind == 0) || (game.getBoard(building.getBoardId()).getBuildingAt(coords) != building)) {
+             return false;
+         }
++        Entity source = game.getEntityFromAllSources(attacker);
++        if (source == null) {
++            // Consume an unknown registered shot, never turn it into construction-factor damage.
++            return (attacker > 0) && unresolved.containsKey(attacker);
++        }
++        if (source instanceof Infantry) {
++            // Core pp.135, 146: infantry never destroys a building
++            return true;
++        }
+         BoardLocation location = BoardLocation.of(coords, building.getBoardId());
+         if (kind == CoreBuildings.CIVILIAN) {
+             // Core pp.130, 135
+@@ -129,7 +149,7 @@ final class CoreStructureDamage {
+         for (Map.Entry<BoardLocation, Integer> hit : attacked.entrySet()) {
+             BoardLocation location = hit.getKey();
+             int points = hit.getValue();
+-            int kind = CoreBipedBuildings.structureKind(game, location.coords(), location.boardId());
++            int kind = kind(game, location.coords(), location.boardId());
+             if ((kind == 0) || destroyed.containsKey(location) || (points < CoreBuildings.threshold(kind))) {
+                 continue;
+             }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreAnyAttackerTest.java
+@@ -0,0 +1,170 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.IBuilding;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.131, 135, 146: attacks by Meks, and the limits of the rule */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreAnyAttackerTest {
++
++    private CoreBuildingsHarnessC h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private IBuilding damage(String rules, String structure, String unit, int points, int destroyCheck) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, structure, CLEAR);
++        Entity attacker = h.unit(unit, 1, 0, 3, 0, 0);
++        h.game.setPhase(GamePhase.FIRING);
++        IBuilding building = h.game.getBoard().getBuildingAt(hex(2));
++        CoreStructureDamage damage = new CoreStructureDamage();
++        if (destroyCheck > 0) {
++            h.dice.totals(destroyCheck);
++        }
++        damage.begin(h.game);
++        damage.expect(attacker.getId());
++        damage.activate(attacker.getId());
++        assertEquals(OptionsConstants.RULES_CORE.equals(rules), damage.add(h.game, building, points, hex(2)));
++        damage.finish();
++        damage.apply(h.game);
++        assertEquals(0, h.dice.left(), "every given roll is made");
++        return building;
++    }
++
++    @Test
++    void aQuadMakesADestroyCheckOfItsOwn() {
++        assertEquals(0, damage(OptionsConstants.RULES_CORE, building(3, 2), "Great Turtle GTR-1", 15, 10)
++              .getCurrentCF(hex(2)), "p.135: 15 of 14, then 10 against 10");
++        h.close();
++        assertEquals(90, damage(OptionsConstants.RULES_CORE, building(3, 2), "Great Turtle GTR-1", 13, 0)
++              .getCurrentCF(hex(2)), "p.135: under the Threshold nothing is kept");
++    }
++
++    @Test
++    void aTankCanDestroyAHeavyBuildingByThreshold() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR);
++        Entity tank = megamek.testUtilities.MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        tank.setId(1);
++        tank.setOwner(h.game.getPlayer(0));
++        h.game.addEntity(tank);
++        tank.setPosition(hex(3));
++        h.game.setPhase(GamePhase.FIRING);
++        CoreStructureDamage damage = new CoreStructureDamage();
++        damage.begin(h.game);
++        damage.expect(tank.getId());
++        damage.activate(tank.getId());
++        IBuilding building = h.game.getBoard().getBuildingAt(hex(2));
++        h.dice.totals(10);
++        assertTrue(damage.add(h.game, building, 15, hex(2)));
++        damage.finish();
++        damage.apply(h.game);
++        assertEquals(0, building.getCurrentCF(hex(2)));
++        assertEquals(0, h.dice.left());
++    }
++
++    @org.junit.jupiter.params.ParameterizedTest
++    @org.junit.jupiter.params.provider.ValueSource(strings = { "infantry", "mek", "unknown" })
++    void aRegisteredShotKeepsItsSourceAfterRemoval(String kind) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR);
++        Entity source;
++        if (kind.equals("infantry")) {
++            source = new megamek.common.units.ConvInfantry();
++            source.setId(1);
++            source.setOwner(h.game.getPlayer(0));
++            h.game.addEntity(source);
++            source.setPosition(hex(3));
++        } else {
++            source = h.unit(WOLVERINE, 1, 0, 3, 0, 0);
++        }
++        h.game.setPhase(GamePhase.FIRING);
++        CoreStructureDamage damage = new CoreStructureDamage();
++        damage.begin(h.game);
++        damage.expect(source.getId());
++        h.game.removeEntity(source.getId(), kind.equals("unknown")
++              ? megamek.common.interfaces.IEntityRemovalConditions.REMOVE_NEVER_JOINED
++              : megamek.common.interfaces.IEntityRemovalConditions.REMOVE_SALVAGEABLE);
++        damage.activate(source.getId());
++        IBuilding heavy = h.game.getBoard().getBuildingAt(hex(2));
++        if (kind.equals("mek")) {
++            h.dice.totals(12);
++        }
++        assertTrue(damage.add(h.game, heavy, 15, hex(2)));
++        damage.finish();
++        damage.apply(h.game);
++        assertEquals(kind.equals("mek") ? 0 : 90, heavy.getCurrentCF(hex(2)));
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void aWallIsDamagedByItsClass() {
++        assertEquals(90, damage(OptionsConstants.RULES_CORE, wall(90, 2), WOLVERINE, 15, 9).getCurrentCF(hex(2)));
++        h.close();
++        assertEquals(0, damage(OptionsConstants.RULES_CORE, wall(90, 2), WOLVERINE, 15, 10).getCurrentCF(hex(2)),
++              "p.131: a Heavy wall");
++    }
++
++    @Test
++    void totalWarfareCountsNothing() {
++        damage(OptionsConstants.RULES_TW, building(3, 2), "Great Turtle GTR-1", 15, 0);
++    }
++
++    @Test
++    void aMekOnAWallThatIsDestroyedFallsWithoutCollapseDamage() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, wall(90, 3), CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 2, 3, 0);
++        int start = armorAndStructure(wolverine);
++        h.roll(new DiceByMethod());
++        h.game.setPhase(GamePhase.FIRING);
++        h.doom(2);
++        h.endPhase();
++        assertFalse(h.hasBuilding(2));
++        assertEquals(24, damageTaken(wolverine, start), "p.137: a fall of 3 levels, 6 x 4");
++        assertTrue(h.hasRubble(2));
++    }
++}

@@ -1,0 +1,325 @@
+--- /dev/null
++++ b/megamek/src/megamek/common/CoreBuildingDeployment.java
+@@ -0,0 +1,65 @@
++package megamek.common;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.rules.core.CoreBuildings;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++
++/** Where a Mek may start the game in a building hex (Core Rulebook pp.130-134) */
++public final class CoreBuildingDeployment {
++
++    private CoreBuildingDeployment() {}
++
++    /**
++     * Core pp.131-132: inside at the ground level, but not in a Castle Brian, or on the roof, but not on a civilian one
++     *
++     * @return true if the unit may start at this elevation, or if the Core building rules do not cover it here
++     */
++    public static boolean permits(Game game, Entity entity, Coords coords, int boardId, int elevation) {
++        if (!CoreBipedBuildings.active(game) || !CoreBipedBuildings.biped(entity)) {
++            return true;
++        }
++        int kind = CoreBipedBuildings.kind(game, coords, boardId);
++        if (kind == 0) {
++            return true;
++        }
++        if (elevation == 0) {
++            return kind != CoreBuildings.CASTLE_BRIAN;
++        }
++        return (elevation == game.getHex(coords, boardId).terrainLevel(Terrains.BLDG_ELEV))
++              && (kind != CoreBuildings.CIVILIAN);
++    }
++}
+--- a/megamek/src/megamek/common/board/AllowedDeploymentHelper.java
++++ b/megamek/src/megamek/common/board/AllowedDeploymentHelper.java
+@@ -40,6 +40,7 @@ import java.util.Collections;
+ import java.util.List;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.CoreBuildingDeployment;
+ import megamek.common.Hex;
+ import megamek.common.compute.Compute;
+ import megamek.common.equipment.MiscType;
+@@ -93,6 +94,8 @@ public record AllowedDeploymentHelper(Entity entity, Coords coords, Board board,
+         result.removeIf(o -> Compute.stackingViolation(game, entity, o.elevation(), coords,
+               board.getBoardId(), null, entity.climbMode(), true) != null);
+ 
++        result.removeIf(o -> !CoreBuildingDeployment.permits(game, entity, coords, board.getBoardId(), o.elevation()));
++
+         if (entity.getMovementMode().isWiGE()) {
+             addAirborneWiGEOptions(result);
+         }
+--- a/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
++++ b/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
+@@ -38,6 +38,8 @@ import java.util.Vector;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
++import megamek.common.CoreBuildingDeployment;
+ import megamek.common.Hex;
+ import megamek.common.OffBoardDirection;
+ import megamek.common.Player;
+@@ -49,6 +51,7 @@ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+ import megamek.common.planetaryConditions.Atmosphere;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.AbstractBuildingEntity;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementMode;
+@@ -271,7 +274,7 @@ public class DeploymentServerHelper {
+         IBuilding bldg = gameManager.getGame()
+                                     .getBoard(boardId)
+                                     .getBuildingAt(entity.getPosition());
+-        if ((bldg != null)) {
++        if ((bldg != null) && !deployAtCoreStructure(entity, bldg, coords, boardId, assaultDrop)) {
+             if (bldg.rollBasement(entity.getPosition(),
+                                   gameManager.getGame().getBoard(boardId),
+                                   gameManager.getMainPhaseReport())) {
+@@ -327,11 +330,39 @@ public class DeploymentServerHelper {
+ 
+         entity.setDone(setDone);
+         entity.setDeployed(true);
++        if (!assaultDrop && (entity.getElevation() > 0) && gameManager.getGame().getPhase().isDeployment()
++              && !EntryResolver.bridge(gameManager, entity, coords, entity.getElevation(), true)) {
++            EntryResolver.roof(gameManager, entity, coords);
++        }
+         gameManager.entityUpdate(entity.getId());
+ 
+         deployTowedTrailers(entity);
+     }
+ 
++    /**
++     * Core pp.131-132, 134: a Mek that starts inside a building has entered it with care: no roll and no Destroy Check. A
++     * civilian building is destroyed.
++     *
++     * @return whether the Core building rules cover this unit here
++     */
++    private boolean deployAtCoreStructure(Entity entity, IBuilding building, Coords coords, int boardId,
++          boolean assaultDrop) {
++        Game game = gameManager.getGame();
++        if (assaultDrop || !CoreBipedBuildings.biped(entity) || !CoreStructureDamage.covers(game, coords, boardId)) {
++            return false;
++        }
++        int kind = CoreBipedBuildings.kind(game, coords, boardId);
++        if (kind == CoreBuildings.CIVILIAN) {
++            entity.setElevation(0);
++            gameManager.collapseBuilding(building, game.getPositionMapMulti(), coords, gameManager.getMainPhaseReport());
++        } else if (!CoreBuildingDeployment.permits(game, entity, coords, boardId, entity.getElevation())) {
++            // the client offers neither a place between the ground and the roof nor the inside of a Castle Brian
++            entity.setElevation((kind == CoreBuildings.CASTLE_BRIAN)
++                  ? game.getHex(coords, boardId).terrainLevel(Terrains.BLDG_ELEV) : 0);
++        }
++        return true;
++    }
++
+     /**
+      * Checks whether a movement path tries to deploy a unit that is already on the board. Only an undeployed unit may
+      * walk on; a {@code DEPLOY} step for a deployed one comes from a stale or bad path, and running it would move the
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingDeploymentTest.java
+@@ -0,0 +1,167 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.Vector;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.board.AllowedDeploymentHelper;
++import megamek.common.board.ElevationOption;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.131-134: a Mek that starts the game at a building */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingDeploymentTest {
++
++    private CoreBuildingsHarnessC h;
++    private DiceByMethod dice;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity undeployed(String rules, String unit, String structure) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, structure, CLEAR);
++        Entity mek = h.unit(unit, 1, 0, 1, 0, 0);
++        mek.setDeployed(false);
++        mek.setPosition(null);
++        dice = new DiceByMethod();
++        h.roll(dice);
++        h.game.setPhase(GamePhase.DEPLOYMENT);
++        return mek;
++    }
++
++    private Entity deploy(String rules, String unit, String structure, int elevation) {
++        Entity mek = undeployed(rules, unit, structure);
++        int start = armorAndStructure(mek);
++        new DeploymentServerHelper(h.gameManager).processDeployment(mek, hex(2), 0, 0, elevation, new Vector<>(), false,
++              true);
++        assertEquals(hex(2), mek.getPosition());
++        assertEquals(0, damageTaken(mek, start));
++        assertFalse(mek.isProne());
++        return mek;
++    }
++
++    private void assertUntouched(Entity mek, int elevation) {
++        assertEquals(elevation, mek.getElevation());
++        assertTrue(dice.rolled.isEmpty(), "no roll, no Destroy Check, no basement");
++        assertFalse(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BLDG_BASEMENT_TYPE));
++    }
++
++    @Test
++    void onARoofThatCarriesTheMek() {
++        assertUntouched(deploy(OptionsConstants.RULES_CORE, WOLVERINE, building(2, 2), 2), 2);
++        assertTrue(h.hasBuilding(2));
++    }
++
++    @Test
++    void onABridgeThatCarriesTheMek() {
++        assertUntouched(deploy(OptionsConstants.RULES_CORE, WOLVERINE, bridge(2, 2), 2), 2);
++        assertTrue(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BRIDGE));
++    }
++
++    /** The support check is 3 + 4 with 2 for one weight class against 7 */
++    @Test
++    void onARoofThatDoesNotCarryTheMek() {
++        Entity mek = undeployed(OptionsConstants.RULES_CORE, WOLVERINE, building(1, 2));
++        int start = armorAndStructure(mek);
++        new DeploymentServerHelper(h.gameManager).processDeployment(mek, hex(2), 0, 0, 2, new Vector<>(), false, true);
++        assertFalse(h.hasBuilding(2), "p.134");
++        assertEquals(18, damageTaken(mek, start), "p.137: a fall of 2 levels");
++        assertEquals(0, mek.getElevation());
++    }
++
++    @Test
++    void onABridgeThatDoesNotCarryTheMek() {
++        Entity mek = undeployed(OptionsConstants.RULES_CORE, WOLVERINE, bridge(1, 2));
++        new DeploymentServerHelper(h.gameManager).processDeployment(mek, hex(2), 0, 0, 2, new Vector<>(), false, true);
++        assertFalse(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BRIDGE), "p.134");
++        assertEquals(0, mek.getElevation());
++    }
++
++    @Test
++    void insideItHasEnteredWithCare() {
++        assertUntouched(deploy(OptionsConstants.RULES_CORE, WOLVERINE, building(4, 2), 0), 0);
++        assertTrue(h.hasBuilding(2), "p.132: also in a class it could not force its way into");
++    }
++
++    @Test
++    void insideACivilianBuildingDestroysIt() {
++        Entity mek = deploy(OptionsConstants.RULES_CORE, WOLVERINE, civilian(2), 0);
++        assertFalse(h.hasBuilding(2), "p.132");
++        assertEquals(0, mek.getElevation());
++        assertTrue(dice.rolled.isEmpty());
++    }
++
++    @Test
++    void neverInsideACastleBrian() {
++        assertUntouched(deploy(OptionsConstants.RULES_CORE, ATLAS, castleBrian(2), 0), 2);
++    }
++
++    @Test
++    void totalWarfareRollsForABasement() {
++        deploy(OptionsConstants.RULES_TW, WOLVERINE, building(4, 2), 2);
++        assertFalse(dice.rolled.isEmpty(), "a roll for the basement");
++        assertTrue(h.hasBuilding(2));
++    }
++
++    private List<Integer> offered(String rules, String structure) {
++        Entity mek = undeployed(rules, WOLVERINE, structure);
++        List<Integer> elevations = new AllowedDeploymentHelper(mek, hex(2), h.game.getBoard(),
++              h.game.getBoard().getHex(hex(2)), h.game).findAllowedElevations().stream()
++              .map(ElevationOption::elevation).sorted().toList();
++        h.close();
++        return elevations;
++    }
++
++    @Test
++    void thePlayerChoosesBetweenTheInsideAndTheRoof() {
++        assertEquals(List.of(0, 3), offered(OptionsConstants.RULES_CORE, building(3, 3)), "p.132");
++        assertEquals(List.of(3), offered(OptionsConstants.RULES_CORE, castleBrian(3)), "p.133");
++        assertEquals(List.of(0), offered(OptionsConstants.RULES_CORE, civilian(3)), "p.131: a roof that carries nobody");
++        assertTrue(offered(OptionsConstants.RULES_TW, building(3, 3)).containsAll(List.of(0, 3)));
++    }
++}

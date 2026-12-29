@@ -57,9 +57,12 @@ final class LeaguePhysical {
         }
     }
 
-    private record Row(int actor, int target, Kind kind, int twist, boolean marked) {
+    private record Row(int actor, int target, Kind kind, int twist, boolean marked, String hex) {
+        Row(int actor, int target, Kind kind, int twist, boolean marked) {
+            this(actor, target, kind, twist, marked, null);
+        }
         String line() {
-            return fields("PDECL", actor, target, kind, twist, bit(marked));
+            return fields("PDECL", actor, hex == null ? Integer.toString(target) : hex, kind, twist, bit(marked));
         }
     }
 
@@ -100,12 +103,12 @@ final class LeaguePhysical {
     }
 
     private static int offset(Entity unit, int absolute) {
-        return Math.floorMod(absolute - unit.getFacing() + 3, 6) - 3;
+        return BigMeks.twist(unit, absolute);
     }
 
     private static List<Entity> live(Game game) {
         return game.getEntitiesVector().stream()
-              .filter(e -> e instanceof Mek && !e.isDoomed() && !e.isDestroyed() && !e.isOffBoard()
+              .filter(e -> MixedUnits.roster(e) && !e.isDoomed() && !e.isDestroyed() && !e.isOffBoard()
                     && !e.getCrew().isDead() && e.isDeployed() && e.getPosition() != null)
               .sorted(Comparator.comparingInt(Entity::getId)).toList();
     }
@@ -148,7 +151,16 @@ final class LeaguePhysical {
     }
 
     /** Whether a charge or death from above will not be made (Core pp.78, 80): a unit is gone, or the target of a charge fell. */
+    private static boolean outside(Game game, DisplacementAttackAction action) {
+        if (!MixedUnits.active(game)) return false;
+        var by = game.getEntity(action.getEntityId());
+        var target = game.getEntity(action.getTargetId());
+        return !MixedUnits.roster(by) || !MixedUnits.roster(target)
+              || !MixedUnits.visible(game, by, target) || !MixedUnits.visible(game, target, by);
+    }
+
     static boolean ended(Game game, DisplacementAttackAction action) {
+        if (outside(game, action)) return true;
         if (action instanceof PushAttackAction) return false;
         var units = live(game);
         var unit = game.getEntity(action.getEntityId());
@@ -163,11 +175,11 @@ final class LeaguePhysical {
         var games = new HashSet<Game>(List.of(game));
         for (var unit : game.getEntitiesVector()) if (unit.getGame() != null) games.add(unit.getGame());
         for (var kept : games) for (var entry : List.copyOf(kept.getChargesVector())) {
-            if (all || entry instanceof DisplacementAttackAction action && ended(game, action)) kept.removeDisplacementAttack(entry);
+            if (all || entry instanceof DisplacementAttackAction action && !outside(game, action) && ended(game, action)) kept.removeDisplacementAttack(entry);
         }
         for (var unit : game.getEntitiesVector()) {
             var action = unit.getDisplacementAttack();
-            if (action != null && (all || ended(game, action))) unit.setDisplacementAttack(null);
+            if (action != null && (all || !outside(game, action) && ended(game, action))) unit.setDisplacementAttack(null);
         }
     }
 
@@ -195,6 +207,8 @@ final class LeaguePhysical {
         var queued = new HashSet<Integer>();
         int sequence = 0;
         for (var entry : game.getChargesVector()) {
+            // Rams of an aircraft or an AirMek too.
+            if (entry instanceof DisplacementAttackAction other && outside(game, other)) continue;
             require(entry instanceof ChargeAttackAction || entry instanceof DfaAttackAction
                         || entry instanceof PushAttackAction, "unsupported displacement queue entry");
             var action = (DisplacementAttackAction) entry;
@@ -211,17 +225,19 @@ final class LeaguePhysical {
                         && (!down || game.getPhase().isPhysical())
                         && !target.isDestroyed() && !target.isDoomed() && unit.mpUsed > 0
                         && Targetable.TYPE_ENTITY == action.getTargetType()
-                        && action.getTargetPos() != null && action.getTargetPos().equals(target.getPosition())
+                        && action.getTargetPos() != null && (action.getTargetPos().equals(target.getPosition())
+                            || Wire6.on() && target.getPosition() != null)
                         && unit.getPosition() != null && unit.getPosition().distance(action.getTargetPos()) == 1
                         && sameDisplacement(action, unit.getDisplacementAttack())
                         && queued.add(unit.getId()), "invalid active movement attack");
             boolean dfa = action instanceof DfaAttackAction;
             observed.put(unit.getId(), fields("CHARGE", unit.getId(), target.getId(), bit(dfa), unit.mpUsed));
-            body.append(Wire6.chargeOrder(unit, action, fields("CDORDER", ++sequence, unit.getId(), target.getId(), bit(dfa), unit.mpUsed,
+            body.append(Wire6.chargeOrder(Guests.view(unit), action, fields("CDORDER", ++sequence, unit.getId(), target.getId(), bit(dfa), unit.mpUsed,
                   action.getTargetPos().getX(), action.getTargetPos().getY())));
         }
         for (var unit : game.getEntitiesVector()) {
             var active = unit.getDisplacementAttack();
+            if (active != null && outside(game, active)) continue;
             if (active instanceof PushAttackAction) {
                 require(game.getPhase().isPhysical(), "push outside physical phase");
                 observed.put(unit.getId(), fields("CHARGE", unit.getId(), active.getTargetId(), 0, unit.mpUsed));
@@ -272,7 +288,7 @@ final class LeaguePhysical {
         start.clear();
         for (var unit : live(game)) {
             var pose = Pose.read(unit);
-            require((players.isEmpty() || players.contains(unit.getOwnerId())) && !unit.isHidden() && Math.abs(pose.twist()) <= 1,
+            require((players.isEmpty() || players.contains(unit.getOwnerId())) && !unit.isHidden() && BigMeks.validTwist(unit, pose.twist()),
                   "unsupported phase-start pose");
             start.put(unit.getId(), pose);
         }
@@ -299,13 +315,29 @@ final class LeaguePhysical {
         int from = 0;
         if (batch.getFirst() instanceof TorsoTwistAction pose) {
             twist = offset(unit, pose.getFacing());
-            require(pose.getFacing() >= 0 && pose.getFacing() < 6 && Math.abs(twist) == 1
+            require(pose.getFacing() >= 0 && pose.getFacing() < 6 && twist != 0 && BigMeks.validTwist(unit, twist)
                         && twist != start.get(id).twist() && !start.get(id).spent(), "invalid physical torso twist");
             from = 1;
         }
         boolean marked = from != 0;
         if (from == batch.size()) return new Row(id, id, Kind.None, twist, true);
         var action = batch.get(from);
+        if (Wire6.on() && action instanceof megamek.common.actions.AbstractAttackAction hit
+              && hit.getTargetType() == Targetable.TYPE_BUILDING) {
+            var target = hit.getTarget(game);
+            require(target != null && unit.getPosition().distance(target.getPosition()) == 1, "stale building");
+            var at = target.getPosition();
+            String hex = at.getX() + "," + at.getY();
+            String name = Wire6.structureKind(hit);
+            if (batch.size() != from + 1) {
+                require(batch.size() == from + 2 && batch.get(from + 1) instanceof PunchAttackAction, "building group");
+                var next = (PunchAttackAction) batch.get(from + 1);
+                require(next.getTargetType() == hit.getTargetType() && next.getTargetId() == hit.getTargetId()
+                      && Set.of("PunchLeft", "PunchRight").equals(Set.of(name, Wire6.structureKind(next))), "building arms");
+                name = "PunchBoth";
+            }
+            return new Row(id, id, Kind.valueOf(name), twist, marked, hex);
+        }
         if (action instanceof PushAttackAction push) {
             require(!marked && batch.size() == 1, "unsupported push grouping");
             var target = target(game, unit, push.getTargetType(), push.getTargetId());
@@ -328,6 +360,12 @@ final class LeaguePhysical {
             require(batch.size() == from + 1, "unsupported club grouping");
             LeagueTreeClub.accepted(game, club);
             return new Row(id, club.getTargetId(), Kind.FoundClub, twist, marked);
+        }
+        // A saw clearing woods consumes the physical turn. It makes no attack
+        // on a unit. Read the terrain again after MegaMek resolves the work.
+        if (action instanceof megamek.common.actions.WoodsClearingAttackAction) {
+            require(batch.size() == from + 1, "unsupported woods clearing grouping");
+            return new Row(id, id, Kind.None, twist, marked);
         }
         if (action instanceof ClubAttackAction swing) {
             require(batch.size() == from + 1, "unsupported physical weapon grouping");
@@ -383,7 +421,8 @@ final class LeaguePhysical {
             plannedKick = null;
             plannedTree = null;
             sent = false;
-        } else if (row != null) {
+        } else if (row != null && (row.kind() != Kind.None || row.marked()
+                || (players.isEmpty() && side(game, owner) == 0))) {
             visible.add(row);
         } else if (players.isEmpty() && side(game, owner) == 0) {
             visible.add(new Row(Entity.NONE, owner, Kind.None, 0, false));
@@ -467,7 +506,37 @@ final class LeaguePhysical {
         return byActor;
     }
 
+    // A non-Mek order cannot be represented by PDECL. Bind the current public
+    // poses, pending displacements and actual eligible Mek seat as a single projected
+    // decision. The same PHYS search, proof checks and action translation are used.
+    private Frame mixedFrame(Princess bot, Entity hint, String policy) {
+        var game = bot.getGame();
+        var turn = game.getTurn();
+        var pool = new ArrayList<Integer>();
+        var poses = new StringBuilder();
+        start.clear();
+        for (var unit : live(game)) {
+            if (unit.isEnemyOf(hint) && !MixedUnits.visible(game, unit, hint)) continue;
+            var pose = Pose.read(Guests.view(unit));
+            start.put(unit.getId(), pose);
+            poses.append(pose.line(unit.getId()));
+            if (MixedUnits.commanded(unit) && unit.getOwnerId() == hint.getOwnerId() && !unit.isDone()
+                  && turn.isValid(unit.getOwnerId(), unit, game) && !bot.isRefusedThisPhase(unit)
+                  && MixedTurns.available(game, unit) && MixedUnits.mekOpponent(game, unit)) pool.add(unit.getId());
+        }
+        require(pool.contains(hint.getId()), "no eligible mixed physical actor");
+        var wire = new StringBuilder();
+        BotWire.snapshot(game, hint, "PHYS", policy).toString().lines()
+              .filter(line -> !line.startsWith("FOCUS\t")).forEach(line -> wire.append(line).append('\n'));
+        int round = game.getCurrentRound();
+        wire.append(fields("PHASE", session, round, 0, 0)).append(fields("USED", 0, 0)).append(poses).append("POOL");
+        for (int id : pool) wire.append('\t').append(id);
+        wire.append('\n').append(Sides.phase(game, hint, pool, List.of(hint.getOwnerId()))).append("END\n");
+        return new Frame(withMovementOrders(game, wire.toString()), session + "," + round + ",0,0,0,0", List.copyOf(pool));
+    }
+
     private Frame frame(Princess bot, Entity hint, String policy) {
+        if (MixedUnits.physicalMenu(bot.getGame())) return mixedFrame(bot, hint, policy);
         var game = bot.getGame();
         current(game);
         int index = game.getTurnIndex();
@@ -502,7 +571,7 @@ final class LeaguePhysical {
             if (unit.getOwnerId() == me) {
                 require(!ownUsed.contains(id) || unit.isDone(), "local completion contradicts accepted order");
                 if (!unit.isDone() && game.getTurn().isValid(unit.getOwnerId(), unit, game)
-                      && unit.isEligibleForPhysical()) pool.add(id);
+                      && unit.isEligibleForPhysical() && MixedTurns.available(game, unit)) pool.add(id);
             }
         }
         require(!pool.isEmpty() && pool.contains(hint.getId()), "wrong local physical pool");
@@ -538,7 +607,7 @@ final class LeaguePhysical {
         var target = target(game, unit, Targetable.TYPE_ENTITY, defender);
         var left = KickAttackAction.toHit(game, kicker, target, KickAttackAction.LEFT);
         var right = KickAttackAction.toHit(game, kicker, target, KickAttackAction.RIGHT);
-        require(!unit.entityIsQuad() && !unit.isTripodMek()
+        require(!unit.entityIsQuad() && (!unit.isTripodMek() || BigMeks.enabled())
                     && !unit.weaponFiredFrom(Mek.LOC_LEFT_LEG) && !unit.weaponFiredFrom(Mek.LOC_RIGHT_LEG)
                     && legal(left.getValue()) && proof.tn() == left.getValue() && proof.tn() == right.getValue()
                     && left.getHitTable() == right.getHitTable() && left.getSideTable() == right.getSideTable()
@@ -556,22 +625,24 @@ final class LeaguePhysical {
         var actions = new Vector<EntityAction>();
         int original = unit.getSecondaryFacing();
         int wanted = Math.floorMod(unit.getFacing() + row.twist(), 6);
-        require(Math.abs(row.twist()) <= 1 && row.marked() == (wanted != original), "physical twist marker mismatch");
+        require(BigMeks.validTwist(unit, row.twist()) && row.marked() == (wanted != original), "physical twist marker mismatch");
         if (row.marked()) {
-            require(Math.abs(row.twist()) == 1 && unit.canChangeSecondaryFacing() && unit.isValidSecondaryFacing(wanted)
+            require(row.twist() != 0 && BigMeks.validTwist(unit, row.twist()) && unit.canChangeSecondaryFacing() && unit.isValidSecondaryFacing(wanted)
                   && Game.rulesManager.getRulesPhysical().canTorsoTwistInPhysicalPhase(), "unavailable physical twist");
             actions.add(new TorsoTwistAction(row.actor(), wanted));
         }
         if (row.kind() == Kind.None) {
             require(row.target() == row.actor(), "posture without a self target");
         } else {
-            var target = target(game, unit, Targetable.TYPE_ENTITY, row.target());
+            var target = row.hex() == null ? target(game, unit, Targetable.TYPE_ENTITY, row.target()) : null;
             try {
                 if (row.marked()) {
                     unit.setSecondaryFacing(wanted, false);
                     require(unit.getSecondaryFacing() == wanted, "physical twist preview failed");
                 }
-                switch (row.kind()) {
+                if (row.hex() != null) {
+                    actions.add(Wire6.structureBlow(game, unit, row.hex(), row.kind().name()));
+                } else switch (row.kind()) {
                     case Push -> {
                         var push = new PushAttackAction(row.actor(), row.target(), target.getPosition());
                         require(!row.marked() && !Wire6.armBarred(unit, Mek.LOC_LEFT_ARM)
@@ -617,18 +688,37 @@ final class LeaguePhysical {
         };
     }
 
+    /** The first line that differs. */
+    private static String changed(Frame a, Frame b) {
+        String[] x = a.wire().split("\n"), y = b.wire().split("\n");
+        int k = 0;
+        while (k < Math.min(x.length, y.length) && x[k].equals(y[k])) k++;
+        return (k < x.length ? x[k] : "end") + " | " + (k < y.length ? y[k] : "end");
+    }
+
     PhysicalOption choose(Princess bot, Entity hint, String policy) {
         try {
             Frame before;
-            Frame binding;
-            synchronized (this) {
-                require(proposed == null, "local physical order already pending");
-                before = frame(bot, hint, policy);
-                binding = frame(bot, hint, policy);
-                require(before.equals(binding), "physical frame changed before binding");
+            String reply;
+            for (int refresh = 0; ; refresh++) {
+                Frame binding;
+                synchronized (this) {
+                    require(proposed == null, "local physical order already pending");
+                    before = frame(bot, hint, policy);
+                    binding = frame(bot, hint, policy);
+                }
+                String when = "before binding";
+                if (before.equals(binding)) {
+                    reply = LiveBot.ask(LeagueSeat.executable(), before.wire() + binding.wire(), "--phase", binding.context());
+                    synchronized (this) {
+                        binding = frame(bot, hint, policy);
+                    }
+                    if (before.equals(binding)) break;
+                    when = "before submission";
+                }
+                require(refresh < 3, "physical frame changed " + when);
+                megamek.logging.MMLogger.create(LeaguePhysical.class).info("physical frame read again, changed {}: {}", when, changed(before, binding));
             }
-            String reply = LiveBot.ask(LeagueSeat.executable(), before.wire() + binding.wire(),
-                  "--phase", binding.context());
             synchronized (this) {
                 require(before.equals(frame(bot, hint, policy)), "physical frame changed before submission");
                 var six = Wire6.answer(reply);
@@ -643,6 +733,10 @@ final class LeaguePhysical {
                 TreeProof tree = null;
                 if (fields.length == 2 && fields[0].equals("PASS")) {
                     row = new Row(id, id, Kind.None, start.get(id).twist(), false);
+                } else if (Wire6.on() && fields.length == 6 && fields[0].equals("PHYS") && fields[2].contains(",")) {
+                    require(Set.of("0", "1").contains(fields[5]), "building twist");
+                    row = new Row(id, id, Kind.valueOf(fields[3]), Integer.parseInt(fields[4]), fields[5].equals("1"), fields[2]);
+                    require(row.kind() != Kind.None && row.kind() != Kind.Push, "invalid building attack");
                 } else if (fields.length == 8 && fields[0].equals("PHYS") && fields[3].equals("KickEither")) {
                     int target = Integer.parseInt(fields[2]);
                     int twist = Integer.parseInt(fields[4]);

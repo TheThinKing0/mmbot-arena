@@ -11,7 +11,7 @@ use crate::combat::{aimed_shot, is_rapid_fire, torso_hit_fracs, weapon_to_hit_fu
 use crate::ecm6::EcmFlags;
 use crate::hex::{Board, Coord};
 use crate::loads::Reload;
-use crate::los::{compute_los, hit_arc, Arc, LosResult};
+use crate::los::{hit_arc, Arc, LosResult};
 use crate::mech::{Mech, MoveMode, WeaponType, LOC_LA, LOC_RA, MAX_WEAPONS};
 use crate::movement::{enumerate_moves, MoveCandidate, MoveScratch};
 
@@ -25,9 +25,10 @@ pub struct LosCache {
     n_units: usize,
 }
 
+/// Empty: `reset`, which comes before every use, gives it the size of the board.
 impl Default for LosCache {
     fn default() -> Self {
-        Self::new(16 * 17, 8)
+        Self { out_stamps: vec![], out_vals: vec![], in_stamps: vec![], in_vals: vec![], cur_stamp: 1, n_units: 0 }
     }
 }
 
@@ -47,13 +48,12 @@ impl LosCache {
     pub fn reset(&mut self, board: &Board, n_units: usize) {
         let n_hexes = (board.width as usize) * (board.height as usize);
         let nu = n_units.max(1);
-        let needed = n_hexes * 2 * nu;
+        let needed = n_hexes * 2 * nu * if board.has_bld() { 2 } else { 1 };
         self.n_units = nu;
         if self.out_stamps.len() < needed {
-            self.out_stamps.resize(needed, 0);
-            self.out_vals.resize(needed, LosResult::default());
-            self.in_stamps.resize(needed, 0);
-            self.in_vals.resize(needed, LosResult::default());
+            // The old entries are void after the next line but one: none is copied.
+            (self.out_stamps, self.in_stamps) = (vec![0; needed], vec![0; needed]);
+            (self.out_vals, self.in_vals) = (vec![LosResult::default(); needed], vec![LosResult::default(); needed]);
         }
         self.cur_stamp = self.cur_stamp.wrapping_add(1);
         if self.cur_stamp == 0 {
@@ -63,63 +63,64 @@ impl LosCache {
         }
     }
 
+    /// The line from `cand` to the unit `u` with index `u_idx`, each where it stands.
     #[inline]
-    pub fn get_out(
-        &mut self,
-        board: &Board,
-        cand_pos: Coord,
-        cand_prone: bool,
-        u_idx: usize,
-        u_pos: Coord,
-        u_prone: bool,
-    ) -> LosResult {
-        if u_idx >= self.n_units {
-            return compute_los(board, cand_pos, cand_prone, u_pos, u_prone);
-        }
-        let key = (board.index(cand_pos) * 2 + (cand_prone as usize)) * self.n_units + u_idx;
-        if self.out_stamps[key] == self.cur_stamp {
-            return self.out_vals[key];
-        }
-        let res = compute_los(board, cand_pos, cand_prone, u_pos, u_prone);
-        self.out_stamps[key] = self.cur_stamp;
-        self.out_vals[key] = res;
-        res
+    pub fn unit_out(&mut self, board: &Board, cand: &Mech, u_idx: usize, u: &Mech) -> LosResult {
+        self.line(board, true, crate::bld6::place(cand), cand.prone, u_idx, crate::bld6::place(u), u.prone)
     }
 
     #[inline]
-    pub fn get_in(
+    pub fn unit_in(&mut self, board: &Board, cand: &Mech, u_idx: usize, u: &Mech) -> LosResult {
+        self.line(board, false, crate::bld6::place(cand), cand.prone, u_idx, crate::bld6::place(u), u.prone)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn line(
         &mut self,
         board: &Board,
-        cand_pos: Coord,
+        out: bool,
+        cand: crate::bld6::Place,
         cand_prone: bool,
         u_idx: usize,
-        u_pos: Coord,
+        u: crate::bld6::Place,
         u_prone: bool,
     ) -> LosResult {
-        if u_idx >= self.n_units {
-            return compute_los(board, u_pos, u_prone, cand_pos, cand_prone);
+        let trace = || {
+            if out {
+                crate::los::place_los(board, cand, cand_prone, u, u_prone)
+            } else {
+                crate::los::place_los(board, u, u_prone, cand, cand_prone)
+            }
+        };
+        // A hex has at most two places: one below, and a roof or a deck.
+        let upper = matches!(cand.1, crate::bld6::ROOF | crate::bld6::DECK);
+        let layer = if upper { board.hexes.len() } else { 0 };
+        let key = ((board.index(cand.0) + layer) * 2 + (cand_prone as usize)) * self.n_units + u_idx;
+        let (stamps, vals) = if out { (&mut self.out_stamps, &mut self.out_vals) } else { (&mut self.in_stamps, &mut self.in_vals) };
+        if u_idx >= self.n_units || key >= stamps.len() {
+            return trace();
         }
-        let key = (board.index(cand_pos) * 2 + (cand_prone as usize)) * self.n_units + u_idx;
-        if self.in_stamps[key] == self.cur_stamp {
-            return self.in_vals[key];
+        if stamps[key] == self.cur_stamp {
+            return vals[key];
         }
-        let res = compute_los(board, u_pos, u_prone, cand_pos, cand_prone);
-        self.in_stamps[key] = self.cur_stamp;
-        self.in_vals[key] = res;
+        let res = trace();
+        stamps[key] = self.cur_stamp;
+        vals[key] = res;
         res
     }
 
-    /// Cached friendly spotter for enemies firing indirectly at `cand_pos`.
-    pub fn spotter_mod_for_attackers(
+    /// Cached friendly spotter for enemies firing indirectly at the place `cand`.
+    pub fn spotter_mod_at(
         &mut self,
         board: &Board,
         mechs: &[Mech],
         attacker_team: u8,
         shooter_idx: usize,
-        cand_pos: Coord,
+        cand: crate::bld6::Place,
         cand_prone: bool,
     ) -> Option<i32> {
-        self.spotter_mod_with(board, mechs, attacker_team, shooter_idx, cand_pos, cand_prone,
+        self.spotter_mod_with(board, mechs, attacker_team, shooter_idx, cand, cand_prone,
             |i| expected_unmoved_posture(&mechs[i]).spotter_move_mod())
     }
 
@@ -128,14 +129,14 @@ impl LosCache {
     #[allow(clippy::too_many_arguments)]
     pub fn spotter_mod_with(
         &mut self, board: &Board, mechs: &[Mech], attacker_team: u8, shooter_idx: usize,
-        cand_pos: Coord, cand_prone: bool, projected_mod: impl Fn(usize) -> i32,
+        cand: crate::bld6::Place, cand_prone: bool, projected_mod: impl Fn(usize) -> i32,
     ) -> Option<i32> {
         let mut best_mod: Option<i32> = None;
         for (i, m) in mechs.iter().enumerate() {
             if i == shooter_idx || !m.alive || m.team != attacker_team || m.shutdown || m.pilot_unconscious {
                 continue;
             }
-            let los = self.get_in(board, cand_pos, cand_prone, i, m.pos, m.prone);
+            let los = self.line(board, false, cand, cand_prone, i, crate::bld6::place(m), m.prone);
             if los.has_los {
                 let smod = projected_mod(i);
                 best_mod = Some(best_mod.map_or(smod, |b| b.min(smod)));
@@ -192,7 +193,8 @@ pub(crate) fn new_shooter(m: &Mech) -> bool {
 /// Heat this turn of capacitors, of stealth systems and of exploded inferno bins.
 #[inline]
 pub(crate) fn system_heat(m: &Mech) -> i32 {
-    if m.x6_empty() { 0 } else { i32::from(crate::special6::charge_heat(m)) + i32::from(crate::stealth6::heat(m)) + i32::from(m.x6().bin_heat) }
+    if m.x6_empty() { 0 } else { i32::from(crate::special6::charge_heat(m)) + i32::from(crate::stealth6::heat(m)) + i32::from(m.x6().bin_heat)
+        + crate::mek_c::nova_heat(m) + 5 * i32::from(m.x6().status().taser_heat) }
 }
 
 /// Cooling by the water around `m`, `bonus` as counted without the switch `SINKS_OFF`.
@@ -301,6 +303,7 @@ fn search_salvo(
         return Salvo::default();
     }
     if !los.has_los && (indirect_spotter_mod.is_none() || !has_ready_lrm(attacker))
+        && !crate::mek_mortars::ready(attacker)
         && (target.x6_empty() || !crate::narc6::reaches_unseen(attacker, target, ecm))
     {
         return Salvo::default();
@@ -309,9 +312,9 @@ fn search_salvo(
     let new = new_shooter(attacker);
     let asks = new || !target.x6_empty() || ecm.breaks_streak();
 
-    let hex = board.get(attacker.pos);
+    let hex = crate::bldbridge6::underfoot(board, attacker);
     let water_bonus = if hex.water >= 2 || (attacker.prone && hex.water >= 1) {
-        attacker.active_heat_sinks.min(6)
+        attacker.deep_water_cooling()
     } else if hex.water == 1 {
         crate::direct::leg_sinks_in_water(attacker)
     } else {
@@ -322,7 +325,7 @@ fn search_salvo(
     let stealth_heat = if attacker.stealth_active { 10 } else { 0 };
     let base_heat = (attacker.heat as i32)
         + (attacker.movement_heat as i32)
-        + (attacker.engine_hits as i32) * 5
+        + i32::from(attacker.engine_heat())
         + stealth_heat
         + crate::direct::outside_heat(board, attacker)
         + system_heat(attacker);
@@ -365,6 +368,8 @@ fn search_salvo(
         for (k, unit) in o.mechs().enumerate() { fits[k + 1] = fit(unit); }
     }
     let facts = crate::combat::PairFacts::default();
+    // Of each weapon, by the place of the unit: its shot once some twist lets it bear. The other twists change nothing else.
+    let shots = [const { [const { std::cell::Cell::new(None::<Option<(i32, bool, bool)>>) }; MAX_WEAPONS] }; 3];
     // `direct::AMS`: the flights that the target's anti-missile systems may engage, with their place in `items`.
     let reach = crate::direct::ams_reach(target, attacker.pos);
     let mut flights = [crate::direct::Flight::default(); MAX_WEAPONS];
@@ -384,8 +389,13 @@ fn search_salvo(
                 continue;
             }
             let (attacker, shot, switched) = crate::loads::better_load(attacker, &other_loads, w_idx, |a| {
-                let shot = if fits[other_loads.as_ref().map_or(0, |o| o.place(a))] >> w_idx & 1 == 0 { None } else {
-                    crate::combat::weapon_to_hit_fit(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, ecm, &facts)
+                let place = other_loads.as_ref().map_or(0, |o| o.place(a));
+                let shot = if fits[place] >> w_idx & 1 == 0 || !crate::combat::bears(board, a, target, w_idx, twist, &facts) { None } else {
+                    shots[place][w_idx].get().unwrap_or_else(|| {
+                        let shot = crate::combat::weapon_to_hit_fit(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, ecm, &facts);
+                        shots[place][w_idx].set(Some(shot));
+                        shot
+                    })
                 };
                 #[cfg(feature = "check_hits")]
                 assert_eq!(shot, crate::combat::weapon_to_hit_precomputed(board, a, target, w_idx, twist, false, los, indirect_spotter_mod, ecm));
@@ -398,7 +408,7 @@ fn search_salvo(
                     continue;
                 }
                 let w = attacker.weapons[w_idx];
-                let spec = w.wtype.spec();
+                let spec = crate::mek_c::insulated_spec(attacker, w_idx, w.wtype.spec());
                 let altered = if new { crate::fire6::altered(attacker, w_idx, crate::combat::BIN_AUTO) } else { None };
                 let cmod = crate::direct::cluster_mod_for(attacker, w_idx, target, ecm, is_indirect, altered);
                 let hit_scale = if pc { pc_scale } else { 1.0 };
@@ -411,8 +421,9 @@ fn search_salvo(
                 }
                 let on_hit = if asks { crate::fire6::on_hit(board, attacker, target, w_idx, 0, is_indirect, ecm) } else { None };
                 let points = p * on_hit.unwrap_or_else(|| w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, target), cmod)) * hit_scale;
-                let edmg = points + p * hit_scale * crate::heat_worth::of(board, w.wtype, target);
-                plasma[w_idx] = w.wtype.rolls_heat().then_some((p * hit_scale, points));
+                let edmg = points + p * hit_scale * crate::heat_worth::of(board, w.wtype, target)
+                    - crate::mek_b_weapons::risk(attacker, w_idx);
+                plasma[w_idx] = crate::heat_worth::values_heat(w.wtype).then_some((p * hit_scale, points));
                 if is_rapid_fire(&spec) {
                     crate::los::count_rule(crate::los::RULE_SINGLE_SHOT);
                     let one = p * (w.wtype.damage_at_range(dist) as f32) * hit_scale;
@@ -426,7 +437,8 @@ fn search_salvo(
                     }
                     continue;
                 }
-                let h = spec.heat.saturating_mul(spec.max_shots.max(1));
+                let h = spec.heat.saturating_mul(spec.max_shots.max(1))
+                    + 4 * u8::from(crate::mek_b_weapons::heat_die(w.wtype));
                 let eff = edmg / (h as f32 + 0.25);
                 if reach.0 > 0 && crate::direct::ams_engages(&spec) {
                     let range = crate::combat::damage_distance(board, attacker, w_idx, target);
@@ -627,7 +639,7 @@ pub fn plan_aim(
             continue;
         };
         let wt = a.weapons[w].wtype;
-        let spec = wt.spec();
+        let spec = crate::mek_c::insulated_spec(a, w, wt.spec());
         let double = is_rapid_fire(&spec) && single_mask & (1u32 << w) == 0 && a.ammo_for(wt) >= 2;
         any_double |= double;
         let full = crate::fire6::expected(board, mechs, a, t, w, 0, indirect)
@@ -806,7 +818,7 @@ pub fn best_salvo_vs_target_full_ex(
                 if i == attacker_idx || !m.alive || m.team != attacker.team || m.shutdown || m.pilot_unconscious {
                     continue;
                 }
-                let slos = compute_los(board, m.pos, m.prone, target.pos, target.prone);
+                let slos = crate::los::unit_los(board, m, target);
                 if slos.has_los {
                     let smod = m.spotter_move_mod();
                     best_mod = Some(best_mod.map_or(smod, |b| b.min(smod)));
@@ -820,6 +832,14 @@ pub fn best_salvo_vs_target_full_ex(
         None
     };
     let ecm = crate::ecm6::pair(board, mechs, attacker, target);
+    // Withhold only the unsafe mounts. The search can still spend their heat on other guns.
+    let mut filtered = None;
+    for w in 0..attacker.num_weapons as usize {
+        if !crate::area6::safe(board, mechs, attacker_idx, attacker, target.pos, attacker.weapons[w].wtype) {
+            filtered.get_or_insert_with(|| *attacker).weapons[w].destroyed = true;
+        }
+    }
+    let attacker = filtered.as_ref().unwrap_or(attacker);
     best_salvo_vs_target_precomputed_ex(
         board,
         attacker,
@@ -929,7 +949,7 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
     let twists: &[i8] = if attacker.twisted_in_weapon_phase {
         &[attacker.torso_twist]
     } else {
-        &[0, -1, 1]
+        attacker.physical_twists()
     };
 
     let mut best_val = 0.0f32;
@@ -941,7 +961,7 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
     if (crate::melee6::armed(attacker, 0) || crate::melee6::armed(attacker, 1)
         || board.switches.on(crate::equipment_switches::BLADE_IN_PUNCH) || mechs.iter().any(|m| !m.x6_empty()))
         && crate::melee6::concerns(board, mechs, mech_idx) {
-        return crate::melee6::choose(board, mechs, mech_idx, prefix);
+        return crate::bldhit6::better(board, mechs, mech_idx, crate::melee6::choose(board, mechs, mech_idx, prefix));
     }
     for (t_idx, target) in mechs.iter().enumerate() {
         if !target.alive || target.team == attacker.team || crate::charge_dfa::airborne(target) {
@@ -955,7 +975,8 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
             let p = prob_2d6(tn);
             let miss_risk = (1.0 - p) * crate::armour6::fall(attacker, attacker.fall_damage() as f32) * 0.35;
             let psr_bonus = if !target.prone { 2.5 } else { 0.0 };
-            let val = p * (crate::armour6::physical(target, crate::quad6::kick_damage(attacker, target) as f32) + psr_bonus) - miss_risk;
+            let val = p * (crate::armour6::physical(target, crate::quad6::kick_damage(attacker, target) as f32) + psr_bonus) - miss_risk
+                + crate::terrain6::kick_gain(board, attacker, target, p);
             if val > best_val {
                 best_val = val;
                 best = PhysicalDeclaration {
@@ -1042,7 +1063,7 @@ pub(crate) fn best_physical_prior(board:&Board,mechs:&[Mech],mech_idx:usize,
             }
         }
     }
-    (best, best_val)
+    crate::bldhit6::better(board, mechs, mech_idx, (best, best_val))
 }
 
 /// Core pp.82-83: a fired arm weapon rules out a push, or a punch or swing with that arm. Takes the weapons of one arm or
@@ -1223,7 +1244,7 @@ pub fn score_move_candidate_with_ctx(
     out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
 ) -> f32 {
     let orig = &mechs[mech_idx];
-    hyp.pos = cand.dest;
+    crate::bldhit6::put(hyp, (cand.dest, cand.x6().stand));
     hyp.facing = cand.facing;
     hyp.move_mode = cand.mode;
     hyp.hexes_moved = cand.hexes_moved;
@@ -1231,7 +1252,7 @@ pub fn score_move_candidate_with_ctx(
     hyp.prone = cand.end_prone;
 
     let pref_r = preferred_range(&hyp);
-    let dest_hex = board.get(cand.dest);
+    let dest_hex = crate::bldbridge6::underfoot(board, hyp);
 
     let mut out_dmg = 0.0f32;
     let mut out_phys = 0.0f32;
@@ -1252,7 +1273,7 @@ pub fn score_move_candidate_with_ctx(
             min_dist = dist;
         }
 
-        let los_out = los_cache.get_out(board, cand.dest, cand.end_prone, e_idx, enemy.pos, enemy.prone);
+        let los_out = los_cache.unit_out(board, hyp, e_idx, &enemy);
         let spot_out = if !los_out.has_los && e_idx < crate::mech::MOST_UNITS {
             out_spotters[e_idx]
         } else {
@@ -1289,9 +1310,9 @@ pub fn score_move_candidate_with_ctx(
             }
         }
 
-        let los_in = los_cache.get_in(board, cand.dest, cand.end_prone, e_idx, enemy.pos, enemy.prone);
+        let los_in = los_cache.unit_in(board, hyp, e_idx, &enemy);
         let spot_in = if !los_in.has_los && has_ready_lrm(&enemy) {
-            los_cache.spotter_mod_for_attackers(board, mechs, enemy.team, e_idx, cand.dest, cand.end_prone)
+            los_cache.spotter_mod_at(board, mechs, enemy.team, e_idx, crate::bld6::place(hyp), hyp.prone)
         } else {
             None
         };
@@ -1327,6 +1348,10 @@ pub fn score_move_candidate_with_ctx(
         }
     }
 
+    if !board.incoming.is_empty() {
+        in_dmg += crate::artillery_plan::exposure(board, mechs, mech_idx, hyp);
+    }
+    out_dmg += crate::artillery_plan::pose(board, mechs, mech_idx, hyp, &[]);
     let mut score = (out_dmg + out_phys) * 1.25 - in_dmg * 1.05 + best_target_arc_bonus;
 
     if min_dist < 999 {
@@ -1373,6 +1398,7 @@ pub fn score_move_candidate_with_ctx(
     if hyp.has_ecm && !hyp.x6_empty() {
         score += crate::ecm6::cover_value(board, mechs, mech_idx, hyp);
     }
+    score -= 1.05 * crate::bldmove6::price(board, mechs, orig, hyp, cand);
     // Core pp.83, 114: chance of being pushed off the map times the unit's worth.
     if crate::move_rules::on(crate::move_rules::PUSH_DANGER) {
         score -= 1.05 * crate::displace::remaining_points(hyp) * crate::displace::push_off_danger(board, mechs, mech_idx, hyp);
@@ -1390,6 +1416,7 @@ pub fn choose_move(
     cand_buf: &mut Vec<MoveCandidate>,
 ) -> MoveCandidate {
     enumerate_moves(board, mechs, mech_idx, scratch, cand_buf);
+    crate::bldmove6::settle_failures(board, mechs, mech_idx, cand_buf);
     if cand_buf.is_empty() {
         let m = &mechs[mech_idx];
         return MoveCandidate {
@@ -1403,7 +1430,7 @@ pub fn choose_move(
             end_prone: m.prone,
             entered_water: false,
             run_path: Default::default(),
-            boost: 0, x6: Default::default(),
+            boost: 0, x6: crate::x6::MoveX6 { stand: m.x6().stand, ..Default::default() },
         };
     }
     if cand_buf.len() == 1 {
@@ -1475,6 +1502,7 @@ pub fn run_bot_turn_report(
     if state.turn>0 {
         crate::combat::begin_ordinary_round(&mut state.mechs);
     } else {
+        crate::bldfall6::begin_game(&mut state.board, &mut state.mechs, &mut state.rng);
         for m in state.mechs.iter_mut() {
             check_pilot_wakeup(m,state.board.switches,&mut state.rng);
         }
@@ -1513,7 +1541,7 @@ let before=state.mechs[idx];
         }
     }
 
-    crate::steps6::before_fire(&state.board, &mut state.mechs, loser, &mut crate::steps6::Shared, &mut state.rng);
+    crate::steps6::before_fire(&mut state.board, &mut state.mechs, loser, &mut crate::steps6::Shared, &mut state.rng);
     let mut w_decls = Vec::with_capacity(state.mechs.len());
     for i in 0..state.mechs.len() {
         if state.mechs[i].alive {
@@ -1523,7 +1551,7 @@ let before=state.mechs[idx];
     let slots=crate::combat::compute_fire_order(&state.mechs,loser,winner);
     // Stable: keeps the policy's order per actor. Omitted actors may have empty declarations.
     w_decls.sort_by_key(|d|slots.iter().position(|&i| i==d.attacker_idx).unwrap_or(usize::MAX));
-    resolve_weapon_phase(&state.board, &mut state.mechs, &w_decls, &mut state.rng);
+    resolve_weapon_phase(&mut state.board, &mut state.mechs, &w_decls, &mut state.rng);
     crate::fire_smoke::end_ranged_phase(&mut state.board); // p.123
 
     crate::combat::clear_phase_damage(&mut state.mechs);
@@ -1537,14 +1565,14 @@ let before=state.mechs[idx];
     let slots=crate::combat::compute_physical_order(&state.board,&state.mechs,loser,winner);
     // Stable: keeps the policy's order per actor. Omitted actors may have empty declarations.
     p_decls.sort_by_key(|d|slots.iter().position(|&i| i==d.attacker_idx).unwrap_or(usize::MAX));
-    resolve_physical_phase(&state.board, &mut state.mechs, &p_decls, &mut state.rng);
+    resolve_physical_phase(&mut state.board, &mut state.mechs, &p_decls, &mut state.rng);
 
     crate::combat::clear_phase_damage(&mut state.mechs);
     crate::steps6::run(crate::steps6::Step::Heat, &state.board, &mut state.mechs, loser, &mut crate::steps6::Shared);
     crate::pd6::end_phase(&mut state.mechs, &mut state.rng);
-    crate::combat::heat_before_suffocation(&state.board, &mut state.mechs, &mut state.rng, false);
+    crate::combat::heat_before_suffocation(&mut crate::terrain6::Land::own(&mut state.board), &mut state.mechs, &mut state.rng, false);
     crate::fire_smoke::end_turn(&mut state.board); // p.102
-    crate::combat::queue_submerged_injury(&state.board,&mut state.mechs,&mut state.rng);
+    crate::combat::queue_submerged_injury(&mut crate::terrain6::Land::own(&mut state.board),&mut state.mechs,&mut state.rng);
     crate::combat::recover_end_pilots(&mut state.mechs,state.board.switches,&mut state.rng);
     crate::combat::after_wake_checks(&mut state.mechs,&mut state.rng);
     if state.winner().is_none() {

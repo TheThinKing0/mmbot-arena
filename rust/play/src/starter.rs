@@ -28,7 +28,13 @@ impl Player for Starter {
     fn movement(&mut self, turn: &MoveTurn) -> (usize, MoveCandidate) {
         let unit = turn.ready[0];
         let me = &turn.units[unit];
-        let enemy = nearest_enemy(turn.units, me).pos;
+        let target = nearest_enemy(turn.units, me);
+        let enemy = target.pos;
+        // In town a prone enemy may be unable to rise (Core pp.51, 98).
+        // After holding fire, close for a kick. One turn of facing used to
+        // outweigh all the distance gained on a two-hex approach.
+        let close = turn.board.has_bld() && self.range == 1 && target.prone
+            && !me.prone && me.pos.distance(enemy) == 2;
         let score = |m: &MoveCandidate| {
             let distance = m.dest.distance(enemy);
             let cover = f64::from(turn.board.get(m.dest).woods);
@@ -46,6 +52,9 @@ impl Player for Starter {
         let mut moves = turn.moves(unit);
         // No charges and no deaths from above. A unit in the middle of a move always has another choice.
         moves.retain(|m| m.run_path.attack().is_none());
+        if close && moves.iter().any(|m| !m.end_prone && m.dest.distance(enemy) == 1) {
+            moves.retain(|m| !m.end_prone && m.dest.distance(enemy) == 1);
+        }
         let mut best = moves[0];
         for m in moves {
             if score(&m) > score(&best) {
@@ -64,6 +73,9 @@ impl Player for Starter {
                 // Every weapon that can hit, best expected damage first.
                 let mut shots = vec![];
                 for weapon in 0..me.num_weapons as usize {
+                    if !bot_sim::area6::safe(turn.board, turn.units, unit, me, turn.units[target].pos, me.weapons[weapon].wtype) {
+                        continue;
+                    }
                     if let Some(number) = turn.to_hit(unit, target, weapon, twist) {
                         let damage = f64::from(me.weapons[weapon].wtype.expected_damage_on_hit());
                         shots.push((chance(number) * damage, weapon));
@@ -132,4 +144,45 @@ fn turns_away(from: Coord, facing: u8, to: Coord) -> u8 {
 fn chance(number: i32) -> f64 {
     let ways = (1..=6).flat_map(|a| (1..=6).map(move |b| a + b)).filter(|&sum| sum >= number).count();
     ways as f64 / 36.0
+}
+
+#[cfg(test)]
+#[test]
+fn close_on_a_prone_unit_that_cannot_rise() {
+    use bot_sim::{bld6::LIGHT, hex::Board, x6::Bld};
+    let mut board = Board::new_flat(8, 8);
+    *board.bld_mut(Coord::new(0, 7)) = Bld { class: LIGHT, levels: 1, ..Default::default() };
+    let mut units = [Mech::from_template(1, 0, 0), Mech::from_template(2, 1, 0)];
+    units[0].pos = Coord::new(5, 0);
+    units[0].facing = 2;
+    units[1].pos = Coord::new(7, 0);
+    units[1].prone = true;
+    units[1].gyro_hits = 2;
+    let mut bot = Starter { range: 1 };
+    let turn = MoveTurn { board: &board, units: &units, round: 50, side: 0, ready: &[0], turns: &[0] };
+    let (_, mv) = bot.movement(&turn);
+    assert_eq!(mv.dest.distance(units[1].pos), 1);
+    assert!(!turn.moves(1).iter().any(|m| m.attempt_stand));
+}
+
+#[test]
+fn cannon_starter_does_not_fire_into_a_friendly_ring() {
+    use bot_sim::{hex::Board, mech::{EngineType, LOC_RT, LOC_LT, WeaponType::LongTomCannon}};
+    let board = Board::new_flat(12,16);
+    let mut a = Mech::new_empty(0,0,0,"gun",100,1000,false,EngineType::Standard,false,4,0,24,[50;11],[true;2],[true;2]);
+    a.pos = Coord::new(5,10);
+    a.add_weapon(LongTomCannon,LOC_RT,false);
+    a.add_ammo(LongTomCannon,LOC_LT,1);
+    let mut t = a;
+    t.team = 1;
+    t.id = 1;
+    t.pos.y = 5;
+    let mut friend = a;
+    friend.id = 2;
+    friend.pos.y = 6;
+    let fire = |units: &[Mech]| Starter::new().firing(&FireTurn {
+        board: &board, units, side:0, round:1, ready:&[0], declared:&[],
+    }).weapon_mask;
+    assert_eq!(fire(&[a,t]),1);
+    assert_eq!(fire(&[a,t,friend]),0);
 }

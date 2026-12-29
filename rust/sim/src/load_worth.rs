@@ -70,6 +70,9 @@ fn critical(t: &Mech, l: usize, all: f32, injury: f32) -> f32 {
             CritSlot::Cockpit => 1.0,
             CritSlot::Engine => match t.engine_hits { 0 => 0.15, 1 => 0.3, _ => 1.0 },
             CritSlot::Gyro => if t.gyro_hits == 0 { 0.2 } else { 0.6 },
+            CritSlot::ExtendedFuelTank(first) if crate::mek_coverage_a::fuel_available(t, l, first) => {
+                explosion(crate::mek_coverage_a::FUEL_BLAST)
+            }
             CritSlot::Ammo(b) => {
                 let b = t.ammo[b as usize];
                 if b.destroyed { 0.0 } else { explosion(u32::from(b.shots) * b.wtype.ammo_explosion_dmg_per_shot()) }
@@ -79,7 +82,7 @@ fn critical(t: &Mech, l: usize, all: f32, injury: f32) -> f32 {
                 let spec = gun.wtype.spec();
                 let part = if guns > 0.0 { GUNS * gun.wtype.expected_damage_on_hit() / guns } else { 0.0 };
                 let lost = if gun.wtype.is_autocannon() && !gun.ac_damaged { 0.5 } else { 1.0 };
-                lost * part + if spec.explosive { explosion(2 * u32::from(spec.crit_slots)) } else { 0.0 }
+                lost * part + if spec.explosive { explosion(2 * u32::from(t.slot_width(spec.crit_slots))) } else { 0.0 }
             }
             CritSlot::Sensors => if t.sensor_hits == 0 { 0.05 } else { 0.3 },
             CritSlot::Hip => 0.1,

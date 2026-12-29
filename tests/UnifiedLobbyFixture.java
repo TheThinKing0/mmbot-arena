@@ -80,11 +80,13 @@ public final class UnifiedLobbyFixture {
     private static final String CLEAN_BOARD = "GrassLands/16x17 Grasslands Open Terrain 2";
     private static final String QKD_4G_REL = "mekfiles/meks/3039u/Quickdraw QKD-4G.mtf";
     private static final String HBK_4G_REL = "mekfiles/meks/3039u/Hunchback HBK-4G.mtf";
-    private static final String RAVEN_1X_REL = "mekfiles/meks/3039u/Raven RVN-1X.mtf";
+    /** No bot program knows a Land-Air Mek. */
+    private static final String UNKNOWN_REL = "mekfiles/meks/LAMS/Phoenix Hawk LAM Mk I PHX-HK1.mtf";
+    private static final String FRANKEN_REL = "mekfiles/meks/XTRs/Royal Fantasy/Hunchback HBK-LGN-Pin 'Drizella'.mtf";
     private static final String DAISHI_C_REL = "mekfiles/meks/3050U/Daishi (Dire Wolf) C.mtf";
     private static final String SCORPION_1N_REL = "mekfiles/meks/3039u/Scorpion SCP-1N.mtf";
     private static final String ARES_ZEUS_REL = "mekfiles/meks/3145/Republic/Ares ARS-V1 Zeus.mtf";
-    private static final String DEMOLISHER_REL = "mekfiles/meks/vehicles/3039u/Demolisher Heavy Tank (Mk. I).blk";
+    private static final String VEHICLE_REL = "mekfiles/vehicles/3039u/Vedette Medium Tank.blk";
 
     private static final long JOIN_LIMIT_MS = 60_000L;
 
@@ -106,6 +108,7 @@ public final class UnifiedLobbyFixture {
         verifyGameLogMenuAndPath();
         verifyGameLogV2(dataDir);
         verifyLobbyCompatibility(dataDir);
+        verifyFrankenMekJump(dataDir);
         verifyNativeBotsDecisionAndFallback(dataDir);
 
         System.out.println("UNIFIED-LOBBY-FIXTURE-PASS");
@@ -134,14 +137,14 @@ public final class UnifiedLobbyFixture {
             require(row[3].equals(threads.invoke(null, row[0], row[1], row[2])), "bot threads for " + java.util.Arrays.toString(row));
         }
         require(AIType.OFFERED.equals(List.of(AIType.QUEEN, AIType.COUNCIL)), "Expected Queen and Council in the Add Bot window");
-        require("Queen v0.1.4".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
-        require("Queen v0.1.4".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
-        require("Queen v0.1.4".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
+        require("Queen v0.2".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
+        require("Queen v0.2".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
+        require("Queen v0.2".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
         require(AIType.QUEEN.isNativeBot(), "QUEEN must be native");
 
-        require("Council v0.1.4".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
-        require("Council v0.1.4".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
-        require("Council v0.1.4".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
+        require("Council v0.2".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
+        require("Council v0.2".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
+        require("Council v0.2".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
         require(AIType.COUNCIL.isNativeBot(), "COUNCIL must be native");
 
         require("Caspar".equals(AIType.CASPAR.displayName()), "CASPAR displayName mismatch");
@@ -559,6 +562,21 @@ public final class UnifiedLobbyFixture {
         }
     }
 
+    /** The server keeps the thrust of a FrankenMek's jets at takeoff and sends the Mek on. MegaMek's own filter drops whoever receives it. */
+    private static void verifyFrankenMekJump(Path dataDir) throws Exception {
+        Player owner = new Player(1, "Human");
+        var mek = (megamek.common.units.Mek) loadEntity(dataDir, FRANKEN_REL, 1, owner);
+        require(mek.isFrankenMek(), "Expected a FrankenMek: " + FRANKEN_REL);
+        mek.recordJumpTakeoff();
+        var marshaller = megamek.common.net.marshalling.PacketMarshallerFactory.getInstance()
+              .getMarshaller(megamek.common.net.marshalling.PacketMarshaller.NATIVE_SERIALIZATION_MARSHALING);
+        var bytes = new java.io.ByteArrayOutputStream();
+        marshaller.marshall(new megamek.common.net.packets.Packet(megamek.common.net.enums.PacketCommand.ENTITY_UPDATE, 1, mek), bytes);
+        var received = marshaller.unmarshall(new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        require(received != null && received.getObject(1) instanceof megamek.common.units.Mek, "A FrankenMek that jumped did not arrive");
+        System.out.println("CHECK-3B-OK a FrankenMek that jumped is received");
+    }
+
     private static void verifyLobbyCompatibility(Path dataDir) throws Exception {
         // Supported: QKD-4G against QKD-4G, Core rules, clear ground
         Game cleanGame = newCoreGame();
@@ -577,16 +595,17 @@ public final class UnifiedLobbyFixture {
         require(cleanIssues.isEmpty(), "Expected 0 issues for clean QKD-4G Core setup, got: " + cleanIssues);
 
         // Unsupported designs
-        Game ravenGame = newCoreGame();
-        ravenGame.addPlayer(1, p1);
-        ravenGame.addEntity(loadEntity(dataDir, RAVEN_1X_REL, 1, p1));
+        Game unknownGame = newCoreGame();
+        unknownGame.addPlayer(1, p1);
+        Entity unknownMek = loadEntity(dataDir, UNKNOWN_REL, 1, p2);
+        unknownGame.addEntity(unknownMek);
         cleanGame.getOptions().getOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_EJECTED_PILOTS_FLEE).setValue(false);
         List<String> crewIssues = LobbyCompatibility.issues(cleanGame, cleanMap);
         require(crewIssues.size() == 1 && crewIssues.get(0).startsWith("Ejected Crews Flee: off."), "Expected the crew note, got: " + crewIssues);
         cleanGame.getOptions().getOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_EJECTED_PILOTS_FLEE).setValue(true);
-        List<String> ravenIssues = LobbyCompatibility.issues(ravenGame, cleanMap);
-        require(!ravenIssues.isEmpty(), "Expected LobbyCompatibility to flag Raven RVN-1X");
-        assertSoftWording(ravenIssues);
+        List<String> unknownIssues = LobbyCompatibility.issues(unknownGame, cleanMap);
+        requireOnly(unknownIssues, unknownMek.getDisplayName() + ": Princess Fixed plays this unit.");
+        assertSoftWording(unknownIssues);
 
         Game daishiGame = newCoreGame();
         daishiGame.addPlayer(1, p1);
@@ -606,20 +625,18 @@ public final class UnifiedLobbyFixture {
         tripodGame.addPlayer(1, p1);
         tripodGame.addEntity(loadEntity(dataDir, ARES_ZEUS_REL, 1, p1));
         List<String> tripodIssues = LobbyCompatibility.issues(tripodGame, cleanMap);
-        require(tripodIssues.stream().anyMatch(s -> s.toLowerCase().contains("biped")),
-              "Expected non-biped issue for Ares Zeus, got: " + tripodIssues);
+        require(tripodIssues.isEmpty(), "Ares Zeus: " + tripodIssues);
         assertSoftWording(tripodIssues);
 
-        Path demolisherPath = dataDir.resolve(DEMOLISHER_REL);
-        if (Files.isRegularFile(demolisherPath)) {
-            Game vehGame = newCoreGame();
-            vehGame.addPlayer(1, p1);
-            vehGame.addEntity(loadEntity(dataDir, DEMOLISHER_REL, 1, p1));
-            List<String> vehIssues = LobbyCompatibility.issues(vehGame, cleanMap);
-            require(vehIssues.stream().anyMatch(s -> s.contains("do not attack this unit")),
-                  "Expected unseen-unit issue for Vehicle, got: " + vehIssues);
-            assertSoftWording(vehIssues);
-        }
+        Game vehGame = newCoreGame();
+        vehGame.addPlayer(1, p1);
+        vehGame.addPlayer(2, p2);
+        Entity tank = loadEntity(dataDir, VEHICLE_REL, 1, p1);
+        vehGame.addEntity(tank);
+        requireOnly(LobbyCompatibility.issues(vehGame, cleanMap));
+        tank.setOwner(p2);
+        requireOnly(LobbyCompatibility.issues(vehGame, cleanMap), tank.getDisplayName()
+              + ": Princess Fixed plays this unit. Queen and Council command their Meks and fight all units.");
 
         // Unsupported options and map type
         Game optGame = newCoreGame();
@@ -641,7 +658,7 @@ public final class UnifiedLobbyFixture {
 
         // Unsupported terrain
         String unsupportedBoard = findBoardWithUnsupportedTerrain(dataDir);
-        if (unsupportedBoard != null) {
+        {
             List<String> terrainIssues = LobbyCompatibility.issues(cleanGame, groundMap(unsupportedBoard));
             require(terrainIssues.stream().anyMatch(s -> s.contains(" has ") && s.contains("Princess Fixed plays the whole game")),
                   "Expected unsupported terrain issue for board " + unsupportedBoard);
@@ -651,13 +668,13 @@ public final class UnifiedLobbyFixture {
         // A hidden unit's name must not appear
         Game hiddenGame = newCoreGame();
         hiddenGame.addPlayer(1, p1);
-        Entity hiddenRaven = loadEntity(dataDir, RAVEN_1X_REL, 1, p1);
-        hiddenRaven.setHidden(true);
-        hiddenGame.addEntity(hiddenRaven);
+        Entity hiddenMek = loadEntity(dataDir, UNKNOWN_REL, 1, p1);
+        hiddenMek.setHidden(true);
+        hiddenGame.addEntity(hiddenMek);
         List<String> hiddenIssues = LobbyCompatibility.issues(hiddenGame, cleanMap);
         require(hiddenIssues.stream().anyMatch(s -> s.startsWith("Hidden units: Princess Fixed plays the whole game")),
               "Expected anonymous hidden-units warning, got: " + hiddenIssues);
-        require(hiddenIssues.stream().noneMatch(s -> s.contains("Raven") || s.contains("RVN-1X")),
+        require(hiddenIssues.stream().noneMatch(s -> s.contains("Phoenix Hawk") || s.contains("PHX-HK1")),
               "Hidden unit warning must not leak unit identity: " + hiddenIssues);
         assertSoftWording(hiddenIssues);
 
@@ -693,15 +710,18 @@ public final class UnifiedLobbyFixture {
         requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
         load(hunchback, AmmoType.Munitions.M_PRECISION);
         requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
-        // Core p.192: a gun that fires caseless rounds can fire nothing else, so the first bin alone is refused.
+        // Core p.192: a gun that fires caseless rounds can fire nothing else, so the programs refuse the first bin alone. Princess Fixed plays
+        // such a Mek for a bot. A person's own needs no word.
         load(hunchback, AmmoType.Munitions.M_CASELESS);
-        String mixed = hunchback.getDisplayName() + ": unsupported ammunition or mixed caseless and other rounds for the same gun.";
-        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), mixed);
-        require(mixed.equals(LobbyCompatibility.blocked(cleanGame)), "Mixed caseless rounds must stop a game with a new bot");
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
+        hunchback.setOwner(p2);
+        requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap), hunchback.getDisplayName() + ": Princess Fixed plays this unit.");
+        require(LobbyCompatibility.blocked(cleanGame) == null, "Mixed caseless rounds must not stop a game with a new bot");
+        hunchback.setOwner(p1);
         load(hunchback, AmmoType.Munitions.M_STANDARD);
         requireOnly(LobbyCompatibility.issues(cleanGame, cleanMap));
 
-        System.out.println("CHECK-3-OK compatibility=clean+raven+daishi+nonBiped+options+terrain+hiddenAnon+noTeam+edge+mapSize+ammunition+softWording");
+        System.out.println("CHECK-3-OK compatibility=clean+unknown+daishi+quad+tripod+options+terrain+hiddenAnon+noTeam+edge+mapSize+ammunition+softWording");
     }
 
     /** Puts the munition in the unit's first bin, as the lobby's unit window does. */
@@ -823,7 +843,7 @@ public final class UnifiedLobbyFixture {
                 humanQkd.setDeployed(true);
                 game.addEntity(humanQkd);
 
-                String unitRel = fallbackTest ? RAVEN_1X_REL : QKD_4G_REL;
+                String unitRel = fallbackTest ? UNKNOWN_REL : QKD_4G_REL;
                 int unitId = fallbackTest ? 3 : 2;
                 Entity botUnit = loadEntity(dataDir, unitRel, unitId, botPlayer);
                 botUnit.setBoardId(0);
@@ -922,8 +942,8 @@ public final class UnifiedLobbyFixture {
                     calcDeploy.invoke(bot);
                     require(bot.isConnected(), aiType + " disconnected during auto-deploy check");
                 } else {
-                    require(wire.contains("\"used\":\"java\"") && wire.contains("\"decision\":\"fallback\""),
-                          aiType + " did not report clean fallback on Raven RVN-1X: " + wire);
+                    // The bot's only Mek is one that Princess Fixed plays: its program is not asked.
+                    require(!wire.contains("\"decision\":"), aiType + " asked its program to move a Land-Air Mek: " + wire);
                 }
             } finally {
                 if (prevLog == null) {
@@ -1121,34 +1141,17 @@ public final class UnifiedLobbyFixture {
         return entity;
     }
 
+    /** The programs know buildings, swamp and magma, but no fuel tank. */
     private static String findBoardWithUnsupportedTerrain(Path dataDir) throws Exception {
-        Path grassDir = dataDir.resolve("boards/GrassLands");
-        if (!Files.isDirectory(grassDir)) {
-            return null;
-        }
-        try (var stream = Files.list(grassDir)) {
+        Path boards = dataDir.resolve("boards");
+        try (var stream = Files.walk(boards)) {
             for (Path p : stream.filter(f -> f.toString().endsWith(".board")).sorted().toList()) {
-                Board b = new Board();
-                try (var in = Files.newInputStream(p)) {
-                    b.load(in);
-                } catch (Exception ignored) {
-                    continue;
-                }
-                for (int y = 0; y < b.getHeight(); y++) {
-                    for (int x = 0; x < b.getWidth(); x++) {
-                        var hex = b.getHex(x, y);
-                        if (hex != null && (hex.containsTerrain(Terrains.BUILDING)
-                              || hex.containsTerrain(Terrains.BRIDGE)
-                              || hex.containsTerrain(Terrains.SWAMP)
-                              || hex.containsTerrain(Terrains.MAGMA))) {
-                            String name = p.getFileName().toString();
-                            return "GrassLands/" + name.substring(0, name.length() - ".board".length());
-                        }
-                    }
-                }
+                if (!Files.readString(p, java.nio.charset.StandardCharsets.ISO_8859_1).contains("fuel_tank:")) continue;
+                String name = boards.relativize(p).toString().replace('\\', '/');
+                return name.substring(0, name.length() - ".board".length());
             }
         }
-        return null;
+        throw new AssertionError("No board with a fuel tank");
     }
 
     private static void require(boolean condition, String message) {

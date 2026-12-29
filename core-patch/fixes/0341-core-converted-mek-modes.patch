@@ -112,20 +112,9 @@
                && Game.rulesManager.getRulesEnvironment().isGravityOnlyForFallsAndJumps();
          if (!attacker.isSpaceborne() && !isGravityIgnored) {
              int mod = (int) Math.floor(Math.abs((conditions.getGravity() - 1.0f) / 0.2f));
---- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-+++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
-@@ -32990,7 +32990,7 @@
- 
-     /** @param source the unit that would break the ice, or null for a terrain effect without one */
-     boolean isIcePermanentFor(Entity source) {
--        return ((source == null) || (source instanceof Mek))
-+        return ((source == null) || Mek.isInMekMode(source))
-               && Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent();
-     }
- 
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/ConvertedMekRulesTest.java
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,123 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -207,7 +196,6 @@
 +        PilotingRollData roll = new PilotingRollData(1, 5, "base");
 +        ice.applyTerrainPilotingModifiers(unit, roll, false);
 +        assertEquals(wige ? 5 : (mekRules ? 6 : 9), roll.getValue());
-+        assertEquals(mekRules, manager.isIcePermanentFor(unit));
 +        game.getPlanetaryConditions().setGravity(0.4f);
 +        assertEquals(mekRules ? 3 : 2, unit.getFallDamageInGravity(6));
 +        assertEquals(mekRules, unit.checkJumpInUnusualGravity(EntityMovementType.MOVE_JUMP).getValue()
@@ -247,6 +235,6 @@
 +        check(lam, core, 2, false);
 +        check(new BipedMek(), core, 2, false);
 +        check(new QuadMek(), core, 2, false);
-+        assertEquals(core, manager.isIcePermanentFor(null));
++        assertEquals(core, manager.isIcePermanent());
 +    }
 +}

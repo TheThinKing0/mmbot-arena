@@ -50,7 +50,7 @@ import megamek.common.units.Terrains;
 /** Writes the Game Log's session.json and frames. They never hold player names, pilot names, chat or file paths. */
 public final class GameLogCapture {
     public static final String FORMAT = "gamelog-v4";
-    public static final String VERSION = "0.1.4";
+    public static final String VERSION = "0.2";
     public static final int MAX_UNITS = 24;
 
     private static final int[] FRONT_LOCS = {
@@ -158,24 +158,25 @@ public final class GameLogCapture {
                 || !(Game.rulesManager instanceof CoreRulesManager)) {
             throw new Unavailable("The Game log requires Core Rules");
         }
+        boolean mixed = MixedUnits.active(g);
         var all = new TreeMap<Integer, Entity>();
         for (Entity e : g.getEntitiesVector()) {
             if (e.isHidden()) {
                 throw new Unavailable("Hidden units are unsupported");
             }
-            if (!(e instanceof BipedMek || e instanceof QuadMek)) {
+            if (!(e instanceof BipedMek || e instanceof QuadMek || BigMeks.enabled() && e.isTripodMek()) && !(mixed && !(e instanceof Mek))) {
                 throw new Unavailable("Unsupported unit · " + e.getClass().getSimpleName());
             }
-            if ((!e.isDeployed() || e.getPosition() == null) && GameLogCapture.alive(e)) {
+            if ((!e.isDeployed() || e.getPosition() == null) && GameLogCapture.alive(e) && !mixed) {
                 throw new Unavailable("Waiting for deployment");
             }
-            all.put(e.getId(), e);
+            if (!mixed || !(e instanceof megamek.common.units.EjectedCrew)) all.put(e.getId(), e);
         }
         for (Entity e : g.getOutOfGameEntitiesVector()) {
             if (e.isHidden()) {
                 throw new Unavailable("Hidden units are unsupported");
             }
-            if (e instanceof Mek) {
+            if (e instanceof Mek || mixed && MixedUnits.otherUnit(e)) {
                 all.putIfAbsent(e.getId(), e);
             }
         }
@@ -225,6 +226,7 @@ public final class GameLogCapture {
         ObjectNode root = JSON.createObjectNode();
         root.put("format", FORMAT);
         root.put("version", VERSION);
+        markMixed(g, root);
         root.putObject("build").put("tag", BUILD.path("tag").asText()).put("core", BUILD.path("core").asText());
         root.put("anonPlayerId", GameLogSettings.validOrNewUuid(anonPlayerId));
 
@@ -312,7 +314,9 @@ public final class GameLogCapture {
             unitNode.put("jumpMp", e.getOriginalJumpMP());
             unitNode.put("gunnery", e.getCrew() != null ? e.getCrew().getGunnery() : 4);
             unitNode.put("piloting", e.getCrew() != null ? e.getCrew().getPiloting() : 5);
-            asDesigned(unitNode, e);
+            recordTarget(unitNode, e, side);
+            if (e instanceof Mek) asDesigned(unitNode, e);
+            else contactKind(unitNode, e);
         }
 
         ArrayNode players = root.putArray("players");
@@ -525,6 +529,26 @@ public final class GameLogCapture {
         };
     }
 
+    // A log started from a save has no declaration events for earlier rounds.
+    // Never carry a launch solution in a log, even for the firing side.
+    private static void inbound(ObjectNode frame, Game game) {
+        if (!Wire6.artilleryEnabled()) return;
+        var rows = JSON.createArrayNode();
+        for (var a : java.util.Collections.list(game.getArtilleryAttacks())) {
+            int due = (int) Wire6.flight(a, "coreDue");
+            if (due < game.getCurrentRound() || due <= 0) continue;
+            rows.addObject().put("id", a.getEntityId()).put("weapon", a.getWeaponId())
+                  .put("payload", (String) Wire6.flight(a, "coreLoad")).put("due", due);
+        }
+        for (var a : game.getEnemyArtilleryInbound()) {
+            int due = (int) Wire6.flight(a, "due");
+            if (due < game.getCurrentRound() || due <= 0) continue;
+            rows.addObject().put("id", a.firingEntityId()).put("weapon", (int) Wire6.flight(a, "mount"))
+                  .put("payload", (String) Wire6.flight(a, "payload")).put("due", due);
+        }
+        if (!rows.isEmpty()) frame.set("artilleryV1", rows);
+    }
+
     static ObjectNode capture(Game g, int side) {
         return captureWithDecisions(g, side, 0L).frame();
     }
@@ -547,11 +571,13 @@ public final class GameLogCapture {
             .put("frame", UUID.randomUUID().toString())
             .put("width", g.getBoard().getWidth())
             .put("height", g.getBoard().getHeight());
+        inbound(rec, g);
+        markMixed(g, rec);
         var views = rec.putArray("views");
         rec.putArray("advice");
         for (int i = 0; i < units.size(); i++) {
             var e = units.get(i);
-            if (!GameLogCapture.alive(e)) {
+            if (!GameLogCapture.alive(e) || e.getPosition() == null || !e.isDeployed()) {
                 continue;
             }
             EntityMovementType moveType = (e.moved != null) ? e.moved : EntityMovementType.MOVE_NONE;
@@ -560,7 +586,7 @@ public final class GameLogCapture {
                 .put("you", GameLogCapture.side(e) == side)
                 .put("quad", e instanceof QuadMek)
                 .put("slot", i)
-                .put("unit", "Mek " + (i + 1))
+                .put("unit", (e instanceof Mek ? "Mek " : "Unit ") + (i + 1))
                 .put("x", e.getPosition().getX())
                 .put("y", e.getPosition().getY())
                 .put("elevation", e.getElevation())
@@ -579,7 +605,17 @@ public final class GameLogCapture {
                 .put("moveType", moveType.name())
                 .put("hexesMoved", Math.max(0, e.delta_distance));
 
+            int[] big = BigMeks.state(e);
+            if (big.length != 0) {
+                var extension = v.putArray("big");
+                for (int value : big) extension.add(value);
+            }
+            recordTarget(v, e, side);
             crew(v, e.getCrew());
+            if (!(e instanceof Mek)) {
+                contactKind(v, e);
+                continue;
+            }
 
             ArrayNode armorLocs = v.putArray("armorLocs");
             for (int loc : FRONT_LOCS) {
@@ -649,6 +685,45 @@ public final class GameLogCapture {
         return new CapturedFrame(rec, decisions(g, decisionCursor, rec));
     }
 
+    private static void recordTarget(ObjectNode row, Entity e, int viewerSide) {
+        if (!TargetMenu.selected(e.getGame()) || !MixedUnits.otherUnit(e) || !MixedUnits.live(e) || !e.isDeployed() || e.isHidden()
+              || e.getPosition() == null) return;
+        try {
+            var sheet = new StringBuilder();
+            TargetSheets.append(sheet, e, side(e) != viewerSide);
+            // The design label already follows the anonymisation policy in the roster.
+            // Never put arbitrary names, even hex encoded, into a public log.
+            row.put("targetSheetV1", GameLogDesigns.publicSheet(sheet.toString()));
+        } catch (RuntimeException unsupported) {
+            row.put("targetSheetUnavailable", true);
+        }
+    }
+
+    private static void markMixed(Game game, ObjectNode row) {
+        if (TargetMenu.selected(game)) {
+            row.put("unitsVersion", 1);
+            if (game.getOptions().booleanOption(megamek.common.options.OptionsConstants.ADVANCED_COMBAT_TAC_OPS_VEHICLE_EFFECTIVE))
+                row.put("tacops_vehicle_effective", true);
+        }
+        if (MixedUnits.active(game)) {
+            row.put("mixedUnitsVersion", 1).put("mixedUnitState", TargetMenu.selected(game) ? "sheets" : "contact-only").put("trainingEligible", false);
+        }
+    }
+
+    private static void contactKind(ObjectNode row, Entity unit) {
+        row.put("unitType", unit.getClass().getSimpleName());
+        // Identify contacts with the shared model's kind names without admitting a rule sheet.
+        if (unit instanceof megamek.common.battleArmor.BattleArmor) row.put("unitKind", "ba");
+        else if (unit.isConventionalInfantry()) row.put("unitKind", "infantry");
+        else if (unit.getClass() == megamek.common.units.VTOL.class) row.put("unitKind", "vtol");
+        else if (unit.getClass() == megamek.common.units.Tank.class) {
+            switch (unit.getMovementMode()) {
+                case TRACKED, WHEELED, HOVER -> row.put("unitKind", "ground");
+                default -> { }
+            }
+        }
+    }
+
     // Only fixed text from UnifiedNativeBot, even if a future caller passes a program reply.
     private static final java.util.Set<String> REASONS = java.util.Set.of("", "Double Blind is on", "hidden units",
             "the bot program is not running", "a unit or rule it does not support", "its route could not be played",
@@ -663,19 +738,25 @@ public final class GameLogCapture {
     /** Puts the bots' reasons since the given one into the row, and says which is the last. */
     static long decisions(Game g, long since, ObjectNode row) {
         BotDecisionLog.DrainResult drained = BotDecisionLog.drainSince(g, since);
+        markMixed(g, row);
         ArrayNode decisionsArr = row.putArray("decisions");
         for (BotDecisionLog.Entry entry : drained.entries()) {
             String reason = GameLogDesigns.scrub(g, entry.reason());
             String summary = GameLogDesigns.scrub(g, entry.summary());
-            decisionsArr.addObject()
+            var decision = decisionsArr.addObject()
                 .put("seq", entry.seq())
                 .put("round", entry.round())
-                .put("phase", PHASES.contains(entry.phase()) ? entry.phase() : "unknown")
+                .put("phase", PHASES.contains(entry.phase()) || java.util.Arrays.stream(megamek.common.enums.GamePhase.values())
+                      .anyMatch(p -> p.name().equals(entry.phase()))
+                      ? entry.phase() : "unknown")
                 .put("entityId", entry.entityId())
                 .put("botType", AIType.OFFERED.stream().anyMatch(type -> type.displayName().equals(entry.botType())) ? entry.botType() : "unknown")
                 .put("fallback", entry.fallback())
                 .put("reason", REASONS.contains(reason) ? reason : "unknown")
                 .put("summary", SUMMARY.matcher(summary).matches() ? summary : "");
+            if (java.util.Set.of("native", "manual", "princess-fixed").contains(entry.decider())) {
+                decision.put("decider", entry.decider()).put("turn", entry.turn());
+            }
         }
         return drained.cursor();
     }

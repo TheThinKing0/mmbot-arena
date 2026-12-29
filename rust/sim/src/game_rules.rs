@@ -203,6 +203,8 @@ pub fn set_counts(v: [u32; N_COUNTS]) {
 pub enum Declarations {
     Simultaneous = 0,
     Alternating = 1,
+    /// Full Core commitments, visible only to their owner until resolution.
+    BlindFire = 2,
 }
 
 /// How units enter the map (Core p.37).
@@ -295,7 +297,10 @@ impl RulesOptions {
             wind: *kv.get("wind")? != 0,
             rain: *kv.get("rain")? != 0,
             deployment: if *kv.get("deploy")? == 1 { Deployment::WalkOn } else { Deployment::Placed },
-            declarations: if *kv.get("decl")? == 1 { Declarations::Alternating } else { Declarations::Simultaneous },
+            declarations: match *kv.get("decl")? {
+                0 => Declarations::Simultaneous, 1 => Declarations::Alternating,
+                2 => Declarations::BlindFire, _ => return None,
+            },
             scope: *kv.get("scope")?,
             fire_now: kv.get("firenow").is_some_and(|&v| v != 0),
             inferno4_rain: kv.get("inf4rain").is_some_and(|&v| v != 0),

@@ -69,10 +69,10 @@ fn jammed(m: &Mech) -> bool {
 fn a_shot_that_cannot_hit_jams_by_its_dice_only() {
     for seed in 0..300 {
         for rate in [1, 2, 6] {
-            let (b, mut ms) = duel(rac(20), 5);
+            let (mut b, mut ms) = duel(rac(20), 5);
             ms[0].gunnery = 13;
             let mut rng = Rng::new(seed);
-            combat::resolve_weapon_phase(&b, &mut ms, &[burst(rate)], &mut rng);
+            combat::resolve_weapon_phase(&mut b, &mut ms, &[burst(rate)], &mut rng);
             let mut want = Rng::new(seed);
             let jams = rate > 1 && i32::from(want.roll_2d6()) <= ac6::jam_roll(rate);
             assert_eq!(jammed(&ms[0]), jams, "{rate} rounds");
@@ -135,7 +135,7 @@ fn a_knocked_out_pilot_clears_nothing() {
 fn a_failed_stand_keeps_the_unjam() {
     let (mut stood, mut fell, mut out) = (0, 0, 0);
     for seed in 0..400 {
-        let (b, mut ms) = duel(rac(20), 9);
+        let (mut b, mut ms) = duel(rac(20), 9);
         ms[0].prone = true;
         jam(&mut ms[0]);
         let mut moves = vec![];
@@ -143,11 +143,11 @@ fn a_failed_stand_keeps_the_unjam() {
         let mut mv: MoveCandidate = *moves.iter().find(|c| c.attempt_stand && c.mode == MoveMode::Walk && c.dest == ms[0].pos).unwrap();
         assert_eq!(ac6::unjam_options(&ms[0], &mv), [false, true]);
         mv.x6_mut().unjam = true;
-        combat::apply_move(&b, &mut ms, 0, mv, &mut Rng::new(seed));
+        combat::apply_move(&mut b, &mut ms, 0, mv, &mut Rng::new(seed));
         assert_eq!(ms[0].x6().unjam, 1, "declared before the roll to stand");
         if ms[0].prone { fell += 1 } else { stood += 1 }
         let asleep = ms[0].pilot_unconscious;
-        combat::resolve_weapon_phase(&b, &mut ms, &[WeaponDeclaration::hold(0)], &mut Rng::new(seed ^ 9));
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[WeaponDeclaration::hold(0)], &mut Rng::new(seed ^ 9));
         assert!(!asleep || jammed(&ms[0]));
         out += u32::from(!jammed(&ms[0]));
     }
@@ -266,20 +266,20 @@ fn published_munitions_and_rates_resolve() {
     alternating_turns::clear();
     fire_smoke::begin_phase();
     assert!(phase_history::active(false), "the test needs alternating play");
-    let (b, mut ms) = duel(cannons(20, 20), 5);
+    let (mut b, mut ms) = duel(cannons(20, 20), 5);
     let mut plan = shoot(3);
     plan.bin[1] = 1;
     let d = phase_history::publish(&b, &mut ms, plan, &[plan], BinPolicy::Drain);
     assert_eq!([0, 1].map(|w| fire6::munition(&ms[0], w, d.bin[w]))[1], PLAIN, "the named munition stands");
     let shots = alternating_turns::declared();
-    phase_history::resolve(&b, &mut ms, &shots, &mut Rng::new(3));
+    phase_history::resolve(&mut b, &mut ms, &shots, &mut Rng::new(3));
     assert_eq!(ms[0].ammo[0].shots + ms[0].ammo[1].shots, 38);
     alternating_turns::clear();
     fire_smoke::begin_phase();
-    let (b, mut ms) = duel(rac(20), 5);
+    let (mut b, mut ms) = duel(rac(20), 5);
     let d = phase_history::publish(&b, &mut ms, shoot(1), &[shoot(1)], BinPolicy::Drain);
     let shots = alternating_turns::declared();
-    phase_history::resolve(&b, &mut ms, &shots, &mut Rng::new(3));
+    phase_history::resolve(&mut b, &mut ms, &shots, &mut Rng::new(3));
     assert_eq!((ms[0].weapon_heat_this_turn, ms[0].ammo[0].shots), (d.x6().shots[0], 20 - u16::from(d.x6().shots[0])));
     assert!(d.x6().shots[0] >= 1);
     alternating_turns::clear();

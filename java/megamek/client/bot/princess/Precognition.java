@@ -237,6 +237,7 @@ public class Precognition implements Runnable {
                     getGame().setTurnIndex(c.getIntValue(0), c.getIntValue(1));
                     break;
                 case ROUND_UPDATE:
+                    getGame().readBuildingSightSeed(c);
                     getGame().setRoundCount(c.getIntValue(0));
                     break;
                 case SENDING_TURNS:

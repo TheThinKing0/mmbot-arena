@@ -34,7 +34,7 @@ fn shot(mask: u32) -> Shot {
     Shot { target_idx: 1, weapon_mask: mask, ..Shot::hold(0) }
 }
 
-fn play(b: &Board, ms: &[Mech], d: Shot, seed: u64) -> Vec<Mech> {
+fn play(b: &mut Board, ms: &[Mech], d: Shot, seed: u64) -> Vec<Mech> {
     let mut out = ms.to_vec();
     combat::resolve_weapon_phase(b, &mut out, &[d], &mut Rng::new(seed));
     out
@@ -45,7 +45,7 @@ fn lost(before: &Mech, after: &Mech) -> u32 {
 }
 
 /// Loss totals seen over many phases, misses left out.
-fn totals(b: &Board, ms: &[Mech], d: Shot, n: u64) -> Vec<u32> {
+fn totals(b: &mut Board, ms: &[Mech], d: Shot, n: u64) -> Vec<u32> {
     let seen: std::collections::BTreeSet<u32> = (0..n).map(|s| lost(&ms[1], &play(b, ms, d, s)[1])).filter(|&t| t > 0).collect();
     seen.into_iter().collect()
 }
@@ -62,19 +62,19 @@ fn charged(ppc: WeaponType) -> (Board, Vec<Mech>) {
 #[test]
 fn mpod_size_by_range_and_one_shot() {
     for (d, most) in [(1, 15), (2, 10), (3, 5)] {
-        let (b, ms) = pair(&[(MPod, LOC_RT)], d);
-        assert_eq!(*totals(&b, &ms, shot(1), 300).last().unwrap(), most);
-        assert!(!play(&b, &ms, shot(1), 1)[0].weapon_ready(0));
+        let (mut b, ms) = pair(&[(MPod, LOC_RT)], d);
+        assert_eq!(*totals(&mut b, &ms, shot(1), 300).last().unwrap(), most);
+        assert!(!play(&mut b, &ms, shot(1), 1)[0].weapon_ready(0));
     }
 }
 
 #[test]
 fn light_and_heavy_plasma_rifles() {
     for (w, damage, heat) in [(LightPlasmaRifle, 4, 1..=3), (HeavyPlasmaRifle, 12, 2..=12)] {
-        let (b, ms) = pair(&[(w, LOC_RT)], 4);
+        let (mut b, ms) = pair(&[(w, LOC_RT)], 4);
         let mut seen = std::collections::BTreeSet::new();
         for s in 0..600 {
-            let out = play(&b, &ms, shot(1), s);
+            let out = play(&mut b, &ms, shot(1), s);
             assert_eq!(lost(&ms[1], &out[1]), if out[1].outside_heat > 0 { damage } else { 0 }, "{w:?}: the heat is counted once");
             seen.insert(out[1].outside_heat);
         }
@@ -114,16 +114,16 @@ fn rifles_lose_three_points_to_armour() {
 #[test]
 fn bombast_levels() {
     for (charge, extra) in [(0, 1), (2, 0)] {
-        let (b, mut ms) = pair(&[(BombastLaser, LOC_RT)], 5);
+        let (mut b, mut ms) = pair(&[(BombastLaser, LOC_RT)], 5);
         ms[0].x6_mut().mounts[0].charge = charge;
         for level in 0..3u8 {
             let mut d = shot(1);
             d.x6_mut().level[0] = level + 1;
             assert!(special6::check(&ms[0], &d, 1).is_ok());
             assert_eq!(special6::level_mod(&ms[0], 0, level + 1), i32::from(level) * extra);
-            let out = play(&b, &ms, d, 3);
+            let out = play(&mut b, &ms, d, 3);
             assert_eq!((out[0].weapon_heat_this_turn, out[0].mount(0).charge), (6 + 3 * level, 0));
-            assert_eq!(totals(&b, &ms, d, 40), [u32::from(8 + 4 * level)]);
+            assert_eq!(totals(&mut b, &ms, d, 40), [u32::from(8 + 4 * level)]);
         }
         let mut d = shot(1);
         d.x6_mut().level[0] = 4;
@@ -133,12 +133,12 @@ fn bombast_levels() {
 
 #[test]
 fn a_capacitor_charges_holds_and_fires() {
-    let (b, mut ms) = charged(ERPPC);
+    let (mut b, mut ms) = charged(ERPPC);
     ms[0].x6_mut().mounts[0].charge = 0;
     let mut d = Shot::hold(0);
     d.x6_mut().charge_mask = 1;
     assert!(special6::check(&ms[0], &d, 0).is_ok() && special6::check(&ms[0], &d, 1).is_err(), "instead of firing");
-    let mut out = play(&b, &ms, d, 1);
+    let mut out = play(&mut b, &ms, d, 1);
     assert_eq!((out[0].mount(0).charge, special6::charge_heat(&out[0])), (1, 5));
     assert!(!out[0].weapon_ready(0) && table6::blast(&out[0], 0) == 0, "charged from the next turn");
     combat::begin_round(&mut out);
@@ -146,9 +146,9 @@ fn a_capacitor_charges_holds_and_fires() {
     out[0].shutdown = true;
     assert_eq!(special6::charge_heat(&out[0]), 0);
     out[0].shutdown = false;
-    let fired = play(&b, &out, shot(1), 1);
+    let fired = play(&mut b, &out, shot(1), 1);
     assert_eq!((fired[0].weapon_heat_this_turn, special6::charge_heat(&fired[0])), (20, 0));
-    assert_eq!(totals(&b, &out, shot(1), 40), [15]);
+    assert_eq!(totals(&mut b, &out, shot(1), 40), [15]);
 }
 
 #[test]
@@ -184,18 +184,18 @@ fn with_laser_ams(kind: u8) -> (Board, Vec<Mech>) {
 #[test]
 fn a_laser_ams_engages_twice_for_heat() {
     for (kind, heat) in [(2, 7), (3, 5)] {
-        let (b, mut ms) = with_laser_ams(kind);
-        let out = play(&b, &ms, shot(7), 1);
+        let (mut b, mut ms) = with_laser_ams(kind);
+        let out = play(&mut b, &ms, shot(7), 1);
         assert_eq!(out[1].weapon_heat_this_turn, 2 * heat, "two of three flights");
-        assert_eq!(play(&b, &ms, shot(1), 1)[1].weapon_heat_this_turn, heat);
+        assert_eq!(play(&mut b, &ms, shot(1), 1)[1].weapon_heat_this_turn, heat);
         ms[1].x6_mut().pd_rear = 1;
-        assert_eq!(play(&b, &ms, shot(1), 1)[1].weapon_heat_this_turn, 0, "it faces the rear, the flight comes from the front");
+        assert_eq!(play(&mut b, &ms, shot(1), 1)[1].weapon_heat_this_turn, 0, "it faces the rear, the flight comes from the front");
         ms[1].x6_mut().pd_rear = 0;
         ms[1].x6_mut().sys_on = 0;
-        assert_eq!(play(&b, &ms, shot(7), 1)[1].weapon_heat_this_turn, 0);
+        assert_eq!(play(&mut b, &ms, shot(7), 1)[1].weapon_heat_this_turn, 0);
         ms[1].x6_mut().sys_on = SYS_POINT_DEFENCE;
         ms[1].x6_mut().pd[0].destroyed = 1;
-        assert_eq!(play(&b, &ms, shot(7), 1)[1].weapon_heat_this_turn, 0);
+        assert_eq!(play(&mut b, &ms, shot(7), 1)[1].weapon_heat_this_turn, 0);
     }
 }
 

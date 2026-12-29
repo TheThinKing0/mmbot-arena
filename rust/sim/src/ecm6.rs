@@ -81,7 +81,8 @@ fn suite_place(board: &Board, m: &Mech) -> Option<bool> {
     Some(depth >= 2 || depth == 1 && (m.prone || leg.is_some()))
 }
 
-/// The suite of `m`, hostile to `side`, reaches `pos`. A knocked-out pilot does not stop it (Core p.117 names moves, fire and
+/// A bare coordinate uses the depth of its hex. Units use `reaches_unit` for decks, roofs and flight.
+/// A knocked-out pilot does not stop a suite (Core p.117 names moves, fire and
 /// actions). Core p.196: a suite under water does not reach a 'Mech above the surface, nor one above it a submerged 'Mech. A
 /// 'Mech standing in Depth 1 is reached from both sides, as in MegaMek (E2-R4).
 #[inline]
@@ -98,13 +99,19 @@ pub(crate) fn reaches_unit(board: &Board, m: &Mech, side: u8, receiver: &Mech) -
 
 #[inline]
 fn reaches_at(board: &Board, m: &Mech, side: u8, pos: Coord, depth: impl FnOnce() -> u8) -> bool {
-    m.has_ecm && m.team != side && suite_works(m) && m.walk_on == 0 && m.pos.distance(pos) <= RADIUS
+    // The distance comes first: most suites are too far away, and the rest costs more to ask.
+    m.has_ecm && m.team != side && m.walk_on == 0 && m.pos.distance(pos) <= radius(m) && suite_works(m)
         && (m.x6_empty() || !crate::stealth6::silences(m))
         && suite_place(board, m).is_some_and(|under| match depth() {
             0 => !under,
             1 => true,
             _ => under,
         })
+}
+
+/// RulesEquipment.getECMRanges, separate from the range of the active probe.
+pub fn radius(m: &Mech) -> i32 {
+    if matches!(m.x6().ecm_kind, ECM_EW | ECM_NOVA) { 3 } else { RADIUS }
 }
 
 fn strength(m: &Mech) -> u8 {
@@ -209,7 +216,7 @@ pub const SYS_WATCHDOG: u16 = SYS_ECM | SYS_PROBE;
 /// Undestroyed systems with a switch: under `ELECTRONICS_OFF` of the board, whatever reader made the unit, and the suite beside
 /// stealth armour, which needs it (E2-R1).
 pub fn switches(sw: EquipmentSwitches, m: &Mech) -> Vec<u16> {
-    let all = sw.on(ELECTRONICS_OFF);
+    let all = sw.on(ELECTRONICS_OFF) || m.x6().ecm_kind == ECM_NOVA;
     if all && m.probe_in_suite && m.has_ecm {
         return vec![SYS_WATCHDOG];
     }
@@ -239,7 +246,9 @@ const POINT: f32 = 0.12;
 fn shots_lost(board: &Board, e: &Mech, f: &Mech, mine: &Mech) -> f32 {
     let d = e.pos.distance(f.pos);
     let probe = if e.probe_range == crate::probe::BLOODHOUND && mine.x6().ecm_kind != ECM_ANGEL { 0 } else { crate::probe::range(e) };
-    let relief = if probe >= d && reaches_unit(board, mine, e.team, e) { crate::probe::smoke(board.get(f.pos)) } else { 0 };
+    let relief = if probe >= d && reaches_unit(board, mine, e.team, e) {
+        if board.has_bld() { crate::bldsight6::target_smoke(board, f) } else { crate::probe::smoke(board.get(f.pos)) }
+    } else { 0 };
     let at = |receiver| if reaches_unit(board, mine, e.team, receiver) { strength(mine) } else { 0 };
     let jam = EcmFlags::new(at(e), at(f));
     (0..e.num_weapons as usize)

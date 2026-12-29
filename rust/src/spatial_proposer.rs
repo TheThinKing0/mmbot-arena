@@ -6,7 +6,7 @@ use bot_sim::{
     hex::{facing_diff, Board, Coord},
     los::{compute_los, hit_arc, weapon_in_arc, Arc},
     mech::Mech,
-    movement::{enumerate_moves, step_mp_cost, with_scratch, MoveCandidate},
+    movement::{enumerate_moves, step_mp_on, with_scratch, MoveCandidate},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -49,7 +49,7 @@ pub struct Menu {
 }
 
 fn moved(mut m: Mech, c: MoveCandidate) -> Mech {
-    m.pos = c.dest;
+    bot_sim::bldhit6::put(&mut m, (c.dest, c.x6().stand));
     m.facing = c.facing;
     m.prone = c.end_prone;
     m.move_mode = c.mode;
@@ -95,18 +95,19 @@ fn envelope(board: &Board, a: &Mech, t: &Mech) -> f32 {
 }
 
 fn cooling(b: &Board, m: &Mech) -> i16 {
-    let water = b.get(m.pos).water;
+    let hex = bot_sim::bldbridge6::underfoot(b, m);
+    let water = hex.water;
     let bonus = if water >= 2 || (water == 1 && m.prone) {
-        m.active_heat_sinks.min(6)
+        m.deep_water_cooling()
     } else if water == 1 {
         bot_sim::direct::leg_sinks_in_water(m)
     } else {
-        bot_sim::ground::snow_cooling(b.get(m.pos), m)
+        bot_sim::ground::snow_cooling(hex, m)
     };
     // Core p.104: engine hits make no heat while shut down.
     (m.heat
         + m.movement_heat as i16
-        + if m.shutdown { 0 } else { 5 * m.engine_hits as i16 }
+        + if m.shutdown { 0 } else { i16::from(m.engine_heat()) }
         + if m.stealth_active { 10 } else { 0 }
         - m.base_cooling() as i16
         - bonus as i16)
@@ -131,9 +132,10 @@ fn exits(s: &PublicState, m: &Mech, heat: i16) -> u8 {
         {
             continue;
         }
-        if let Some(mp) = step_mp_cost(
-            s.board.get(m.pos),
-            s.board.get(to),
+        if let Some(mp) = step_mp_on(
+            &s.board,
+            m.pos,
+            to,
             if m.has_hip_or_leg_level_restriction() {
                 1
             } else {
@@ -185,7 +187,7 @@ fn enemies(s: &PublicState) -> Vec<Enemy> {
                     && m.team == e.team
                     && m.alive
                     && m.pos.distance(e.pos) <= 5
-                    && compute_los(&s.board, m.pos, m.prone, e.pos, e.prone).has_los
+                    && bot_sim::los::unit_los(&s.board, m, e).has_los
             })
             .count();
         let allied_fire = vacant

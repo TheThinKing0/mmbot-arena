@@ -26,6 +26,13 @@ pub trait Player {
     fn movement(&mut self, turn: &MoveTurn) -> (usize, MoveCandidate);
     /// Fire with one unit of `turn.ready`, or `WeaponDeclaration::hold(unit)`.
     fn firing(&mut self, turn: &FireTurn) -> WeaponDeclaration;
+    /// Core pp.182,190. Called for the just selected actor. The player sees
+    /// its own launch solutions and only public announcements for the enemy.
+    fn arrows(&mut self, _turn: &FireTurn, _shot: &WeaponDeclaration,
+              _due: &[bot_sim::arrow6::Announcement]) -> Vec<bot_sim::arrow6::Order> { vec![] }
+    fn home(&mut self, _flight: bot_sim::arrow6::Flight, eligible: &[usize]) -> Option<usize> {
+        eligible.first().copied()
+    }
     /// Make a physical attack with one unit of `turn.ready`, or `turn.hold(unit)`.
     fn physical(&mut self, turn: &PhysicalTurn) -> PhysicalDeclaration;
 }

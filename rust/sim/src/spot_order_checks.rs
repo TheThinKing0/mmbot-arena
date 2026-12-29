@@ -37,7 +37,7 @@ fn shot(actor: usize, target: usize, mask: u32, spotter: Option<usize>) -> Shot 
 }
 
 /// Team 0 has declared `shots`; it is team 1's turn after `used` turns, team 0 losing the initiative.
-fn import(shots: &[Shot], standalone: &[(usize, usize)], observer: u8, used: [usize; 2]) -> Result<Prefix, &'static str> {
+fn import(shots: &[Shot], standalone: &[crate::target6::SpotOrder], observer: u8, used: [usize; 2]) -> Result<Prefix, &'static str> {
     let (board, mut ms) = setup();
     let phase = PublicPhase { session: 1, round: 1, observer, loser: 0, used, dealt: None };
     let h = PublicHistory { phase, actor_ids: &IDS, shots, hex: &[], finders: &[], standalone };
@@ -48,24 +48,24 @@ fn import(shots: &[Shot], standalone: &[(usize, usize)], observer: u8, used: [us
 #[test]
 fn an_order_marks_the_spotter_and_serves_its_own_target_only() {
     let (board, ms) = setup();
-    let plan = |decls: &[Shot], orders: &[(usize, usize)]| spotter_plan::plan_with_hex(&board, &ms, decls, &[], orders);
+    let plan = |decls: &[Shot], orders: &[crate::target6::SpotOrder]| spotter_plan::plan_with_hex(&board, &ms, decls, &[], orders);
     // Without a volley the unit still spots, so its own attacks take +1.
-    let p = plan(&[], &[(1, 2)]);
-    assert_eq!((p.spots[1], p.pairs.len()), (Some(2), 0));
+    let p = plan(&[], &[(1, crate::target6::Target::Unit(2))]);
+    assert_eq!((p.spots[1], p.pairs.len()), (Some(crate::target6::Target::Unit(2)), 0));
     let tn = |p: &combat::SpotPlan| combat::weapon_to_hit_planned(&board, &ms, 1, 2, 0, 0, false, p).unwrap().0;
     assert_eq!(tn(&p), tn(&plan(&[], &[])) + 1);
     // A spotter that does not attack adds no +1 to the volley.
-    let spotted = plan(&[shot(0, 2, 3, Some(1))], &[(1, 2)]).indirect_mod(0, 2);
+    let spotted = plan(&[shot(0, 2, 3, Some(1))], &[(1, crate::target6::Target::Unit(2))]).indirect_mod(0, 2);
     let attacking = plan(&[shot(1, 2, 1, None), shot(0, 2, 3, Some(1))], &[]).indirect_mod(0, 2);
     assert_eq!(spotted.unwrap() + 1, attacking.unwrap());
-    assert_eq!(plan(&[shot(0, 3, 3, Some(1))], &[(1, 2)]).indirect_mod(0, 3), None);
+    assert_eq!(plan(&[shot(0, 3, 3, Some(1))], &[(1, crate::target6::Target::Unit(2))]).indirect_mod(0, 3), None);
 }
 
 #[test]
 fn a_proposal_uses_the_standing_spotter_or_holds() {
     let (board, ms) = setup();
     for (target, fires) in [(2, true), (3, false)] {
-        let _guard = alternating_turns::scoped(&[Shot::hold(1)], &[], &[], &[(1, 2)]);
+        let _guard = alternating_turns::scoped(&[Shot::hold(1)], &[], &[], &[(1, crate::target6::Target::Unit(2))]);
         let mut side = [Shot::hold(1), shot(0, target, 3, None)];
         spotter_plan::assign_fixed(&board, &ms, &mut side, 1);
         assert_eq!(side[1].weapon_mask, if fires { 3 } else { 0 });
@@ -75,7 +75,7 @@ fn a_proposal_uses_the_standing_spotter_or_holds() {
 
 #[test]
 fn a_spot_only_turn_is_part_of_the_history() {
-    let order = [(1, 2)];
+    let order = [(1, crate::target6::Target::Unit(2))];
     let hold = Shot::hold(1);
     let p = import(&[hold], &order, 1, [1, 0]).unwrap();
     assert_eq!((p.standalone_spotters(), p.declared()), (&order[..], &[hold][..]));
@@ -95,8 +95,8 @@ fn a_spot_only_turn_is_part_of_the_history() {
 #[test]
 fn a_named_spotter_may_only_repeat_its_target() {
     let shots = [shot(0, 2, 3, Some(1)), Shot::hold(2), Shot::hold(1)];
-    import(&shots, &[(1, 2)], 1, [2, 1]).unwrap();
-    assert_eq!(import(&shots, &[(1, 3)], 1, [2, 1]).unwrap_err(), "spotter already has another target");
+    import(&shots, &[(1, crate::target6::Target::Unit(2))], 1, [2, 1]).unwrap();
+    assert_eq!(import(&shots, &[(1, crate::target6::Target::Unit(3))], 1, [2, 1]).unwrap_err(), "spotter already has another target");
 }
 
 #[test]
@@ -104,20 +104,20 @@ fn a_spot_order_after_a_direct_volley_is_not_that_volleys_spotter() {
     let (board, mut ms) = setup();
     ms[0].pos = Coord::new(7, 5); // in sight of unit 2
     let phase = PublicPhase { session: 1, round: 1, observer: 1, loser: 0, used: [2, 1], dealt: None };
-    let read = |named: Option<usize>, standalone: &[(usize, usize)]| {
+    let read = |named: Option<usize>, standalone: &[crate::target6::SpotOrder]| {
         let shots = [shot(0, 2, 3, named), Shot::hold(2), Shot::hold(1)];
         let h = PublicHistory { phase, actor_ids: &IDS, shots: &shots, hex: &[], finders: &[], standalone };
         let expected = bind_public(&board, &ms, h)?;
         import_public(&board, &mut ms.clone(), &expected, h).map(Imported::into_prefix)
     };
-    assert_eq!(read(Some(1), &[(1, 2)]).unwrap_err(), "invalid or conflicting named spotter");
-    read(None, &[(1, 2)]).unwrap();
+    assert_eq!(read(Some(1), &[(1, crate::target6::Target::Unit(2))]).unwrap_err(), "invalid or conflicting named spotter");
+    read(None, &[(1, crate::target6::Target::Unit(2))]).unwrap();
 }
 
 #[test]
 fn a_modelled_phase_resolves_after_a_spot_only_turn() {
     let (mut board, mut ms) = setup();
-    let prefix = import(&[Shot::hold(1)], &[(1, 2)], 1, [1, 0]).unwrap();
+    let prefix = import(&[Shot::hold(1)], &[(1, crate::target6::Target::Unit(2))], 1, [1, 0]).unwrap();
     let rest = [Shot::hold(2), shot(0, 2, 3, None), Shot::hold(3)];
     let done = resolve_first_phase(&mut board, &mut ms, &prefix, &rest,
         [equipment_rules::BinPolicy::Drain; 2], &mut Rng::new(5));
@@ -134,14 +134,14 @@ fn needing(tn: i32) -> (Board, Vec<Mech>) {
     (board, ms)
 }
 
-fn published(board: &Board, ms: &mut [Mech], d: Shot, orders: &[(usize, usize)]) -> Shot {
+fn published(board: &Board, ms: &mut [Mech], d: Shot, orders: &[crate::target6::SpotOrder]) -> Shot {
     let _guard = alternating_turns::scoped(&[Shot::hold(0), Shot::hold(2)], &[], &[], orders);
     publish(board, ms, d, &[d], equipment_rules::BinPolicy::Drain)
 }
 
 #[test]
 fn a_spotter_withdraws_the_shots_that_its_spotting_makes_impossible() {
-    for (tn, orders, fires) in [(12, &[][..], true), (12, &[(1, 2)][..], false), (11, &[(1, 2)][..], true)] {
+    for (tn, orders, fires) in [(12, &[][..], true), (12, &[(1, crate::target6::Target::Unit(2))][..], false), (11, &[(1, crate::target6::Target::Unit(2))][..], true)] {
         let (board, mut ms) = needing(tn);
         let d = published(&board, &mut ms, shot(1, 2, 1, None), orders);
         assert_eq!(d, if fires { shot(1, 2, 1, None) } else { Shot::hold(1) }, "{tn} {orders:?}");
@@ -150,7 +150,7 @@ fn a_spotter_withdraws_the_shots_that_its_spotting_makes_impossible() {
     let (board, mut ms) = needing(11);
     ms[1].add_weapon(WeaponType::SmallLaser, LOC_LT, false).unwrap();
     let far = combat::weapon_to_hit(&board, &ms[1], &ms[2], 1, 0, false).map(|x| x.0);
-    let d = published(&board, &mut ms, shot(1, 2, 3, None), &[(1, 2)]);
+    let d = published(&board, &mut ms, shot(1, 2, 3, None), &[(1, crate::target6::Target::Unit(2))]);
     assert_eq!((far.is_none_or(|n| n == 12), d), (true, shot(1, 2, 1, None)), "{far:?}");
 }
 
@@ -161,7 +161,7 @@ fn an_accepted_shot_above_twelve_is_a_miss() {
     let shots = [shot(1, 2, 1, None)];
     let mut read = |gunnery: u8| {
         ms[1].gunnery = gunnery;
-        let h = PublicHistory { phase, actor_ids: &IDS, shots: &shots, hex: &[], finders: &[], standalone: &[(1, 3)] };
+        let h = PublicHistory { phase, actor_ids: &IDS, shots: &shots, hex: &[], finders: &[], standalone: &[(1, crate::target6::Target::Unit(3))] };
         let expected = bind_public(&board, &ms, h)?;
         import_public(&board, &mut ms.clone(), &expected, h).map(Imported::into_prefix)
     };
@@ -169,7 +169,7 @@ fn an_accepted_shot_above_twelve_is_a_miss() {
     // 13 for its spotting alone, 14 with one more.
     for g in [limit, limit + 1] {
         let p = read(g).unwrap();
-        assert_eq!((p.declared()[0].weapon_mask, p.standalone_spotters()), (1, &[(1, 3)][..]));
+        assert_eq!((p.declared()[0].weapon_mask, p.standalone_spotters()), (1, &[(1, crate::target6::Target::Unit(3))][..]));
     }
     // It costs heat and does nothing.
     let prefix = read(limit).unwrap();
@@ -189,12 +189,12 @@ fn an_accepted_shot_above_twelve_is_a_miss() {
 #[test]
 fn a_unit_may_spot_and_fire_in_one_turn() {
     // It fires at unit 3 and spots unit 2: its own shot takes +1, and so does the volley that uses it.
-    let order = [(1, 2)];
+    let order = [(1, crate::target6::Target::Unit(2))];
     let shots = [shot(1, 3, 1, None), Shot::hold(2), shot(0, 2, 3, Some(1))];
     let p = import(&shots, &order, 1, [2, 1]).unwrap();
     assert_eq!((p.declared()[0].weapon_mask, p.standalone_spotters()), (1, &order[..]));
     let (board, ms) = setup();
-    let with = |orders: &[(usize, usize)]| spotter_plan::plan_with_hex(&board, &ms, &shots[..1], &[], orders);
+    let with = |orders: &[crate::target6::SpotOrder]| spotter_plan::plan_with_hex(&board, &ms, &shots[..1], &[], orders);
     let tn = |p: &combat::SpotPlan| combat::weapon_to_hit_planned(&board, &ms, 1, 3, 0, 0, false, p).unwrap().0;
     assert_eq!(tn(&with(&order)), tn(&with(&[])) + 1);
     // Not for a volley at another target.
@@ -238,7 +238,7 @@ fn a_hex_in_the_forward_arc_is_primary_before_a_unit_beside_it() {
         let expected = bind_public(&board, ms, h)?;
         import_public(&board, &mut ms.to_vec(), &expected, h).map(Imported::into_prefix)
     };
-    assert!(hex_is_primary(&ms[1], &ms, &d, &hex(false)));
+    assert!(roles(&board, &ms[1], &ms, &d, &hex(false)).unwrap().unit_secondary(false));
     assert_eq!(read(&ms, true).unwrap_err(), "invalid hex role or target");
     let prefix = read(&ms, false).unwrap();
     // The laser needs 9 and takes +1 beside the hex: 6 of 36, not 10.
@@ -251,6 +251,20 @@ fn a_hex_in_the_forward_arc_is_primary_before_a_unit_beside_it() {
     assert!((500..700).contains(&hits), "{hits} of 3600");
     // A unit in front stays the primary target, the hex a secondary one.
     ms[3].pos = Coord::new(7, 2);
-    assert!(!hex_is_primary(&ms[1], &ms, &d, &hex(true)));
+    assert!(!roles(&board, &ms[1], &ms, &d, &hex(true)).unwrap().unit_secondary(false));
     assert!(read(&ms, true).is_ok() && read(&ms, false).is_err());
+}
+
+#[test]
+fn a_unit_with_no_shot_can_offer_its_los_to_a_hidden_launcher() {
+    let (board, mut ms) = setup();
+    let pick = |ms: &[Mech]| crate::standalone_spot::choose(&board, ms, 1, &[], &[]);
+    assert_eq!(pick(&ms), None, "the laser has a shot");
+    ms[1].weapons[0].destroyed = true;
+    ms[3].alive = false;
+    assert_eq!(pick(&ms), Some(2));
+    assert_eq!(crate::standalone_spot::choose(&board, &ms, 1, &[], &[(1, crate::target6::Target::Unit(3))]), None);
+    assert_eq!(crate::standalone_spot::choose(&board, &ms, 1, &[Shot::hold(0)], &[]), None);
+    for bin in &mut ms[0].ammo { bin.shots = 0; }
+    assert_eq!(pick(&ms), None, "no useful indirect fire");
 }

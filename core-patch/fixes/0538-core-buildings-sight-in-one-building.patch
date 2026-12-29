@@ -1,0 +1,257 @@
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -35,6 +35,7 @@ package megamek.common;
+ import jakarta.annotation.Nullable;
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
++import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
+ 
+ /** Attacks on buildings and sight around them (Core Rulebook pp.56-58, 73, 124, 135-136) */
+@@ -56,4 +57,12 @@ public final class CoreBuildingAttacks {
+             default -> false;
+         };
+     }
++
++    /** Core pp.58, 135: the hexes between two Meks inside one building block sight as those of any other building do */
++    static boolean hexesOfOneBuildingBlock(Game game, @Nullable Entity first, @Nullable Entity second, Coords from,
++          Coords to, int boardId) {
++        return !from.equals(to) && CoreBipedBuildings.biped(first) && CoreBipedBuildings.biped(second)
++              && CoreBipedBuildings.active(game) && (CoreBipedBuildings.kind(game, from, boardId) > 0)
++              && (CoreBipedBuildings.kind(game, to, boardId) > 0);
++    }
+ }
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1232,7 +1232,9 @@ public class LosEffects {
+         if (targetInBuilding &&
+               Compute.isInBuilding(game,
+                     ai.attackAbsHeight - game.getHex(ai.attackPos, ai.boardId).getLevel(),
+-                    ai.attackPos, ai.boardId)) {
++                    ai.attackPos, ai.boardId)
++              && !CoreBuildingAttacks.hexesOfOneBuildingBlock(game, game.getEntity(ai.attackerId),
++              game.getEntity(ai.targetId), ai.attackPos, ai.targetPos, ai.boardId)) {
+             los.setThruBldg(game.getBoard(ai.boardId).getBuildingAt(in.getFirst()));
+             // elevation differences count as building hexes passed through
+             los.buildingLevelsOrHexes += (Math.abs((ai.attackAbsHeight - ai.attackHeight) -
+@@ -1310,7 +1312,9 @@ public class LosEffects {
+         if (targetInBuilding &&
+               Compute.isInBuilding(game,
+                     ai.attackAbsHeight - game.getHex(ai.attackPos, ai.boardId).getLevel(),
+-                    ai.attackPos, ai.boardId)) {
++                    ai.attackPos, ai.boardId)
++              && !CoreBuildingAttacks.hexesOfOneBuildingBlock(game, game.getEntity(ai.attackerId),
++              game.getEntity(ai.targetId), ai.attackPos, ai.targetPos, ai.boardId)) {
+             los.setThruBldg(game.getBoard(ai.boardId).getBuildingAt(in.getFirst()));
+             // elevation differences count as building hexes passed through
+             los.buildingLevelsOrHexes += (Math.abs((ai.attackAbsHeight - ai.attackHeight) -
+--- a/megamek/unittests/megamek/common/actions/compute/HitTablesInsideBuildingTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/HitTablesInsideBuildingTest.java
+@@ -111,12 +111,13 @@ class HitTablesInsideBuildingTest extends GameBoardTestCase {
+         when(options.intOption(OptionsConstants.ALLOWED_YEAR)).thenReturn(3151);
+         IOption rulesOption = mock(IOption.class);
+         when(rulesOption.booleanValue()).thenReturn(false);
+-        when(rulesOption.stringValue()).thenReturn(OptionsConstants.RULES_CORE);
++        // Buildings with floors inside are a Total Warfare case
++        when(rulesOption.stringValue()).thenReturn(OptionsConstants.RULES_TW);
+         when(options.getOption(anyString())).thenReturn(rulesOption);
+         game.setOptions(options);
+         game.addPlayer(0, player1);
+         game.addPlayer(1, player2);
+-        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
+ 
+         attacker = mek("Attacker", player1, 1, HEX_A);
+         laser = (WeaponMounted) attacker.addEquipment(mediumLaserType, Mek.LOC_CENTER_TORSO);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingSightTest.java
+@@ -0,0 +1,189 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.LosEffects;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.57-58, 66, 135-136: sight between, into and past building hexes */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingSightTest {
++    private static final int NORTH = 1;
++    private static final int SOUTH = 8;
++    private static final int BOTH = NORTH | SOUTH;
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    private Entity atlas(int id, int row, int elevation) {
++        return h.unit(ATLAS, id, id - 1, row, elevation, id == 1 ? 0 : 3);
++    }
++
++    private boolean sees(Entity attacker, Targetable target) {
++        return LosEffects.calculateLOS(h.game, attacker, target).canSee();
++    }
++
++    private int laser(Entity attacker, Entity target) {
++        h.game.setPhase(GamePhase.FIRING);
++        int laser = attacker.getEquipmentNum(attacker.getWeaponList().stream()
++              .filter(w -> w.getType().getName().equals("Medium Laser") && !w.isRearMounted()).findFirst().orElseThrow());
++        return new WeaponAttackAction(attacker.getId(), target.getId(), laser).toHit(h.game).getValue();
++    }
++
++    private void oneStructure(String rules, int middleLevels) {
++        h = new CoreBuildingsHarness(rules, CLEAR, building(3, 3, SOUTH), building(3, middleLevels, BOTH),
++              building(3, 3, NORTH), CLEAR);
++        assertEquals(h.game.getBoard().getBuildingAt(hex(2)), h.game.getBoard().getBuildingAt(hex(4)));
++    }
++
++    @Test
++    void aHexOfTheSameStructureBlocks() {
++        oneStructure(OptionsConstants.RULES_CORE, 3);
++        Entity first = atlas(1, 4, 0);
++        Entity second = atlas(2, 2, 0);
++        assertFalse(sees(first, second), "p.58: one intervening building hex blocks");
++        assertFalse(sees(second, first));
++    }
++
++    @Test
++    void aLowerHexOfTheSameStructureGivesPartialCover() {
++        oneStructure(OptionsConstants.RULES_CORE, 1);
++        Entity first = atlas(1, 4, 0);
++        Entity second = atlas(2, 2, 0);
++        LosEffects los = LosEffects.calculateLOS(h.game, first, second);
++        assertTrue(los.canSee());
++        assertTrue(los.isTargetCover(), "p.66");
++        assertEquals(hex(3), los.getCoverLocPrimary());
++        assertEquals(7, laser(first, second), "4, +2 inside, +1 partial cover");
++    }
++
++    @Test
++    void neighborsInOneStructureSeeEachOther() {
++        oneStructure(OptionsConstants.RULES_CORE, 3);
++        Entity first = atlas(1, 3, 0);
++        Entity second = atlas(2, 2, 0);
++        assertEquals(6, laser(first, second), "p.136: 4, +2 inside");
++        assertEquals(6, laser(second, first));
++    }
++
++    @Test
++    void aGroundLevelDifferenceInsideOneStructureAddsNothing() {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(3, 3, SOUTH),
++              building(3, 3, NORTH).replaceFirst("0", "1"), CLEAR);
++        Entity first = atlas(1, 3, 0);
++        Entity second = atlas(2, 2, 0);
++        assertEquals(6, laser(first, second), "p.136: only the +2 for a target inside");
++        assertEquals(6, laser(second, first));
++    }
++
++    private Entity[] insideAndOther(String northern, int row, int elevation, boolean insideProne) {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, northern, building(3, 2), CLEAR);
++        Entity inside = atlas(1, 3, 0);
++        inside.setProne(insideProne);
++        return new Entity[] { inside, atlas(2, row, elevation) };
++    }
++
++    private void assertSight(boolean expected, Entity[] pair) {
++        assertEquals(expected, sees(pair[0], pair[1]));
++        assertEquals(expected, sees(pair[1], pair[0]), "p.56: sight is mutual");
++        h.close();
++        h = null;
++    }
++
++    @Test
++    void insideAndRoofDoNotSeeEachOtherFromTwoLevels() {
++        assertSight(false, insideAndOther(CLEAR, 3, 2, false));
++        assertSight(false, insideAndOther(CLEAR, 3, 2, true));
++        assertSight(false, insideAndOther(building(3, 2), 2, 2, false));
++        assertSight(true, insideAndOther(building(3, 1), 2, 1, false));
++        Entity[] pair = insideAndOther(building(3, 1), 2, 1, false);
++        assertEquals(4, laser(pair[0], pair[1]), "a target on a roof is not inside");
++        assertEquals(6, laser(pair[1], pair[0]), "p.136: +2");
++    }
++
++    @Test
++    void aBuildingBetween() {
++        assertSight(false, insideAndOther(building(3, 2), 1, 0, false));
++        Entity[] pair = insideAndOther(building(3, 1), 1, 0, false);
++        LosEffects los = LosEffects.calculateLOS(h.game, pair[0], pair[1]);
++        assertTrue(los.canSee());
++        assertTrue(los.isTargetCover());
++        assertEquals(hex(2), los.getCoverLocPrimary());
++        assertEquals(5, laser(pair[0], pair[1]), "p.66: +1 partial cover");
++    }
++
++    @Test
++    void oneVisibleLevelOfABuildingIsEnough() {
++        for (int hill : new int[] { 3, 5, 6 }) {
++            h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(3, 6), hill + " \"\"", CLEAR, CLEAR);
++            assertEquals(hill < 6, sees(atlas(1, 5, 0), h.buildingTarget(2)), "p.135, hill of Level " + hill);
++            h.close();
++        }
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(3, 1), "1 \"\"", CLEAR, CLEAR);
++        assertFalse(sees(atlas(1, 5, 0), h.buildingTarget(2)), "p.58: the rule for bare hexes does not apply");
++    }
++
++    @Test
++    void totalWarfareSeesThroughItsOwnBuilding() {
++        oneStructure(OptionsConstants.RULES_TW, 3);
++        LosEffects los = LosEffects.calculateLOS(h.game, atlas(1, 4, 0), atlas(2, 2, 0));
++        assertTrue(los.canSee());
++        assertEquals(h.game.getBoard().getBuildingAt(hex(2)), los.getThruBldg());
++    }
++
++    @Test
++    void quadSeesThroughItsOwnBuilding() {
++        oneStructure(OptionsConstants.RULES_CORE, 3);
++        assertTrue(sees(h.unit("Great Turtle GTR-1", 1, 0, 4, 0, 0), atlas(2, 2, 0)));
++    }
++}

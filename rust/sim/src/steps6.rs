@@ -52,11 +52,12 @@ pub fn eligible(m: &Mech, q: Question) -> bool {
 /// What `m` decides at `step`. Nothing for a unit of a released design while no switch is on.
 pub fn questions(step: Step, switches: EquipmentSwitches, m: &Mech) -> Vec<Question> {
     let mut out = Vec::new();
-    if switches == EquipmentSwitches::NONE && !crate::fire6::settles(m) {
+    if !switches.asks() && !crate::fire6::settles(m) {
         return out;
     }
     // Core p.103
-    if m.active_heat_sinks > 0 && matches!(step, Step::Start | Step::End) && switches.on(SINKS_OFF) && eligible(m, Question::Sinks) {
+    let choose_sinks = switches.on(SINKS_OFF) || m.x6().laser_sinks() || m.x6().compact_sinks();
+    if m.active_heat_sinks > 0 && matches!(step, Step::Start | Step::End) && choose_sinks && eligible(m, Question::Sinks) {
         out.push(Question::Sinks);
     }
     if !eligible(m, Question::HeatOrder) { return out; }
@@ -125,7 +126,12 @@ impl Question {
             Question::Defence(k) => crate::pd6::set_power(m, k as usize, v != 0),
             Question::System(bit) => m.x6_mut().sys_on = m.x6().sys_on & !bit | if v == 0 { 0 } else { bit },
             Question::Weapon(w) => m.x6_mut().weap_off = m.x6().weap_off & !(1 << w) | u32::from(v == 0) << w,
-            Question::Sinks => m.x6_mut().sinks_off = v,
+            Question::Sinks => {
+                if m.x6().individual_sinks() {
+                    crate::sinks6::set_slot_masks(m, &[0; 8]);
+                }
+                m.x6_mut().sinks_off = v;
+            }
             Question::Charge(w) => m.x6_mut().mounts[w as usize].charge = v,
             Question::Shield => m.x6_mut().shield_raised = v,
             Question::HeatOrder => m.x6_mut().heat_order = v,
@@ -155,20 +161,24 @@ impl Question {
 /// question a line that returns early; until then every answer is worth the same and the present state stays.
 #[allow(unused_variables)]
 pub fn value(step: Step, board: &Board, mechs: &[Mech], i: usize, q: Question, v: u8) -> f32 {
+    let snow = i32::from(crate::terrain6::snow_cooling(board, &mechs[i]));
     if q == Question::Sinks {
-        return crate::sinks6::off_value(mechs, i, v);
+        return crate::sinks6::off_value_in(mechs, i, v, snow);
     }
     if let Question::System(SYS_ECM | SYS_PROBE | crate::ecm6::SYS_WATCHDOG) = q {
+        if mechs[i].x6().ecm_kind == ECM_NOVA && q != Question::System(SYS_PROBE) {
+            return crate::mek_c::nova_value(board, mechs, i, v);
+        }
         return crate::ecm6::switch_value(v);
     }
     if let Question::Weapon(w) = q {
         return crate::table6::switch_value(mechs, i, w as usize, v != 0);
     }
     match q {
-        Question::Charge(w) => return crate::special6::charge_value(mechs, i, w as usize, v),
+        Question::Charge(w) => return crate::special6::charge_value_in(mechs, i, w as usize, v, snow),
         Question::Guidance(w) => return crate::special6::guidance_value(mechs, i, w as usize, v != 0),
-        Question::Defence(k) => return crate::special6::defence_value(mechs, i, mechs[i].x6().pd[k as usize].kind, v != 0),
-        Question::System(SYS_POINT_DEFENCE) => return crate::special6::laser_ams_value(mechs, i, v != 0),
+        Question::Defence(k) => return crate::special6::defence_value(mechs, i, mechs[i].x6().pd[k as usize].kind, v != 0, snow),
+        Question::System(SYS_POINT_DEFENCE) => return crate::special6::laser_ams_value_in(mechs, i, v != 0, snow),
         _ => {}
     }
     if let Question::System(bit @ (SYS_STEALTH | SYS_NULL | SYS_VOID | SYS_CHAMELEON)) = q {
@@ -216,11 +226,11 @@ pub fn best(step: Step, board: &Board, mechs: &[Mech], i: usize, q: Question, op
     at
 }
 
-/// Nobody has anything to decide in any step: no switch is on and no unit has new equipment.
+/// No step does anything: no switch is on that asks a unit (`EquipmentSwitches::asks`; the avalanche counts as one), no unit has new
+/// equipment. A switch for what a board may hold leaves the board idle, with structures on it too while no unit stands in or on one (its place is a record).
 #[inline]
 pub fn idle(board: &Board, mechs: &[Mech]) -> bool {
-    board.switches == EquipmentSwitches::NONE && mechs.iter().all(|m| m.x6_empty()
-        && !m.weapons[..m.num_weapons as usize].iter().any(|g| g.wtype as u8 >= WeaponType::ProtoAC2 as u8))
+    !board.switches.asks() && !mechs.iter().any(crate::fire6::settles)
 }
 
 /// After the Initiative roll, before the first move. `first`: the first round of the game.
@@ -234,8 +244,9 @@ pub fn before_movement(first: bool, board: &Board, mechs: &mut [Mech], loser: u8
     run(Step::Movement, board, mechs, loser, policy);
 }
 
-/// After the last move, before the first volley is planned: the TAG step, then the start of the Ranged Attack Phase.
-pub fn before_fire(board: &Board, mechs: &mut [Mech], loser: u8, policy: &mut dyn Policy, rng: &mut crate::rng::Rng) {
+/// After the last move, before the first volley is planned: the TAG step, then the start of the Ranged Attack Phase. The roll for 20
+/// points of damage in the Movement Phase (p.110) belongs to its last move (`combat::apply_move_recorded`).
+pub fn before_fire(board: &mut Board, mechs: &mut [Mech], loser: u8, policy: &mut dyn Policy, rng: &mut crate::rng::Rng) {
     if idle(board, mechs) {
         return;
     }
@@ -258,9 +269,9 @@ pub fn before_heat(board: &Board, mechs: &mut [Mech], loser: u8, policy: &mut dy
 }
 
 /// `combat::resolve_end_phase` with the Heat step before the Heat Phase and the End step after the pilots woke up, unless
-/// the game is over.
-pub fn end_round(board: &Board, mechs: &mut [Mech], loser: u8, policy: &mut dyn Policy, rng: &mut crate::rng::Rng) {
-    crate::combat::end_phases(board, mechs, rng, Some((loser, policy)));
+/// the game is over. `board` is the game's own: a structure that an avalanche breaks falls there too (Core p.125).
+pub fn end_round(board: &mut Board, mechs: &mut [Mech], loser: u8, policy: &mut dyn Policy, rng: &mut crate::rng::Rng) {
+    crate::combat::end_phases(crate::terrain6::Land::own(board), mechs, rng, Some((loser, policy)));
 }
 
 /// What the units of `team` answer at `step` (`ask` says which answers), in the order of their turns, for a host that carries it

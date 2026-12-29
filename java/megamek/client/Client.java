@@ -145,7 +145,7 @@ public class Client extends AbstractClient {
             bot.restoredOrders(packet.getObject(3));
         } else if (packet.command() == PacketCommand.TURN
               && this instanceof megamek.client.bot.princess.PrincessFixed bot) {
-            bot.turnState(packet.getObject(2), Boolean.TRUE.equals(packet.getObject(3)));
+            bot.turnState(packet.getObject(2), Boolean.TRUE.equals(packet.getObject(3)), packet.getObject(4));
         }
         return super.handleGameIndependentPacket(packet);
     }

@@ -30,7 +30,7 @@ public final class SharePanel extends JPanel {
     final List<JsonNode> frames = new ArrayList<>();
     final List<Integer> flagged = new ArrayList<>();
     final List<String> notes = new ArrayList<>();
-    final Path root;
+    Path root;
     final ExecutorService disk = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "Local position log");
         t.setDaemon(true);
@@ -63,6 +63,7 @@ public final class SharePanel extends JPanel {
     final JCheckBox prefAutoUpload = new JCheckBox("Submit logs to server");
     final JButton resetAnonId = new JButton("New ID");
     final JButton copyId = new JButton("Copy ID");
+    final JButton chooseFolder = new JButton("Choose Game Log folder\u2026");
     final JTextField idField = new JTextField(28), folderField = new JTextField(28);
     /** Called when the player changes "Record my games". */
     Runnable recordChoice = () -> {};
@@ -103,7 +104,10 @@ public final class SharePanel extends JPanel {
         southBox.add(row(idField));
         folderField.setEditable(false);
         southBox.add(row(new JLabel("Logs are saved in")));
+        chooseFolder.setToolTipText("Previous IDs remain in the default Game Log folder.");
+        chooseFolder.addActionListener(e -> chooseFolder());
         southBox.add(row(folderField));
+        southBox.add(row(chooseFolder));
         if (!Boolean.getBoolean("megamek.gamelog.offline") && !Boolean.getBoolean("inspector.offline")) {
             southBox.add(row(new JLabel("Ctrl+Shift+L   •   Show / hide"), close));
         } else {
@@ -195,6 +199,7 @@ public final class SharePanel extends JPanel {
         }
         decisionCursor = BotDecisionLog.latestSeq();
         active = true;
+        chooseFolder.setEnabled(false);
         status.setText("Recording locally");
         body.setVisible(true);
         Window w = SwingUtilities.getWindowAncestor(this);
@@ -249,14 +254,14 @@ public final class SharePanel extends JPanel {
         submit = false;
         try {
             finish("Write failed");
-        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal ignored) {
+        } catch (Throwable ignored) {
             // A broken display must not throw again while closing the recording.
         }
     }
     void guarded(Runnable action) {
         try {
             action.run();
-        } catch (RuntimeException | LinkageError | LeagueSeat.Refusal failure) {
+        } catch (Throwable failure) {
             recordingFailed();
         }
     }
@@ -292,7 +297,7 @@ public final class SharePanel extends JPanel {
         synchronized (RECOVERED_ROOTS) {
             if (RECOVERED_ROOTS.add(key)) disk.execute(() -> {
                 try {
-                    SessionExport.recover(root.resolve("sessions"), root.resolve("exports"));
+                    SessionExport.recover(key.resolve("sessions"), key.resolve("exports"));
                 } catch (IOException | RuntimeException ex) {
                     SwingUtilities.invokeLater(() -> {
                         if (!active && dir == null) status.setToolTipText("Could not recover an earlier local ZIP");
@@ -354,7 +359,7 @@ public final class SharePanel extends JPanel {
             disk.execute(() -> {
                 if (discarded || writeFailed) return;
                 try { action.run(); }
-                catch (IOException | RuntimeException ex) {
+                catch (Throwable ex) {
                     writeFailed = true;
                     SwingUtilities.invokeLater(() -> {
                         failed = true;
@@ -385,7 +390,7 @@ public final class SharePanel extends JPanel {
         resetAnonId.addActionListener(e -> {
             try {
                 var fresh = GameLogSettings.regenerateId();
-                settings = new GameLogSettings(settings.prompted(), settings.saveLogs(), settings.autoUpload(), fresh.anonPlayerId());
+                settings = fresh;
                 syncSettingsUi();
             } catch (IOException | RuntimeException ex) {
                 status.setText("Could not change the ID");
@@ -413,6 +418,20 @@ public final class SharePanel extends JPanel {
             folderField.setCaretPosition(0);
         } finally {
             syncingSettings = false;
+        }
+    }
+    private void chooseFolder() {
+        if (dir != null || ended) return;
+        JFileChooser picker = new JFileChooser(root.toFile());
+        picker.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        if (picker.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        try {
+            settings = GameLogSettings.saveOutput(picker.getSelectedFile().toPath());
+            root = settings.outputPath(root);
+            syncSettingsUi();
+            recover();
+        } catch (IOException | RuntimeException ex) {
+            status.setText("Could not save your choice. The old setting still applies.");
         }
     }
     boolean persistSettings(boolean prompted, boolean saveOn, boolean uploadOn) {
@@ -678,7 +697,7 @@ public final class SharePanel extends JPanel {
             }
             try {
                 pane.putClientProperty(Live.class,new Live(gui,board));
-            } catch (IllegalStateException unavailable) {
+            } catch (Throwable unavailable) {
                 pane.getActionMap().put("gamelog.openGameLog", new AbstractAction() {
                     @Override public void actionPerformed(ActionEvent event) {
                         JOptionPane.showMessageDialog(gui.getFrame(), "Local Game Log storage is unavailable.",
@@ -717,7 +736,8 @@ public final class SharePanel extends JPanel {
             window=new JDialog(parent, "Game Log",false);
             window.setDefaultCloseOperation(WindowConstants.HIDE_ON_CLOSE);
             window.setAutoRequestFocus(false);
-            log=new SharePanel(GameLogCapture.localOutput(),() -> visible(false));
+            Path output = GameLogSettings.load().outputPath(GameLogCapture.localOutput());
+            log=new SharePanel(output,() -> visible(false));
             log.recover();
             mountLog();
             Rectangle bounds=parent.getGraphicsConfiguration().getBounds();
@@ -898,7 +918,7 @@ public final class SharePanel extends JPanel {
             JLabel summary = new JLabel("<html><body style='width:380px'>"
                 + "You may optionally record your games and automatically upload them to the MMBot Arena "
                 + "to help train the bots over time.<br><br>"
-                + "The logs carry the map, options, Meks and their state each turn (positions, damage, pilot skills and injuries), "
+                + "The logs carry the map, options, units and their state each turn (positions, damage, pilot skills and injuries), "
                 + "movements, decisions, and your optional annotations. "
                 + "This will include games played in the MMBot Arena against other humans by default. "
                 + "Your player ID is random, and pilot names and chat logs are never sent.<br><br>"
@@ -1046,7 +1066,7 @@ public final class SharePanel extends JPanel {
                 var captured=GameLogCapture.captureWithDecisions(game,side,log.decisionCursor);
                 var rec=captured.frame().put("round",round);
                 for (var view:rec.get("views")) {
-                    Mek unit=(Mek)roster.get(view.path("slot").asInt());
+                    Entity unit=roster.get(view.path("slot").asInt());
                     if (unit.getId()!=view.path("id").asInt()) return;
                     ((ObjectNode)view).put("armor",unit.getTotalArmor()).put("internal",unit.getTotalInternal())
                         .put("heat",unit.getHeat()).put("prone",unit.isProne()).put("shutdown",unit.isShutDown());
@@ -1070,7 +1090,7 @@ public final class SharePanel extends JPanel {
                 if (current) log.highlight.run();
                 current=false;
                 log.status.setText("Waiting for public view");
-                log.status.setToolTipText("Movement and report phases only. Core rules, two sides, up to 24 Meks.");
+                log.status.setToolTipText("Movement and report phases only. Core rules, two sides, up to 24 units.");
             }
         }
     }

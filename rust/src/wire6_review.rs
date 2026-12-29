@@ -115,7 +115,7 @@ fn review_biped_kick_leg() {
     for (kind, want) in [("KickLeft", 1), ("KickRight", 2)] {
         let mut s = snap("PHYS", vec![m], &[], &["WIRE6\t2"]);
         assert!(wire6_take(&["PDECL", "7", "8", kind, "0", "0"], &mut s.meta, &mut s.six).unwrap());
-        assert_eq!(wire6_struck(&s, 0, &m).leg, want);
+        assert_eq!(wire6_struck(&s, 0, &m).unwrap().leg, want);
     }
 }
 
@@ -144,4 +144,33 @@ fn review_invalid_pod_location_rejected() {
         let mut m = unit(|x| x.cool_pods = 1);
         assert!(read(&mut m, &format!("cool_pods=1\theat_order={value}")).is_err());
     }
+}
+
+/// The state of a RISC emergency coolant system comes with every snapshot of its carrier, and a volley names beam or pulses.
+#[test]
+fn review_group_d_rows() {
+    let root = std::path::PathBuf::from(std::env::var_os("BOT_TEST_MEKS").unwrap());
+    let text = std::fs::read_to_string(root.join("XTRs/RISC/Wendigo-XR.mtf")).unwrap();
+    let fresh = bot_sim::unit_file::parse(&text, 7, 0).unwrap();
+    let mut m = fresh;
+    read(&mut m, "sys_on=0\tarmor_hit_turn=0\tcoolant1=1,2,1,0,0").unwrap();
+    assert!(bot_sim::mek_group_d::coolant_works(&m) && bot_sim::mek_group_d::coolant_level(&m) == 2);
+    read(&mut m, "sys_on=0\tarmor_hit_turn=0\tcoolant1=0,3,1,0,1").unwrap();
+    assert!(!bot_sim::mek_group_d::coolant_works(&m) && bot_sim::mek_group_d::coolant_damaged(&m));
+    for wrong in ["", "\tcoolant1=2,0,0,0,0", "\tcoolant1=1,0,0,0"] {
+        let row = format!("sys_on=0\tarmor_hit_turn=0{wrong}");
+        assert!(read(&mut { fresh }, &row).is_err(), "{row}");
+    }
+    assert!(read(&mut unit(|_| {}), "coolant1=1,0,0,0,0").is_err());
+
+    let w = (0..fresh.num_weapons as usize).find(|&w| bot_sim::mek_group_d::pulses(&fresh, w)).unwrap();
+    let place = wire6_place(&fresh, w as u8).unwrap().replace('.', ":");
+    let mut d = WeaponDeclaration { weapon_mask: 1 << w, target_idx: 1, ..WeaponDeclaration::hold(0) };
+    let mut enemy = fresh;
+    enemy.id = 8;
+    let row = format!("DECL6\t7\tl={place}:2");
+    wire6_declared(&snap("FIRE", vec![fresh, enemy], &[], &["WIRE6\t2", row.as_str()]), std::slice::from_mut(&mut d), &mut []).unwrap();
+    assert!(bot_sim::mek_group_d::pulsed(&fresh, w, d.x6().level[w]));
+    sender_has("Wire6.java", &["equals(\"Pulse\") ? 2 : 1"]);
+    sender_has("X6.java", &["coolant1="]);
 }

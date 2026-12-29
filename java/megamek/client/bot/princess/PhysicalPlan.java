@@ -13,7 +13,7 @@ import static megamek.client.bot.princess.FireWire.require;
 public final class PhysicalPlan {
     private PhysicalPlan() {}
     private static int offset(Entity u) {
-        return Math.floorMod(u.getSecondaryFacing()-u.getFacing()+3,6)-3;
+        return BigMeks.twist(u, u.getSecondaryFacing());
     }
     public static String snapshot(Game g,Entity a,String policy) {
         require(a!=null && g.getEntity(a.getId())==a && !a.isDestroyed() && !a.isDoomed()
@@ -24,7 +24,7 @@ public final class PhysicalPlan {
             if(u.isDoomed() || u.isDestroyed() || u.getCrew().isDead())continue;
             require(!u.getArmsFlipped() && !u.isSpotting() && u.getDisplacementAttack()==null,"unsupported prior action");
             int twist=offset(u);
-            require(Math.abs(twist)<=1 && (twist==0 || u.getAlreadyTwisted()),"inconsistent orientation");
+            require(BigMeks.validTwist(u, twist) && (twist==0 || u.getAlreadyTwisted()),"inconsistent orientation");
             b.append("PHYSICAL\t").append(u.getId()).append('\t').append(twist).append('\t')
              .append(u.getAlreadyTwisted()?1:0).append('\t').append(Wire6.armBarred(u, Mek.LOC_LEFT_ARM)?1:0)
              .append('\t').append(Wire6.armBarred(u, Mek.LOC_RIGHT_ARM)?1:0).append('\n');

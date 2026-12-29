@@ -16,23 +16,33 @@ pub(super) struct Field<'a> {
 
 /// Each move's value on each of the dice `seeds[from..to]`, a booster's failures by their chance as in the search. `ends`: endings of a
 /// simulated round, in place of the plan's.
-fn rolled(f: &Field, moves: &[(usize, MoveCandidate)], seeds: &[u64], from: usize, to: usize, ends: Option<u32>) -> Checked<Vec<Vec<f64>>> {
+pub(super) fn rolled(f: &Field, moves: &[(usize, MoveCandidate)], seeds: &[u64], from: usize, to: usize, ends: Option<u32>) -> Checked<Vec<Vec<f64>>> {
     let plan = search_plan::plan();
     let batch = to - from;
     let mut jobs = vec![];
+    let mut weights = vec![];
+    let mut failures = std::collections::HashMap::new();
     for (k, &(actor, m)) in moves.iter().enumerate() {
         for (failed, chance) in bot_sim::boosters::outcomes(&f.s.mechs[actor], m.boost) {
-            jobs.push((k, if failed == 0 { (m.boost != 0).then_some(0u8) } else { Some(failed) }, chance));
+            // As in the main race, a failed booster leaves the same state
+            // for every order using those devices on that Mek.
+            let j = if failed != 0 && plan.sweep.is_some() {
+                *failures.entry((actor, m.boost, failed)).or_insert(jobs.len())
+            } else { jobs.len() };
+            if j == jobs.len() {
+                jobs.push((k, if failed == 0 { (m.boost != 0).then_some(0u8) } else { Some(failed) }));
+            }
+            weights.push((k, j, chance));
         }
     }
     let flat = parallel_map(jobs.len() * batch, &f.s.board, |x| {
-        let (k, failing, _) = jobs[x / batch];
+        let (k, failing) = jobs[x / batch];
         let (actor, m) = moves[k];
         leaf(f.s, f.ctx, actor, m, failing, plan.dice(seeds, from + x % batch), f.w, (ends.unwrap_or(plan.ends), plan.luck, false), Told::No, f.menus, None, None)
     });
     let flat = without_failures(flat, batch)?;
     let mut out = vec![vec![0.; batch]; moves.len()];
-    for (j, &(k, _, chance)) in jobs.iter().enumerate() {
+    for (k, j, chance) in weights {
         for d in 0..batch { out[k][d] += chance * flat[j * batch + d]; }
     }
     Ok(out)

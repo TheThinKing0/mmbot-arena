@@ -1,0 +1,38 @@
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -201,7 +201,8 @@
+     }
+ 
+     private static boolean startsInside(Game game, Entity entity) {
+-        return (entity.getElevation() == 0) && (type(game, entity, entity.getPosition()) > 0);
++        // Core p.224: a unit still outside the map only passes over its entry hex, though a client puts it there to plan
++        return entity.isDeployed() && (entity.getElevation() == 0) && (type(game, entity, entity.getPosition()) > 0);
+     }
+ 
+     /** Core p.132: whether a jump that starts inside a building starts in this hex: the roof over it is not crossed */
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreWalkOnIntoBuildingTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreWalkOnIntoBuildingTest.java
+@@ -98,6 +98,23 @@
+               MoveStepType.START_JUMP, MoveStepType.DEPLOY, MoveStepType.FORWARDS), "p.132: only ground movement forces an entry");
+     }
+ 
++    /** Core pp.132, 224: what bars a jump out of a building, another building as its first hex or a civilian one as its end, bars none that
++     *  starts outside the map. */
++    @Test
++    void aJumpOntoTheBoardStartsInNoBuilding() {
++        for (String next : new String[] { building(3, 2), civilian(2) }) {
++            for (boolean outside : new boolean[] { true, false }) {
++                h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, next, building(1, 2));
++                Entity mek = h.unit(WOLVERINE, 1, 0, EDGE, 0, 0);
++                mek.setDeployed(!outside);
++                MovePath path = outside ? h.path(mek, MoveStepType.START_JUMP, MoveStepType.DEPLOY, MoveStepType.FORWARDS)
++                      : h.path(mek, MoveStepType.START_JUMP, MoveStepType.FORWARDS);
++                assertEquals(outside, path.isMoveLegal(), next + (outside ? ", from outside" : ", from the building"));
++                h.close();
++            }
++        }
++    }
++
+     /** @return whether the civilian building in the entry hex still stands after a jump onto the board */
+     private boolean standsAfterAJump(int levels, MoveStepType... steps) {
+         Entity wolverine = waiting(OptionsConstants.RULES_CORE, WOLVERINE, civilian(levels));

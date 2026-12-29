@@ -1,0 +1,250 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -1878,6 +1878,8 @@ report.unknownOwner=Unknown owner
+ 7724=\ The flammable atmosphere spreads this attack across the platoon as an area-effect attack: <data> damage.
+ 
+ # Core buildings: collapse, bridges, charges and deaths from above
++8100=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
++8101=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): it holds.
+ 
+ # Core buildings: entry and roof movement
+ 
+--- a/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
++++ b/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
+@@ -35,18 +35,21 @@ package megamek.server.totalWarfare;
+ import java.util.HashMap;
+ import java.util.LinkedHashMap;
+ import java.util.Map;
++import java.util.Vector;
+ 
+ import megamek.common.CoreBipedBuildings;
++import megamek.common.Report;
+ import megamek.common.board.BoardLocation;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.game.Game;
++import megamek.common.rolls.Roll;
+ import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ 
+-/** The damage each attacker deals to each building hex in one attack phase (Core p.135) */
++/** The damage each attacker deals to each building or bridge hex in one attack phase (Core pp.131, 135) */
+ final class CoreStructureDamage {
+ 
+     private final Map<Integer, Integer> unresolved = new HashMap<>();
+@@ -89,7 +92,7 @@ final class CoreStructureDamage {
+               || !CoreBipedBuildings.biped(game.getEntity(attacker)) || !CoreBipedBuildings.active(game)) {
+             return false;
+         }
+-        int kind = CoreBipedBuildings.kind(game, coords, building.getBoardId());
++        int kind = CoreBipedBuildings.structureKind(game, coords, building.getBoardId());
+         if ((kind == 0) || (game.getBoard(building.getBoardId()).getBuildingAt(coords) != building)) {
+             return false;
+         }
+@@ -106,27 +109,39 @@ final class CoreStructureDamage {
+     }
+ 
+     /** Core p.135: the Destroy Checks follow the attacker's last attack of the phase */
+-    void finish() {
++    Vector<Report> finish() {
++        Vector<Report> reports = new Vector<>();
+         int attackerId = attacker;
+         attacker = Entity.NONE;
+         if (unresolved.merge(attackerId, -1, Integer::sum) > 0) {
+-            return;
++            return reports;
+         }
+         Map<BoardLocation, Integer> attacked = damage.remove(attackerId);
+         if ((attacked == null) || !isCurrent(game)) {
+-            return;
++            return reports;
+         }
+         for (Map.Entry<BoardLocation, Integer> hit : attacked.entrySet()) {
+             BoardLocation location = hit.getKey();
+             int points = hit.getValue();
+-            int kind = CoreBipedBuildings.kind(game, location.coords(), location.boardId());
++            int kind = CoreBipedBuildings.structureKind(game, location.coords(), location.boardId());
+             if ((kind == 0) || destroyed.containsKey(location) || (points < CoreBuildings.threshold(kind))) {
+                 continue;
+             }
+-            if (Compute.d6(2) + CoreBuildings.destroyCheckModifier(points) >= CoreBuildings.destroyTarget(kind)) {
++            Roll diceRoll = Compute.rollD6(2);
++            int modifier = CoreBuildings.destroyCheckModifier(points);
++            boolean isDestroyed = diceRoll.getIntValue() + modifier >= CoreBuildings.destroyTarget(kind);
++            if (isDestroyed) {
+                 destroyed.put(location, game.getBoard(location.boardId()).getBuildingAt(location.coords()));
+             }
++            Report report = new Report(isDestroyed ? 8100 : 8101);
++            report.subject = attackerId;
++            report.add(location.coords().getBoardNum(), true);
++            report.add(CoreBuildings.destroyTarget(kind));
++            report.add(diceRoll);
++            report.add(modifier);
++            reports.add(report);
+         }
++        return reports;
+     }
+ 
+     void apply(Game currentGame) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -13418,7 +13418,7 @@ public class TWGameManager extends AbstractGameManager {
+                 try {
+                     resolvePhysicalAttack(pr, cen);
+                 } finally {
+-                    structureDamage.finish();
++                    addReport(structureDamage.finish());
+                 }
+                 cen = pr.aaa.getEntityId();
+             }
+@@ -16224,7 +16224,7 @@ public class TWGameManager extends AbstractGameManager {
+             try {
+                 move.move().run();
+             } finally {
+-                coreStructureDamage().finish();
++                addReport(coreStructureDamage().finish());
+             }
+         }
+     }
+@@ -34727,7 +34727,7 @@ public class TWGameManager extends AbstractGameManager {
+                 try {
+                     keep = ah.handle(game.getPhase(), handleAttackReports);
+                 } finally {
+-                    coreStructureDamage().finish();
++                    handleAttackReports.addAll(coreStructureDamage().finish());
+                 }
+                 if (keep) {
+                     keptAttacks.add(ah);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBridgeDamageTest.java
+@@ -0,0 +1,128 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.53, 131, 135: a bridge is attacked like a building of its class */
++class CoreBridgeDamageTest {
++
++    private CoreBuildingsHarness h;
++    private Entity first;
++    private Entity second;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules, int type) {
++        h = new CoreBuildingsHarness(rules, CLEAR, bridge(type, 2), CLEAR, CLEAR, CLEAR, CLEAR);
++        first = h.unit(MARAUDER, 1, 0, 6, 0, 0);
++        second = h.unit(MARAUDER, 2, 0, 5, 0, 0);
++    }
++
++    private boolean bridgeStands() {
++        return h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BRIDGE);
++    }
++
++    private boolean reported(int messageId) {
++        return h.gameManager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == messageId);
++    }
++
++    private void fire(Entity attacker, int shots) {
++        h.declare(attacker, h.buildingTarget(2), weapons(attacker, "PPC").subList(0, shots));
++    }
++
++    @Test
++    void oneAttackerReachesTheThresholdAndDestroysTheHex() {
++        place(OptionsConstants.RULES_CORE, 3);
++        fire(first, 2);
++        h.dice.totals(12, 12, 10);
++        h.resolveAttacks();
++        assertTrue(bridgeStands(), "p.136: destroyed at the end of the phase");
++        assertTrue(reported(8100), "the Destroy Check is reported");
++        h.endOfPhase();
++        assertFalse(bridgeStands(), "p.135: 20 of 14, then 10 against 10");
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void aBridgeThatHoldsKeepsNoDamage() {
++        place(OptionsConstants.RULES_CORE, 3);
++        fire(first, 2);
++        h.dice.totals(12, 12, 9);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertTrue(bridgeStands(), "p.135: 9 against 10");
++        assertTrue(reported(8101));
++        fire(first, 1);
++        h.dice.totals(12);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertTrue(bridgeStands(), "p.135: 10 points alone make no check");
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void damageDoesNotPoolAcrossAttackers() {
++        place(OptionsConstants.RULES_CORE, 3);
++        fire(first, 1);
++        fire(second, 1);
++        h.dice.totals(12, 12);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertTrue(bridgeStands(), "p.135: 10 and 10 of 14");
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void totalWarfareKeepsTheConstructionFactor() {
++        place(OptionsConstants.RULES_TW, 1);
++        fire(first, 2);
++        h.dice.totals(12, 12);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertFalse(bridgeStands(), "20 points against a construction factor of 15, no Destroy Check");
++        assertEquals(0, h.dice.left());
++    }
++}

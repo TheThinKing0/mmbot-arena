@@ -1,0 +1,60 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -2003,6 +2003,13 @@
+             toHit.append(mods);
+         }
+         toHit.append(Compute.getSecondaryTargetMod(game, ae, target));
++        if (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && ae instanceof Mek && weapon != null
++              && weaponType instanceof megamek.common.weapons.artillery.ArrowIV) {
++            toHit.append(Compute.getProneMods(game, ae, ae.getEquipmentNum(weapon)));
++            if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole() && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)) {
++                toHit.addModifier(+1, Messages.getString("WeaponAttackAction.AeSpotting"));
++            }
++        }
+         // actuator & sensor damage to attacker
+         if (weapon != null) {
+             toHit.append(Compute.getDamageWeaponMods(ae, weapon));
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreArrowModifiersTest.java
+@@ -0,0 +1,41 @@
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.HexTarget;
++import megamek.common.actions.ArtilleryAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.67, 70: the modifiers of a prone and of a spotting Mek, on a standard Arrow IV. */
++class CoreArrowModifiersTest extends CoreCannonBench {
++    @Test
++    void proneCostsTwoAndSpottingOne() throws Exception {
++        game.setBoard(Board.createEmptyBoard(16, 40));
++        var shooter = place(new BipedMek(), new Coords(6, 38), 1);
++        var enemy = mek(new Coords(6, 28));
++        var gun = (WeaponMounted) shooter.addEquipment(EquipmentType.get("CLArrowIV"), Mek.LOC_RIGHT_TORSO);
++        var bin = (AmmoMounted) shooter.addEquipment(EquipmentType.get("CLArrowIVAmmo"), Mek.LOC_LEFT_TORSO);
++        shooter.loadWeapon(gun, bin);
++        shooter.setGameOptions();
++        var hex = new HexTarget(new Coords(6, 28), 0, Targetable.TYPE_HEX_ARTILLERY);
++        var shot = new ArtilleryAttackAction(shooter.getId(), hex.getTargetType(), hex.getId(), shooter.getEquipmentNum(gun), game);
++        shot.setAmmoId(shooter.getEquipmentNum(bin));
++        shot.setAmmoCarrier(shooter.getId());
++        shot.setAmmoMunitionType(bin.getType().getMunitionType());
++        int plain = shot.toHit(game).getValue();
++        shooter.setProne(true);
++        assertEquals(plain + 2, shot.toHit(game).getValue(), shot.toHit(game).getDesc());
++        shooter.setProne(false);
++        shooter.setSpotting(true);
++        shooter.setSpotTarget(enemy.getTargetType(), enemy.getId());
++        assertEquals(plain + 1, shot.toHit(game).getValue(), shot.toHit(game).getDesc());
++    }
++}

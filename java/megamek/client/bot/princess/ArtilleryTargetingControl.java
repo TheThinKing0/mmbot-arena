@@ -77,6 +77,7 @@ import megamek.logging.MMLogger;
  * @author NickAragua
  */
 public class ArtilleryTargetingControl {
+    final java.util.Map<WeaponFireInfo, Double> arrowValues = new java.util.IdentityHashMap<>();
     private static final MMLogger LOGGER = MMLogger.create(ArtilleryTargetingControl.class);
 
     private static final int NO_AMMO = -1;
@@ -1156,6 +1157,11 @@ public class ArtilleryTargetingControl {
         // exactly WHY each was rejected (e.g. out of range, inside min indirect range) instead of guessing.
         Map<String, Integer> homingImpossibleReasons = new HashMap<>();
         for (WeaponMounted currentWeapon : shooter.getWeaponList()) {
+            boolean coreTube = owner.isPrincessFixed() && shooter instanceof megamek.common.units.Mek
+                  && !shooter.isOffBoard() && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
+                  && currentWeapon.getType() instanceof megamek.common.weapons.artillery.ArrowIV;
+            if (coreTube && (!game.getPhase().isFiring() || !currentWeapon.canFire())) continue;
+            if (owner.isPrincessFixed() && game.getPhase().isFiring() && !coreTube) continue;
             List<WeaponFireInfo> topValuedFireInfos = new ArrayList<>();
             double maxDamage = 0;
             // a SINGLE fire mission halts itself after the first weapon fires, which must also stop the
@@ -1289,13 +1295,16 @@ public class ArtilleryTargetingControl {
 
                         // ADA attacks should be handled as Direct Fire but we'll calc hits here for
                         // comparison.
-                        WeaponFireInfo wfi = new WeaponFireInfo(shooter,
-                              target,
-                              currentWeapon,
-                              ammo,
-                              game,
-                              false,
-                              owner);
+                        var spot = coreTube ? PrincessFixed.arrowSpotter(game, shooter, target, ammo,
+                              new java.util.Vector<>()) : null;
+                        int prior = spot == null ? -1 : shooter.getNamedSpotter(target);
+                        WeaponFireInfo wfi;
+                        try {
+                            if (spot != null) shooter.setNamedSpotter(target, spot.getId());
+                            wfi = new WeaponFireInfo(shooter, target, currentWeapon, ammo, game, false, owner);
+                        } finally {
+                            if (spot != null) shooter.setNamedSpotter(target, prior);
+                        }
 
                         // A homing round aimed within homing radius of the target a friendly TAG will designate homes
                         // onto it, so it counts as a near-certain hit rather than scatter - but only if the shot is
@@ -1493,6 +1502,11 @@ public class ArtilleryTargetingControl {
                               currentWeapon.getName(), actualFireInfo.getAmmo().getType().getShortName(),
                               actualFireInfo.getTarget().getPosition(),
                               maxDamage, actualFireInfo.getProbabilityToHit());
+                        if (coreTube) {
+                            arrowValues.put(actualFireInfo, maxDamage);
+                            if (artilleryCommandAndControl.isArtillerySingle()) break;
+                            continue;
+                        }
                         owner.sendAmmoChange(
                               shooter.getId(),
                               shooter.getEquipmentNum(actualFireInfo.getWeapon()),
@@ -1553,7 +1567,7 @@ public class ArtilleryTargetingControl {
 
         // when doing a volley, only mark the shooter as having taken its shot if it actually fired -
         // otherwise a unit that could not fire this round would lose its volley shot without shooting
-        if (artilleryCommandAndControl.isArtilleryVolley() && artilleryAttackPlanned) {
+        if (arrowValues.isEmpty() && artilleryCommandAndControl.isArtilleryVolley() && artilleryAttackPlanned) {
             artilleryCommandAndControl.setShooter(shooter);
         }
 

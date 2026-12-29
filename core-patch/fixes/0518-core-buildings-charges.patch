@@ -1,0 +1,436 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -39,7 +39,9 @@ import java.util.ListIterator;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
++import megamek.common.EntryRules;
+ import megamek.common.Hex;
+ import megamek.common.Player;
+ import megamek.common.ToHitData;
+@@ -53,6 +55,7 @@ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.*;
+ 
+ /**
+@@ -305,8 +308,16 @@ public class ChargeAttackAction extends DisplacementAttackAction {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is the target of another charge/DFA");
+         }
+ 
++        final boolean coreInterior = CoreBipedBuildings.inside(game, attackingEntity, te);
++        if (!skid) {
++            String refusal = coreEntryRefusal(game, attackingEntity, te, srcHex, elevation, coreInterior);
++            if (refusal != null) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, refusal);
++            }
++        }
++
+         // Can't target units in buildings (from the outside).
+-        if ((bldg != null) && (!targIsBuilding)
++        if ((bldg != null) && (!targIsBuilding) && !coreInterior
+               && Compute.isInBuilding(game, te)) {
+             if (!Compute.isInBuilding(game, attackingEntity)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+@@ -345,7 +356,11 @@ public class ChargeAttackAction extends DisplacementAttackAction {
+         toHit.append(Compute.getAttackerTerrainModifier(game, attackingEntity.getId()));
+ 
+         // target terrain
+-        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding && !coreInterior));
++        if (CoreBipedBuildings.full(game, attackingEntity, te)) {
++            // Core p.136; a charge ignores the partial cover of a Level 1 building
++            toHit.addModifier(2, "target in building");
++        }
+         // Core p.124: an active probe ignores the smoke of the target's hex
+         toHit.append(Compute.getProbeTargetSmokeModifier(game, attackingEntity, te, false));
+ 
+@@ -480,6 +495,25 @@ public class ChargeAttackAction extends DisplacementAttackAction {
+         return toHit;
+     }
+ 
++    /** Core pp.78, 132-134, 136: why the charger cannot enter the building or roof hex of the target, or null */
++    private static String coreEntryRefusal(Game game, Entity charger, Entity target, Hex sourceHex, int elevation,
++          boolean interior) {
++        int kind = CoreBipedBuildings.biped(target) ? EntryRules.type(game, charger, target.getPosition()) : 0;
++        if (kind == 0) {
++            return null;
++        }
++        boolean fromRoof = (elevation > 0) && sourceHex.containsTerrain(Terrains.BLDG_ELEV)
++              && (elevation == sourceHex.terrainLevel(Terrains.BLDG_ELEV));
++        if (!interior) {
++            return fromRoof ? null : "Target is on a roof";
++        }
++        if (fromRoof) {
++            return "No way from a roof into a building";
++        }
++        int strength = EntryRules.weight(charger) + (((charger instanceof Mek mek) && mek.hasActiveTSM()) ? 1 : 0);
++        return (strength < CoreBuildings.forcedEntryMinimum(kind)) ? "Cannot force its way into the building" : null;
++    }
++
+     /**
+      * Checks if a charge can hit the target, taking account of movement
+      *
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10003,6 +10003,22 @@ public class TWGameManager extends AbstractGameManager {
+         }
+     }
+ 
++    /**
++     * Core pp.78, 80, 134: does this attacker, on its own move, go from roof to roof or land on a roof? Every other unit that is
++     * displaced goes to the ground level (Core p.133).
++     */
++    private boolean coreAttackerOnRoof(Entity attacker, Coords src, Coords dest) {
++        if (EntryRules.type(game, attacker, dest) == 0) {
++            return false;
++        }
++        if (!src.equals(dest) && (attacker != attackerOnItsOwnMove)) {
++            return false;
++        }
++        Hex from = game.getBoard(attacker).getHex(src);
++        return (attacker.getElevation() > 0) && from.containsTerrain(Terrains.BLDG_ELEV)
++              && (attacker.getElevation() == from.terrainLevel(Terrains.BLDG_ELEV));
++    }
++
+     /**
+      * The roll of a death from above attacker for jumping into water, made after it was placed on the bottom. A failed
+      * roll is a fall from the surface, resolved at once. Core p.50
+@@ -10026,13 +10042,14 @@ public class TWGameManager extends AbstractGameManager {
+      * The rolls of an attacker whose own movement takes it into rubble, or into sand with a level change. None along a
+      * road. Core pp.46, 50, 53, 122
+      */
+-    private void rollForGroundEntered(Entity attacker, Hex from, Hex into, boolean isLevelChanged,
++    private void rollForGroundEntered(Entity attacker, Hex from, Hex into, boolean wasRubble, boolean isLevelChanged,
+           Vector<Report> report) {
+         if (!attacker.isMakingDfa() && from.hasPavement() && into.hasPavement()) {
+             return;
+         }
+         List<String> causes = new ArrayList<>();
+-        if (into.containsTerrain(Terrains.RUBBLE)) {
++        // not for a building that this entry has turned into rubble (Core p.136)
++        if (wasRubble) {
+             causes.add("entering Rubble");
+         }
+         if (into.containsTerrain(Terrains.SAND) && isLevelChanged) {
+@@ -10538,7 +10555,13 @@ public class TWGameManager extends AbstractGameManager {
+         }
+         int bldgElev = destHex.containsTerrain(Terrains.BLDG_ELEV) ? destHex.terrainLevel(Terrains.BLDG_ELEV) : 0;
+         // Core p.133
+-        final boolean coreIntoBuilding = EntryRules.type(game, entity, dest) > 0;
++        if (src.equals(dest) && src.equals(entity.getPosition()) && (entity != attackerOnItsOwnMove)
++              && (EntryRules.type(game, entity, dest) > 0)) {
++            // a charger that missed stays in its building or on its roof (Core p.78)
++            return displacementReport;
++        }
++        final boolean coreOntoRoof = coreAttackerOnRoof(entity, src, dest);
++        final boolean coreIntoBuilding = !coreOntoRoof && (EntryRules.type(game, entity, dest) > 0);
+         final boolean coreIntoWall = coreWallEntries.remove(entity.getId());
+         // Core pp.53, 131: from the level of the deck or one higher, onto the bridge
+         final int coreDeck = destHex.containsTerrain(Terrains.BRIDGE) ? destHex.terrainLevel(Terrains.BRIDGE_ELEV) : 0;
+@@ -10582,6 +10605,7 @@ public class TWGameManager extends AbstractGameManager {
+         entity.setStuck(false);
+         entity.setHeldAgainOnStanding(false);
+         int oldElev = entity.getElevation();
++        final boolean wasRubble = destHex.containsTerrain(Terrains.RUBBLE);
+         // move the entity into the new location gently
+         entity.setPosition(dest);
+         if (!isLanding) {
+@@ -10617,6 +10641,8 @@ public class TWGameManager extends AbstractGameManager {
+                     return displacementReport;
+                 }
+             }
++        } else if (coreOntoRoof) {
++            entity.setElevation(destHex.terrainLevel(Terrains.BLDG_ELEV));
+         } else if (bldg != null) {
+             if (destHex.terrainLevel(Terrains.BLDG_ELEV) > oldElev) {
+                 // whoops, into the building we go
+@@ -10743,7 +10769,7 @@ public class TWGameManager extends AbstractGameManager {
+               && Game.rulesManager.getRulesMovement().isAttackerRollingForGroundEntered()) {
+             boolean isLevelChanged = !entity.isMakingDfa()
+                   && ((srcHex.getLevel() + oldElev) != (destHex.getLevel() + entity.getElevation()));
+-            rollForGroundEntered(entity, srcHex, destHex, isLevelChanged, displacementReport);
++            rollForGroundEntered(entity, srcHex, destHex, wasRubble, isLevelChanged, displacementReport);
+         }
+         if ((entity == attackerOnItsOwnMove) && entity.isMakingDfa()) {
+             rollForJumpInUnusualGravity(entity, displacementReport, gravityLandingModifier);
+@@ -10757,6 +10783,9 @@ public class TWGameManager extends AbstractGameManager {
+             // Core pp.131, 135: the support check, once the unit that was there has left
+             EntryResolver.bridge(this, entity, dest, entity.getElevation(), true);
+         }
++        if (coreOntoRoof && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())) {
++            EntryResolver.roof(this, entity, dest);
++        }
+         return displacementReport;
+     }
+ 
+@@ -17680,7 +17709,8 @@ public class TWGameManager extends AbstractGameManager {
+         // The building shields all units from a certain amount of damage.
+         // The amount is based upon the building's CF at the phase's start.
+         int bldgAbsorbs = 0;
+-        if (targetInBuilding && (bldg != null)) {
++        // Core p.136: a building takes nothing of a charge at a unit inside
++        if (targetInBuilding && (bldg != null) && !CoreBipedBuildings.inside(game, ae, te)) {
+             bldgAbsorbs = bldg.getAbsorption(te.getPosition());
+         }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreBuildingsHarnessC.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingsHarnessC.java
+@@ -126,6 +126,13 @@ class CoreBuildingsHarnessC extends CoreBuildingsHarness {
+         game.getBoard().getBuildingAt(hex(row)).setCurrentCF(0, hex(row));
+     }
+ 
++    /** Has this unit made a Piloting Skill Roll for this reason? */
++    boolean rolledFor(Entity unit, String reason) {
++        return Stream.concat(gameManager.getMainPhaseReport().stream(),
++              game.getAllReports().stream().flatMap(List::stream)).anyMatch(report -> (report.messageId == 2180)
++              && (report.subject == unit.getId()) && report.text().contains(reason));
++    }
++
+     boolean reported(int messageId) {
+         return Stream.concat(gameManager.getMainPhaseReport().stream(),
+               game.getAllReports().stream().flatMap(List::stream)).anyMatch(report -> report.messageId == messageId);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreChargeAtOccupantTest.java
+@@ -0,0 +1,237 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.moves.MovePath;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.66, 78, 132-136: a charge from 0103 at an Atlas at 0102 */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreChargeAtOccupantTest {
++
++    private static final String PSR = "resolvePilotingRolls";
++
++    private CoreBuildingsHarnessC h;
++    private Entity charger;
++    private Entity atlas;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules, String targetHex, int targetElevation, String chargerName, String chargerHex,
++          int chargerElevation) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, targetHex, chargerHex);
++        charger = h.unit(chargerName, 2, 0, 3, chargerElevation, 0);
++        atlas = h.unit(ATLAS, 1, 1, 2, targetElevation, 0);
++        atlas.setDone(true);
++    }
++
++    /** The target number as the client asks for it, or IMPOSSIBLE */
++    private int declare() {
++        MovePath path = h.path(charger);
++        path.addStep(MoveStepType.CHARGE, atlas, atlas.getPosition());
++        return new ChargeAttackAction(2, Targetable.TYPE_ENTITY, 1, atlas.getPosition()).toHit(h.game, path).getValue();
++    }
++
++    private int atOccupant(String chargerName, String targetHex) {
++        place(OptionsConstants.RULES_CORE, targetHex, 0, chargerName, CLEAR, 0);
++        int value = declare();
++        h.close();
++        return value;
++    }
++
++    @Test
++    void targetInsideAddsTwoF112NothingInALevelOneBuilding() {
++        int open = atOccupant(ARCHER, CLEAR);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, open);
++        assertEquals(open + 2, atOccupant(ARCHER, building(3, 3)), "p.136: fully inside");
++        assertEquals(open, atOccupant(ARCHER, building(3, 1)), "pp.66, 136: a charge ignores partial cover");
++    }
++
++    @Test
++    void onlyAChargerThatMayForceItsWayIn() {
++        assertEquals(TargetRoll.IMPOSSIBLE, atOccupant(WOLVERINE, building(3, 3)), "p.132: Medium into Heavy");
++        assertNotEquals(TargetRoll.IMPOSSIBLE, atOccupant(WOLVERINE, building(2, 3)));
++        assertEquals(TargetRoll.IMPOSSIBLE, atOccupant(ATLAS, castleBrian(3)), "p.133: never into a Castle Brian");
++    }
++
++    @Test
++    void noChargeAtTheBuildingItself() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR);
++        charger = h.unit(ARCHER, 2, 0, 3, 0, 0);
++        MovePath path = h.path(charger);
++        path.addStep(MoveStepType.CHARGE, h.buildingTarget(2), hex(2));
++        assertEquals(TargetRoll.IMPOSSIBLE, new ChargeAttackAction(2, Targetable.TYPE_BUILDING,
++              h.buildingTarget(2).getId(), hex(2)).toHit(h.game, path).getValue(), "p.133");
++    }
++
++    @Test
++    void noWayBetweenARoofAndTheInside() {
++        place(OptionsConstants.RULES_CORE, building(3, 1), 1, ARCHER, CLEAR, 0);
++        assertEquals(TargetRoll.IMPOSSIBLE, declare(), "p.134: not from the ground onto a roof");
++        h.close();
++        place(OptionsConstants.RULES_CORE, building(3, 1), 0, ARCHER, building(3, 1), 1);
++        assertEquals(TargetRoll.IMPOSSIBLE, declare(), "p.134: not from a roof to the inside");
++        h.close();
++        place(OptionsConstants.RULES_CORE, building(3, 2), 2, ARCHER, building(3, 2), 2);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, declare(), "p.134: from roof to roof");
++    }
++
++    @Test
++    void totalWarfareKeepsItsRefusal() {
++        place(OptionsConstants.RULES_TW, building(3, 3), 0, ARCHER, CLEAR, 0);
++        assertEquals(TargetRoll.IMPOSSIBLE, declare());
++    }
++
++    private DiceByMethod hit(String check, int destroyCheck, int... rolls) {
++        charger.moved = EntityMovementType.MOVE_WALK;
++        charger.delta_distance = 1;
++        DiceByMethod dice = new DiceByMethod().totals("preTreatPhysicalAttack", 12).totals(PSR, rolls);
++        if (destroyCheck > 0) {
++            dice.totals(check, destroyCheck);
++        }
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        ChargeAttackAction charge = new ChargeAttackAction(2, Targetable.TYPE_ENTITY, 1, hex(2));
++        charger.setDisplacementAttack(charge);
++        h.game.addDisplacementAttack(charge);
++        h.endPhase();
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(hex(1), atlas.getPosition());
++        assertEquals(hex(2), charger.getPosition());
++        return dice;
++    }
++
++    @Test
++    void theEntryRollFailsWithoutDiceAndTheBuildingCollapses() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, ARCHER, CLEAR, 0);
++        int start = armorAndStructure(charger);
++        int atlasStart = armorAndStructure(atlas);
++        hit("coreEntryDestroys", 10, 12, 12);
++        assertFalse(h.hasBuilding(2));
++        assertEquals(10 + 7, damageTaken(charger, start), "p.78: 10 for the Atlas; p.137: one level");
++        assertEquals(14, damageTaken(atlas, atlasStart), "p.136: the building takes no part of the damage");
++        assertFalse(charger.isProne());
++    }
++
++    /** Core p.136: no roll for rubble that the entry itself makes; p.47: rubble that lay in the hex keeps its roll. */
++    @Test
++    void onlyRubbleThatWasThereCallsForARoll() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, ARCHER, CLEAR, 0);
++        hit("coreEntryDestroys", 10, 12, 12);
++        assertTrue(h.hasRubble(2));
++        assertFalse(h.rolledFor(charger, "Rubble"));
++        h.close();
++        place(OptionsConstants.RULES_CORE, building(3, 3).replaceFirst("\"$", ";rubble:1\""), 0, ARCHER, CLEAR, 0);
++        hit("coreEntryDestroys", 10, 12, 12);
++        assertTrue(h.hasRubble(2));
++        assertTrue(h.rolledFor(charger, "Rubble"));
++    }
++
++    @Test
++    void theRollsStayLast() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, ARCHER, CLEAR, 0);
++        int start = armorAndStructure(charger);
++        hit("coreEntryDestroys", 10, 12, 6); // the Atlas rolls first
++        assertTrue(charger.isProne(), "p.78: 6 against 7");
++        assertEquals(10 + 7 + 7, damageTaken(charger, start), "p.78: the collapse on a standing Mek, then the fall");
++    }
++
++    @Test
++    void aBuildingThatHolds() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, ARCHER, CLEAR, 0);
++        int start = armorAndStructure(charger);
++        hit("coreEntryDestroys", 9, 12, 12);
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, charger.getElevation(), "p.133: inside");
++        assertEquals(10, damageTaken(charger, start));
++    }
++
++    @Test
++    void aMissedChargeFromInsideABuildingLeavesItAlone() {
++        place(OptionsConstants.RULES_CORE, CLEAR, 0, ARCHER, building(2, 2), 0);
++        int start = armorAndStructure(charger);
++        charger.moved = EntityMovementType.MOVE_WALK;
++        charger.delta_distance = 1;
++        DiceByMethod dice = new DiceByMethod().totals("preTreatPhysicalAttack", 2).totals("coreEntryDestroys", 12);
++        h.roll(dice);
++        h.game.setPhase(GamePhase.PHYSICAL);
++        ChargeAttackAction charge = new ChargeAttackAction(2, Targetable.TYPE_ENTITY, 1, hex(2));
++        charger.setDisplacementAttack(charge);
++        h.game.addDisplacementAttack(charge);
++        h.endPhase();
++        assertFalse(dice.allUsed(), "p.78: it remains in its hex, no Destroy Check");
++        assertTrue(h.hasBuilding(3));
++        assertEquals(0, charger.getElevation());
++        assertEquals(0, damageTaken(charger, start));
++    }
++
++    @Test
++    void aChargeFromRoofToRoofStaysOnTheRoof() {
++        place(OptionsConstants.RULES_CORE, building(3, 1), 1, ARCHER, building(3, 1), 1);
++        hit("", 0, 12, 12);
++        assertEquals(1, charger.getElevation(), "p.134: Heavy carries it, no check");
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, atlas.getElevation());
++    }
++
++    @Test
++    void aRoofThatDoesNotCarryTheChargerTakesItsCheck() {
++        place(OptionsConstants.RULES_CORE, building(2, 1), 1, ARCHER, building(3, 1), 1);
++        int start = armorAndStructure(charger);
++        // EntryResolver rolls the support check 7 + 2 against 9: destroyed
++        hit("", 0, 12);
++        assertFalse(h.hasBuilding(2), "p.135");
++        assertEquals(10 + 14, damageTaken(charger, start), "a fall of one level, 7 x 2");
++    }
++}

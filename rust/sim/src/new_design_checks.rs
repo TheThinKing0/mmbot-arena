@@ -11,7 +11,7 @@ fn load(rel: &str, id: u8, team: u8) -> Mech {
 }
 
 fn weapons(m: &Mech) -> Vec<(WeaponType, usize, Option<u8>)> {
-    m.weapons[..m.num_weapons as usize].iter().map(|w| (w.wtype, w.loc as usize, w.loc2)).collect()
+    m.weapons[..m.num_weapons as usize].iter().map(|w| (w.wtype, w.loc as usize, w.loc2.map(|l|l.get()))).collect()
 }
 
 fn of(m: &Mech, t: WeaponType) -> Vec<usize> {
@@ -63,6 +63,217 @@ pub(crate) fn read(head: &[(&str, &str)], put: &[(usize, &str, usize)]) -> Resul
     crate::mtf::parse_mtf_str(&text(head, put), 0, 0).map_err(|e| e.message)
 }
 
+#[test]
+fn mek_b_weapons_match_megamek_profiles() {
+    use crate::unit_file::{parse_admitting, Item};
+
+    let profiles = include_str!("../tests/fixtures/mek_b_profiles.tsv");
+    let cases = include_str!("../tests/fixtures/mek_b_shots.tsv");
+    let board = Board::new_flat(12, 30);
+    let mut target = load("3039u/Atlas AS7-D.mtf", 1, 1);
+    target.facing = 3;
+    for line in profiles.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let name = fields[0];
+        let ammo = fields[1];
+        let numbers: Vec<u8> = fields[2..].iter().map(|value| value.parse().unwrap()).collect();
+        let mut slots = vec![(LOC_RA, name, usize::from(numbers[6]))];
+        if !ammo.is_empty() {
+            slots.push((LOC_LT, ammo, 1));
+        }
+        let design = text(&[], &slots);
+        assert!(parse_admitting(&design, 0, 0, &[]).is_err(), "{name}");
+        let item = match name {
+            "Primitive Prototype PPC" => Item::MekBPrimitivePpc,
+            _ if name.ends_with("Primitive") || name.ends_with("Prototype") => Item::MekBPrototypes,
+            _ => Item::MekBWeapons,
+        };
+        let unit = parse_admitting(&design, 0, 0, &[item]).unwrap();
+        let weapon = unit.weapons[0].wtype;
+        let spec = weapon.spec();
+        assert_eq!(unit.num_weapons, 1, "{name}");
+        assert_eq!(
+            [spec.heat, spec.damage, spec.min_range as u8, spec.short_range as u8, spec.med_range as u8,
+                spec.long_range as u8, spec.crit_slots, spec.cluster_rack, spec.ammo_per_ton as u8],
+            numbers.as_slice(), "{name}",
+        );
+        assert_eq!(unit.num_ammo, u8::from(!ammo.is_empty()), "{name}");
+        if !ammo.is_empty() {
+            assert_eq!(unit.ammo[0].wtype, weapon.ammunition());
+            assert_eq!(unit.ammo[0].shots, spec.ammo_per_ton);
+            assert_eq!(unit.ammo[0].loc as usize, LOC_LT);
+            assert!(unit.weapon_ready(0));
+            assert!(matches!(unit.crits[LOC_LT][0], CritSlot::Ammo(0)));
+        }
+        assert_eq!(weapon.range_modifier_env(spec.long_range + 1, false), None);
+        if weapon.is_energy() {
+            assert_eq!(weapon.range_modifier_env(spec.short_range, true), Some(2));
+            assert_eq!(weapon.range_modifier_env(spec.med_range, true), Some(4));
+            assert_eq!(weapon.range_modifier_env(spec.med_range + 1, true), None);
+        }
+        let mut shooter = load("3039u/Archer ARC-2R.mtf", 0, 0);
+        shooter.pos = Coord::new(4, 26);
+        shooter.facing = 0;
+        shooter.gunnery = 4;
+        let mount = usize::from(shooter.add_weapon(weapon, LOC_RA, false).unwrap());
+        if !ammo.is_empty() {
+            shooter.add_ammo(weapon.ammunition(), LOC_LT, 1);
+        }
+        shooter.settle_loads();
+        let mut compared = 0;
+        for row in cases.lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            if fields[0] != name { continue; }
+            let distance: i16 = fields[1].parse().unwrap();
+            target.pos = Coord::new(4, 26 - distance);
+            let hit = weapon_to_hit(&board, &shooter, &target, mount, 0, false).map(|(number, _)| number);
+            let expected = (fields[2] != "-").then(|| fields[2].parse().unwrap());
+            assert_eq!(hit, expected, "{name} at {distance}");
+            compared += 1;
+        }
+        assert_eq!(compared, 5, "{name}");
+    }
+}
+
+#[test]
+fn mek_b_weapon_failures_and_heat() {
+    use crate::mek_b_weapons::{extra_heat, misfire};
+    use WeaponType::*;
+    let board = Board::new_flat(12, 12);
+    for weapon in [Hvac10, PrototypeGauss, PrototypeLB10X, PrototypeLB10XSlug, PrimitiveAC10, PrototypeUltra10] {
+        let mut unit = Mech::from_template(0, 0, 0);
+        let slot = usize::from(unit.add_weapon(weapon, LOC_RT, false).unwrap());
+        unit.add_ammo(weapon.ammunition(), LOC_LT, 1);
+        let mut rng = Rng::new(17);
+        assert!(!misfire(&board, &mut unit, slot, 3, &mut rng));
+        assert!(!unit.weapons[slot].destroyed);
+        let cancelled = misfire(&board, &mut unit, slot, 2, &mut rng);
+        assert_eq!(cancelled, !matches!(weapon, PrimitiveAC10 | PrototypeUltra10));
+        assert_eq!(unit.weapons[slot].destroyed, weapon != PrototypeUltra10);
+        assert_eq!(unit.pilot_hits > 0, weapon == Hvac10);
+    }
+    let mut empty = Mech::from_template(0, 0, 0);
+    let gun = usize::from(empty.add_weapon(Hvac10, LOC_RT, false).unwrap());
+    assert!(misfire(&board, &mut empty, gun, 2, &mut Rng::new(17)));
+    assert_eq!(empty.pilot_hits, 0);
+    for weapon in [PrototypeERLarge, PrototypeMediumPulse, PrototypeClanERMedium, PrototypeClanERSmall] {
+        let mut unit = Mech::from_template(0, 0, 0);
+        let w = usize::from(unit.add_weapon(weapon, LOC_RT, false).unwrap());
+        let mut rng = Rng::new(42);
+        let rolled = rng.clone().d6();
+        extra_heat(&mut unit, w, &mut rng);
+        assert_eq!(unit.weapon_heat_this_turn, if weapon.spec().is_clan { 0 } else { rolled });
+    }
+}
+
+#[test]
+fn mek_b_mixed_sinks_and_single_slot_prototype_jets() {
+    use crate::unit_file::{parse_admitting, Item};
+    let design = text(&[("jump mp", "2")], &[
+        (LOC_LT, "ISDoubleHeatSinkPrototype", 6),
+        (LOC_RT, "ISPrototypeImprovedJumpJet", 2),
+    ]);
+    let mut unit = parse_admitting(&design, 0, 0, &[Item::MekBPrototypes]).unwrap();
+    assert_eq!((unit.active_heat_sinks, unit.sink_cooling()), (8, 12));
+    unit.x6_mut().sinks_off = 8;
+    assert_eq!(unit.sink_cooling(), 4);
+    let board = Board::new_flat(12, 12);
+    for (slot, cooling) in [(1, 2), (0, 2), (5, 0)] {
+        apply_single_crit(&board, &mut unit, LOC_LT, slot, false, &mut Rng::new(1));
+        assert_eq!(unit.sink_cooling(), cooling);
+    }
+    assert_eq!((unit.jump_heat(1), unit.jump_heat(4)), (6, 8));
+    assert_eq!(unit.working_jets(LOC_RT), 2);
+}
+
+#[test]
+fn mek_b_tools_lose_their_swing_with_the_mount() {
+    use crate::unit_file::{parse_admitting, Item};
+    let board = Board::new_flat(12, 12);
+    let mut target = Mech::from_template(1, 1, 0);
+    target.pos = Coord::new(4, 3);
+    for (name, slots, points, modifier) in [
+        ("Chainsaw", 5, 5, 0), ("MiningDrill", 4, 4, -1), ("Spot Welder", 1, 5, -1),
+        ("IS Flail", 4, 9, 0), ("Chain Whip", 2, 3, -2), ("Backhoe", 6, 6, 1),
+        ("IS Wrecking Ball", 5, 8, 1), ("Dual Saw", 7, 7, 0), ("Combine", 4, 3, -2),
+        ("Heavy-Duty Pile Driver", 8, 10, 2), ("Rock Cutter", 5, 5, 1),
+    ] {
+        let source = text(&[], &[(LOC_RA, name, slots)]);
+        let mut unit = parse_admitting(&source, 0, 0, &[Item::MekBTools]).unwrap();
+        unit.pos = Coord::new(4, 4);
+        unit.facing = 0;
+        unit.piloting = 5;
+        unit.arm_has_lower[1] = true;
+        let swing = |a: &Mech| melee_to_hit(&board, a, &target, 1, 0);
+        assert_eq!(unit.melee_damage(1), points, "{name}");
+        assert_eq!(swing(&unit), Some(5 + modifier), "{name}");
+        unit.arm_fired_this_turn[1] = true;
+        assert_eq!(swing(&unit), None);
+        unit.arm_fired_this_turn[1] = false;
+        apply_single_crit(&board, &mut unit, LOC_RA, 2, false, &mut Rng::new(2));
+        assert_eq!(swing(&unit), None);
+    }
+}
+
+#[test]
+fn mek_b_movement_matches_release_units() {
+    use crate::unit_file::{parse_admitting, Item, ADMITTED};
+    let root = std::path::PathBuf::from(std::env::var("BOT_TEST_MEKS").unwrap());
+    let mut items = ADMITTED.to_vec();
+    items.extend([Item::MekBPrototypes, Item::MekBPrimitivePpc, Item::MekBMovement]);
+    let read = |name| {
+        let source = std::fs::read_to_string(root.join(name)).unwrap();
+        parse_admitting(&source, 0, 0, &items).unwrap()
+    };
+    let board = Board::new_flat(12, 12);
+    for (name, singles, capacity, jump) in [
+        ("XTRs/Succession Wars/Super Griffin GRF-2N-X.mtf", 10, 20, 6),
+        ("XTRs/Succession Wars/Marauder MAD-4X.mtf", 12, 24, 0),
+    ] {
+        let mut m = read(name);
+        assert_eq!((m.active_heat_sinks, m.sink_cooling(), m.effective_jump_mp()), (singles, capacity, jump));
+        let (loc, slot) = (0..8).find_map(|loc| m.crits[loc].iter()
+            .position(|s| matches!(s, CritSlot::PrototypeSink(_))).map(|slot| (loc, slot))).unwrap();
+        apply_single_crit(&board, &mut m, loc, slot, false, &mut Rng::new(1));
+        assert_eq!(m.sink_cooling(), capacity - 2);
+    }
+    let mut tracked = read("3145/NTNU RS/NTNU/Brahma BRM-6T.mtf");
+    assert_eq!(tracked.effective_walk_mp(), 5);
+    tracked.x6_mut().tracked = true;
+    let track = tracked.crits[LOC_LL].iter().position(|&c| c == CritSlot::Track).unwrap();
+    apply_single_crit(&board, &mut tracked, LOC_LL, track, false, &mut Rng::new(1));
+    assert_eq!(tracked.effective_walk_mp(), 2);
+    let mut quad = read("3085u/Cutting Edge/Thunder Fox TFT-C3.mtf");
+    assert_eq!((quad.effective_jump_mp(), quad.jump_heat(4)), (4, 0));
+    let slot = quad.crits[LOC_LL].iter().position(|&c| c == CritSlot::JumpBooster).unwrap();
+    apply_single_crit(&board, &mut quad, LOC_LL, slot, false, &mut Rng::new(1));
+    assert_eq!(quad.effective_jump_mp(), 0);
+    let griffin = read("XTRs/Primitives IV/Griffin GRF-1A.mtf");
+    assert_eq!((griffin.effective_jump_mp(), griffin.jump_heat(1), griffin.jump_heat(4)), (3, 3, 4));
+    assert_eq!(griffin.x6().prototype_jets, 1);
+}
+
+#[test]
+fn mek_b_saw_in_woods_is_a_physical_turn_even_without_a_target() {
+    use crate::unit_file::{parse_admitting, Item};
+    let mut board = Board::new_flat(12, 12);
+    let source = text(&[], &[(LOC_RA, "Chainsaw", 5)]);
+    let mut unit = parse_admitting(&source, 0, 0, &[Item::MekBTools]).unwrap();
+    unit.pos = Coord::new(4, 4);
+    unit.facing = 0;
+    let offered = |board: &Board, m| crate::phase_history::physical_turn_eligible(board, &[m], 0);
+    assert!(!offered(&board, unit));
+    board.get_mut(unit.pos.neighbor(4)).woods = 1;
+    assert!(!offered(&board, unit));
+    board.get_mut(unit.pos.neighbor(2)).woods = 1;
+    assert!(offered(&board, unit));
+    unit.arm_fired_this_turn[1] = true;
+    board.get_mut(unit.pos).woods = 1;
+    assert!(offered(&board, unit));
+    apply_single_crit(&board, &mut unit, LOC_RA, 2, false, &mut Rng::new(1));
+    assert!(!offered(&board, unit));
+}
+
 /// Every design the import accepts, by path.
 pub(crate) fn played() -> Vec<(String, Mech)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<(String, Mech)>) {
@@ -91,7 +302,7 @@ fn every_weapon_of_every_played_design_has_all_its_slots() {
     for (file, m) in played() {
         for w in 0..m.num_weapons as usize {
             let slots = m.crits.iter().flatten().filter(|&&c| c == CritSlot::Weapon(w as u8)).count();
-            if slots != m.weapons[w].wtype.spec().crit_slots as usize {
+            if slots != m.slot_width(m.weapons[w].wtype.spec().crit_slots) as usize {
                 wrong.push(format!("{file}: {:?} has {slots}", m.weapons[w].wtype));
             }
         }
@@ -109,7 +320,7 @@ fn print_units() {
         let crits: Vec<Vec<String>> = (0..8).map(|l| m.crits[l][..m.crit_counts[l] as usize].iter().map(|c| format!("{c:?}")).collect()).collect();
         let ws: Vec<_> = m.weapons[..m.num_weapons as usize].iter().map(|w| {
             let s = w.wtype.spec();
-            (format!("{:?}", w.wtype), w.loc, w.loc2.map_or(-1, i32::from), w.rear_mounted as u8, s.heat, s.damage, s.cluster_rack,
+            (format!("{:?}", w.wtype), w.loc, w.loc2.map_or(-1, |l|i32::from(l.get())), w.rear_mounted as u8, s.heat, s.damage, s.cluster_rack,
              w.has_artemis_iv as u8, s.uses_ammo as u8)
         }).collect();
         let ws: Vec<String> = ws.iter().map(|w| format!("[{:?},{},{},{},{},{},{},{},{}]", w.0, w.1, w.2, w.3, w.4, w.5, w.6, w.7, w.8)).collect();
@@ -173,8 +384,21 @@ fn print_target_numbers() {
         }
         refresh_pods(&b, &mut ms);
         for w in 0..ms[0].num_weapons as usize {
-            let loads = ms[0].weapons[w].wtype.loads().len();
-            ms[0].set_load(w, digit('k', 1).unwrap_or(0) as usize % loads.max(1));
+            let load_count = ms[0].weapons[w].wtype.loads().len();
+            if let Some(loads) = f.get(6) {
+                let loc = ms[0].weapons[w].loc as usize;
+                let slot = ms[0].crits[loc].iter().position(|&c| c == CritSlot::Weapon(w as u8)).unwrap();
+                let key = format!("{loc}:{slot}");
+                let index = loads.split(',').filter_map(|entry| entry.split_once('='))
+                    .find(|(mount, _)| *mount == key)
+                    .map_or(0, |(_, index)| index.parse().unwrap());
+                if load_count > 0 {
+                    assert!(index < load_count, "{case}: invalid load for {key}");
+                    ms[0].set_load(w, index);
+                }
+            } else {
+                ms[0].set_load(w, digit('k', 1).unwrap_or(0) as usize % load_count.max(1));
+            }
         }
         if ms.len() > 2 {
             let jam = |k: usize| u8::from(is_under_enemy_ecm(&b, &ms, 0, ms[k].pos));
@@ -209,7 +433,7 @@ mod split {
             ("3060u/Blitzkrieg BTZ-3F.mtf", UAC20, vec![(LOC_CT, LOC_LT)]),
         ] {
             let m = load(file, 0, 0);
-            let got: Vec<_> = of(&m, t).iter().map(|&w| (m.weapons[w].loc as usize, m.weapons[w].loc2.unwrap() as usize)).collect();
+            let got: Vec<_> = of(&m, t).iter().map(|&w| (m.weapons[w].loc as usize, m.weapons[w].second_loc().unwrap())).collect();
             assert_eq!(got, places, "{file}");
             for w in of(&m, t) {
                 let slots = m.crits.iter().flatten().filter(|&&c| c == CritSlot::Weapon(w as u8)).count();
@@ -228,7 +452,7 @@ mod split {
     // Core p.60: no side arc. Core p.76: the arm has fired. Core pp.97-98: hits on the arm count.
     #[test]
     fn a_split_weapon_fires_from_the_torso_and_uses_the_arm() {
-        let board = Board::new_flat(16, 17);
+        let mut board = Board::new_flat(16, 17);
         let mut a = load("3050U/King Crab KGC-000.mtf", 0, 0);
         let mut b = load("3050U/King Crab KGC-000.mtf", 1, 1);
         (a.pos, b.pos) = (Coord::new(7, 8), Coord::new(7, 6));
@@ -249,7 +473,7 @@ mod split {
         let mut d = WeaponDeclaration::hold(0);
         (d.target_idx, d.weapon_mask) = (1, 1 << left);
         let mut ms = [a, b];
-        resolve_weapon_phase(&board, &mut ms, &[d], &mut Rng::new(3));
+        resolve_weapon_phase(&mut board, &mut ms, &[d], &mut Rng::new(3));
         assert_eq!(ms[0].arm_fired_this_turn, [true, false]);
         assert_eq!(ms[0].ammo_for(AC20), a.ammo_for(AC20) - 1);
     }
@@ -301,17 +525,25 @@ mod inert {
             read(&head, &put).unwrap();
         }
         for head in [
-            ("structure", "IS Industrial"), ("Config", "LAM"), ("Config", "Tripod"), ("Config", "QuadVee"), ("heat sinks", "10 Laser"),
-            ("cockpit", "Interface Cockpit"), ("cockpit", "Primitive Industrial Cockpit"), ("engine", "275 I.C.E. Engine"),
-            ("mass", "105"), ("armor", "Patchwork"),
+            ("structure", "IS Industrial"), ("heat sinks", "10 Laser"), ("cockpit", "Primitive Industrial Cockpit"),
+            ("engine", "275 I.C.E. Engine"), ("mass", "105"),
+        ] {
+            assert!(read(&[head], &[]).is_ok(), "{head:?}");
+        }
+        for head in [
+            ("Config", "LAM"), ("Config", "Tripod"), ("Config", "QuadVee"), ("cockpit", "Interface Cockpit"), ("armor", "Patchwork"),
         ] {
             assert!(read(&[head], &[]).is_err(), "{head:?}");
         }
         for (name, n) in [
-            ("ISArrowIV", 12), ("Mek Taser", 3), ("NovaCEWS", 1), ("ISDoubleHeatSinkPrototype", 3), ("ISRISCLaserPulseModule", 1),
-            ("Chainsaw", 5), ("CLImprovedLargeLaser", 1), ("CLMekMortar8", 3), ("ISVehicleFlamer", 1), ("ISLightBlazer", 2),
-            ("CLWERPPC", 3), ("ISElectronicWarfareEquipment", 4), ("ISHVAC10", 6), ("CLiATM12", 5), ("Zz Unknown Device", 1),
-            ("Primitive Prototype PPC", 3), ("BeagleActiveProbePrototype", 3), ("ISAMSAmmo (ARMORED)", 1),
+            ("Mek Taser", 3), ("NovaCEWS", 1), ("ISDoubleHeatSinkPrototype", 3), ("Chainsaw", 5), ("ISVehicleFlamer", 1),
+            ("CLWERPPC", 3), ("ISElectronicWarfareEquipment", 4), ("ISHVAC10", 6), ("CLiATM12", 5), ("Primitive Prototype PPC", 3),
+        ] {
+            assert!(read(&[], &[(LOC_RT, name, n)]).is_ok(), "{name}");
+        }
+        for (name, n) in [
+            ("ISArrowIV", 12), ("ISRISCLaserPulseModule", 1), ("CLImprovedLargeLaser", 1), ("CLMekMortar8", 3), ("ISLightBlazer", 2),
+            ("Zz Unknown Device", 1), ("BeagleActiveProbePrototype", 3), ("ISAMSAmmo (ARMORED)", 1),
         ] {
             assert!(read(&[], &[(LOC_RT, name, n)]).is_err(), "{name}");
         }
@@ -385,7 +617,7 @@ pub(crate) fn plain() -> Mech {
 }
 
 /// What the cluster roll of weapon `w` of unit 0 is modified by, read from the damage of many volleys at unit 1.
-pub(crate) fn cluster_mod_of(board: &Board, ms: &[Mech], w: usize) -> i32 {
+pub(crate) fn cluster_mod_of(board: &mut Board, ms: &[Mech], w: usize) -> i32 {
     let mut fits: Vec<i32> = (-3..=4).collect();
     let mut hits = 0;
     let mut d = WeaponDeclaration::hold(0);
@@ -428,28 +660,28 @@ mod artemis {
 
     #[test]
     fn bonus_and_ecm() {
-        let (b, ms) = duel(lrm10(1, CAPABLE), plain(), 14);
-        assert_eq!(cluster_mod_of(&b, &ms, 0), 2);
+        let (mut b, ms) = duel(lrm10(1, CAPABLE), plain(), 14);
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), 2);
         for (y, want) in [(28 - 7, 2), (28 - 6, 0), (28 - 8, 0), (28 - 14, 0), (28, 0)] {
             let mut ms = ms.clone();
             jammer(&mut ms, 6, y);
-            assert_eq!(cluster_mod_of(&b, &ms, 0), want, "suite at row {y}");
+            assert_eq!(cluster_mod_of(&mut b, &ms, 0), want, "suite at row {y}");
             ms[2].team = 0;
-            assert_eq!(cluster_mod_of(&b, &ms, 0), 2, "friendly suite at row {y}");
+            assert_eq!(cluster_mod_of(&mut b, &ms, 0), 2, "friendly suite at row {y}");
         }
     }
 
     #[test]
     fn needs_the_system_its_missiles_and_sight() {
         for gun in [lrm10(1, "IS Ammo LRM-10"), lrm10(0, CAPABLE)] {
-            let (b, ms) = duel(gun, plain(), 14);
-            assert_eq!(cluster_mod_of(&b, &ms, 0), 0);
+            let (mut b, ms) = duel(gun, plain(), 14);
+            assert_eq!(cluster_mod_of(&mut b, &ms, 0), 0);
         }
         // The system lost to a critical hit; the launcher still fires.
-        let (b, mut ms) = duel(lrm10(1, CAPABLE), plain(), 14);
+        let (mut b, mut ms) = duel(lrm10(1, CAPABLE), plain(), 14);
         live_spent_crit(&b, &mut ms[0], LOC_RT, 2);
         assert!(ms[0].weapon_ready(0));
-        assert_eq!(cluster_mod_of(&b, &ms, 0), 0);
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), 0);
         // Indirect fire over a ridge.
         let (mut b, mut ms) = duel(lrm10(1, CAPABLE), plain(), 14);
         for x in 0..13 {
@@ -466,7 +698,7 @@ mod artemis {
             let mut dice = Rng::new(seed);
             let (_, roll) = (dice.roll_2d6(), i32::from(dice.roll_2d6()));
             let mut after = ms.clone();
-            resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+            resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
             let dealt = after[0].total_damage_dealt;
             assert!(dealt == 0 || dealt == u32::from(cluster_hits(10, roll)), "seed {seed}");
         }
@@ -476,8 +708,8 @@ mod artemis {
     fn each_system_serves_its_own_launcher() {
         let m = read(&[], &[(LOC_RT, "LRM 10", 4), (LOC_RT, "ISArtemisIV", 1), (LOC_LT, CAPABLE, 1)]).unwrap();
         assert_eq!((m.num_weapons, m.weapons[0].guided(), m.weapons[1].guided()), (2, true, false));
-        let (b, ms) = duel(m, plain(), 14);
-        assert_eq!((cluster_mod_of(&b, &ms, 0), cluster_mod_of(&b, &ms, 1)), (2, 0));
+        let (mut b, ms) = duel(m, plain(), 14);
+        assert_eq!((cluster_mod_of(&mut b, &ms, 0), cluster_mod_of(&mut b, &ms, 1)), (2, 0));
         // The system is listed before its launcher.
         let m = read(&[], &[(LOC_RT, "ISArtemisIV", 1), (LOC_RT, "LRM 10", 2), (LOC_LT, CAPABLE, 1)]).unwrap();
         assert!(m.weapons[0].guided());
@@ -572,7 +804,7 @@ mod ecm {
     #[test]
     fn refused() {
         read(&[], &[(LOC_RT, "ISAngelECMSuite", 2)]).unwrap();
-        for (name, n) in [("NovaCEWS", 1), (SUITE, 4), ("WatchdogECMSuite", 4)] {
+        for (name, n) in [(SUITE, 4), ("WatchdogECMSuite", 4)] {
             assert!(read(&[], &[(LOC_RT, name, n)]).is_err(), "{name}");
         }
     }
@@ -765,7 +997,7 @@ mod table {
             let mut hits = 0;
             for seed in 0..40 {
                 let mut after = ms.clone();
-                resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+                resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
                 assert!([0, damage].contains(&after[0].total_damage_dealt), "{dist} {wet}");
                 hits += after[0].total_damage_dealt;
             }
@@ -776,8 +1008,8 @@ mod table {
     #[test]
     fn mrm40_cluster() {
         assert_eq!((cluster_hits(40, 7 - 1), cluster_hits(40, 3 - 1)), (24, 12));
-        let (b, ms) = duel(armed("MRM 40", 7), plain(), 5);
-        assert_eq!(cluster_mod_of(&b, &ms, 0), -1);
+        let (mut b, ms) = duel(armed("MRM 40", 7), plain(), 5);
+        assert_eq!(cluster_mod_of(&mut b, &ms, 0), -1);
     }
 }
 
@@ -905,7 +1137,7 @@ mod computer {
             a.add_weapon(ERMediumLaser, LOC_RT, false).unwrap();
         }
         a.gunnery = 1;
-        let (b, mut ms) = duel(a, plain(), 4);
+        let (mut b, mut ms) = duel(a, plain(), 4);
         ms[1].armor[LOC_CT] = 0;
         ms[1].internal[LOC_CT] = 8;
         let d = crate::bot::choose_weapon_declaration(&b, &ms, 0);
@@ -919,7 +1151,7 @@ mod computer {
         for seed in 0..400 {
             for (k, d) in [d, aimed].iter().enumerate() {
                 let mut after = ms.clone();
-                resolve_weapon_phase(&b, &mut after, &[*d], &mut Rng::new(seed));
+                resolve_weapon_phase(&mut b, &mut after, &[*d], &mut Rng::new(seed));
                 kills[k] += u32::from(!after[1].alive);
             }
         }
@@ -933,7 +1165,7 @@ mod computer {
     // MegaMek allows an aim at a location that is gone; the damage goes inward. The bots do not aim there.
     #[test]
     fn a_destroyed_location_can_be_aimed_at_but_not_by_a_bot() {
-        let (b, ms) = pair(ERMediumLaser, 5);
+        let (mut b, ms) = pair(ERMediumLaser, 5);
         for (loc, inward) in [(LOC_LA, LOC_LT), (LOC_RA, LOC_RT), (LOC_LL, LOC_LT), (LOC_RL, LOC_RT), (LOC_LT, LOC_CT), (LOC_RT, LOC_CT)] {
             let mut ms = ms.clone();
             destroy_location(&mut ms[1], loc);
@@ -946,7 +1178,7 @@ mod computer {
             let (mut hits, mut there) = (0, 0);
             for seed in 0..300 {
                 let mut after = ms.clone();
-                resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+                resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
                 hits += u32::from(after[0].total_damage_dealt > 0);
                 there += u32::from(after[1].armor[inward] < ms[1].armor[inward]);
             }
@@ -981,7 +1213,7 @@ mod computer {
                 d.aim[0] = aim;
                 for seed in 0..150 {
                     let mut after = ms.clone();
-                    resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+                    resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
                     if after[1].prone {
                         continue; // a flooded leg, and the damage of the fall
                     }
@@ -1051,14 +1283,14 @@ mod computer {
 
     #[test]
     fn hits_go_where_the_shot_is_aimed() {
-        let (b, mut ms) = pair(ERMediumLaser, 3);
+        let (mut b, mut ms) = pair(ERMediumLaser, 3);
         ms[0].gunnery = 0;
         let mut d = WeaponDeclaration::hold(0);
         (d.target_idx, d.weapon_mask, d.aim[0]) = (1, 1, LOC_LL as u8);
         let (mut hits, mut leg) = (0, 0);
         for seed in 0..600 {
             let mut after = ms.clone();
-            resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+            resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
             hits += u32::from(after[0].total_damage_dealt > 0);
             leg += u32::from(after[1].armor[LOC_LL] < ms[1].armor[LOC_LL]);
         }
@@ -1085,14 +1317,14 @@ fn a_blinded_piloting_pod_pilots_worse() {
         assert_eq!(psr_forecast_at(&b, &ms, &there), 3);
     }
     // The suite's carrier leaves: the mark goes with the move.
-    let (b, mut ms) = duel(a, e, 6);
+    let (mut b, mut ms) = duel(a, e, 6);
     let mut moves = vec![];
     ms[1].facing = 0;
     crate::movement::with_scratch(|sc| crate::movement::enumerate_moves(&b, &ms, 1, sc, &mut moves));
     let away = *moves.iter().find(|m| m.dest.distance(ms[0].pos) == 7 && !m.end_prone && !m.attempt_stand).unwrap();
     refresh_pods(&b, &mut ms);
     assert!(ms[0].pod_blind);
-    crate::combat::apply_move(&b, &mut ms, 1, away, &mut Rng::new(1));
+    crate::combat::apply_move(&mut b, &mut ms, 1, away, &mut Rng::new(1));
     assert!(!ms[0].pod_blind);
 }
 
@@ -1165,14 +1397,14 @@ mod long_range_missiles {
 
     #[test]
     fn a_streak_volley_hits_whole_or_costs_nothing() {
-        let (b, ms) = duel(streak(LOC_LL), plain(), 7);
+        let (mut b, ms) = duel(streak(LOC_LL), plain(), 7);
         let mut d = WeaponDeclaration::hold(0);
         (d.target_idx, d.weapon_mask) = (1, 1);
         let mut seen = [0; 2];
         for seed in 0..100 {
             let mut after = ms.clone();
             after[1].armor = [60; 11];
-            resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+            resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
             let hit = after[0].total_damage_dealt > 0;
             seen[usize::from(hit)] += 1;
             let cost = (after[0].total_damage_dealt, after[0].weapon_heat_this_turn, after[0].ammo_for(ClanStreakLRM10));
@@ -1187,7 +1419,7 @@ mod long_range_missiles {
     // Core p.206: an engaged Streak salvo takes the 7 row.
     #[test]
     fn a_streak_volley_met_by_an_ams() {
-        let (b, mut ms) = duel(streak(LOC_RT), plain(), 7);
+        let (mut b, mut ms) = duel(streak(LOC_RT), plain(), 7);
         assert!(ms[1].add_ams(LOC_CT, false));
         ms[1].ams_ammo = 12;
         let mut d = WeaponDeclaration::hold(0);
@@ -1195,7 +1427,7 @@ mod long_range_missiles {
         for seed in 0..60 {
             let mut after = ms.clone();
             after[1].armor = [60; 11];
-            resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+            resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
             assert!([0, u32::from(cluster_hits(10, 7))].contains(&after[0].total_damage_dealt));
         }
     }
@@ -1204,8 +1436,8 @@ mod long_range_missiles {
     fn artemis() {
         for (name, bin) in [("Extended LRM 10", "IS Ammo Extended LRM-10 Artemis-capable"), ("Enhanced LRM 10", "ISEnhancedLRM10 Ammo Artemis-capable")] {
             let gun = read(&[], &[(LOC_RT, name, 4), (LOC_RT, "ISArtemisIV", 1), (LOC_LT, bin, 1)]).unwrap();
-            let (b, ms) = duel(gun, plain(), 12);
-            assert_eq!(cluster_mod_of(&b, &ms, 0), 2, "{name}");
+            let (mut b, ms) = duel(gun, plain(), 12);
+            assert_eq!(cluster_mod_of(&mut b, &ms, 0), 2, "{name}");
         }
         assert!(read(&[], &[(LOC_RT, "CLStreakLRM10", 2), (LOC_RT, "CLArtemisIV", 1), (LOC_LT, "Clan Streak LRM 10 Ammo", 1)]).is_err());
     }
@@ -1534,13 +1766,13 @@ mod improved_jets {
     #[test]
     fn a_jump_costs_it() {
         for (improved, want) in [(false, 8), (true, 4)] {
-            let (b, ms) = duel(jumper(improved, "8"), plain(), 20);
+            let (mut b, ms) = duel(jumper(improved, "8"), plain(), 20);
             let mut menu = vec![];
             crate::movement::with_scratch(|sc| crate::movement::enumerate_moves(&b, &ms, 0, sc, &mut menu));
             let far = *menu.iter().find(|m| m.mode == MoveMode::Jump && m.hexes_moved == 8).expect("8 hexes");
             assert_eq!(far.heat, want);
             let mut after = ms.clone();
-            crate::combat::apply_move(&b, &mut after, 0, far, &mut Rng::new(1));
+            crate::combat::apply_move(&mut b, &mut after, 0, far, &mut Rng::new(1));
             assert_eq!(after[0].movement_heat, want);
         }
     }
@@ -1656,7 +1888,7 @@ mod lbx {
     // One hit of 10, or the cluster table's number of one-point hits, each with a location of its own.
     #[test]
     fn both_loads_are_resolved() {
-        let (b, ms) = duel(armed(1, &[SLUGS, CLUSTER]), plain(), 5);
+        let (mut b, ms) = duel(armed(1, &[SLUGS, CLUSTER]), plain(), 5);
         let mut d = WeaponDeclaration::hold(0);
         (d.target_idx, d.weapon_mask) = (1, 1);
         for cluster in [false, true] {
@@ -1668,7 +1900,7 @@ mod lbx {
                 let (hit, roll) = (i32::from(dice.roll_2d6()) >= need, i32::from(dice.roll_2d6()));
                 let mut after = ms.clone();
                 after[1].armor = [60; 11];
-                resolve_weapon_phase(&b, &mut after, &[d], &mut Rng::new(seed));
+                resolve_weapon_phase(&mut b, &mut after, &[d], &mut Rng::new(seed));
                 let want = if !hit { 0 } else if cluster { u32::from(cluster_hits(10, roll)) } else { 10 };
                 assert_eq!(after[0].total_damage_dealt, want, "cluster {cluster} seed {seed}");
                 let places = after[1].armor.iter().filter(|&&a| a < 60).count();
@@ -1804,7 +2036,7 @@ mod lbx {
                     let mut a = read(&[], &[(LOC_RT, &names[0], slots), (LOC_LT, &names[1], 1), (LOC_LT, &names[2], 1), (LOC_RA, "Medium Laser", 1), (LOC_LA, "Medium Laser", 1)]).unwrap();
                     a.gunnery = need + u8::from(computer);
                     a.has_targeting_computer = computer;
-                    let (b, mut ms) = duel(a, *t, 3);
+                    let (mut b, mut ms) = duel(a, *t, 3);
                     ms[1].facing = [3, 3, 2, 4][seed as usize % 4];
                     let arc = crate::los::combat_arc(&b, &ms[0], &ms[1]);
                     let w = (0..3).find(|&w| ms[0].weapons[w].wtype.loads().len() > 1).unwrap();
@@ -1818,7 +2050,7 @@ mod lbx {
                             let o = crate::loads::other_loads(&ms[0], &ms[1], arc);
                             crate::loads::better_load(&ms[0], &o, w, |a| weapon_to_hit(&b, a, &ms[1], w, 0, false).map(|(tn, c)| (tn, c, false))).2
                         };
-                        resolve_weapon_phase(&b, &mut ms, &[d], &mut dice);
+                        resolve_weapon_phase(&mut b, &mut ms, &[d], &mut dice);
                         end_attack_phase(&mut ms);
                         for m in ms.iter_mut() { (m.heat, m.weapon_heat_this_turn) = (0, 0); }
                         resolve_end_phase(&b, &mut ms, &mut dice);
@@ -1854,14 +2086,14 @@ mod lbx {
                     a.add_weapon(kind, LOC_RT, false).unwrap();
                     a.add_ammo(kind, LOC_LL, 1);
                     a.gunnery = 4 + load as u8;
-                    let (b, mut ms) = duel(a, *t, 3);
+                    let (mut b, mut ms) = duel(a, *t, 3);
                     let mut d = WeaponDeclaration::hold(0);
                     (d.target_idx, d.weapon_mask) = (1, 1);
                     let mut dice = Rng::new(seed * 1000 + k as u64);
                     let mut n = 0;
                     while ms[1].alive && n < 400 {
                         ms[0].ammo[0].shots = 9;
-                        resolve_weapon_phase(&b, &mut ms, &[d], &mut dice);
+                        resolve_weapon_phase(&mut b, &mut ms, &[d], &mut dice);
                         end_attack_phase(&mut ms);
                         for m in ms.iter_mut() { (m.heat, m.weapon_heat_this_turn) = (0, 0); }
                         resolve_end_phase(&b, &mut ms, &mut dice);
@@ -2001,7 +2233,7 @@ mod boosters {
 
     #[test]
     fn charges_with_a_booster() {
-        let b = Board::new_flat(41, 41);
+        let mut b = Board::new_flat(41, 41);
         let mut ms = pair(WITH_MASC);
         (ms[1].pos, ms[1].moved_this_turn) = (Coord::new(20, 10), true);
         let hexes = |v: Vec<MoveCandidate>| v.iter().filter(|c| c.run_path.attack().is_some()).map(|c| (c.hexes_moved, c.boost)).max();
@@ -2009,16 +2241,16 @@ mod boosters {
         let go = menu(&b, &ms).into_iter().find(|c| c.run_path.attack().is_some() && c.hexes_moved == 10).unwrap();
         for ok in [true, false] {
             let mut after = ms;
-            apply_move(&b, &mut after, 0, go, &mut dice(|r| (r.roll_2d6() >= 3) == ok));
+            apply_move(&mut b, &mut after, 0, go, &mut dice(|r| (r.roll_2d6() >= 3) == ok));
             assert_eq!((after[0].charge.is_some(), after[0].run_only, after[0].moved_this_turn), (ok, !ok, ok));
         }
         // After a failure the plain run may still end in a charge.
         ms[1].pos = Coord::new(20, 13);
         let go = menu(&b, &ms).into_iter().find(|c| c.boost == MASC).unwrap();
         let (mut order, mut r) = (vec![0], dice(|r| r.roll_2d6() < 3));
-        apply_move(&b, &mut ms, 0, go, &mut r);
+        apply_move(&mut b, &mut ms, 0, go, &mut r);
         let charge = menu(&b, &ms).into_iter().find(|c| c.run_path.attack().is_some()).unwrap();
-        assert!(ms[0].run_only && crate::phase_history::apply_cd_move(&b, &mut ms, &mut order, 0, charge, &mut r).unwrap().is_some() && order.is_empty());
+        assert!(ms[0].run_only && crate::phase_history::apply_cd_move(&mut b, &mut ms, &mut order, 0, charge, &mut r).unwrap().is_some() && order.is_empty());
     }
 
     // Core p.180: a turn without use takes one off the count.
@@ -2035,11 +2267,11 @@ mod boosters {
         assert_eq!((m.boosters[1].target(), m.boosters[0].used), (3, false));
         assert!((m.boosters[1].failure_chance() - 1.0 / 36.0).abs() < 1e-6);
         // In a game: the count goes on from one round to the next.
-        let b = Board::new_flat(41, 41);
+        let mut b = Board::new_flat(41, 41);
         let mut ms = pair(WITH_MASC);
         for n in 1..=3 {
             let c = ahead(&menu(&b, &ms), 9, MASC);
-            apply_move(&b, &mut ms, 0, c, &mut dice(|r| r.roll_2d6() == 12));
+            apply_move(&mut b, &mut ms, 0, c, &mut dice(|r| r.roll_2d6() == 12));
             assert_eq!((ms[0].hexes_moved, ms[0].move_mode, ms[0].movement_heat, ms[0].used_minimum_movement), (9, MoveMode::Run, 2, false));
             resolve_end_phase(&b, &mut ms, &mut Rng::new(n));
             begin_round(&mut ms);
@@ -2052,19 +2284,19 @@ mod boosters {
     // The unit has not moved, keeps its turn and runs with what it has left; the damage comes at the end of the movement.
     #[test]
     fn a_failure_costs_the_bonus_and_comes_due_at_the_end() {
-        let b = Board::new_flat(41, 41);
+        let mut b = Board::new_flat(41, 41);
         // MASC fails with two critical hits, the supercharger works: 10 MP are left.
         let mut ms = pair(WITH_BOTH);
         let c = ahead(&menu(&b, &ms), 13, BOTH);
         let mut r = dice(|r| r.roll_2d6() < 3 && r.roll_2d6() >= 3 && r.roll_2d6() == 10);
-        apply_move(&b, &mut ms, 0, c, &mut r);
+        apply_move(&mut b, &mut ms, 0, c, &mut r);
         assert_eq!((ms[0].pos, ms[0].run_only, ms[0].mid_move(), ms[0].moved_this_turn), (Coord::new(20, 20), true, true, false));
         assert!(ms[0].crit_hit.iter().flatten().all(|h| !h));
         let v = menu(&b, &ms);
         assert!(v.iter().all(|c| c.boost == 0 && c.mode == MoveMode::Run));
         assert_eq!(reach(&v, 0), (10, 10));
         let c = ahead(&v, 10, 0);
-        apply_move(&b, &mut ms, 0, c, &mut r);
+        apply_move(&mut b, &mut ms, 0, c, &mut r);
         assert_eq!((ms[0].pos.distance(Coord::new(20, 20)), ms[0].hexes_moved, ms[0].mid_move(), ms[0].used_minimum_movement), (10, 10, false, false));
         let hits = |l: usize| ms[0].crit_hit[l].iter().filter(|&&h| h).count();
         assert_eq!((hits(LOC_LL) + hits(LOC_RL), hits(LOC_LL) * hits(LOC_RL)), (2, 0));
@@ -2074,13 +2306,13 @@ mod boosters {
         let mut ms = pair(WITH_BOTH);
         let c = ahead(&menu(&b, &ms), 10, SUPERCHARGER);
         let mut r = dice(|r| r.roll_2d6() < 3 && r.roll_2d6() == 10);
-        apply_move(&b, &mut ms, 0, c, &mut r);
+        apply_move(&mut b, &mut ms, 0, c, &mut r);
         assert!(!ms[0].boosters[1].works && ms[0].crit_hit[LOC_CT].iter().filter(|&&h| h).count() == 1 && ms[0].engine_hits == 0);
         let v = menu(&b, &ms);
         // MASC was not declared and cannot be added now.
         assert_eq!((reach(&v, 0), v.iter().all(|c| c.boost == 0)), ((8, 8), true));
         let stay = v.into_iter().find(|c| c.mp_spent == 0).unwrap();
-        apply_move(&b, &mut ms, 0, stay, &mut r);
+        apply_move(&mut b, &mut ms, 0, stay, &mut r);
         assert_eq!((ms[0].move_mode, ms[0].movement_heat, ms[0].engine_hits, ms[0].alive), (MoveMode::Run, 2, 2, true));
         assert_eq!(ms[0].crit_hit[LOC_CT][..3], [true, true, false]);
 
@@ -2090,16 +2322,16 @@ mod boosters {
         ms[0].crit_hit[LOC_CT][0] = true;
         let c = ahead(&menu(&b, &ms), 13, BOTH);
         let mut r = dice(|r| r.roll_2d6() < 3 && r.roll_2d6() < 3 && r.roll_2d6() < 8 && r.roll_2d6() == 11);
-        apply_move(&b, &mut ms, 0, c, &mut r);
+        apply_move(&mut b, &mut ms, 0, c, &mut r);
         let v = menu(&b, &ms);
         assert_eq!(reach(&v, 0), (8, 8));
-        apply_move(&b, &mut ms, 0, ahead(&v, 8, 0), &mut r);
+        apply_move(&mut b, &mut ms, 0, ahead(&v, 8, 0), &mut r);
         assert!(!ms[0].alive);
     }
 
     #[test]
     fn how_often_what_fails() {
-        let b = Board::new_flat(41, 41);
+        let mut b = Board::new_flat(41, 41);
         let start = pair(WITH_BOTH);
         let c = ahead(&menu(&b, &start), 13, BOTH);
         let (mut masc, mut supercharger, mut both, mut leg) = (0, 0, 0, [0; 4]);
@@ -2108,7 +2340,7 @@ mod boosters {
             let mut ms = start;
             (ms[0].boosters[0].level, ms[0].boosters[1].level) = (2, 1);
             let mut r = Rng::new(n);
-            apply_move(&b, &mut ms, 0, c, &mut r);
+            apply_move(&mut b, &mut ms, 0, c, &mut r);
             let f = ms[0].boosters.map(|x| x.failed);
             assert_eq!(ms[0].run_only, f[0] || f[1]);
             masc += u32::from(f[0]);
@@ -2117,7 +2349,7 @@ mod boosters {
             assert!(!ms[0].pending_con_roll);
             if f == [true, false] {
                 let stay = MoveCandidate { mode: MoveMode::Run, boost: 0, dest: ms[0].pos, hexes_moved: 0, mp_spent: 0, run_path: Default::default(), ..c };
-                apply_move(&b, &mut ms, 0, stay, &mut r);
+                apply_move(&mut b, &mut ms, 0, stay, &mut r);
                 assert!(!ms[0].pending_con_roll, "a fall from the hits settles the MechWarrior's roll at once");
                 // A fall after the hits damages the legs too, so only the slots of a unit that stands are counted.
                 if !ms[0].prone { leg[[LOC_LL, LOC_RL].map(|l| ms[0].crit_hit[l].iter().filter(|&&h| h).count()).iter().sum::<usize>().min(3)] += 1; }
@@ -2165,7 +2397,7 @@ mod boosters {
     // A search can ask for one outcome; it takes no dice, and only the next activation.
     #[test]
     fn an_outcome_can_be_chosen() {
-        let b = Board::new_flat(41, 41);
+        let mut b = Board::new_flat(41, 41);
         let start = pair(WITH_BOTH);
         let all = boosters::outcomes(&start[0], BOTH);
         assert_eq!(all.iter().map(|x| x.0).collect::<Vec<_>>(), [0, SUPERCHARGER, MASC, BOTH]);
@@ -2175,7 +2407,7 @@ mod boosters {
         for (failed, _) in all {
             let (mut ms, mut r) = (start, Rng::new(5));
             boosters::decide_next(Some(failed));
-            apply_move(&b, &mut ms, 0, c, &mut r);
+            apply_move(&mut b, &mut ms, 0, c, &mut r);
             assert_eq!(ms[0].boosters.map(|x| x.failed), [failed & MASC != 0, failed & SUPERCHARGER != 0]);
             assert_eq!((ms[0].run_only, r.next_u64() == Rng::new(5).next_u64()), (failed != 0, true));
         }
@@ -2235,7 +2467,7 @@ mod boosters {
 // Core pp.44-45, 204. A booster failed as the run was declared: the unit goes on with a run, and only once.
 #[test]
 fn after_a_failed_booster_the_move_is_a_run() {
-    let b = Board::new_flat(17, 17);
+    let mut b = Board::new_flat(17, 17);
     let mut m = read(&[("jump mp", "5")], &[(LOC_LT, "ISMASC", 3), (LOC_LT, "Jump Jet", 3), (LOC_RT, "Jump Jet", 2)]).unwrap();
     let mut e = plain();
     (m.pos, e.id, e.team, e.pos) = (Coord::new(8, 8), 11, 1, Coord::new(8, 2));
@@ -2266,7 +2498,7 @@ fn after_a_failed_booster_the_move_is_a_run() {
     (m.prone, m.run_only) = (false, true);
     let mut ms = [m, e];
     let stay = menu(&ms).into_iter().find(|c| c.mp_spent == 0).unwrap();
-    crate::combat::apply_move(&b, &mut ms, 0, stay, &mut Rng::new(1));
+    crate::combat::apply_move(&mut b, &mut ms, 0, stay, &mut Rng::new(1));
     assert_eq!((ms[0].move_mode, ms[0].movement_heat, ms[0].hexes_moved, ms[0].run_only), (MoveMode::Run, 2, 0, false));
 }
 
@@ -2335,7 +2567,7 @@ fn minimum_movement_onto_the_map() {
     let mut fell = 0;
     for seed in 0..200 {
         let mut ms = [m, friend];
-        crate::combat::apply_move(&b, &mut ms, 0, mv, &mut Rng::new(seed));
+        crate::combat::apply_move(&mut b.clone(), &mut ms, 0, mv, &mut Rng::new(seed));
         let u = &ms[0];
         assert_eq!((u.pos, u.walk_on, u.move_mode, u.movement_heat, u.hexes_moved, u.mid_move()), (Coord::new(8, 0), 0, MoveMode::Run, 2, 1, false));
         assert!(u.used_minimum_movement);
@@ -2352,7 +2584,7 @@ fn minimum_movement_onto_the_map() {
 // Core pp.98, 224; ruling of 23 Dec 2026: a 'Mech whose gyro was destroyed before the game cannot walk on. Its turn to enter ends it.
 #[test]
 fn a_mek_without_a_gyro_does_not_walk_on() {
-    let b = Board::new_flat(16, 17);
+    let mut b = Board::new_flat(16, 17);
     let mut m = read(&[("jump mp", "3")], &[(LOC_LT, "Jump Jet", 3)]).unwrap();
     (m.walk_on, m.pos) = (1, Coord::new(8, 0));
     let mut foe = plain();
@@ -2368,7 +2600,7 @@ fn a_mek_without_a_gyro_does_not_walk_on() {
     let out = list(m);
     assert!(out.len() == 1 && out[0].mode == MoveMode::Stationary, "{} moves", out.len());
     let mut ms = [m, foe];
-    crate::combat::apply_move(&b, &mut ms, 0, out[0], &mut Rng::new(1));
+    crate::combat::apply_move(&mut b, &mut ms, 0, out[0], &mut Rng::new(1));
     assert!(!ms[0].alive && ms[1].alive);
 }
 

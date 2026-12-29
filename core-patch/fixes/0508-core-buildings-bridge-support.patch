@@ -1,0 +1,302 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -205,6 +205,8 @@
+ 2235=<data> (<data>) is displaced into hex <data>.
+ 2236=The wall in hex <data> takes a Destroy Check (needs <data>, rolls <data>): <span class='info'>WALL DESTROYED</span>.
+ 2237=The wall in hex <data> takes a Destroy Check (needs <data>, rolls <data>): the wall holds, and <data> (<data>) does not move.
++2238=The bridge in hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data> for weight): <span class='info'>BRIDGE DESTROYED</span>.
++2239=The bridge in hex <data> takes a Destroy Check (needs <data>, rolls <data> + <data> for weight): the bridge holds.
+ 2240=<data> (<data>) is displaced into hex <data>, violating stacking with <data> (<data>).
+ 2245=<data> attempts to clear a(n) <data> mine in hex <data>:
+ 2246=<data> attempts to clear a(n) <data> mine in hex <data> with mine clearance manipulators:
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -93,6 +93,29 @@ public final class CoreBipedBuildings {
+         return game.getBoard(boardId).getBuildingAt(coords) instanceof BuildingTerrain structure ? structure : null;
+     }
+ 
++    private static int bridgeClass(Game game, Coords coords, int boardId) {
++        if ((coords == null) || !game.hasBoardLocation(coords, boardId) || !game.getBoard(boardId).isGround()) {
++            return 0;
++        }
++        Hex hex = game.getHex(coords, boardId);
++        if ((hex == null) || !hex.containsTerrain(Terrains.BRIDGE)
++              || !(game.getBoard(boardId).getBuildingAt(coords) instanceof BuildingTerrain structure)) {
++            return 0;
++        }
++        int type = structure.getBuildingType().getTypeValue();
++        return (type >= CoreBuildings.LIGHT) && (type <= CoreBuildings.HARDENED) ? type : 0;
++    }
++
++    /** Core pp.53, 131, 135: a bridge deck is a roof for support */
++    public static int bridgeKind(Game game, Entity entity, Coords coords, int elevation) {
++        if (!active(game) || !biped(entity)) {
++            return 0;
++        }
++        int kind = bridgeClass(game, coords, entity.getBoardId());
++        return (kind > 0) && (elevation == game.getHex(coords, entity.getBoardId()).terrainLevel(Terrains.BRIDGE_ELEV))
++              ? kind : 0;
++    }
++
+     /** @return the Core class of the wall (Core p.131), or 0 */
+     public static int wallKind(Game game, Coords coords, int boardId) {
+         if (!active(game)) {
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -376,6 +376,7 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+         // but we want them to go away anyway, as a building with CF 0 cannot stand
+         final int phaseCF = bldg.hasCFIn(coords) ? bldg.getPhaseCF(coords) : 0;
+         final int coreLevels = getGame().getHex(coords, bldg.getBoardId()).terrainLevel(Terrains.BLDG_ELEV);
++        final boolean isBridge = getGame().getHex(coords, bldg.getBoardId()).containsTerrain(Terrains.BRIDGE);
+ 
+         // an objective inside the building is destroyed with it
+         new ObjectiveDestructionHandler(gameManager).destroyObjectivesInCollapsedHex(coords, bldg.getBoardId());
+@@ -548,8 +549,9 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+             getGame().getHex(coords, bldg.getBoardId()).removeTerrain(Terrains.RUBBLE);
+             gameManager.sendChangedHex(coords, bldg.getBoardId());
+         }
+-        // if more than half of the hexes are gone, collapse all (not under Core, p.135)
+-        if ((coreKind == 0) && (bldg.getCollapsedHexCount() > ((double) bldg.getOriginalHexCount() / 2.0))) {
++        // if more than half of the hexes are gone, collapse all (Core pp.135, 137: only a bridge)
++        if (((coreKind == 0) || isBridge)
++              && (bldg.getCollapsedHexCount() > ((double) bldg.getOriginalHexCount() / 2.0))) {
+             for (Enumeration<Coords> coordsEnum = bldg.getCoords(); coordsEnum.hasMoreElements(); ) {
+                 coords = coordsEnum.nextElement();
+                 collapseBuilding(bldg, getGame().getPositionMapMulti(), coords, vPhaseReport);
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -36,6 +36,7 @@ import java.util.LinkedHashSet;
+ import java.util.Set;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.EntryRules;
+ import megamek.common.Hex;
+ import megamek.common.Report;
+@@ -46,6 +47,7 @@ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+ import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.Roll;
+ import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementType;
+@@ -132,6 +134,43 @@ final class EntryResolver {
+         }
+     }
+ 
++    /** Core pp.53, 134-135. @return whether the Core building rules cover this unit on this deck */
++    static boolean bridge(TWGameManager gameManager, Entity mover, Coords destination, int elevation,
++          boolean entering) {
++        Game game = gameManager.getGame();
++        int kind = CoreBipedBuildings.bridgeKind(game, mover, destination, elevation);
++        if (kind == 0) {
++            return false;
++        }
++        int excess = EntryRules.weight(mover) - CoreBuildings.support(kind);
++        if (!entering || (excess <= 0)) {
++            return true;
++        }
++        Roll diceRoll = Compute.rollD6(2);
++        boolean destroyed = diceRoll.getIntValue() + 2 * excess >= CoreBuildings.destroyTarget(kind);
++        Report report = new Report(destroyed ? 2238 : 2239);
++        report.subject = mover.getId();
++        report.indent(2);
++        report.add(destination.getBoardNum(), true);
++        report.add(CoreBuildings.destroyTarget(kind));
++        report.add(diceRoll);
++        report.add(2 * excess);
++        gameManager.getMainPhaseReport().add(report);
++        if (destroyed) {
++            Coords original = mover.getPosition();
++            int originalElevation = mover.getElevation();
++            mover.setPosition(destination);
++            mover.setElevation(elevation);
++            gameManager.collapseCoreHex(game.getBoard(mover).getBuildingAt(destination), destination, kind,
++                  gameManager.getMainPhaseReport());
++            if (destination.equals(mover.getPosition()) && !mover.isProne() && !destination.equals(original)) {
++                mover.setPosition(original);
++                mover.setElevation(originalElevation);
++            }
++        }
++        return true;
++    }
++
+     /** Core pp.134-135 */
+     static void roof(TWGameManager gameManager, Entity mover, Coords destination) {
+         int kind = EntryRules.type(gameManager.getGame(), mover, destination);
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1795,7 +1795,8 @@ class MovePathHandler extends AbstractTWRuleHandler {
+             IBuilding bldg = getGame().getBoard(curBoardId).getBuildingAt(curPos);
+             if (EntryRules.type(getGame(), entity, curPos) > 0) {
+                 EntryResolver.roof(gameManager, entity, curPos);
+-            } else if (bldg != null) {
++            } else if ((bldg != null)
++                  && !EntryResolver.bridge(gameManager, entity, curPos, entity.getElevation(), true)) {
+                 gameManager.checkForCollapse(bldg, curPos, true, gameManager.getMainPhaseReport());
+             }
+ 
+@@ -5165,7 +5166,10 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                     || curElevation == curHex.terrainLevel(Terrains.BRIDGE_ELEV))) {
+                 IBuilding bldg = getGame().getBoard(curBoardId).getBuildingAt(curPos);
+                 if ((bldg != null) && (entity.getElevation() >= 0)
+-                      && (EntryRules.type(getGame(), entity, curPos) == 0)) {
++                      && (EntryRules.type(getGame(), entity, curPos) == 0)
++                      // Tactical Operations climbing keeps the check by construction factor
++                      && (step.isClimbing() || !EntryResolver.bridge(gameManager, entity, curPos, curElevation,
++                            !lastPos.equals(curPos)))) {
+                     boolean wigeFlyingOver = entity.getMovementMode() == EntityMovementMode.WIGE
+                                              && ((curHex.containsTerrain(
+                             Terrains.BLDG_ELEV) && curElevation > curHex.terrainLevel(Terrains.BLDG_ELEV))
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBridgeSupportTest.java
+@@ -0,0 +1,148 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.ArrayDeque;
++import java.util.Deque;
++
++import megamek.common.MMRandom;
++import megamek.common.compute.Compute;
++import megamek.common.enums.MoveStepType;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.53, 131, 134-135: a Medium bridge at Level 2 over Level 0 */
++class CoreBridgeSupportTest {
++
++    private static final String ROAD = "2 \"road:1:9\"";
++    private static final String BRIDGE = "0 \"bridge:2:9;bridge_elev:2;bridge_cf:40\"";
++
++    /** Scripted faces, then 1 to 6 in turn; a constant die never ends the critical hit search of a fall */
++    private static final class ScriptedDice extends MMRandom {
++        private final Deque<Integer> faces = new ArrayDeque<>();
++        private int next;
++
++        @Override
++        public int randomInt(int maxValue) {
++            int face = faces.isEmpty() ? (next++ % 6) + 1 : faces.poll();
++            return Math.min(maxValue, face) - 1;
++        }
++
++        @Override
++        public float randomFloat() {
++            return 0.5f;
++        }
++    }
++
++    private CoreBuildingsHarness harness;
++    private final ScriptedDice dice = new ScriptedDice();
++    private Entity mek;
++    private int before;
++
++    @AfterEach
++    void close() {
++        harness.close();
++    }
++
++    private void walkOn(String rules, String unit, int... faces) {
++        harness = new CoreBuildingsHarness(rules, ROAD, BRIDGE, ROAD, ROAD);
++        mek = harness.unit(unit, 1, 0, 3, 0, 0);
++        mek.setClimbMode(true); // onto the deck, not down under the bridge
++        before = CoreBuildingsHarness.armorAndStructure(mek);
++        Compute.setRNG(dice);
++        for (int face : faces) {
++            dice.faces.add(face);
++        }
++        var path = harness.move(mek, MoveStepType.FORWARDS);
++        assertEquals(1, path.getMpUsed(), "p.53: a paved bridge hex costs 1 MP");
++    }
++
++    private boolean reported(int messageId) {
++        return harness.gameManager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == messageId);
++    }
++
++    private boolean bridgeStands() {
++        return harness.game.getBoard().getHex(CoreBuildingsHarness.hex(2)).containsTerrain(Terrains.BRIDGE);
++    }
++
++    @Test
++    void aMediumMekOnAMediumBridgeMakesNoCheck() {
++        walkOn(OptionsConstants.RULES_CORE, CoreBuildingsHarness.WOLVERINE, 1, 1);
++        assertTrue(bridgeStands(), "p.135: within the support limit, no Destroy Check");
++        assertFalse(reported(2238) || reported(2239), "no check, no report");
++        assertEquals(CoreBuildingsHarness.hex(2), mek.getPosition());
++        assertEquals(2, mek.getElevation(), "on the deck");
++        assertEquals(0, CoreBuildingsHarness.damageTaken(mek, before));
++    }
++
++    @Test
++    void anAssaultMekDestroysTheBridgeAndFalls() {
++        walkOn(OptionsConstants.RULES_CORE, CoreBuildingsHarness.ATLAS, 2, 3);
++        assertFalse(bridgeStands(), "5 + 4 = 9 against 9: the hex is destroyed at once");
++        assertTrue(reported(2238), "the Destroy Check is reported");
++        assertEquals(CoreBuildingsHarness.hex(2), mek.getPosition());
++        assertEquals(0, mek.getElevation(), "at Level 0");
++        assertTrue(mek.isProne());
++        assertEquals(30, CoreBuildingsHarness.damageTaken(mek, before), "a fall of 2 levels, 10 x 3, no collapse damage");
++    }
++
++    @Test
++    void theBridgeHolds() {
++        walkOn(OptionsConstants.RULES_CORE, CoreBuildingsHarness.ATLAS, 1, 3);
++        assertTrue(bridgeStands(), "4 + 4 = 8 against 9: the bridge holds");
++        assertTrue(reported(2239), "the Destroy Check is reported also when the bridge holds");
++        assertEquals(CoreBuildingsHarness.hex(2), mek.getPosition());
++        assertEquals(2, mek.getElevation(), "on the deck");
++        assertFalse(mek.isProne());
++        assertEquals(0, CoreBuildingsHarness.damageTaken(mek, before));
++    }
++
++    @Test
++    void totalWarfareKeepsItsConstructionFactor() {
++        walkOn(OptionsConstants.RULES_TW, CoreBuildingsHarness.WOLVERINE, 1, 1);
++        assertFalse(bridgeStands(), "Total Warfare control: 55 tons on a construction factor of 40 collapses it");
++    }
++
++    @Test
++    void quadMekKeepsItsConstructionFactor() {
++        walkOn(OptionsConstants.RULES_CORE, "Great Turtle GTR-1", 1, 1);
++        assertFalse(bridgeStands(), "Control: the Core building code covers biped Meks only");
++    }
++}

@@ -34,7 +34,7 @@ fn compare(what: &str, b: &Board, ms: &[Mech], keep: impl Fn(&MoveCandidate) -> 
         let points = |m: &Mech| i64::from(m.total_armor()) + m.internal.iter().map(|&x| i64::from(x)).sum::<i64>();
         for s in 0..N {
             let mut all = ms.to_vec();
-            crate::combat::apply_move(b, &mut all, 0, *mv, &mut Rng::new(s));
+            crate::combat::apply_move(&mut b.clone(), &mut all, 0, *mv, &mut Rng::new(s));
             down += u64::from(all[0].prone && !mv.end_prone);
             hits += u64::from(all[0].pilot_hits > 0);
             lost += points(&ms[0]) - points(&all[0]);

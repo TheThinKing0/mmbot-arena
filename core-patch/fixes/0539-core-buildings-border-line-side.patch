@@ -1,0 +1,354 @@
+--- a/megamek/src/megamek/client/AbstractClient.java
++++ b/megamek/src/megamek/client/AbstractClient.java
+@@ -552,6 +552,9 @@ public abstract class AbstractClient implements IClient {
+                     getGame().receiveBoards((Map<Integer, Board>) packet.getObject(0));
+                     break;
+                 case ROUND_UPDATE:
++                    if (getGame() instanceof megamek.common.game.Game tw) {
++                        tw.readBuildingSightSeed(packet);
++                    }
+                     getGame().setCurrentRound(packet.getIntValue(0));
+                     break;
+                 case PHASE_CHANGE:
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -237,6 +237,7 @@ public class Precognition implements Runnable {
+                     getGame().setTurnIndex(c.getIntValue(0), c.getIntValue(1));
+                     break;
+                 case ROUND_UPDATE:
++                    getGame().readBuildingSightSeed(c);
+                     getGame().setRoundCount(c.getIntValue(0));
+                     break;
+                 case SENDING_TURNS:
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -58,6 +58,21 @@ public final class CoreBuildingAttacks {
+         };
+     }
+ 
++    /**
++     * Core p.56: a random side, kept for the turn, of a line to a building along the border of two hexes. It follows
++     * from the arguments, so that the server and every client find the same one.
++     */
++    static boolean isLeftOfBorder(int round, int attackerId, Coords building, int boardId) {
++        long mix = 0;
++        for (int part : new int[] { round, attackerId, boardId, building.getX(), building.getY() }) {
++            mix += part + 0x9E3779B97F4A7C15L;
++            mix = (mix ^ (mix >>> 30)) * 0xBF58476D1CE4E5B9L;
++            mix = (mix ^ (mix >>> 27)) * 0x94D049BB133111EBL;
++            mix ^= mix >>> 31;
++        }
++        return (mix & 1) == 0;
++    }
++
+     /** Core pp.58, 135: the hexes between two Meks inside one building block sight as those of any other building do */
+     static boolean hexesOfOneBuildingBlock(Game game, @Nullable Entity first, @Nullable Entity second, Coords from,
+           Coords to, int boardId) {
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -103,6 +103,7 @@ public class LosEffects {
+         public boolean targetEntity = true;
+         public boolean targetInfantry;
+         public boolean targetIsMek;
++        boolean targetIsCoreStructure;
+         public boolean attackerIsMek;
+         public boolean attOffBoard;
+         public Coords attackPos;
+@@ -751,6 +752,7 @@ public class LosEffects {
+         ai.targetPos = targetPosition;
+         ai.targetEntity = target.getTargetType() == Targetable.TYPE_ENTITY;
+         ai.targetIsMek = target instanceof Mek;
++        ai.targetIsCoreStructure = ai.attackerIsMek && CoreBuildingAttacks.isStructureTarget(game, target);
+         if (ai.targetEntity) {
+             ai.targetId = target.getId();
+         }
+@@ -1505,15 +1507,12 @@ public class LosEffects {
+                 long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
+                 long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
+                 useLeftPath = (left > right) || ((left == right) && (ai.attackerId < ai.targetId));
+-                for (int i = 1; i < in.size() - 2; i += 3) {
+-                    if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
+-                        useLeftPath = false;
+-                    } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
+-                        useLeftPath = true;
+-                    }
+-                }
++                useLeftPath = staysOnBoard(game, ai, in, useLeftPath);
+                 oneRoute = true;
+             }
++        } else if (ai.targetIsCoreStructure) {
++            useLeftPath = staysOnBoard(game, ai, in, CoreBuildingAttacks.isLeftOfBorder(
++                  game.getRoundCount() ^ game.getBuildingSightSeed(), ai.attackerId, ai.targetPos, ai.boardId));
+         }
+         if (useLeftPath) {
+             los.add(totalLeftLos);
+@@ -1560,6 +1559,18 @@ public class LosEffects {
+         return true;
+     }
+ 
++    /** Core p.56: sight never passes through a partial hex */
++    private static boolean staysOnBoard(Game game, AttackInfo ai, List<Coords> in, boolean useLeftPath) {
++        for (int i = 1; i < in.size() - 2; i += 3) {
++            if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
++                useLeftPath = false;
++            } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
++                useLeftPath = true;
++            }
++        }
++        return useLeftPath;
++    }
++
+     /**
+      * Convenience method for setting the secondary cover values. The left LoS has retains it's primary cover, and its
+      * secondary cover becomes the primary of the right los while the right los has its primary become secondary and its
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -137,6 +137,18 @@ public final class Game extends AbstractGame implements Serializable,
+      */
+     public UUID uuid = UUID.randomUUID();
+ 
++    /** Core p.56. Saved once per game. A save predating this field reads as zero. */
++    private int buildingSightSeed = uuid.hashCode();
++
++    public int getBuildingSightSeed() {
++        return buildingSightSeed;
++    }
++
++    /** The server's seed, never the client's own UUID. Older round packets have just the round. */
++    public void readBuildingSightSeed(megamek.common.net.packets.Packet round) {
++        buildingSightSeed = round.getObject(1) instanceof Integer seed ? seed : 0;
++    }
++
+     /**
+      * Stores the version of MM, so that it can be serialized in saved games.
+      */
+@@ -1714,6 +1726,7 @@ public final class Game extends AbstractGame implements Serializable,
+         super.reset();
+         sightLines = null;
+         uuid = UUID.randomUUID();
++        buildingSightSeed = uuid.hashCode();
+ 
+         entityPosLookup.clear();
+         vOutOfGame.removeAllElements();
+--- a/megamek/src/megamek/server/GameManagerPacketHelper.java
++++ b/megamek/src/megamek/server/GameManagerPacketHelper.java
+@@ -76,6 +76,9 @@ public record GameManagerPacketHelper(AbstractGameManager gameManager) {
+ 
+     /** @return A Packet instructing the Client to set the round number to the GameManager's game's current round. */
+     public Packet createCurrentRoundNumberPacket() {
++        if (game() instanceof megamek.common.game.Game tw) {
++            return new Packet(ROUND_UPDATE, tw.getCurrentRound(), tw.getBuildingSightSeed());
++        }
+         return new Packet(ROUND_UPDATE, game().getCurrentRound());
+     }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingBorderSightTest.java
+@@ -0,0 +1,207 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.ATLAS;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.WOLVERINE;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Hex;
++import megamek.common.LosEffects;
++import megamek.common.board.Coords;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.BuildingTarget;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.utils.BoardLoader;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core p.56: a line to a building that runs along the border of two hexes */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingBorderSightTest {
++    private static final int ROUNDS = 400;
++
++    private CoreBuildingsHarness h;
++    private Entity shooter;
++    private Coords target;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    /** The shooter in the first column, a Heavy building of one level two columns to the east, clear ground around */
++    private void setUp(String rules, int row) {
++        h = new CoreBuildingsHarness(rules, "0 \"\"");
++        StringBuilder board = new StringBuilder("size 3 4\n");
++        for (int y = 1; y <= 4; y++) {
++            for (int x = 1; x <= 3; x++) {
++                board.append(String.format("hex %02d%02d %s \"\"\n", x, y,
++                      (x == 3) && (y == row) ? CoreBuildingsHarness.building(3, 1) : "0 \"\""));
++            }
++        }
++        h.game.setBoard(BoardLoader.initializeBoard(board.append("end").toString()));
++        shooter = h.unit(WOLVERINE, 1, 0, row, 0, 1);
++        target = new Coords(2, row - 1);
++        assertEquals(30, shooter.getPosition().degree(target) % 60, "the line must run along a border");
++    }
++
++    private Coords side(int index) {
++        return Coords.intervening(shooter.getPosition(), target, true).get(index);
++    }
++
++    private void hill(Coords coords) {
++        h.game.getBoard().setHex(coords, new Hex(5, "", null, coords));
++    }
++
++    private LosEffects sight(Targetable at, int round) {
++        h.game.setCurrentRound(round);
++        return LosEffects.calculateLOS(h.game, shooter, at);
++    }
++
++    private Targetable building() {
++        return new BuildingTarget(target, h.game.getBoard(), false);
++    }
++
++    private int roundsWithSight(Targetable at) {
++        int seen = 0;
++        for (int round = 1; round <= ROUNDS; round++) {
++            LosEffects los = sight(at, round);
++            for (int again = 0; again < 3; again++) {
++                assertEquals(los.getSelectedSplitHexes(), sight(at, round).getSelectedSplitHexes(),
++                      "p.56: one side for the whole turn");
++            }
++            seen += los.canSee() ? 1 : 0;
++        }
++        return seen;
++    }
++
++    private void useSeed(int seed) {
++        h.game.readBuildingSightSeed(new megamek.common.net.packets.Packet(
++              megamek.common.net.enums.PacketCommand.ROUND_UPDATE, 1, seed));
++    }
++
++    private List<Boolean> replay(int seed) {
++        useSeed(seed);
++        List<Boolean> result = new java.util.ArrayList<>();
++        for (int round = 1; round <= 24; round++) {
++            boolean resolved = sight(building(), round).canSee();
++            var packet = h.gameManager.getPacketHelper().createCurrentRoundNumberPacket();
++            assertEquals(round, packet.getObject(0));
++            assertEquals(seed, packet.getObject(1));
++            useSeed(~seed);
++            h.game.readBuildingSightSeed(packet);
++            assertEquals(resolved, sight(building(), round).canSee(), "preview after joining");
++            assertEquals(resolved, sight(building(), round).canSee(), "repeat preview");
++            result.add(resolved);
++        }
++        return result;
++    }
++
++    @Test
++    void theServerSeedTravelsWithTheRoundAndOldPacketsUseZero() {
++        setUp(OptionsConstants.RULES_CORE, 2);
++        hill(side(1));
++        var first = replay(17);
++        var second = replay(7919);
++        org.junit.jupiter.api.Assertions.assertNotEquals(first, second);
++        assertEquals(first, replay(17));
++        h.game.readBuildingSightSeed(new megamek.common.net.packets.Packet(
++              megamek.common.net.enums.PacketCommand.ROUND_UPDATE, 1));
++        assertEquals(0, h.game.getBuildingSightSeed());
++        h.game.reset();
++        assertEquals(h.game.uuid.hashCode(), h.game.getBuildingSightSeed());
++    }
++
++    @Test
++    void theSideIsRandomFromTurnToTurn() {
++        setUp(OptionsConstants.RULES_CORE, 2);
++        hill(side(1));
++        useSeed(0);
++        int right = roundsWithSight(building());
++        assertTrue((right > ROUNDS * 2 / 5) && (right < ROUNDS * 3 / 5), "sight in " + right + " of " + ROUNDS);
++        for (int round = 1; round <= ROUNDS; round++) {
++            LosEffects los = sight(building(), round);
++            assertEquals(los.canSee() ? side(2) : side(1), los.getSelectedSplitHexes().getFirst());
++        }
++    }
++
++    @Test
++    void aPartialHexIsNeverChosen() {
++        setUp(OptionsConstants.RULES_CORE, 1);
++        List<Coords> sides = List.of(side(1), side(2));
++        List<Coords> onBoard = sides.stream().filter(h.game.getBoard()::contains).toList();
++        assertEquals(1, onBoard.size());
++        for (int round = 1; round <= ROUNDS; round++) {
++            assertEquals(onBoard, sight(building(), round).getSelectedSplitHexes());
++        }
++    }
++
++    @Test
++    void aMekTargetKeepsTheSideThatProtectsIt() {
++        setUp(OptionsConstants.RULES_CORE, 2);
++        hill(side(1));
++        Entity atlas = h.unit(ATLAS, 2, 1, 2, 0, 4);
++        atlas.setPosition(target);
++        assertEquals(0, roundsWithSight(atlas));
++    }
++
++    @Test
++    void aTankKeepsTheSideThatProtectsTheBuilding() {
++        setUp(OptionsConstants.RULES_CORE, 2);
++        Entity tank = megamek.testUtilities.MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        tank.setOwner(shooter.getOwner());
++        tank.setId(3);
++        h.game.addEntity(tank);
++        tank.setPosition(shooter.getPosition());
++        tank.setDeployed(true);
++        shooter = tank;
++        hill(side(1));
++        assertEquals(0, roundsWithSight(building()));
++    }
++
++    @Test
++    void totalWarfareKeepsTheSideThatProtectsTheTarget() {
++        setUp(OptionsConstants.RULES_TW, 2);
++        hill(side(1));
++        assertEquals(0, roundsWithSight(building()));
++    }
++}

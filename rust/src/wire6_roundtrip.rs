@@ -119,7 +119,7 @@ fn stock_row(rel: &str, mp: [u8; 2], fields6: &str, spent: bool, pending: Option
         m.max_armor.iter().map(|&a| u32::from(a)).sum::<u32>());
 
     let mut row = super::unit(&line.split('\t').collect::<Vec<_>>(), &HashMap::from([("stock".into(), vec![rel.into()])]),
-        &root, &[], None, &Board::new_flat(8, 8), pending)?;
+        &root, None, &[], None, &Board::new_flat(8, 8), pending)?;
     read(&mut row.m, fields6)?;
     check_mp(row.id, &row.m, &mut row.view, row.mp)?;
     Ok(row)
@@ -174,7 +174,7 @@ fn fix24_legacy_history() {
         if !wire6_take(&row, &mut s.meta, &mut s.six).unwrap() { s.meta.push(fields(&row.join("\t"))); }
         wire6_read(&mut s).unwrap();
         assert!(s.six.is_empty());
-        assert_eq!(wire6_struck(&s, 0, &s.units[0]).leg, if kind == "KickLeft" { 1 } else { 2 });
+        assert_eq!(wire6_struck(&s, 0, &s.units[0]).unwrap().leg, if kind == "KickLeft" { 1 } else { 2 });
     }
     assert!(wire6_read(&mut snap("STEP", pair(|_| {}), &[], &["STEP\tHeat"])).is_err());
 }
@@ -218,7 +218,8 @@ fn fix24_turret_hold() {
 #[test]
 fn fix24_worker_capabilities() {
     let answer = worker_answer(b"\nWIRE6?\n".to_vec());
-    let expected = if EquipmentSwitches::of_program().on(bot_sim::equipment_switches::TAG_STEP) { "WIRE6\t2\tTAG" } else { "WIRE6\t2" };
+    let expected = if EquipmentSwitches::of_program().on(bot_sim::equipment_switches::TAG_STEP) { "WIRE6\t2\tTAG" }
+        else if bot_sim::area6::enabled() { "WIRE6\t2\tTAGIV" } else { "WIRE6\t2" };
     assert_eq!(answer.unwrap(), expected);
     assert!(wire6_read(&mut snap("TAG", pair(|_| {}), &[], &[])).is_err());
 }

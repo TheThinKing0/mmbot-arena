@@ -49,11 +49,11 @@ fn pick(b: &Board, ms: &[Mech], ok: impl Fn(&MoveCandidate) -> bool) -> MoveCand
 }
 
 /// Share of falls in 7200 tries, and every hex a fallen unit lay in.
-fn falls(b: &Board, ms: &[Mech], mv: MoveCandidate) -> (f64, Vec<Coord>) {
+fn falls(b: &mut Board, ms: &[Mech], mv: MoveCandidate) -> (f64, Vec<Coord>) {
     let (mut n, mut at) = (0, vec![]);
     for seed in 0..7200 {
         let mut u = ms.to_vec();
-        apply_move(b, &mut u, 0, mv, &mut Rng::new(seed));
+        apply_move(&mut b.clone(), &mut u, 0, mv, &mut Rng::new(seed));
         if u[0].prone {
             n += 1;
             if !at.contains(&u[0].pos) { at.push(u[0].pos); }
@@ -114,9 +114,9 @@ fn terrain_under_water_adds_up() {
         ("rubble", rubble, MoveMode::Run, 1, 3, 2), ("mud", mud, MoveMode::Run, 1, 3, 2), ("sand, the second hex level", sand, MoveMode::Run, 2, 1, 3),
         ("rubble", rubble, MoveMode::Jump, 1, 0, 2), ("rubble", rubble, MoveMode::Jump, 1, 2, 2), ("sand", sand, MoveMode::Jump, 1, 0, 1),
     ] {
-        let (b, ms) = wet(lay);
+        let (mut b, ms) = wet(lay);
         let mv = pick(&b, &ms, |c| c.dest == north(n) && c.mode == mode && c.facing == facing && !c.run_path.has_backward());
-        let (share, at) = falls(&b, &ms, mv);
+        let (share, at) = falls(&mut b, &ms, mv);
         if name == "mud" && rolls == 2 {
             // the turn in mud at -1 fails on 2 and 3 only
             assert!((share - (1.0 - 30.0 / 36.0 * 33.0 / 36.0)).abs() < 0.02, "{share}");
@@ -156,27 +156,27 @@ fn walking_running_and_backing_into_rubble_roll_at_plus_zero() {
     lay(&mut b, north(1));
     let walk = pick(&b, &ms, |c| c.dest == north(1) && c.mode == MoveMode::Walk && c.facing == 0);
     assert_eq!(walk.mp_spent, 2);
-    let (share, at) = falls(&b, &ms, walk);
+    let (share, at) = falls(&mut b, &ms, walk);
     near(share, 1);
     assert_eq!(at, [north(1)]);
     // a fall halfway leaves the unit there with the MP it has not spent
     let through = pick(&b, &ms, |c| c.dest == north(5) && c.mode == MoveMode::Run && c.facing == 0 && c.hexes_moved == 5 && count(&b, &ms[0], c) == 1);
-    let (share, at) = falls(&b, &ms, through);
+    let (share, at) = falls(&mut b, &ms, through);
     near(share, 1);
     assert_eq!(at, [north(1)]);
     let fallen = (0..99).find_map(|seed| {
         let mut u = ms.clone();
-        apply_move(&b, &mut u, 0, through, &mut Rng::new(seed));
+        apply_move(&mut b, &mut u, 0, through, &mut Rng::new(seed));
         u[0].prone.then_some(u[0])
     }).unwrap();
     assert_eq!((fallen.hexes_moved, fallen.mwin.map(|w| w.paid)), (1, Some(2)));
     ms[0].facing = 3;
-    near(falls(&b, &ms, pick(&b, &ms, |c| c.dest == north(1) && c.facing == 3 && c.run_path.has_backward())).0, 1);
+    near(falls(&mut b.clone(), &ms, pick(&b, &ms, |c| c.dest == north(1) && c.facing == 3 && c.run_path.has_backward())).0, 1);
     // backward and one level up: a roll for each
     b.get_mut(north(1)).elevation = 1;
     let up = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 3 && c.run_path.has_backward());
     assert_eq!(crate::move_paths::path_psrs(&b, &ms[0], &up), 2);
-    near(falls(&b, &ms, up).0, 2);
+    near(falls(&mut b, &ms, up).0, 2);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn every_rubble_hex_has_its_own_roll() {
     for x in 0..12 { for y in 5..8 { lay(&mut b, Coord::new(x, y)); } }
     let mv = pick(&b, &ms, |c| c.dest == north(2) && c.mode == MoveMode::Walk && c.facing == 0);
     assert_eq!((mv.mp_spent, crate::move_paths::path_psrs(&b, &ms[0], &mv)), (4, 2));
-    let (share, mut at) = falls(&b, &ms, mv);
+    let (share, mut at) = falls(&mut b, &ms, mv);
     near(share, 2);
     at.sort_by_key(|c| c.y);
     assert_eq!(at, [north(2), north(1)]);
@@ -198,28 +198,28 @@ fn a_jump_rolls_where_it_lands_and_not_on_the_way() {
     lay(&mut b, north(2));
     let onto = pick(&b, &ms, |c| c.dest == north(2) && c.mode == MoveMode::Jump && c.facing == 2);
     assert_eq!((onto.mp_spent, crate::move_paths::path_psrs(&b, &ms[0], &onto)), (2, 1));
-    let (share, at) = falls(&b, &ms, onto);
+    let (share, at) = falls(&mut b, &ms, onto);
     near(share, 1);
     assert_eq!(at, [north(2)]);
     let over = pick(&b, &ms, |c| c.dest == north(3) && c.mode == MoveMode::Jump);
-    assert_eq!(falls(&b, &ms, over).0, 0.0);
+    assert_eq!(falls(&mut b, &ms, over).0, 0.0);
     // a jump on the spot does not enter the hex
     lay(&mut b, START);
     let spot = pick(&b, &ms, |c| c.dest == START && c.mode == MoveMode::Jump);
-    assert_eq!((count(&b, &ms[0], &spot), falls(&b, &ms, spot).0), (0, 0.0));
+    assert_eq!((count(&mut b, &ms[0], &spot), falls(&mut b, &ms, spot).0), (0, 0.0));
 }
 
 #[test]
 fn turning_leaving_and_roads_need_no_roll() {
     let (mut b, ms) = field();
     lay(&mut b, START);
-    assert_eq!(falls(&b, &ms, pick(&b, &ms, |c| c.dest == START && c.facing == 2)).0, 0.0);
-    assert_eq!(falls(&b, &ms, pick(&b, &ms, |c| c.dest == north(1) && c.mode == MoveMode::Walk)).0, 0.0);
+    assert_eq!(falls(&mut b.clone(), &ms, pick(&b, &ms, |c| c.dest == START && c.facing == 2)).0, 0.0);
+    assert_eq!(falls(&mut b.clone(), &ms, pick(&b, &ms, |c| c.dest == north(1) && c.mode == MoveMode::Walk)).0, 0.0);
     lay(&mut b, north(1));
     b.get_mut(START).road = true;
     b.get_mut(north(1)).road = true;
     let mv = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 0 && c.mode == MoveMode::Walk);
-    assert_eq!((mv.mp_spent, falls(&b, &ms, mv).0), (1, 0.0));
+    assert_eq!((mv.mp_spent, falls(&mut b, &ms, mv).0), (1, 0.0));
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn a_walk_onto_the_map_into_rubble_rolls() {
     assert_eq!((mv.mp_spent, crate::move_paths::path_psrs(&b, &ms[0], &mv)), (2, 1));
     let n = (0..7200).filter(|&seed| {
         let mut u = ms.clone();
-        apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+        apply_move(&mut b, &mut u, 0, mv, &mut Rng::new(seed));
         u[0].prone
     }).count();
     near(n as f64 / 7200.0, 1);
@@ -268,7 +268,7 @@ fn a_charge_through_rubble_rolls_on_the_way() {
     let (mut fell, mut charged) = (0, 0);
     for seed in 0..7200 {
         let mut u = ms.clone();
-        apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+        apply_move(&mut b, &mut u, 0, mv, &mut Rng::new(seed));
         fell += i32::from(u[0].prone);
         charged += i32::from(u[0].charge.is_some());
     }
@@ -292,31 +292,31 @@ fn sand_rolls_for_a_ground_step_with_a_level_change() {
     b.get_mut(north(1)).sand = true;
     let step = |b: &Board, ms: &[Mech]| pick(b, ms, |c| c.dest == north(1) && c.facing == ms[0].facing && c.mode == MoveMode::Walk);
     let flat = step(&b, &ms);
-    assert_eq!((flat.mp_spent, falls(&b, &ms, flat).0), (1, 0.0));
+    assert_eq!((flat.mp_spent, falls(&mut b, &ms, flat).0), (1, 0.0));
     for level in [1, -2] {
         b.get_mut(north(1)).elevation = level;
         let mv = step(&b, &ms);
         assert_eq!((mv.mp_spent, crate::move_paths::path_psrs(&b, &ms[0], &mv)), (1 + level.unsigned_abs(), 1));
-        let (share, at) = falls(&b, &ms, mv);
+        let (share, at) = falls(&mut b, &ms, mv);
         near(share, 1);
         assert_eq!(at, [north(1)]);
     }
     // a run through it, a jump into it, a step along a road
     b.get_mut(north(1)).elevation = 1;
     let run = pick(&b, &ms, |c| c.dest == north(4) && c.facing == 0 && c.mode == MoveMode::Run && count(&b, &ms[0], c) == 1);
-    near(falls(&b, &ms, run).0, 1);
+    near(falls(&mut b, &ms, run).0, 1);
     let jump = pick(&b, &ms, |c| c.dest == north(1) && c.mode == MoveMode::Jump);
-    assert_eq!((count(&b, &ms[0], &jump), falls(&b, &ms, jump).0), (0, 0.0));
+    assert_eq!((count(&mut b, &ms[0], &jump), falls(&mut b, &ms, jump).0), (0, 0.0));
     b.get_mut(START).road = true;
     b.get_mut(north(1)).road = true;
     let mv = step(&b, &ms);
-    assert_eq!(falls(&b, &ms, mv).0, 0.0);
+    assert_eq!(falls(&mut b, &ms, mv).0, 0.0);
     // backward: the level change has its own roll
     b.get_mut(START).road = false;
     ms[0].facing = 3;
     let back = step(&b, &ms);
     assert_eq!(crate::move_paths::path_psrs(&b, &ms[0], &back), 2);
-    near(falls(&b, &ms, back).0, 2);
+    near(falls(&mut b, &ms, back).0, 2);
     // rubble and sand in one hex are two rolls (p.47)
     lay(&mut b, north(1));
     assert_eq!(step_rolls(Hex::default(), b.get(north(1))), 2);
@@ -335,7 +335,7 @@ fn a_swamp_costs_one_more_and_does_not_burn() {
     b.get_mut(north(1)).swamp = true;
     for mode in [MoveMode::Walk, MoveMode::Jump] {
         let mv = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 0 && c.mode == mode);
-        assert_eq!((mv.mp_spent, falls(&b, &ms, mv).0), (if mode == MoveMode::Walk { 2 } else { 1 }, 0.0));
+        assert_eq!((mv.mp_spent, falls(&mut b, &ms, mv).0), (if mode == MoveMode::Walk { 2 } else { 1 }, 0.0));
     }
 }
 
@@ -351,24 +351,24 @@ fn a_running_mech_rolls_at_minus_one_for_each_turn_in_mud() {
     // two hexes on, then three hexsides in the mud: one roll there
     let end = path(MoveMode::Run, |p| p.forward(0).forward(1).turn(2, 1).turn(3, 1).turn(4, 1), north(2), 3, 5);
     assert_eq!((mud_turns(&b, &ms[0], &end), crate::move_paths::path_psrs(&b, &ms[0], &end)), (1, 1));
-    let (share, at) = falls(&b, &ms, end);
+    let (share, at) = falls(&mut b, &ms, end);
     slip(share, 1);
     assert_eq!(at, [north(2)]);
     // a turn there and back in the first hex, then one in the mud ahead
     let twice = path(MoveMode::Run, |p| p.turn(0, 1).turn(1, -1).forward(2).forward(3).turn(4, -1), north(2), 5, 5);
     assert_eq!(mud_turns(&b, &ms[0], &twice), 2);
-    let (share, mut at) = falls(&b, &ms, twice);
+    let (share, mut at) = falls(&mut b, &ms, twice);
     slip(share, 2);
     at.sort_by_key(|c| c.y);
     assert_eq!(at, [north(2), START]);
     let fallen = (0..999).find_map(|seed| {
         let mut u = ms.clone();
-        apply_move(&b, &mut u, 0, twice, &mut Rng::new(seed));
+        apply_move(&mut b, &mut u, 0, twice, &mut Rng::new(seed));
         (u[0].prone && u[0].pos == START).then_some(u[0])
     }).unwrap();
     assert_eq!((fallen.hexes_moved, fallen.facing, fallen.mwin.map(|w| w.paid)), (0, 0, Some(2)));
     // walking, or straight on
-    assert_eq!(falls(&b, &ms, MoveCandidate { mode: MoveMode::Walk, ..end }).0, 0.0);
+    assert_eq!(falls(&mut b, &ms, MoveCandidate { mode: MoveMode::Walk, ..end }).0, 0.0);
     assert_eq!(mud_turns(&b, &ms[0], &path(MoveMode::Run, |p| p.forward(0).forward(1), north(2), 0, 2)), 0);
     // the facing chosen on standing up is free
     ms[0].prone = true;
@@ -444,7 +444,7 @@ fn nobody_enters_an_ultra_sublevel_and_a_push_into_one_destroys() {
     assert!(crate::displace::push_off_danger(&b, &ms, 1, &ms[1]) > 0.0);
     assert_eq!(crate::displace::push_off_danger(&safe, &ms, 1, &ms[1]), 0.0);
     let mut u = ms.clone();
-    crate::displace::resolve_push(&b, &mut u, 0, 1, &mut Rng::new(1));
+    crate::displace::resolve_push(&mut b, &mut u, 0, 1, &mut Rng::new(1));
     assert!(!u[1].alive && u[0].alive && u[0].pos == north(1));
 }
 
@@ -454,10 +454,10 @@ fn points(m: &Mech) -> [i32; 2] {
 }
 
 /// Units 0 after `mv` with 600 seeds.
-fn after(b: &Board, ms: &[Mech], mv: MoveCandidate) -> Vec<Mech> {
+fn after(b: &mut Board, ms: &[Mech], mv: MoveCandidate) -> Vec<Mech> {
     (0..600).map(|seed| {
         let mut u = ms.to_vec();
-        apply_move(b, &mut u, 0, mv, &mut Rng::new(seed));
+        apply_move(&mut b.clone(), &mut u, 0, mv, &mut Rng::new(seed));
         u[0]
     }).collect()
 }
@@ -475,7 +475,7 @@ fn liquid_magma_burns_the_legs_and_holds_who_jumps_in() {
     let walk = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 0 && c.mode == MoveMode::Walk);
     assert_eq!((walk.mp_spent, harm(&b, &ms[0], &walk)), (2, 4));
     assert_eq!(walk.heat, 1 + 10, "it stands in magma in the Heat Phase");
-    let walked = after(&b, &ms, walk);
+    let walked = after(&mut b, &ms, walk);
     assert!(walked.iter().filter(|m| m.prone).count() < 60 && walked.iter().all(|m| m.prone == m.stuck), "who falls in it is held");
     for m in walked.into_iter().filter(|m| !m.prone) {
         let [l, a] = points(&m);
@@ -484,11 +484,11 @@ fn liquid_magma_burns_the_legs_and_holds_who_jumps_in() {
     }
     // through it and out: 5 heat for the hex left
     let past = pick(&b, &ms, |c| c.dest == north(2) && c.facing == 0 && c.mode == MoveMode::Walk && harm(&b, &ms[0], c) > 0);
-    assert!(after(&b, &ms, past).iter().all(|m| (m.outside_heat, m.magma_heat) == (0, 5)));
+    assert!(after(&mut b, &ms, past).iter().all(|m| (m.outside_heat, m.magma_heat) == (0, 5)));
     assert!(menu(&b, &ms).iter().any(|c| c.dest == north(2) && c.facing == 0 && harm(&b, &ms[0], c) == 0), "a way round it");
     // a jump into it
     let jump = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 0 && c.mode == MoveMode::Jump);
-    let landed = after(&b, &ms, jump);
+    let landed = after(&mut b, &ms, jump);
     assert!(landed.iter().all(|m| m.stuck && points(m)[0] < legs));
     let mut stuck = ms.clone();
     stuck[0] = landed[0];
@@ -506,7 +506,7 @@ fn a_move_that_starts_and_ends_in_magma_burns_twice() {
     let (mut b, mut ms) = field();
     b.get_mut(START).magma = 2;
     let [legs, _] = points(&ms[0]);
-    let mean = |ms: &[Mech], mv| after(&b, ms, mv).iter().map(|m| f64::from(legs - points(m)[0])).sum::<f64>() / 600.0;
+    let mean = |ms: &[Mech], mv| after(&mut b.clone(), ms, mv).iter().map(|m| f64::from(legs - points(m)[0])).sum::<f64>() / 600.0;
     let stay = mean(&ms, hold(&ms[0]));
     // 28 points, and a little from falls on a damaged leg
     assert!(stay > 27.0 && stay < 31.0, "{stay}");
@@ -516,7 +516,7 @@ fn a_move_that_starts_and_ends_in_magma_burns_twice() {
     assert!((leave - 14.0).abs() < 1.0, "{leave}");
     // a prone 'Mech burns everywhere
     ms[0].prone = true;
-    let one = &after(&b, &ms, hold(&ms[0]))[0];
+    let one = &after(&mut b, &ms, hold(&ms[0]))[0];
     assert!((0..11).all(|l| one.armor[l] < ms[0].armor[l] || !one.alive), "front and rear");
 }
 
@@ -526,7 +526,7 @@ fn magma_crust_breaks_on_a_six_or_under_a_jump_on_four() {
     b.get_mut(north(1)).magma = 1;
     for (mode, share) in [(MoveMode::Walk, 1.0 / 6.0), (MoveMode::Jump, 0.5)] {
         let mv = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 0 && c.mode == mode);
-        let all = after(&b, &ms, mv);
+        let all = after(&mut b, &ms, mv);
         let broke = all.iter().filter(|m| m.sunk == Some(north(1))).count() as f64 / 600.0;
         assert!((broke - share).abs() < 0.05, "{mode:?} {broke}");
         for m in all {
@@ -544,7 +544,7 @@ fn hazardous_liquid_does_three_points_or_so() {
     b.get_mut(north(1)).acid = true;
     let walk = pick(&b, &ms, |c| c.dest == north(1) && c.facing == 0 && c.mode == MoveMode::Walk);
     let [legs, all] = points(&ms[0]);
-    let units = after(&b, &ms, walk);
+    let units = after(&mut b, &ms, walk);
     assert!(units.iter().all(|m| all - points(m)[1] <= 12 && !m.stuck && m.outside_heat == 0));
     assert!(units.iter().all(|m| m.prone || legs - points(m)[0] == all - points(m)[1]), "only the legs");
     // deeper, or prone: anywhere
@@ -552,12 +552,12 @@ fn hazardous_liquid_does_three_points_or_so() {
     deep.get_mut(north(1)).water = 2;
     let mut under = ms.clone();
     under[0].pos = north(1);
-    assert!(after(&deep, &under, hold(&under[0])).iter().any(|m| legs - points(m)[0] < all - points(m)[1]));
+    assert!(after(&mut deep, &under, hold(&under[0])).iter().any(|m| legs - points(m)[0] < all - points(m)[1]));
     let mean = units.iter().map(|m| f64::from(all - points(m)[1])).sum::<f64>() / 600.0;
     let hurt = units.iter().filter(|m| points(m)[1] < all).count() as f64 / 600.0;
     assert!((mean - 3.0).abs() < 0.4 && (hurt - 2.0 / 3.0).abs() < 0.06, "{mean} {hurt}");
     ms[0].pos = north(1);
-    let stay = after(&b, &ms, hold(&ms[0])).iter().map(|m| f64::from(all - points(m)[1])).sum::<f64>() / 600.0;
+    let stay = after(&mut b, &ms, hold(&ms[0])).iter().map(|m| f64::from(all - points(m)[1])).sum::<f64>() / 600.0;
     assert!((stay - 3.0).abs() < 0.4, "once a turn: {stay}");
 }
 
@@ -570,7 +570,7 @@ fn a_push_into_magma_burns_and_may_hold() {
     let mut held = 0;
     for seed in 0..600 {
         let mut u = ms.clone();
-        crate::displace::resolve_push(&b, &mut u, 0, 1, &mut Rng::new(seed));
+        crate::displace::resolve_push(&mut b, &mut u, 0, 1, &mut Rng::new(seed));
         assert!(u[1].pos == north(2) && points(&u[1])[0] < legs);
         held += u32::from(u[1].stuck);
     }
@@ -621,7 +621,7 @@ fn a_mech_that_fell_in_magma_needs_three_rolls() {
     assert!(all.iter().all(|c| c.dest == START && c.hexes_moved == 0) && all.iter().any(|c| c.attempt_stand));
     let up = *all.iter().find(|c| c.attempt_stand && c.mode == MoveMode::Walk).unwrap();
     let mut stood = 0;
-    for (seed, m) in after(&b, &ms, up).iter().enumerate().filter(|(_, m)| m.alive) {
+    for (seed, m) in after(&mut b, &ms, up).iter().enumerate().filter(|(_, m)| m.alive) {
         // Core p.117: damage before the stand may prevent the attempt altogether.
         let mut at_start = ms[0];
         start(&b, &mut at_start, &mut Rng::new(seed as u64));
@@ -691,13 +691,14 @@ fn a_waiting_unit_counts_the_rolls_of_its_own_way() {
 
 /// MegaMek's numbers for a downpour under a storm.
 fn storm() -> crate::mech::Weather {
-    crate::mech::Weather { shots: [2, 4, 5, 2], balance: 5, cooling: 0, gravity: 0 }
+    crate::mech::Weather { shots: [2, 4, 5, 2], balance: 5, cooling: 0, gravity: 0, ..Default::default() }
 }
 
 #[test]
 fn weather_changes_every_shot_by_its_kind() {
     use crate::mech::WeaponType::*;
-    for (w, kind) in [(MediumLaser, 0), (ClanFlamer, 0), (AC5, 1), (LB10X, 1), (LB10XSlug, 1), (GaussRifle, 1), (MachineGun, 3), (ClanMG, 3), (LRM5, 2), (StreakSRM2, 2), (MRM10, 2)] {
+    for (w, kind) in [(MediumLaser, 0), (ClanFlamer, 0), (AC5, 1), (LB10X, 1), (LB10XSlug, 1), (GaussRifle, 1), (MachineGun, 3), (ClanMG, 3), (LRM5, 2), (StreakSRM2, 2), (MRM10, 2),
+        (NarcBeacon, 2), (ClanNarcBeacon, 2), (INarcBeacon, 2), (SilverBulletGauss, 3), (FluidGun, 3)] {
         assert_eq!(w.wind_class(), kind, "{w:?}");
     }
     let (b, mut ms) = field();
@@ -749,7 +750,7 @@ fn wind_makes_every_piloting_roll_harder() {
     ms.iter_mut().for_each(|m| m.weather.balance = 2);
     lay(&mut b, north(1));
     let mv = pick(&b, &ms, |c| c.mode == MoveMode::Walk && c.dest == north(1));
-    let (share, _) = falls(&b, &ms, mv);
+    let (share, _) = falls(&mut b, &ms, mv);
     assert!((share - 15.0 / 36.0).abs() < 0.02, "{share}"); // 7 instead of 5
     let mut calm = ms[0].clone();
     calm.weather = Default::default();
@@ -812,7 +813,7 @@ fn a_fall_from_the_damage_of_a_move_leaves_no_consciousness_roll_open() {
         let (mut hurt, mut out) = (0, 0);
         for seed in 0..4000 {
             let mut u = ms.clone();
-            apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+            apply_move(&mut b, &mut u, 0, mv, &mut Rng::new(seed));
             hurt += u32::from(u[0].alive && u[0].prone && u[0].pilot_hits > 0);
             out += u32::from(u[0].alive && u[0].pilot_unconscious);
             assert!(!u[0].alive || !u[0].pending_con_roll, "{kind} from {from} jump {jump} seed {seed}");
@@ -833,7 +834,7 @@ fn a_fall_from_the_damage_of_magma_rolls_for_consciousness_at_once() {
         let (mut hurt, mut out) = (0, 0);
         for seed in 0..7200 {
             let mut u = ms.to_vec();
-            apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+            apply_move(&mut b, &mut u, 0, mv, &mut Rng::new(seed));
             assert!(!u[0].pending_con_roll && !u[0].crew2.pending_con, "seed {seed}: a roll is left open");
             assert!(crate::phase_history::movement_view(&u).is_ok(), "seed {seed}: the next unit cannot move");
             hurt += u32::from(u[0].alive && u[0].prone && u[0].pilot_hits > 0);
@@ -877,15 +878,15 @@ fn a_fall_after_a_failed_booster_rolls_for_each_hit_at_once() {
 // Core p.121, Gravity.
 #[test]
 fn every_jump_in_strange_gravity_needs_a_roll_at_one_easier() {
-    let (b, mut ms) = field();
+    let (mut b, mut ms) = field();
     let mv = pick(&b, &ms, |c| c.mode == MoveMode::Jump && c.dest == north(2));
-    assert_eq!((falls(&b, &ms, mv).0, count(&b, &ms[0], &mv)), (0.0, 0));
+    assert_eq!((falls(&mut b, &ms, mv).0, count(&b, &ms[0], &mv)), (0.0, 0));
     for tenths in [-3, 4] {
         ms.iter_mut().for_each(|m| m.weather.gravity = tenths);
-        assert!((falls(&b, &ms, mv).0 - 3.0 / 36.0).abs() < 0.01); // 4 instead of 5
+        assert!((falls(&mut b, &ms, mv).0 - 3.0 / 36.0).abs() < 0.01); // 4 instead of 5
         assert_eq!(count(&b, &ms[0], &mv), 1);
         let walk = pick(&b, &ms, |c| c.mode == MoveMode::Walk && c.dest == north(2));
-        assert_eq!((falls(&b, &ms, walk).0, count(&b, &ms[0], &walk)), (0.0, 0));
+        assert_eq!((falls(&mut b, &ms, walk).0, count(&b, &ms[0], &walk)), (0.0, 0));
     }
     let far = |ms: &[Mech]| menu(&b, ms).len();
     let strange = far(&ms);
@@ -972,7 +973,7 @@ fn a_bare_leg_floods_in_the_entry_hex() {
         assert_eq!(crate::move_paths::path_psrs(&b, &ms[0], &mv) >= crate::move_paths::CERTAIN_FALL, !dry);
         for seed in 0..200 {
             let mut u = ms.clone();
-            apply_move(&b, &mut u, 0, mv, &mut Rng::new(seed));
+            apply_move(&mut b, &mut u, 0, mv, &mut Rng::new(seed));
             if dry {
                 assert!(!u[0].leg_flooded(LOC_LL) && !u[0].prone && u[0].pos == mv.dest);
             } else {
@@ -996,7 +997,7 @@ fn twenty_points_in_the_movement_phase_need_a_roll_at_its_end() {
             let mut u = ms.clone();
             change(&mut u);
             let lay = u[k].prone;
-            apply_move(&b, &mut u, 0, stay, &mut Rng::new(seed));
+            apply_move(&mut b.clone(), &mut u, 0, stay, &mut Rng::new(seed));
             n += i32::from(u[k].prone && !lay);
         }
         f64::from(n) / 7200.0
@@ -1037,7 +1038,7 @@ fn unconscious_at_start_of_walk() {
         start(&b, &mut test, &mut Rng::new(seed));
         if !test.alive || !test.pilot_unconscious { continue; }
         let mut paid = 99;
-        crate::combat::apply_move_segment(&b, &mut ms, 0, mv, &mut Rng::new(seed), &mut paid);
+        crate::combat::apply_move_segment(&mut b.clone(), &mut ms, 0, mv, &mut Rng::new(seed), &mut paid);
         assert_eq!((ms[0].pos, ms[0].hexes_moved, paid), (START, 0, 0));
         return;
     }
@@ -1054,9 +1055,9 @@ fn dfa_over_an_occupied_hex() {
     friend.pos = north(1);
     ms.push(friend);
     let mv = menu(&b, &ms).into_iter().find(|c| c.run_path.attack() == Some((crate::charge_dfa::DFA, 1))).unwrap();
-    apply_move(&b, &mut ms, 0, mv, &mut Rng::new(12));
+    apply_move(&mut b.clone(), &mut ms, 0, mv, &mut Rng::new(12));
     assert!(crate::charge_dfa::airborne(&ms[0]));
-    assert_eq!(crate::move_window::stacked_with(&ms, 2), None);
+    assert_eq!(crate::move_window::stacked_with(&b, &ms, 2), None);
     ms[2].pos = START;
     let mut moves = vec![];
     enumerate_moves(&b, &ms, 2, &mut MoveScratch::default(), &mut moves);
@@ -1085,7 +1086,7 @@ fn unconscious_on_the_first_step_of_a_walk() {
     for seed in 0..4000 {
         let mut units = ms.clone();
         let mut paid = 0;
-        crate::combat::apply_move_recorded(&b, &mut units, 0, mv, &mut Rng::new(seed), &mut paid);
+        crate::combat::apply_move_recorded(&mut b.clone(), &mut units, 0, mv, &mut Rng::new(seed), &mut paid);
         let m = &units[0];
         if m.alive && !m.prone && m.pilot_unconscious {
             assert_eq!((m.pos, m.hexes_moved, paid), (north(1), 1, 3));
@@ -1093,4 +1094,30 @@ fn unconscious_on_the_first_step_of_a_walk() {
         }
     }
     panic!("no knockout");
+}
+
+#[test]
+fn impassable_blocks_steps_jumps_and_displacement() {
+    use crate::displace::{displace, Displaced};
+    let (mut b, mut ms) = field();
+    let wall = north(1);
+    assert!(Board::from_megamek_board_str("size 1 1\nhex 0101 0 \"impassable:1\" \"\"\nend\n").unwrap().hexes[0].impassable);
+    let jumps = |b: &Board| menu(b, &ms).iter().any(|m| m.mode == MoveMode::Jump && m.dest == north(2));
+    assert!(jumps(&b));
+    b.get_mut(wall).impassable = true;
+    assert!(!jumps(&b), "the unique direct jump path enters the hex");
+    assert!(menu(&b, &ms).iter().all(|m| m.dest != wall));
+    assert_eq!(crate::map_entry::entry_cost(&b, &ms[0], wall), None);
+    assert!(!crate::combat::mm_valid_displacement(&b, &ms, 0, START, 0, 0));
+
+    let mut rng = Rng::new(1);
+    assert_eq!(displace(&mut b, &mut ms, 0, 0, None, false, true, &mut rng), Displaced::Prohibited);
+    assert!(ms[0].alive && ms[0].pos == START);
+    ms[1].pos = START.neighbor(3);
+    crate::charge::displace(&mut b, &mut ms, 1, 0);
+    assert_eq!((ms[0].pos, ms[1].pos), (START, START.neighbor(3)));
+    crate::displace::resolve_push(&mut b, &mut ms, 1, 0, &mut rng);
+    assert_eq!((ms[0].pos, ms[1].pos), (START, START.neighbor(3)));
+    assert_eq!(displace(&mut b, &mut ms, 0, 0, None, true, true, &mut rng), Displaced::Destroyed);
+    assert_eq!(ms[0].pos, START);
 }

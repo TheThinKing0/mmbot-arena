@@ -1,0 +1,147 @@
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1934,6 +1934,11 @@ public class WeaponHandler implements AttackHandler, Serializable {
+     }
+ 
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreBuildingAttacks.isStructureTarget(game, target)) {
++            // Core pp.123, 135
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
+@@ -39,6 +39,7 @@ import java.util.ArrayList;
+ import java.util.Enumeration;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBuildingAttacks;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
+@@ -506,6 +507,11 @@ public class LRMHandler extends MissileWeaponHandler {
+ 
+     @Override
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreBuildingAttacks.isStructureTarget(game, target)) {
++            // Core pp.123, 135
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingIgnitionDamageTest.java
+@@ -0,0 +1,108 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static megamek.server.totalWarfare.CoreBuildingsHarnessA.buildingDamage;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.HexTarget;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.BuildingTarget;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.123, 135: an attack made to set a building on fire is an attack on the building */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingIgnitionDamageTest {
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    private void lasers(String rules, String target, boolean igniteHex, int... dice) {
++        h = new CoreBuildingsHarness(rules, CLEAR, target, CLEAR, CLEAR, CLEAR);
++        Entity marauder = h.unit(MARAUDER, 1, 0, 5, 0, 0);
++        Targetable aim = igniteHex ? new HexTarget(hex(2), h.game.getBoard(), Targetable.TYPE_HEX_IGNITE)
++              : new BuildingTarget(hex(2), h.game.getBoard(), true);
++        h.declare(marauder, aim, weapons(marauder, "PPC"));
++        h.dice.totals(dice);
++        h.resolveAttacks();
++    }
++
++    @Test
++    void aWeaponWithoutHeatDamagesTheBuilding() {
++        lasers(OptionsConstants.RULES_CORE, building(3, 2), false, 12, 12, 10);
++        assertEquals(20, buildingDamage(h));
++        h.endOfPhase();
++        assertFalse(h.hasBuilding(2), "p.135: 10 against 10");
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void anAttackToIgniteItsHexIsTheSame() {
++        lasers(OptionsConstants.RULES_CORE, building(3, 2), true, 12, 12, 9);
++        assertEquals(20, buildingDamage(h));
++        h.endOfPhase();
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void missilesDamageItWithTheFullRack() throws Exception {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(4, 2), CLEAR, CLEAR, CLEAR);
++        Entity atlas = h.unit(ATLAS, 1, 0, 5, 0, 0);
++        h.dice.totals(12);
++        CoreBuildingsHarnessA.fire(h, atlas, new BuildingTarget(hex(2), h.game.getBoard(), true),
++              CoreBuildingsHarnessA.arm(atlas, "ISLRM5", "ISLRM5 Ammo"));
++        assertEquals(5, buildingDamage(h));
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void totalWarfareDoesNoDamage() {
++        lasers(OptionsConstants.RULES_TW, building(3, 2), false, 12, 12);
++        assertEquals(0, buildingDamage(h));
++    }
++}

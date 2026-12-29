@@ -29,7 +29,7 @@ impl PublicState {
             return None;
         }
         let mut s = self.clone();
-        steps6::before_fire(&s.board, &mut s.mechs, (seed & 1) as u8, &mut steps6::Shared, &mut Rng::new(seed ^ 0x7461_6753_7465_7036));
+        steps6::before_fire(&mut s.board, &mut s.mechs, (seed & 1) as u8, &mut steps6::Shared, &mut Rng::new(seed ^ 0x7461_6753_7465_7036));
         Some(s)
     }
 

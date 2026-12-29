@@ -8,16 +8,16 @@ use crate::movement::{ordinary_step, prepare_occupancy, reverse_allowed, MoveCan
 /// The unit has not entered a hex this turn.
 pub const NO_DIR: u8 = 6;
 
-thread_local! {
-    static END_FALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+crate::thread_number! {
+    static END_FALL: bool = false;
 }
 
-thread_local! {
-    static DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+crate::thread_number! {
+    static DROPPED: bool = false;
 }
 
-thread_local! {
-    static ENTERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+crate::thread_number! {
+    static ENTERING: bool = false;
 }
 
 /// `map_entry::commit` continues a walk-on move from its entry hex (Core p.37); its MP indices count that hex.
@@ -172,7 +172,7 @@ pub fn ground_search_from(board: &Board, mech: &Mech, occupied_enemy: &[bool], s
                 }
             };
             if mp < budget as usize {
-                for df in [-1i8, 1] {
+                for &df in mech.turns_available(mp) {
                     let nf = rotate_facing(fac, df);
                     relax(s, h, nf, back, mp as u8 + 1, hexes, water, path.turn(mp, df));
                 }
@@ -196,10 +196,10 @@ pub fn ground_search_from(board: &Board, mech: &Mech, occupied_enemy: &[bool], s
                     continue;
                 }
                 let to = board.hexes[ni];
-                if step_back && !reverse_allowed(cur_hex, to, seed.restricted) {
+                if step_back && !reverse_allowed(board, (here, cur_hex), (next, to), seed.restricted) {
                     continue;
                 }
-                let Some(cost) = ordinary_step(cur_hex, to, seed.max_elev, mech) else { continue };
+                let Some(cost) = ordinary_step(board, (here, cur_hex), (next, to), seed.max_elev, mech) else { continue };
                 let nmp = (mp as u8).saturating_add(cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 });
                 if nmp > budget {
                     continue;
@@ -230,15 +230,19 @@ pub fn mode_limit(m: &Mech) -> u8 {
 #[inline]
 pub fn can_attempt_stand(m: &Mech) -> bool {
     if m.is_quad() { return crate::quad6::can_stand(m); }
-    let no_limbs = m.internal[LOC_LA] == 0 && m.internal[LOC_RA] == 0 && (m.leg_unusable(LOC_LL) || m.leg_unusable(LOC_RL));
+    if m.is_tripod() && m.all_legs_lost() {return false;}
+    let no_limbs = m.internal[LOC_LA] == 0 && m.internal[LOC_RA] == 0 && (m.leg_unusable(LOC_LL) || m.leg_unusable(LOC_RL) || m.is_tripod() && m.leg_unusable(crate::big_meks::CL));
     !no_limbs && !m.has_destroyed_gyro()
 }
 
 /// Another living unit stands in `mechs[idx]`'s hex.
 #[inline]
-pub fn stacked_with(mechs: &[Mech], idx: usize) -> Option<usize> {
-    let p = mechs[idx].pos;
-    (0..mechs.len()).find(|&j| j != idx && mechs[j].pos == p && crate::displace::occupies_ground(&mechs[j]))
+pub fn stacked_with(board: &Board, mechs: &[Mech], idx: usize) -> Option<usize> {
+    let p = crate::bld6::place(&mechs[idx]);
+    // Core p.79: a DFA attacker in the air occupies no hex
+    let air = |j: usize| crate::game_rules::on(crate::game_rules::NO_DOMINO_UNDER_DFA) && crate::displace::in_air(&mechs[j]);
+    // a unit waiting to walk on is not on the map
+    (0..mechs.len()).find(|&j| j != idx && mechs[j].alive && crate::bld6::same_place(board, crate::bld6::place(&mechs[j]), p) && !air(j) && mechs[j].walk_on == 0)
 }
 
 /// The menu of an open window: stop, turn in place (1 MP per hexside), or stand (2 MP) and move with the MP left.
@@ -247,6 +251,10 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
     out.clear();
     let m = &mechs[idx];
     let w = m.mwin.expect("window_menu without an open window");
+    if crate::bldmove6::walks_on(board, m) {
+        crate::bldmove6::window_menu(board, mechs, idx, scratch, out);
+        return;
+    }
     let left = mode_limit(m).saturating_sub(w.paid);
     let stop = MoveCandidate {
         dest: m.pos,
@@ -266,7 +274,7 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
         return;
     }
     for df in [-1i8, 1, -2, 2, 3] {
-        let cost = df.unsigned_abs();
+        let cost = m.turn_cost(df);
         if cost <= left && (!m.has_destroyed_gyro() || cost == 1) {
             out.push(MoveCandidate { facing: rotate_facing(m.facing, df), mp_spent: w.paid + cost, ..stop });
         }
@@ -321,7 +329,7 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
         }
     }
     // a unit that fell in another unit's hex must leave it while it can
-    if crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && stacked_with(mechs, idx).is_some() && out.iter().any(|c| c.dest != m.pos) {
+    if crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && stacked_with(board, mechs, idx).is_some() && out.iter().any(|c| c.dest != m.pos) {
         let here = m.pos;
         out.retain(|c| c.dest != here);
     }
@@ -339,13 +347,13 @@ fn entries(mv: &MoveCandidate, pos: Coord, facing: u8) -> impl Iterator<Item = (
 
 /// Execute `mv`, a window decision or an ordinary move, then open a window if the unit fell or failed to stand with
 /// MP left, else end its move. `paid` = MP spent this turn.
-pub fn apply(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, rng: &mut Rng, paid: &mut u8) {
+pub fn apply(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, rng: &mut Rng, paid: &mut u8) {
     let before = mechs[idx];
     let win = before.mwin;
     let mut seg = mv;
     if let Some(w) = win {
         let entering = ENTERING.with(|c| c.get()); // a walk-on move is no stop
-        if !mv.attempt_stand && !entering {
+        if !mv.attempt_stand && !entering && !crate::bldmove6::walks_on(board, &before) {
             // A stop or a paid prone turn: no terrain checks (Core p.51).
             crate::move_rules::count(crate::move_rules::C_STOP);
             let m = &mut mechs[idx];
@@ -375,6 +383,10 @@ pub fn apply(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, r
     let mut spent = 0;
     END_FALL.with(|c| c.set(false));
     DROPPED.with(|c| c.set(false));
+    let built = board.has_bld();
+    if built {
+        crate::bldmove6::take_stopped();
+    }
     crate::combat::apply_move_segment(board, mechs, idx, seg, rng, &mut spent);
     let end_of_move_fall = END_FALL.with(|c| c.replace(false)) | DROPPED.with(|c| c.replace(false));
     let prior = win.map_or(0, |w| w.paid);
@@ -397,7 +409,7 @@ pub fn apply(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, r
         end_move(board, mechs, idx, entered, rng);
         return;
     }
-    let fell = after.prone && (!before.prone || mv.attempt_stand);
+    let fell = (after.prone && (!before.prone || mv.attempt_stand)) || built && crate::bldmove6::take_stopped();
     let lost_leg = crate::quad6::legs_lost(&after) > crate::quad6::legs_lost(&before);
     if after.alive
         && fell
@@ -416,8 +428,8 @@ pub fn apply(board: &Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidate, r
 
 /// The move is over. A unit still in another unit's hex starts a domino effect in the direction it entered (Core
 /// pp.49, 114).
-pub fn end_move(board: &Board, mechs: &mut [Mech], idx: usize, entered: u8, rng: &mut Rng) {
-    let Some(resident) = stacked_with(mechs, idx) else { return };
+pub fn end_move(board: &mut Board, mechs: &mut [Mech], idx: usize, entered: u8, rng: &mut Rng) {
+    let Some(resident) = stacked_with(board, mechs, idx) else { return };
     if !mechs[idx].alive {
         return;
     }

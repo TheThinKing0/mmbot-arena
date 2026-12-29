@@ -1,0 +1,116 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4371,7 +4371,10 @@ class MovePathHandler extends AbstractTWRuleHandler {
+                   && (md.getHexesMoved() == 0);
+             if (fireHeatOnEntry && entity.tracksHeat() && !entity.isAirborne()
+                   && (isWalkOnEntry || !lastPos.equals(curPos) || landsInPlace)
+-                  && (enteredHex != null) && enteredHex.containsTerrain(Terrains.FIRE) && (step.getElevation() <= 1)
++                  && (enteredHex != null) && enteredHex.containsTerrain(Terrains.FIRE)
++                  // Core p.136: a burning building burns on its roof too
++                  && ((step.getElevation() <= 1)
++                  || EntryRules.onRoof(getGame(), entity, curPos, step.getElevation()))
+                   && ((stepMoveType != EntityMovementType.MOVE_JUMP) || curPos.equals(md.getFinalCoords()))) {
+                 int addedHeat = entity.addOutsideHeat(2);
+                 report = new Report(2115);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreRoofFireHeatTest.java
+@@ -0,0 +1,99 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.CLEAR;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.WOLVERINE;
++import static megamek.server.totalWarfare.CoreBuildingsHarness.building;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.enums.MoveStepType;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core pp.102, 124, 136: 2 heat for each burning building a Mek moves through, at ground level or on the roof */
++class CoreRoofFireHeatTest {
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private Entity wolverine(String rules, int row, int elevation, String... hexes) {
++        h = new CoreBuildingsHarness(rules, hexes);
++        h.game.getBoard().getHex(CoreBuildingsHarness.hex(2)).addTerrain(new Terrain(Terrains.FIRE, 1));
++        return h.unit(WOLVERINE, 1, 0, row, elevation, 0);
++    }
++
++    @Test
++    void acrossABurningRoof() {
++        Entity unit = wolverine(OptionsConstants.RULES_CORE, 3, 3, building(3, 3), building(3, 3), building(3, 3));
++        h.move(unit, MoveStepType.FORWARDS, MoveStepType.FORWARDS);
++        assertEquals(2, unit.heatFromExternal, "for the one burning hex");
++    }
++
++    @Test
++    void landingOnABurningRoof() {
++        Entity unit = wolverine(OptionsConstants.RULES_CORE, 3, 0, CLEAR, building(3, 3), CLEAR);
++        h.move(unit, MoveStepType.START_JUMP, MoveStepType.FORWARDS);
++        assertEquals(2, unit.heatFromExternal);
++    }
++
++    @Test
++    void jumpingOverABurningBuilding() {
++        Entity unit = wolverine(OptionsConstants.RULES_CORE, 3, 0, CLEAR, building(3, 3), CLEAR);
++        h.move(unit, MoveStepType.START_JUMP, MoveStepType.FORWARDS, MoveStepType.FORWARDS);
++        assertEquals(0, unit.heatFromExternal);
++    }
++
++    @Test
++    void intoABurningBuilding() {
++        Entity unit = wolverine(OptionsConstants.RULES_CORE, 3, 0, CLEAR, building(1, 3), CLEAR);
++        h.dice.totals(6);
++        h.move(unit, MoveStepType.FORWARDS);
++        assertEquals(2, unit.heatFromExternal);
++    }
++
++    @Test
++    void totalWarfareRoofStaysCool() {
++        Entity unit = wolverine(OptionsConstants.RULES_TW, 3, 3, building(3, 3), building(3, 3), building(3, 3));
++        h.move(unit, MoveStepType.FORWARDS);
++        assertEquals(0, unit.heatFromExternal);
++    }
++}

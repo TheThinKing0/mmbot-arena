@@ -13,7 +13,7 @@ use crate::combat::{
 };
 use crate::hex::{Board, Coord};
 use crate::loads::{at_distance, Reload};
-use crate::los::{compute_los, hit_arc, Arc};
+use crate::los::{hit_arc, Arc};
 use crate::mech::{
     EngineType, Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LT, LOC_RA,
     LOC_RT, MAX_WEAPONS,
@@ -198,7 +198,7 @@ pub fn select_lance_focus_target_los(board: &Board, mechs: &[Mech], team: u8) ->
             if d < min_ally_dist {
                 min_ally_dist = d;
             }
-            if compute_los(board, m.pos, m.prone, e.pos, e.prone).has_los {
+            if crate::los::unit_los(board, m, e).has_los {
                 n_los += 1;
             }
         }
@@ -346,7 +346,7 @@ pub fn eval_board_state_for_mech(
     out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
 ) -> f32 {
     let pref_r = preferred_range(hyp);
-    let dest_hex = board.get(hyp.pos);
+    let dest_hex = crate::bldbridge6::underfoot(board, hyp);
 
     let mut best_out_score = 0.0f32;
     let mut best_out_phys = 0.0f32;
@@ -391,13 +391,13 @@ pub fn eval_board_state_for_mech(
 
         let (los_out, los_in) = if is_overridden {
             (
-                compute_los(board, hyp.pos, hyp.prone, enemy.pos, enemy.prone),
-                compute_los(board, enemy.pos, enemy.prone, hyp.pos, hyp.prone),
+                crate::los::unit_los(board, hyp, enemy),
+                crate::los::unit_los(board, enemy, hyp),
             )
         } else {
             (
-                los_cache.get_out(board, hyp.pos, hyp.prone, e_idx, enemy.pos, enemy.prone),
-                los_cache.get_in(board, hyp.pos, hyp.prone, e_idx, enemy.pos, enemy.prone),
+                los_cache.unit_out(board, hyp, e_idx, enemy),
+                los_cache.unit_in(board, hyp, e_idx, enemy),
             )
         };
 
@@ -415,7 +415,7 @@ pub fn eval_board_state_for_mech(
                     if i == mech_idx || !m.alive || m.team != hyp.team || m.shutdown || m.pilot_unconscious {
                         continue;
                     }
-                    if compute_los(board, m.pos, m.prone, enemy.pos, enemy.prone).has_los {
+                    if crate::los::unit_los(board, m, enemy).has_los {
                         let sm = m.spotter_move_mod();
                         bm = Some(bm.map_or(sm, |b| b.min(sm)));
                     }
@@ -474,7 +474,7 @@ pub fn eval_board_state_for_mech(
         }
 
         let spot_in = if !los_in.has_los && has_ready_lrm(enemy) {
-            los_cache.spotter_mod_for_attackers(board, mechs, enemy.team, e_idx, hyp.pos, hyp.prone)
+            los_cache.spotter_mod_at(board, mechs, enemy.team, e_idx, crate::bld6::place(hyp), hyp.prone)
         } else {
             None
         };
@@ -510,7 +510,7 @@ pub fn eval_board_state_for_mech(
     let psr_20_penalty = if !hyp.prone && total_in_dmg_raw >= 15.0 {
         let p_20 = ((total_in_dmg_raw - 14.0) / 10.0).clamp(0.0, 1.0);
         let p_fail = 1.0 - prob_2d6((hyp.piloting as i32) + crate::combat::psr_forecast_at(board, mechs, hyp) + 1);
-        p_20 * p_fail * (crate::armour6::fall(hyp, hyp.fall_damage() as f32) + 6.0)
+        p_20 * p_fail * (crate::armour6::fall(hyp, hyp.fall_damage() as f32) + crate::terrain6::slide_loss(board, hyp) + 6.0)
     } else {
         0.0
     };
@@ -584,6 +584,7 @@ pub fn eval_board_state_for_mech(
             score -= 3.5;
         }
     }
+    score -= 1.08 * crate::bldmove6::price(board, mechs, &mechs[mech_idx], hyp, cand);
     score -= (cand.heat as f32) * 0.14;
     if cand.x6().unjam {
         score += crate::ac6::unjam_value(hyp, cand);
@@ -615,6 +616,7 @@ pub fn choose_queen_move_with_focus(
     scratch: &mut QueenScratch,
 ) -> MoveCandidate {
     enumerate_moves(board, mechs, mech_idx, &mut scratch.self_move, &mut scratch.self_cands);
+    crate::bldmove6::settle_failures(board, mechs, mech_idx, &mut scratch.self_cands);
     if scratch.self_cands.is_empty() {
         let m = &mechs[mech_idx];
         return MoveCandidate {
@@ -628,7 +630,7 @@ pub fn choose_queen_move_with_focus(
             end_prone: m.prone,
             entered_water: false,
             run_path: Default::default(),
-            boost: 0, x6: Default::default(),
+            boost: 0, x6: crate::x6::MoveX6 { stand: m.x6().stand, ..Default::default() },
         };
     }
     if scratch.self_cands.len() == 1 {
@@ -648,7 +650,7 @@ pub fn choose_queen_move_with_focus(
     let mut hyp = *me;
     scratch.scored.clear();
     for (i, c) in scratch.self_cands.iter().enumerate() {
-        hyp.pos = c.dest;
+        crate::bldhit6::put(&mut hyp, (c.dest, c.x6().stand));
         hyp.facing = c.facing;
         hyp.move_mode = c.mode;
         hyp.hexes_moved = c.hexes_moved;
@@ -756,7 +758,7 @@ pub fn choose_queen_move_with_focus(
     let mut e_hyp = *enemy_orig;
     scratch.e_scored.clear();
     for (j, ec) in scratch.enemy_cands.iter().enumerate() {
-        e_hyp.pos = ec.dest;
+        crate::bldhit6::put(&mut e_hyp, (ec.dest, ec.x6().stand));
         e_hyp.facing = ec.facing;
         e_hyp.move_mode = ec.mode;
         e_hyp.hexes_moved = ec.hexes_moved;
@@ -764,11 +766,11 @@ pub fn choose_queen_move_with_focus(
         e_hyp.prone = ec.end_prone;
 
         let d_to_me = ec.dest.distance(me.pos);
-        let d_hex = board.get(ec.dest);
+        let d_hex = crate::bldbridge6::underfoot(board, &e_hyp);
         let flank_hint = if hit_arc(me.pos, me.facing, ec.dest) == Arc::Rear { 5.0 } else { 0.0 };
 
-        let los_e_to_me = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
-        let los_me_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, mech_idx, me.pos, me.prone);
+        let los_e_to_me = scratch.enemy_los_cache.unit_out(board, &e_hyp, mech_idx, me);
+        let los_me_to_e = scratch.enemy_los_cache.unit_in(board, &e_hyp, mech_idx, me);
         let spot_e = if !los_e_to_me.has_los && mech_idx < crate::mech::MOST_UNITS { e_spotters[mech_idx] } else { None };
         let ecm_e = crate::ecm6::pair(board, mechs, &e_hyp, me);
         let (ed, _, _, _) = best_salvo_vs_target_precomputed(
@@ -789,6 +791,7 @@ pub fn choose_queen_move_with_focus(
         if ec.end_prone {
             es -= 4.5;
         }
+        es -= crate::bldmove6::quick(board, mechs, enemy_orig, ec);
         scratch.e_scored.push((es, j));
     }
     scratch
@@ -828,14 +831,14 @@ pub fn choose_queen_move_with_focus(
     let mut e_other_base = [0.0f32; ENEMY_K];
     for ei in 0..e_take {
         let ec = scratch.enemy_cands[e_shortlist[ei]];
-        e_hyp.pos = ec.dest;
+        crate::bldhit6::put(&mut e_hyp, (ec.dest, ec.x6().stand));
         e_hyp.facing = ec.facing;
         e_hyp.move_mode = ec.mode;
         e_hyp.hexes_moved = ec.hexes_moved;
         e_hyp.movement_heat = ec.heat;
         e_hyp.prone = ec.end_prone;
 
-        let e_hex = board.get(e_hyp.pos);
+        let e_hex = crate::bldbridge6::underfoot(board, &e_hyp);
         let mut base = (e_hex.shelter(ec.end_prone) as f32) * 1.2
             + (e_hex.elevation as f32) * 0.45
             + (ec.tmm() as f32) * 0.55
@@ -848,8 +851,8 @@ pub fn choose_queen_move_with_focus(
             if a_idx == mech_idx || !ally.alive || ally.team != me.team {
                 continue;
             }
-            let los_a_to_e = scratch.enemy_los_cache.get_in(board, ec.dest, ec.end_prone, a_idx, ally.pos, ally.prone);
-            let los_e_to_a = scratch.enemy_los_cache.get_out(board, ec.dest, ec.end_prone, a_idx, ally.pos, ally.prone);
+            let los_a_to_e = scratch.enemy_los_cache.unit_in(board, &e_hyp, a_idx, ally);
+            let los_e_to_a = scratch.enemy_los_cache.unit_out(board, &e_hyp, a_idx, ally);
             let (a_to_e, _, _, _) = best_salvo_vs_target_precomputed(
                 board, ally, &e_hyp, 13, los_a_to_e, None,
                 crate::ecm6::pair(board, mechs, ally, &e_hyp),
@@ -875,7 +878,7 @@ pub fn choose_queen_move_with_focus(
     for si in 0..k_cnt {
         let c_idx = shortlist[si].0;
         let c = scratch.self_cands[c_idx];
-        hyp.pos = c.dest;
+        crate::bldhit6::put(&mut hyp, (c.dest, c.x6().stand));
         hyp.facing = c.facing;
         hyp.move_mode = c.mode;
         hyp.hexes_moved = c.hexes_moved;
@@ -890,15 +893,15 @@ pub fn choose_queen_move_with_focus(
             if ec.dest == c.dest {
                 continue; // the enemy cannot land in our new hex
             }
-            e_hyp.pos = ec.dest;
+            crate::bldhit6::put(&mut e_hyp, (ec.dest, ec.x6().stand));
             e_hyp.facing = ec.facing;
             e_hyp.move_mode = ec.mode;
             e_hyp.hexes_moved = ec.hexes_moved;
             e_hyp.movement_heat = ec.heat;
             e_hyp.prone = ec.end_prone;
 
-            let los_e_us = compute_los(board, e_hyp.pos, e_hyp.prone, hyp.pos, hyp.prone);
-            let los_us_e = compute_los(board, hyp.pos, hyp.prone, e_hyp.pos, e_hyp.prone);
+            let los_e_us = crate::los::unit_los(board, &e_hyp, &hyp);
+            let los_us_e = crate::los::unit_los(board, &hyp, &e_hyp);
             let ecm_flag = crate::ecm6::pair(board, mechs, &e_hyp, &hyp);
             let ecm_us = crate::ecm6::pair(board, mechs, &hyp, &e_hyp);
 
@@ -929,7 +932,7 @@ pub fn choose_queen_move_with_focus(
             }
         }
 
-        e_hyp.pos = chosen_e_cand.dest;
+        crate::bldhit6::put(&mut e_hyp, (chosen_e_cand.dest, chosen_e_cand.x6().stand));
         e_hyp.facing = chosen_e_cand.facing;
         e_hyp.move_mode = chosen_e_cand.mode;
         e_hyp.hexes_moved = chosen_e_cand.hexes_moved;
@@ -994,9 +997,9 @@ pub fn select_secondary_split_fire_ex(
         return (None, 0, 0, Reload::NONE);
     }
 
-    let hex = board.get(attacker.pos);
+    let hex = crate::bldbridge6::underfoot(board, attacker);
     let water_bonus = if hex.water >= 2 || (attacker.prone && hex.water >= 1) {
-        attacker.active_heat_sinks.min(6)
+        attacker.deep_water_cooling()
     } else if hex.water == 1 {
         crate::direct::leg_sinks_in_water(attacker)
     } else {
@@ -1007,7 +1010,7 @@ pub fn select_secondary_split_fire_ex(
     let stealth_heat = if attacker.stealth_active { 10 } else { 0 };
     let base_heat = (attacker.heat as i32)
         + (attacker.movement_heat as i32)
-        + (attacker.engine_hits as i32) * 5
+        + i32::from(attacker.engine_heat())
         + stealth_heat
         + crate::direct::outside_heat(board, attacker)
         + crate::bot::system_heat(attacker);
@@ -1040,13 +1043,13 @@ pub fn select_secondary_split_fire_ex(
         if !sec.alive || sec.team == attacker.team || sec_idx == primary_target {
             continue;
         }
-        let los = compute_los(board, attacker.pos, attacker.prone, sec.pos, sec.prone);
+        let los = crate::los::unit_los(board, attacker, sec);
         let spot_mod = if !los.has_los && has_ready_lrm(attacker) {
             find_indirect_spotter_mod(board, mechs, mech_idx, sec_idx)
         } else {
             None
         };
-        if !los.has_los && spot_mod.is_none()
+        if !los.has_los && spot_mod.is_none() && !crate::mek_mortars::ready(attacker)
             && (sec.x6_empty() || !crate::narc6::reaches_unseen(attacker, sec, crate::ecm6::pair(board, mechs, attacker, sec)))
         {
             continue;
@@ -1054,7 +1057,7 @@ pub fn select_secondary_split_fire_ex(
         let ecm = crate::ecm6::pair(board, mechs, attacker, sec);
         // Active stealth armour is no secondary target (Core p.202).
         let first = &mechs[primary_target];
-        let role = if sec.x6_empty() && first.x6_empty() { Some(true) } else { crate::stealth6::split_role(attacker, twist, first, sec) };
+        let role = if sec.x6_empty() && first.x6_empty() { Some(true) } else { crate::stealth6::split_role(mechs, mech_idx, twist, primary_target, primary_mask, sec_idx) };
         let Some(as_secondary) = role else { continue };
         let asks = new || !sec.x6_empty() || ecm.breaks_streak();
         let dist = attacker.pos.distance(sec.pos);
@@ -1071,7 +1074,8 @@ pub fn select_secondary_split_fire_ex(
         let mut heats = crate::heat_worth::Heats::on(board, sec);
         let mut other = Reload::NONE;
         for w_idx in 0..(attacker.num_weapons as usize) {
-            if (primary_mask & (1u32 << w_idx)) != 0 {
+            if (primary_mask & (1u32 << w_idx)) != 0
+                || !crate::area6::safe(board, mechs, mech_idx, attacker, sec.pos, attacker.weapons[w_idx].wtype) {
                 continue;
             }
             let (attacker, shot, switched) = crate::loads::better_load(attacker, &other_loads, w_idx, |a| {
@@ -1084,7 +1088,7 @@ pub fn select_secondary_split_fire_ex(
                     continue;
                 }
                 let w = attacker.weapons[w_idx];
-                let spec = w.wtype.spec();
+                let spec = crate::mek_c::insulated_spec(attacker, w_idx, w.wtype.spec());
                 let cmod = crate::direct::planned_cluster_mod(attacker, w_idx, sec, ecm, is_indirect);
                 let hit_scale = if pc { pc_scale } else { 1.0 };
                 if new && crate::ac6::rotary(attacker, w_idx) {
@@ -1098,8 +1102,9 @@ pub fn select_secondary_split_fire_ex(
                 }
                 let on_hit = if asks { crate::fire6::on_hit(board, attacker, sec, w_idx, 0, is_indirect, ecm) } else { None };
                 let points = p * on_hit.unwrap_or_else(|| w.wtype.expected_damage_on_hit_with_mod(crate::combat::damage_distance(board, attacker, w_idx, sec), cmod)) * hit_scale;
-                let edmg = points + p * hit_scale * crate::heat_worth::of(board, w.wtype, sec);
-                plasma[w_idx] = w.wtype.rolls_heat().then_some((p * hit_scale, points));
+                let edmg = points + p * hit_scale * crate::heat_worth::of(board, w.wtype, sec)
+                    - crate::mek_b_weapons::risk(attacker, w_idx);
+                plasma[w_idx] = crate::heat_worth::values_heat(w.wtype).then_some((p * hit_scale, points));
                 if is_rapid_fire(&spec) {
                     // First and second shot are separate items, each worth a round at an expected damage of 0.45 or
                     // more.
@@ -1121,7 +1126,8 @@ pub fn select_secondary_split_fire_ex(
                 if spec.uses_ammo && edmg < 0.45 {
                     continue;
                 }
-                let h = spec.heat.saturating_mul(spec.max_shots.max(1));
+                let h = spec.heat.saturating_mul(spec.max_shots.max(1))
+                    + 4 * u8::from(crate::mek_b_weapons::heat_die(w.wtype));
                 let eff = edmg / (h as f32 + 0.25);
                 items[n] = (w_idx, edmg, h, eff);
                 n += 1;
@@ -1319,6 +1325,7 @@ pub fn salvo_declaration(
 /// For planners that pick masks themselves: give `d` this module's rates and aim if its search yields the same
 /// primary salvo, else two shots and no aim.
 pub fn finish_declaration(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration, cap: i32, focus: Option<usize>) {
+    *d = crate::area6::bot_proposal(board,mechs,*d);
     if d.weapon_mask == 0 {
         return;
     }
@@ -1425,13 +1432,13 @@ pub fn choose_queen_weapon_declaration_with_focus(
                 .filter_map(|limit| primary_declaration(board, mechs, mech_idx, t_idx, limit, is_focus).map(|p| (limit, p))).collect();
             // Next turn's fire with heat `h` carried: the best of these volleys that fits the room the cap of 13 then leaves,
             // after a walk and what the engine and stealth armor add every turn.
-            let every_turn = i32::from(attacker.engine_hits) * 5 + i32::from(crate::stealth6::heat(attacker)) + if attacker.stealth_active { 10 } else { 0 };
+            let every_turn = i32::from(attacker.engine_heat()) + i32::from(crate::stealth6::heat(attacker)) + if attacker.stealth_active { 10 } else { 0 };
             let next = |h: i32| {
                 let limit = 12 - h.max(0) + base - every_turn;
                 options.iter().filter(|o| o.0 <= limit).map(|o| points(&o.1)).fold(0.0, f32::max)
             };
             let fire = options.iter().map(|o| points(&o.1)).fold(0.0, f32::max);
-            let cost = |h: i32| own.cost(h, next(h), fire);
+            let cost = |h: i32| own.cost(h, next(crate::mek_group_d::carried(attacker, h)), fire);
             let free = cost(base - cooling);
             for (limit, p) in &options {
                 let score = worth(p) - (cost(base + i32::from(p.heat) - cooling) - free);
@@ -1492,6 +1499,7 @@ pub fn run_versus_turn(
     if state.turn>0 {
         crate::combat::begin_ordinary_round(&mut state.mechs);
     } else {
+        crate::bldfall6::begin_game(&mut state.board, &mut state.mechs, &mut state.rng);
         for m in state.mechs.iter_mut() {
             check_pilot_wakeup(m,state.board.switches,&mut state.rng);
         }
@@ -1528,10 +1536,10 @@ pub fn run_versus_turn(
             t1_ns += dt;
             t1_m += 1;
         }
-        apply_move(&state.board, &mut state.mechs, idx, mv, &mut state.rng);
+        apply_move(&mut state.board, &mut state.mechs, idx, mv, &mut state.rng);
     }
 
-    crate::steps6::before_fire(&state.board, &mut state.mechs, loser, &mut crate::steps6::Shared, &mut state.rng);
+    crate::steps6::before_fire(&mut state.board, &mut state.mechs, loser, &mut crate::steps6::Shared, &mut state.rng);
     let mut w_decls = Vec::with_capacity(state.mechs.len());
     for i in 0..state.mechs.len() {
         if !state.mechs[i].alive {
@@ -1554,7 +1562,7 @@ pub fn run_versus_turn(
     let slots=crate::combat::compute_fire_order(&state.mechs,loser,winner);
     // Stable: keeps the policy's order per actor. Omitted actors may have empty declarations.
     w_decls.sort_by_key(|d|slots.iter().position(|&i| i==d.attacker_idx).unwrap_or(usize::MAX));
-    resolve_weapon_phase(&state.board, &mut state.mechs, &w_decls, &mut state.rng);
+    resolve_weapon_phase(&mut state.board, &mut state.mechs, &w_decls, &mut state.rng);
     crate::fire_smoke::end_ranged_phase(&mut state.board);
     crate::combat::clear_phase_damage(&mut state.mechs);
 
@@ -1568,14 +1576,14 @@ pub fn run_versus_turn(
     let slots=crate::combat::compute_physical_order(&state.board,&state.mechs,loser,winner);
     // Stable: keeps the policy's order per actor. Omitted actors may have empty declarations.
     p_decls.sort_by_key(|d|slots.iter().position(|&i| i==d.attacker_idx).unwrap_or(usize::MAX));
-    resolve_physical_phase(&state.board, &mut state.mechs, &p_decls, &mut state.rng);
+    resolve_physical_phase(&mut state.board, &mut state.mechs, &p_decls, &mut state.rng);
 
     crate::combat::clear_phase_damage(&mut state.mechs);
     crate::steps6::run(crate::steps6::Step::Heat, &state.board, &mut state.mechs, loser, &mut crate::steps6::Shared);
     crate::pd6::end_phase(&mut state.mechs, &mut state.rng);
-    crate::combat::heat_before_suffocation(&state.board, &mut state.mechs, &mut state.rng, false);
+    crate::combat::heat_before_suffocation(&mut crate::terrain6::Land::own(&mut state.board), &mut state.mechs, &mut state.rng, false);
     crate::fire_smoke::end_turn(&mut state.board);
-    crate::combat::queue_submerged_injury(&state.board,&mut state.mechs,&mut state.rng);
+    crate::combat::queue_submerged_injury(&mut crate::terrain6::Land::own(&mut state.board),&mut state.mechs,&mut state.rng);
     crate::combat::recover_end_pilots(&mut state.mechs,state.board.switches,&mut state.rng);
     crate::combat::after_wake_checks(&mut state.mechs,&mut state.rng);
     if state.winner().is_none() {

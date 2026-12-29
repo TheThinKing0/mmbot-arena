@@ -1,4 +1,4 @@
-//! M3: inferno, acid and semi-guided missiles (Core pp.66, 70, 103, 107, 123, 192-193; E29, E30). The cover of a building is wave 2.
+//! M3: inferno, acid and semi-guided missiles (Core pp.66, 70, 103, 107, 123, 192-193; E29, E30).
 use bot_sim::combat::{self, WeaponDeclaration, BIN_AUTO};
 use bot_sim::ecm6::EcmFlags;
 use bot_sim::equipment_switches::{EquipmentSwitches, MUNITIONS};
@@ -73,8 +73,8 @@ fn heat_phase(m: Mech, rng: &mut Rng) -> Mech {
 fn inferno_hits_are_heat_only() {
     let mut most = 0;
     for seed in 0..300 {
-        let (b, mut ms) = field(srm("inferno"), target(), 3);
-        combat::resolve_weapon_phase(&b, &mut ms, &[shoot()], &mut Rng::new(seed));
+        let (mut b, mut ms) = field(srm("inferno"), target(), 3);
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[shoot()], &mut Rng::new(seed));
         assert_eq!((ms[0].total_damage_dealt, ms[1].armor), (0, [30; 11]));
         assert_eq!(ms[1].outside_heat % 2, 0);
         most = most.max(ms[1].outside_heat);
@@ -91,7 +91,7 @@ fn cover_and_heat_dissipating_armour_take_the_heat() {
     let (mut open, mut covered) = (0u32, 0u32);
     for seed in 0..500 {
         let burnt = |mut t: Mech, cover: bool| {
-            munition6::burn(&mut t, 1, cover, Arc::Front, &mut Rng::new(seed));
+            munition6::burn(&Board::new_flat(1, 1), &mut t, 1, cover, Arc::Front, &mut Rng::new(seed));
             u32::from(t.outside_heat)
         };
         open += burnt(target(), false);
@@ -176,7 +176,7 @@ fn heat_of_the_explosion_acts_at_once() {
 /// 192). Two rounds are 24 points; ten sinks take 10.
 #[test]
 fn heat_of_an_earlier_explosion_waits_for_the_heat_phase() {
-    let b = Board::new_flat(16, 40);
+    let mut b = Board::new_flat(16, 40);
     let tough = |engine: EngineType| {
         let mut m = srm("inferno");
         (m.engine_type, m.ammo[0].shots, m.pos, m.facing) = (engine, 2, Coord::new(4, 35), 0);
@@ -208,7 +208,7 @@ fn heat_of_an_earlier_explosion_waits_for_the_heat_phase() {
         let mut moves = vec![];
         movement::enumerate_moves(&b, &ms, 0, &mut movement::MoveScratch::default(), &mut moves);
         let run = *moves.iter().find(|c| c.mode == MoveMode::Run && c.hexes_moved == 5).unwrap();
-        combat::apply_move(&b, &mut ms, 0, run, &mut Rng::new(1));
+        combat::apply_move(&mut b.clone(), &mut ms, 0, run, &mut Rng::new(1));
         assert_eq!((ms[0].x6().bin_heat, i16::from(ms[0].movement_heat)), (24, running));
         assert_eq!(end(&mut ms), 24 + running - 10, "{engine:?}, running");
         assert_eq!(ms[0].x6().bin_heat, 0);
@@ -254,6 +254,43 @@ fn semi_guided_direct() {
         assert_eq!((flags.tagged(), flags.any()), (tagged, false));
         assert_eq!(loaded(&ms[0]).cluster_mod(&ms[1], false, flags), modifier);
     }
+}
+
+/// Core p.193: the cover of being inside a building stays, and its +2 (p.136) is a terrain modifier, which falls by 2.
+#[test]
+fn semi_guided_at_a_target_in_a_building() {
+    use bot_sim::bld6::{HEAVY, INSIDE};
+    for (levels, cover) in [(1, true), (2, false)] {
+        for (tagged, want) in [(false, 4 + i32::from(levels)), (true, 4)] {
+            let (mut b, mut ms) = field(lrm(), target(), 7);
+            *b.bld_mut(ms[1].pos) = Bld { class: HEAVY, levels, ..Default::default() };
+            ms[1].x6_mut().stand = INSIDE;
+            let mut friend = target();
+            (friend.id, friend.team, friend.pos) = (2, 0, Coord::new(12, 35));
+            friend.tagged = tagged.then_some(1);
+            ms.push(friend);
+            assert_eq!(combat::weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false), Some((want, cover, false)), "{levels} levels, tagged {tagged}");
+        }
+    }
+}
+
+/// Core p.136: a unit inside a burning building has no modifier for its smoke, so a probe takes nothing off; one on the roof has.
+#[test]
+fn a_probe_at_a_burning_building() {
+    use bot_sim::bld6::{HEAVY, INSIDE, ROOF};
+    let tn = |stand: u8, probe: bool| {
+        let (mut b, mut ms) = field(lrm(), target(), 7);
+        b.get_mut(ms[1].pos).fire = bot_sim::hex::FIRE_OLD;
+        fire_smoke::set_haze(b.get_mut(ms[1].pos));
+        *b.bld_mut(ms[1].pos) = Bld { class: HEAVY, levels: 3, ..Default::default() };
+        ms[1].x6_mut().stand = stand;
+        if probe {
+            (ms[0].has_bap, ms[0].probe_range) = (true, bot_sim::probe::BLOODHOUND);
+        }
+        combat::weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap().0
+    };
+    assert_eq!([tn(INSIDE, false), tn(INSIDE, true)], [6, 6]);
+    assert_eq!([tn(ROOF, false), tn(ROOF, true)], [5, 4]);
 }
 
 /// Smoke that the shooter's probe ignores is not taken off a second time: the terrain modifier ends at 0, not below (Core pp.124, 193).
@@ -316,6 +353,16 @@ fn bots_weigh_heat_against_damage() {
     assert!(worth(&t, Munition::Inferno) > 0.0);
     t.outside_heat = 15;
     assert_eq!(worth(&t, Munition::Inferno), 0.0, "no room under the cap");
+    t.weather.extreme = 3;
+    t.weather.cooling = -6;
+    t.outside_heat = 9;
+    assert_eq!(worth(&t, Munition::Inferno), 0.0, "six points of climate");
+    t.outside_heat = 4;
+    assert!(worth(&t, Munition::Inferno) > 0.0);
+    let mut board = Board::new_flat(8, 8);
+    t.pos = Coord::new(2, 2);
+    board.get_mut(t.pos).fire = bot_sim::hex::FIRE_OLD;
+    assert_eq!(fire6::on_hit(&board, &a, &t, 0, 0, false, EcmFlags::NONE), Some(0.0));
     assert_eq!(munition6::heat_cap(&a, 13), 9);
     assert_eq!(munition6::heat_cap(&srm("standard"), 13), 13);
 }
@@ -368,7 +415,7 @@ fn review_inferno_dice() {
         let mut t = target();
         if armour { t.x6_mut().armor_kind = ARMOR_KIND_HEAT_DISSIPATING; }
         let (mut rng, mut expected) = (Rng::new(19), Rng::new(19));
-        munition6::burn(&mut t, 4, cover, Arc::Front, &mut rng);
+        munition6::burn(&Board::new_flat(1, 1), &mut t, 4, cover, Arc::Front, &mut rng);
         if cover || armour {
             for _ in 0..4 { combat::roll_hit_location(Arc::Front, &mut expected); }
         } else {

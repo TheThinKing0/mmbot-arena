@@ -5,6 +5,7 @@
 //
 // With the rule switch MUNITIONS (`BOT_EQUIPMENT_RULES`, 32) a loadout may follow the file: `file <path>|LT.3=precision`; see
 // `munition6.rs`.
+// With the rule switch STRUCTURES (1024) the board may have buildings, walls and bridges; without it such a board is refused.
 // The number after `unit` is the side, 1 or 2. Paths are relative to MegaMek's data folder; a board may also lie beside
 // the start file. `bv` is the battle value MegaMek shows for the unit with that pilot.
 use super::*;
@@ -53,7 +54,7 @@ pub fn load(path: &Path, data: &Path) -> R<Start> {
                 let (rest, loadout) = munition6::split_entry(rest);
                 let mut m = read_unit(rest, data, &mechs).map_err(at)?;
                 let text = text_of(rest, data).unwrap_or_default();
-                munition6::load(EquipmentSwitches::of_program(), &mut m, &text, loadout.trim()).map_err(at)?;
+                munition6::load(EquipmentSwitches::of_program().for_units(std::slice::from_ref(&m), false), &mut m, &text, loadout.trim()).map_err(at)?;
                 mechs.push(m);
                 designs.push(bot_sim::battle_value::Design::parse(&text).ok());
                 texts.push((text, loadout.trim().to_string()));
@@ -61,13 +62,15 @@ pub fn load(path: &Path, data: &Path) -> R<Start> {
             _ => return Err(at(format!("expected one `board` line and `unit` lines, found `{word}`"))),
         }
     }
-    let board = board.ok_or_else(|| format!("{}: no board", path.display()))?;
-    let state = PublicState { board, mechs, order: vec![], focus: [None; 2] };
+    let mut board = board.ok_or_else(|| format!("{}: no board", path.display()))?;
+    board.switches = board.switches.for_units(&mechs, false);
+    let mut state = PublicState { board, mechs, order: vec![], focus: [None; 2] };
     let whole = |e: &str| format!("{}: {e}", path.display());
     if !alive(&state, 0) || !alive(&state, 1) { return Err(whole("each side needs a unit")); }
     if let Some(i) = state.mechs.iter().position(|m| !state.board.in_bounds(m.pos)) {
         return Err(whole(&format!("{} is not on the board", label(&state, i))));
     }
+    bot_sim::bldfall6::stand_placed(&state.board, &mut state.mechs);
     if overlap(&state) { return Err(whole("two units in one hex")); }
     state.validate().map_err(|e| whole(&e))?;
     Ok(Start { name, state, designs: std::sync::Arc::new(designs), texts })
@@ -83,12 +86,18 @@ fn text_of(text: &str, data: &Path) -> Option<String> {
 fn read_board(path: &Path) -> R<Board> {
     let text = fs::read(path).map_err(|e| format!("board {}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&text);
-    if let Some(terrain) = unknown_terrain(&text) { return Err(format!("the board has {terrain}, which the bots do not know")); }
-    Board::from_megamek_board_str(&text)
+    board_of(&text, EquipmentSwitches::of_program())
 }
 
-/// The first terrain in a board file that the bots do not know. The lobby of the MegaMek package refuses the same.
-fn unknown_terrain(text: &str) -> Option<String> {
+/// The board of a file's text. With STRUCTURES its buildings, walls and bridges stand on it.
+pub fn board_of(text: &str, switches: EquipmentSwitches) -> R<Board> {
+    if let Some(terrain) = unknown_terrain(text, switches) { return Err(format!("the board has {terrain}, which the bots do not know")); }
+    Board::from_megamek_board_str_under(text, switches)
+}
+
+/// The first terrain in a board file that the bots do not know. The lobby of the MegaMek package refuses the same, and
+/// structures always.
+fn unknown_terrain(text: &str, switches: EquipmentSwitches) -> Option<String> {
     for line in text.lines().filter(|l| l.trim_start().starts_with("hex ")) {
         for token in line.split('"').nth(1).unwrap_or("").split(';').map(str::trim).filter(|t| !t.is_empty()) {
             let mut parts = token.split(':');
@@ -100,7 +109,7 @@ fn unknown_terrain(text: &str) -> Option<String> {
                 "rough" => level <= 1,
                 "water" | "pavement" | "road" | "ice" | "arms" | "legs" | "fluff" | "road_fluff" | "ground_fluff" | "water_fluff"
                     | "incline_top" | "incline_bottom" | "incline_high_top" | "incline_high_bottom" | "deployment_zone" => true,
-                _ => false,
+                _ => switches.on(bot_sim::equipment_switches::STRUCTURES) && bot_sim::bldload6::TOKENS.contains(&name),
             };
             if !known { return Some(format!("`{token}`")); }
         }
@@ -120,7 +129,14 @@ fn read_unit(text: &str, data: &Path, before: &[Mech]) -> R<Mech> {
     let mut m = design(&path, id, side).map_err(|e| format!("{}: {e}", file.trim()))?;
     (m.gunnery, m.piloting) = (number(field("gunnery")?)?, number(field("piloting")?)?);
     if m.gunnery > 8 || m.piloting > 8 { return Err("gunnery and piloting go from 0 to 8".into()); }
-    m.bv = number(field("bv")?)?;
+    m.bv = match field("bv")? {
+        "auto" if EquipmentSwitches::of_program().on(bot_sim::equipment_switches::STRUCTURES) => {
+            let design = bot_sim::battle_value::Design::parse(&text_of(text, data).ok_or("missing unit file")?)
+                .map_err(|_| "cannot compute the starting battle value")?;
+            design.live_value(&m).try_into().map_err(|_| "starting battle value too large")?
+        }
+        value => number(value)?,
+    };
     let hex = field("hex")?;
     if hex.len() < 4 || hex.len() % 2 != 0 || !hex.is_ascii() { return Err(format!("`{hex}` is not a hex number like 0307")); }
     let (x, y) = hex.split_at(hex.len() / 2);

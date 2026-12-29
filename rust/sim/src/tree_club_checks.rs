@@ -120,7 +120,7 @@ fn struck(level: i8) -> (bool, bool) {
         let d = Phys { attacker_idx: 0, target_idx: 1, kind: Kind::Club, physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default() };
         let schedule = physical_turns(&board, &ms, 0, 1);
         let acts: Vec<Phys> = schedule.iter().map(|&t| if t == 0 { d } else { Phys { attacker_idx: 1, target_idx: 1, kind: Kind::None, physical_twist: 0, table: crate::combat::PhysTable::Full, x6: Default::default() } }).collect();
-        resolve_physical_accepted(&board, &mut ms, 0, &acts, &mut Rng::new(seed)).unwrap();
+        resolve_physical_accepted(&mut board, &mut ms, 0, &acts, &mut Rng::new(seed)).unwrap();
         if ms[1].prone { continue; } // a fall adds hits of its own
         legs |= before[6] != ms[1].armor[6] || before[7] != ms[1].armor[7];
         head |= before[0] != ms[1].armor[0];

@@ -89,7 +89,7 @@ pub(crate) fn part(t: &Mech, loc: usize) -> f32 {
         let d = t.weapons[w].wtype.expected_damage_on_hit();
         all += d;
         let at = t.weapons[w].loc as usize;
-        if at == loc || at == arm || t.weapons[w].loc2.is_some_and(|l| l as usize == loc || l as usize == arm) {
+        if at == loc || at == arm || t.weapons[w].second_loc().is_some_and(|l| l == loc || l == arm) {
             here += d;
         }
     }
@@ -126,8 +126,10 @@ pub fn plan_aim(
         let wt = a.weapons[w].wtype;
         let spec = wt.spec();
         let double = is_rapid_fire(&spec) && single_mask & (1u32 << w) == 0 && a.ammo_for(wt) >= 2;
+        let hit = prob_2d6(tn);
+        let heat_hit = if crate::heat_worth::flamer_cover(wt, cover) { hit * (1.0 - legs) } else { hit };
         let full = crate::fire6::expected(board, mechs, a, t, w, 0, indirect)
-            + heats.add(wt, prob_2d6(tn)) / prob_2d6(tn).max(1e-6);
+            + heats.add(wt, heat_hit) / heat_hit.max(1e-6);
         let one = if is_rapid_fire(&spec) { f32::from(wt.damage_at_range(dist)) * crate::armour6::weapon_worth(t, wt, dist) } else { full };
         let e = prob_2d6(tn) * if double { full } else { one };
         let mut choices = vec![Choice {
@@ -135,6 +137,13 @@ pub fn plan_aim(
             total: e * if cover { 1.0 - legs } else { 1.0 },
             on: std::array::from_fn(|l| if cover && t.is_leg(l) { 0.0 } else { e * share[l] }),
         }];
+        let floating = board.floating_crits.then(|| {
+            let (on, _) = crate::aim_plan::lands_on(board, a, t, w, cover, &share, arc);
+            let landed: f32 = on.iter().sum();
+            choices[0].total = e * landed;
+            choices[0].on = on.map(|p| e * p);
+            on.map(|p| p / landed)
+        });
         // Core p.70: only a single shot can be aimed; an Ultra AC may give up its second one.
         let single = is_rapid_fire(&spec) || rapid_fire_shots(a, w, single_mask & (1u32 << w) != 0) == 1;
         for loc in (0..8).filter(|_| single) {
@@ -144,10 +153,14 @@ pub fn plan_aim(
                 aim: Some(loc),
                 total: e,
                 on: std::array::from_fn(|l| {
-                    let table = match (cover, l) {
-                        (true, l) if t.is_leg(l) => 0.0,
-                        (true, _) => share[l] / (1.0 - legs),
-                        _ => share[l],
+                    let table = if let Some(on) = floating {
+                        on[l]
+                    } else if !cover {
+                        share[l]
+                    } else if t.is_leg(l) {
+                        0.0
+                    } else {
+                        share[l] / (1.0 - legs)
                     };
                     e * 0.5 * (table + f32::from(l == loc))
                 }),

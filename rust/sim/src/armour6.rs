@@ -18,6 +18,8 @@ pub enum Source {
     /// Falls, accidental falls from above, building collapses.
     Fall,
     Area,
+    /// Artillery cannon shell, including its ring: both DB and AE (Core p.248).
+    Cannon,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub struct HitClass {
     pub reengineered: bool,
     /// Acid missile (Core p.192): the caller has set its damage by `acid_damage`.
     pub acid: bool,
+    pub mek_taser: bool,
     /// A shield-eligible hit stays eligible when excess goes inward.
     /// A fall on another Mek and the falling Mek's own damage differ here.
     pub shield_on_transfer: bool,
@@ -37,7 +40,7 @@ pub struct HitClass {
 
 impl HitClass {
     pub const fn of(source: Source) -> Self {
-        HitClass { source, heat: false, ap: 0, reengineered: false, acid: false, shield_on_transfer: false }
+        HitClass { source, heat: false, ap: 0, reengineered: false, acid: false, mek_taser: false, shield_on_transfer: false }
     }
 
     pub fn weapon(wtype: WeaponType) -> Self {
@@ -46,11 +49,13 @@ impl HitClass {
         HitClass {
             source: match s.class {
                 WeaponClass::Energy => Source::Energy,
+                WeaponClass::Ballistic if crate::area6::cannon(wtype) => Source::Cannon,
                 WeaponClass::Ballistic => Source::Ballistic,
                 WeaponClass::Missile => Source::Missile,
                 WeaponClass::Special if crate::narc6::is_launcher(wtype) => Source::Missile, // Core p.250: type M
                 WeaponClass::Special => Source::Untyped,
             },
+            mek_taser: wtype == WeaponType::MekTaser,
             heat: s.is_flamer || wtype.is_plasma() || s.target_heat > 0 || s.heat_dice != HeatDice::None,
             reengineered: matches!(wtype, SmallReengineeredLaser | MediumReengineeredLaser | LargeReengineeredLaser),
             ..HitClass::default()
@@ -61,6 +66,13 @@ impl HitClass {
 #[inline]
 pub fn kind(m: &Mech) -> u8 {
     m.x6().armor_kind
+}
+
+#[inline]
+pub fn at(m: &Mech, face: usize) -> u8 {
+    let mask = m.x6().patchwork;
+    let loc = if face >= ARMOR_CTR { face - ARMOR_CTR + LOC_CT } else { face };
+    if mask == 0 || mask & (1 << loc) != 0 { kind(m) } else if m.crits[loc].contains(&CritSlot::Reactive) { ARMOR_KIND_REACTIVE } else { 0 }
 }
 
 /// What `points` do to a facing with `pips` left, one of them half gone if `half`: (pips lost, points for the
@@ -74,6 +86,8 @@ pub fn absorb(kind: u8, hit: HitClass, pips: u32, half: bool, points: u32) -> (u
         if points <= 2 * pips { (points.div_ceil(2), 0, false) } else { (pips, points - 2 * pips, false) }
     };
     match (kind, hit.source) {
+        // TaserEffects.MEK takes a full pip even when hardened or ferro-lamellor.
+        (ARMOR_KIND_HARDENED | ARMOR_KIND_FERRO_LAMELLOR, _) if hit.mek_taser => plain(points),
         // Core p.191: ablative, ballistic-reinforced and hardened armour are standard armour to it.
         (ARMOR_KIND_ABA | ARMOR_KIND_BALLISTIC_REINFORCED | ARMOR_KIND_HARDENED, _) if hit.ap != 0 => plain(points),
         (ARMOR_KIND_FERRO_LAMELLOR | ARMOR_KIND_REFLECTIVE | ARMOR_KIND_HARDENED, _) if hit.reengineered => plain(points),
@@ -88,10 +102,10 @@ pub fn absorb(kind: u8, hit: HitClass, pips: u32, half: bool, points: u32) -> (u
             let rest = capacity - points;
             (pips - rest.div_ceil(2), 0, rest % 2 == 1)
         }
-        (ARMOR_KIND_BALLISTIC_REINFORCED, Source::Ballistic | Source::Missile) => two_per_pip(),
-        (ARMOR_KIND_REACTIVE, Source::Missile | Source::Area) => two_per_pip(),
+        (ARMOR_KIND_BALLISTIC_REINFORCED, Source::Ballistic | Source::Missile | Source::Cannon) => two_per_pip(),
+        (ARMOR_KIND_REACTIVE, Source::Missile | Source::Area | Source::Cannon) => two_per_pip(),
         (ARMOR_KIND_REFLECTIVE, Source::Energy) => two_per_pip(),
-        (ARMOR_KIND_REFLECTIVE, Source::Physical | Source::Fall | Source::Area) => {
+        (ARMOR_KIND_REFLECTIVE, Source::Physical | Source::Fall | Source::Area | Source::Cannon) => {
             (pips.min(2 * points), points.saturating_sub(pips.div_ceil(2)), false)
         }
         (ARMOR_KIND_IMPACT_RESISTANT, Source::Fall) => plain((points / 2).max(1)),
@@ -105,7 +119,7 @@ pub fn absorb(kind: u8, hit: HitClass, pips: u32, half: bool, points: u32) -> (u
 #[inline]
 pub fn nullified(m: &Mech, loc: usize, rear: bool, points: u32, hit: HitClass) -> bool {
     kind(m) == ARMOR_KIND_FERRO_LAMELLOR && {
-        let pips = u32::from(m.armor[facing(loc, rear)]);
+        let pips = u32::from(if loc == crate::big_meks::CL { m.leg_armor(loc) } else { m.armor[facing(loc, rear)] });
         pips > 0 && points > 0 && absorb(ARMOR_KIND_FERRO_LAMELLOR, hit, pips, false, points) == (0, 0, false)
     }
 }
@@ -118,7 +132,7 @@ pub fn strike(m: &mut Mech, face: usize, points: u32, hit: HitClass, tac: &mut b
 }
 
 fn strike_kind(m: &mut Mech, face: usize, points: u32, hit: HitClass, tac: &mut bool, tac_mod: &mut i32) -> u32 {
-    let kind = kind(m);
+    let kind = at(m, face);
     let pips = u32::from(m.armor[face]);
     if kind == 0 || pips == 0 || points == 0 {
         return points;
@@ -140,33 +154,35 @@ fn strike_kind(m: &mut Mech, face: usize, points: u32, hit: HitClass, tac: &mut 
 }
 
 /// The armour facing that a hit rolled on `loc` strikes: a lost location passes it inward (Core p.89).
-fn struck(m: &Mech, mut loc: usize, rear: bool) -> usize {
-    while m.internal[loc] == 0 {
+pub(crate) fn struck(m: &Mech, mut loc: usize, rear: bool) -> (u8, u8) {
+    while m.structure_at(loc) == 0 {
         match inward_location(loc) {
             Some(next) => loc = next,
             None => break,
         }
     }
-    facing(loc, rear)
+    if loc == crate::big_meks::CL { return (m.leg_armor(loc), kind(m)); }
+    let face = facing(loc, rear);
+    (m.armor[face], at(m, face))
 }
 
 /// Whether armour-piercing ammunition that damages only armour there makes its check (Core p.191). Ask before the hit.
 pub fn ap_check(m: &Mech, loc: usize, rear: bool) -> bool {
-    m.armor[struck(m, loc, rear)] > 0
-        && !matches!(kind(m), ARMOR_KIND_ABA | ARMOR_KIND_BALLISTIC_REINFORCED | ARMOR_KIND_HARDENED)
+    struck(m, loc, rear).0 > 0
+        && !matches!(struck(m, loc, rear).1, ARMOR_KIND_ABA | ARMOR_KIND_BALLISTIC_REINFORCED | ARMOR_KIND_HARDENED)
 }
 
 /// Damage of one acid missile (Core p.192). Ask before the hit.
 pub fn acid_damage(m: &Mech, loc: usize, rear: bool) -> u32 {
-    let affected = matches!(kind(m), ARMOR_KIND_BALLISTIC_REINFORCED | ARMOR_KIND_FERRO_LAMELLOR | ARMOR_KIND_REFLECTIVE
+    let affected = m.x6().commercial() || matches!(struck(m, loc, rear).1, ARMOR_KIND_BALLISTIC_REINFORCED | ARMOR_KIND_FERRO_LAMELLOR | ARMOR_KIND_REFLECTIVE
         | ARMOR_KIND_REACTIVE);
-    if affected && m.armor[struck(m, loc, rear)] >= 3 { 3 } else { 2 }
+    if affected && struck(m, loc, rear).0 >= 3 { 3 } else { 2 }
 }
 
 /// Core p.202: the heat of a weapon that strikes heat-dissipating armour is 0. Ask before the hit.
 #[inline]
 pub fn dissipates(m: &Mech, loc: usize, rear: bool) -> bool {
-    m.x6().armor_kind == ARMOR_KIND_HEAT_DISSIPATING && m.armor[struck(m, loc, rear)] > 0
+    m.x6().armor_kind == ARMOR_KIND_HEAT_DISSIPATING && struck(m, loc, rear).0 > 0
 }
 
 /// Core p.202: any amount of heat-dissipating armour keeps out the heat of burning hexes.
@@ -184,7 +200,8 @@ pub fn psr_mod(m: &Mech) -> i32 {
 /// Core p.202: hardened armour, -1 Running MP, boosted running included (p.45).
 #[inline]
 pub fn run_penalty(m: &Mech) -> u8 {
-    psr_mod(m) as u8
+    // BipedMek.hasMPReducingHardenedArmor checks the legs specifically.
+    u8::from(at(m, LOC_LL) == ARMOR_KIND_HARDENED || at(m, LOC_RL) == ARMOR_KIND_HARDENED)
 }
 
 // ---- Reactive armour slots (Core p.202) ------------------------------------------------------------------------
@@ -207,7 +224,7 @@ pub enum Award {
 /// front facing has a point, as MegaMek reads it.
 #[inline]
 pub fn reactive_award(board: &Board, m: &mut Mech, loc: usize, immediate: bool, rng: &mut Rng) -> Option<Award> {
-    if m.x6().armor_kind != ARMOR_KIND_REACTIVE || m.armor[loc] == 0 || m.internal[loc] == 0 {
+    if at(m, loc) != ARMOR_KIND_REACTIVE || m.armor[loc] == 0 || m.internal[loc] == 0 {
         return None;
     }
     let count = usize::from(m.crit_counts[loc]);
@@ -261,16 +278,30 @@ fn worth(m: &Mech, hit: HitClass, group: u32) -> f32 {
     if kind == 0 || group == 0 {
         return 1.0;
     }
-    let (lost, ..) = absorb(kind, hit, 1000, false, group);
-    let per_point = if kind == ARMOR_KIND_HARDENED && hit.ap == 0 && !hit.reengineered { 0.5 } else { lost as f32 / group as f32 };
+    let lost_per_point = |kind: u8| {
+        let (lost, ..) = absorb(kind, hit, 1000, false, group);
+        if kind == ARMOR_KIND_HARDENED && hit.ap == 0 && !hit.reengineered { 0.5 } else { lost as f32 / group as f32 }
+    };
+    if m.x6().patchwork != 0 {
+        let held = (0..8).filter(|&l| m.internal[l] > 0);
+        let all: f32 = held.clone().map(|l| SHARE[l]).sum();
+        if all == 0.0 { return 1.0; }
+        return held.map(|l| SHARE[l] * match at(m, l) { k if k != 0 && m.armor[l] > 0 => lost_per_point(k), _ => 1.0 }).sum::<f32>() / all;
+    }
+    let per_point = lost_per_point(kind);
     let (mut armoured, mut all) = (0.0, 0.0);
     for loc in 0..8 {
         if m.internal[loc] > 0 {
             all += SHARE[loc];
-            armoured += if m.armor[loc] > 0 { SHARE[loc] } else { 0.0 };
+            armoured += if m.armor[loc] > 0 && at(m, loc) != 0 { SHARE[loc] } else { 0.0 };
         }
     }
     if all == 0.0 { 1.0 } else { 1.0 + (per_point - 1.0) * armoured / all }
+}
+
+/// `weapon_worth` of one armour-piercing shell of `points`: the armours that stop its check do not blunt it (Core p.191).
+pub fn piercing_worth(target: &Mech, ap: i32, points: u32) -> f32 {
+    worth(target, HitClass { ap: ap as i8, ..HitClass::weapon(WeaponType::AC10) }, points)
 }
 
 /// The factor on `WeaponType::expected_damage_on_hit*` against `target`.
@@ -280,6 +311,9 @@ pub fn weapon_worth(target: &Mech, wtype: WeaponType, dist: i32) -> f32 {
         return 1.0;
     }
     let s = wtype.spec();
+    if crate::area6::cannon(wtype) {
+        return worth(target, HitClass::weapon(wtype), 5);
+    }
     let group = if s.cluster_rack > 0 { s.cluster_group.max(1) } else { wtype.damage_at_range(dist) };
     worth(target, HitClass::weapon(wtype), u32::from(group))
 }

@@ -39,7 +39,8 @@ final class LeagueTreeClub {
         var mount = action.getClub();
         require(game.getPhase().isPhysical() && actor instanceof Mek && target instanceof Mek && actor.isEnemyOf(target)
                 && action.getTargetType() == Targetable.TYPE_ENTITY && !action.isZweihandering() && mount != null
-                && (mount.getLocation() == Mek.LOC_LEFT_ARM || mount.getLocation() == Mek.LOC_RIGHT_ARM),
+                && (mount.getLocation() == Mek.LOC_LEFT_ARM || mount.getLocation() == Mek.LOC_RIGHT_ARM
+                    || mount.getLocation() == Mek.LOC_LEFT_TORSO || mount.getLocation() == Mek.LOC_RIGHT_TORSO),
                 "unsupported physical weapon attack");
         // At a standing Mek on another level the level gives the table (Core p. 77).
         boolean call = level(game, actor) == level(game, target) || target.isProne();
@@ -48,7 +49,8 @@ final class LeagueTreeClub {
             case ToHitData.HIT_KICK -> call ? "Kick" : "";
             default -> "";
         };
-        return (mount.getLocation() == Mek.LOC_LEFT_ARM ? "WeaponLeft" : "WeaponRight") + table + Wire6.activeSuffix(action);
+        boolean left = mount.getLocation() == Mek.LOC_LEFT_ARM || mount.getLocation() == Mek.LOC_LEFT_TORSO;
+        return (left ? "WeaponLeft" : "WeaponRight") + table + Wire6.activeSuffix(action);
     }
 
     private static int level(Game game, Entity unit) {
@@ -61,7 +63,9 @@ final class LeagueTreeClub {
         if (active) kind = kind.substring(0, kind.length() - 2);
         int arm = kind.startsWith("WeaponLeft") ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
         int table = kind.endsWith("Punch") ? ToHitData.HIT_PUNCH : kind.endsWith("Kick") ? ToHitData.HIT_KICK : ToHitData.HIT_NORMAL;
-        var mount = actor.getClubs().stream().filter(club -> !found(club) && club.getLocation() == arm && !club.isInoperable())
+        int torso = arm == Mek.LOC_LEFT_ARM ? Mek.LOC_LEFT_TORSO : Mek.LOC_RIGHT_TORSO;
+        var mount = actor.getClubs().stream().filter(club -> !found(club) && !club.isInoperable()
+                && (club.getLocation() == arm || club.getLocation() == torso))
                 .findFirst().orElse(null);
         require(mount != null, "no physical weapon in this arm");
         var action = new ClubAttackAction(actorId, Targetable.TYPE_ENTITY, targetId, mount, table, false);

@@ -18,7 +18,7 @@ fn cache_retains_the_declared_dfa_height_but_not_spent_mp() {
     let mut s = duel();
     s.mechs[1].moved_this_turn = true;
     let mv = s.legal().into_iter().find(|m| m.run_path.attack() == Some((bot_sim::charge_dfa::DFA, 1))).unwrap();
-    bot_sim::charge_dfa::declare(&s.board, &mut s.mechs, 0, mv, &mut Rng::new(7), &mut 0);
+    bot_sim::charge_dfa::declare(&mut s.board, &mut s.mechs, 0, mv, &mut Rng::new(7), &mut 0);
     // Give the next mover the same visible positions after a fall in both cases.
     s.mechs[1].prone = true;
     let key = cache_key(&s).unwrap();
@@ -57,4 +57,132 @@ fn terminal_move_still_resolves_heat() {
     let score = leaf(&s, &ctx, 0, mv, None, (seed, None), wide_cfg(), (1, 0, false), Told::No,
                      &Default::default(), None, None).unwrap();
     assert_eq!(score, 0.);
+}
+
+#[test]
+fn a_collapse_invalidates_a_cached_jump_despite_identical_units() {
+    use bot_sim::{bld6, x6::Bld};
+    let mut s = duel();
+    let site = Coord::new(5, 7);
+    *s.board.bld_mut(site) = Bld { class: bld6::LIGHT, levels: 2, ..Default::default() };
+    let cache = std::sync::Mutex::new(Menus::default());
+    let intact = s.board.clone();
+    let roof = |m: &MoveCandidate| m.dest == site && m.x6().stand == bld6::ROOF;
+    assert!(Menus::of(&cache, &s).iter().any(roof));
+    bot_sim::bldfall6::collapse(&mut s.board, &mut s.mechs, site, false, &mut Rng::new(1));
+    let after = Menus::of(&cache, &s);
+    assert!(!after.iter().any(roof));
+    assert_eq!(*after, s.legal());
+    s.board = intact;
+    assert!(Menus::of(&cache, &s).iter().any(roof));
+}
+
+#[test]
+fn movement_forecast_accepts_a_fallen_charger_before_the_ranged_phase() {
+    let mut s = duel();
+    let mut waiting = s.mechs[0];
+    waiting.id = 12;
+    waiting.pos = Coord::new(8, 8);
+    s.mechs.push(waiting);
+    s.mechs[1].moved_this_turn = true;
+    let mv = s.legal().into_iter().find(|m| m.run_path.attack() == Some((bot_sim::charge_dfa::CHARGE, 1))).unwrap();
+    let mut dice = Rng::new(7);
+    bot_sim::charge_dfa::declare(&mut s.board, &mut s.mechs, 0, mv, &mut dice, &mut 0);
+    combat::apply_fall(&s.board, &mut s.mechs[0], 0, true, &mut dice);
+    s.order = vec![2];
+    assert!(!s.mechs[0].charge.unwrap().forced_miss);
+    assert_eq!(phase_history::project_physical(&s.board, &s.mechs, 0, 0, &[]).err(), Some("unsettled movement displacement"));
+
+    let ctx = context(&s, 0).unwrap();
+    assert_eq!(ctx.turns_used(), [0, 0]);
+    assert!(ctx.declared().is_empty());
+    let mut land = s.board.clone();
+    phase_history::with_prefix(&s.board, &ctx, || phase_history::resolve(&mut land, &mut s.mechs, &[], &mut dice));
+    let settled = s.mechs[0].charge.unwrap();
+    assert!(settled.forced_miss && !settled.cancelled);
+    phase_history::project_physical(&s.board, &s.mechs, 0, 0, &[]).unwrap();
+}
+
+#[test]
+fn blind_declarations_are_private_until_both_sides_finish() {
+    let mut s = duel();
+    s.order.clear();
+    let saved = game_rules::options();
+    alternating_turns::clear();
+    alternating_turns::blind::enable();
+    let enabled = game_rules::options();
+    assert_eq!(game_rules::RulesOptions::parse(&enabled.header()), Some(enabled));
+    let mut phase = alternating_turns::blind::Phase::start(&s.mechs).unwrap();
+    for side in [1, 0] {
+        phase.enter(&mut s.mechs, side);
+        let prefix = phase_history::capture_prefix(&s.mechs, side);
+        assert_eq!(prefix.turns_used(), [0, 0]);
+        assert_eq!(prefix.dealt().unwrap().sides(), [side, 1-side]);
+        assert!(prefix.declared().is_empty());
+        assert!(alternating_turns::declared().is_empty());
+        if side == 1 { s.mechs[1].heat = 26; }
+        else { assert_ne!(s.mechs[1].heat, 26); }
+        alternating_turns::declare(hold(side as usize));
+    }
+    phase.finish(&mut s.mechs);
+    assert_eq!(s.mechs[1].heat, 26);
+    assert_eq!(alternating_turns::declared(), [hold(1), hold(0)]);
+    alternating_turns::clear();
+    game_rules::set_options(Some(saved));
+    assert!(alternating_turns::blind::Phase::start(&s.mechs).is_none());
+}
+
+#[test]
+fn both_search_bots_and_move_forecast_finish_blind_two_by_two() {
+    // main() installs the release search settings before the first OnceLock
+    // access. A test binary skips main and may already have cached defaults.
+    if env::var_os("SIMFIRE_CHECK_CHILD").is_none() {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "council_move::round_checks::both_search_bots_and_move_forecast_finish_blind_two_by_two",
+                   "--test-threads=1", "--nocapture"])
+            .env("SIMFIRE_CHECK_CHILD", "1")
+            .env("BOT_THREADS", "2")
+            .env("BOT_COUNCIL_FIRE_ROUNDS", "1").env("BOT_COUNCIL_FIRE_LEAF", "1")
+            .env("BOT_COUNCIL_MODEL", "1").env("BOT_COUNCIL_FIRE_SEEDS", "8")
+            .env("BOT_SEARCH_ENEMY_MODEL", "11").env("BOT_SEARCH_OWN_MODEL", "11")
+            .output().unwrap();
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+        assert!(String::from_utf8_lossy(&status.stdout).contains("1 passed"));
+        return;
+    }
+    let mut s = duel();
+    s.order.clear();
+    s.mechs[1].facing = 3;
+    for i in 0..2 {
+        let mut m = s.mechs[i];
+        m.id += 2;
+        m.pos = Coord::new(7, m.pos.y);
+        s.mechs.push(m);
+    }
+    alternating_turns::clear();
+    alternating_turns::blind::enable();
+    bot_sim::los::set_model_board(Some(&s.board));
+    let mut trial = s.clone();
+    simulated_orders(&mut trial, 0, 1).unwrap();
+    assert_eq!(alternating_turns::declared().len(), 4);
+    alternating_turns::clear();
+    let mut phase = alternating_turns::blind::Phase::start(&s.mechs).unwrap();
+    for (n, side) in [1u8, 0, 0, 1].into_iter().enumerate() {
+        phase.enter(&mut s.mechs, side);
+        let p = phase_history::capture_prefix(&s.mechs, side).for_initiative(1);
+        assert_eq!(p.declared().len(), n / 2);
+        assert!(p.declared().iter().all(|d| s.mechs[d.attacker_idx].team == side));
+        let role = if side == 0 { 12 } else { 17 };
+        s.focus = [None; 2];
+        s.focus[side as usize] = Some(1-side as usize);
+        let (plan, shot) = crate::bot_turn::proposal(&s, &p, side, role, 7).unwrap();
+        phase_history::publish(&s.board, &mut s.mechs, shot, &plan, BinPolicy::Drain);
+    }
+    phase.finish(&mut s.mechs);
+    let all = alternating_turns::declared();
+    assert_eq!(all.len(), 4);
+    assert!(all.iter().any(|d| d.weapon_mask != 0));
+    phase_history::resolve(&mut s.board, &mut s.mechs, &all, &mut Rng::new(13));
+    alternating_turns::clear();
+    game_rules::set_options(None);
 }

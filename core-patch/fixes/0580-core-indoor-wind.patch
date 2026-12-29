@@ -1,0 +1,35 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9064,7 +9064,9 @@
+ 
+         // check wind conditions for all entities
+         int windMod = conditions.getWindPilotPenalty(this);
+-        if ((windMod != 0) && !isSpaceborne() && hasAllWeather) {
++        // Core p.121. Only the wind component is excluded, and only inside.
++        if ((windMod != 0) && !isSpaceborne() && hasAllWeather
++              && !megamek.common.CoreBipedBuildings.inside(game, this, this)) {
+             roll.addModifier(windMod, conditions.getWind().toString());
+         }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/CoreBuildingPhysicalAttackTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingPhysicalAttackTest.java
+@@ -163,6 +163,19 @@
+     }
+ 
+     @Test
++    void windIsExcludedIndoorsButNotOnTheRoof() {
++        Entity[] pair = setUp(OptionsConstants.RULES_CORE, WOLVERINE, building(1, 2), false);
++        h.game.getPlanetaryConditions().setWind(megamek.common.planetaryConditions.Wind.STRONG_GALE);
++        Entity target = pair[1];
++        java.util.function.IntSupplier roll = () -> target.addConditionBonuses(
++              new megamek.common.rolls.PilotingRollData(target.getId(), 5, "wind"),
++              megamek.common.units.EntityMovementType.MOVE_NONE).getValue();
++        assertEquals(5, roll.getAsInt());
++        target.setElevation(2);
++        assertEquals(6, roll.getAsInt());
++    }
++
++    @Test
+     void aPunchFromBelowCanHitLegs() {
+         Entity[] pair = setUp(OptionsConstants.RULES_CORE, WOLVERINE, building(1, 1).replaceFirst("^0", "1"), false);
+         ToHitData hit = PunchAttackAction.toHit(h.game, 1, pair[1], PunchAttackAction.LEFT, false);

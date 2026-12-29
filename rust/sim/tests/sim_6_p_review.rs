@@ -28,7 +28,7 @@ fn attack(kind: PhysicalKind) -> PhysicalDeclaration {
     PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind, physical_twist: 0, table: PhysTable::Full, x6: PhysicalX6::NONE }
 }
 
-fn games(b: &Board, m: &[Mech], d: PhysicalDeclaration) -> Vec<Vec<Mech>> {
+fn games(b: &mut Board, m: &[Mech], d: PhysicalDeclaration) -> Vec<Vec<Mech>> {
     (0..600).map(|seed| {
         let mut m = m.to_vec();
         combat::resolve_physical_phase(b, &mut m, &[d], &mut Rng::new(seed));
@@ -61,7 +61,7 @@ fn weapons_strike_a_quad_by_its_own_tables() {
     m[0].melee_weapon[1] = MeleeWeapon::Hatchet;
     m[1].x6_mut().entity_kind = QUAD;
     b.get_mut(m[1].pos).elevation = 1;
-    let struck: Vec<usize> = games(&b, &m, attack(PhysicalKind::MeleeRight)).iter().filter(|a| !a[1].prone).flat_map(|a| hurt(&m[1], &a[1])).collect();
+    let struck: Vec<usize> = games(&mut b, &m, attack(PhysicalKind::MeleeRight)).iter().filter(|a| !a[1].prone).flat_map(|a| hurt(&m[1], &a[1])).collect();
     assert!(!struck.is_empty() && struck.iter().all(|l| matches!(*l, LOC_LA | LOC_RA)), "p.239, from the front: {struck:?}");
 }
 
@@ -69,7 +69,7 @@ fn weapons_strike_a_quad_by_its_own_tables() {
 #[test]
 fn quads_kick_spiked_targets_with_both_ends() {
     for (facing, kind, legs) in [(0, PhysicalKind::Kick, [LOC_LA, LOC_RA]), (3, PhysicalKind::MuleKick, [LOC_LL, LOC_RL])] {
-        let (b, mut m) = pair();
+        let (mut b, mut m) = pair();
         m[0].x6_mut().entity_kind = QUAD;
         m[0].facing = facing;
         m[1].x6_mut().spikes = 1 << LOC_LL | 1 << LOC_RL;
@@ -77,7 +77,7 @@ fn quads_kick_spiked_targets_with_both_ends() {
         assert!(!menu.is_empty() && menu.iter().all(|d| d.kind == kind));
         for d in menu {
             let leg = legs[usize::from(d.x6().leg.max(1)) - 1];
-            let hits: Vec<_> = games(&b, &m, d).into_iter().filter(|a| !a[1].prone && !hurt(&m[1], &a[1]).is_empty()).collect();
+            let hits: Vec<_> = games(&mut b, &m, d).into_iter().filter(|a| !a[1].prone && !hurt(&m[1], &a[1]).is_empty()).collect();
             assert!(!hits.is_empty() && hits.iter().all(|a| hurt(&m[0], &a[0]) == [leg]), "{kind:?}");
             let taken = |a: &[Mech]| (0..11).map(|l| u32::from(m[1].armor[l] - a[1].armor[l])).sum::<u32>();
             assert!(hits.iter().all(|a| taken(a) == 7), "11 less 4");
@@ -119,13 +119,13 @@ fn physical_weapons_gain_from_aes() {
 
 /// M2: the most structure that one lance hit of 11 points costs under armour of `pips`.
 fn inside(kind: u8, pips: u8) -> u8 {
-    let (b, mut m) = pair();
+    let (mut b, mut m) = pair();
     m[0].melee_weapon[1] = MeleeWeapon::Lance;
     m[1].x6_mut().armor_kind = kind;
     m[1].armor = [pips; 11];
     // The check that follows can blow a limb off or destroy the head: not the lance's own point.
     let lost = |a: &Mech| (0..8).filter(|&l| a.internal[l] > 0).map(|l| m[1].internal[l] - a.internal[l]).max().unwrap();
-    games(&b, &m, attack(PhysicalKind::MeleeRight)).iter().map(|a| lost(&a[1])).max().unwrap()
+    games(&mut b, &m, attack(PhysicalKind::MeleeRight)).iter().map(|a| lost(&a[1])).max().unwrap()
 }
 
 #[test]
@@ -146,12 +146,12 @@ fn a_unit_in_the_air_may_raise_its_shield() {
     for step in [Step::Ranged, Step::Physical] {
         assert!(melee6::may_raise(&m) && questions(step, EquipmentSwitches::NONE, &m).contains(&Question::Shield));
     }
-    let (b, mut ms) = (Board::new_flat(17, 17), vec![m, unit(1, 9, 3)]);
+    let (mut b, mut ms) = (Board::new_flat(17, 17), vec![m, unit(1, 9, 3)]);
     (ms[0].base_jump, ms[0].active_jump_jets, ms[1].moved_this_turn) = (5, 5, true);
     let mut out = vec![];
     with_scratch(|s| enumerate_moves(&b, &ms, 0, s, &mut out));
     let dfa = out.into_iter().find(|c| c.run_path.attack() == Some((charge_dfa::DFA, 1))).expect("a death from above");
-    combat::apply_move(&b, &mut ms, 0, dfa, &mut Rng::new(1));
+    combat::apply_move(&mut b, &mut ms, 0, dfa, &mut Rng::new(1));
     assert!(charge_dfa::airborne(&ms[0]));
     for step in [Step::Ranged, Step::Physical] {
         assert!(questions(step, EquipmentSwitches::NONE, &ms[0]).contains(&Question::Shield), "p.195, E7-R9: {step:?}");
@@ -180,10 +180,10 @@ fn a_blade_checks_the_location_its_punch_destroyed() {
     m[1].internal = [1; 8];
     let mut hits = 0;
     for seed in 0..100 {
-        let play = |extend: [u8; 2]| {
+        let mut play = |extend: [u8; 2]| {
             let (mut m, mut rng) = (m.clone(), Rng::new(seed));
             let punch = PhysicalDeclaration { x6: PhysicalX6 { extend, ..Default::default() }, ..attack(PhysicalKind::PunchRight) };
-            combat::resolve_physical_phase(&b, &mut m, &[punch], &mut rng);
+            combat::resolve_physical_phase(&mut b, &mut m, &[punch], &mut rng);
             (m, rng)
         };
         let ((plain, mut dice), (after, mut rng)) = (play([0, 0]), play([0, 255]));

@@ -55,7 +55,7 @@ fn case_vent_starts_harjel_repair() {
         m.armor[ARMOR_LTR] = before;
         m.max_armor[ARMOR_LTR] = 11;
         m.internal[LOC_LT] = 21; // survive even the uncased control
-        apply_blast_damage(&board(), &mut m, LOC_LT, blast, false, &mut dice(|r| r.roll_2d6() == 4));
+        apply_blast_damage(&board(), &mut m, LOC_LT, blast, false, false, &mut dice(|r| r.roll_2d6() == 4));
         assert_eq!(m.armor[ARMOR_LTR], left);
         let mark = m.x6().armor_hit_turn;
         gear6::repair(std::slice::from_mut(&mut m));
@@ -99,7 +99,7 @@ fn lance_checks_a_transferred_hit_and_a_hardened_half_mark() {
         let mut r = dice(|r| r.roll_2d6() == (if hardened { 8 } else { 10 }) && r.roll_2d6() == 9 && r.roll_2d6() < 8);
         let [a, t] = ms;
         assert!(melee6::resolve(&board(), &mut ms, &a, &t, &declaration(PhysicalKind::MeleeLeft),
-            Arc::Front, Some([12; 2]), &mut [PhysicalChecks::default(); 2], &mut r));
+            Arc::Front, Some([12; 2]), &mut [PhysicalChecks::default(); 2], &mut Default::default(), &mut r));
         assert_eq!(ms[1].armor[LOC_LT], if hardened { 15 } else { 9 });
         assert_eq!(ms[1].x6().armor_half >> LOC_LT & 1, u16::from(hardened));
         assert_eq!(ms[1].internal[LOC_LT], hp - 1);
@@ -156,7 +156,7 @@ fn push_over_missing_arm() {
     destroy_location(&mut ms[1], LOC_LA);
     spikes(&mut ms[1], LOC_LT);
     let mut r = dice(|r| r.roll_2d6() >= 9 && r.d6() == 5);
-    resolve_physical_phase(&board(), &mut ms, &[declaration(PhysicalKind::Push)], &mut r);
+    resolve_physical_phase(&mut board(), &mut ms, &[declaration(PhysicalKind::Push)], &mut r);
     assert_ne!(ms[1].pos, Coord::new(4, 7));
     assert_eq!((ms[0].armor[LOC_LA], ms[0].armor[LOC_RA]), (19, 19));
 }
@@ -210,7 +210,7 @@ fn underwater_kick_uses_first_surviving_location() {
         ms[1].armor[LOC_LL] = 0;
         ms[1].internal[LOC_LL] = u8::from(!gone);
         let mut r = dice(|r| r.roll_2d6() >= 10 && r.d6() == 5 && r.roll_2d6() < 8);
-        resolve_physical_phase(&b, &mut ms, &[declaration(PhysicalKind::Kick)], &mut r);
+        resolve_physical_phase(&mut b.clone(), &mut ms, &[declaration(PhysicalKind::Kick)], &mut r);
         losses.push(20 - ms[1].armor[LOC_LT]);
     }
     assert_eq!(losses, [4, 10]);
@@ -239,7 +239,7 @@ fn rear_kick_on_quad_preserves_facing() {
         if spiked { spikes(&mut ms[1], LOC_RT); }
         let hp = ms[1].internal[LOC_RT];
         let mut r = dice(|r| r.roll_2d6() >= 10 && r.d6() == 1 && r.roll_2d6() == 7 && r.roll_2d6() >= 10);
-        resolve_physical_phase(&board(), &mut ms, &[declaration(PhysicalKind::Kick)], &mut r);
+        resolve_physical_phase(&mut board(), &mut ms, &[declaration(PhysicalKind::Kick)], &mut r);
         assert_eq!((ms[1].armor[LOC_RT], ms[1].armor[ARMOR_RTR], hp - ms[1].internal[LOC_RT]),
             if spiked { (15, 1, 0) } else { (15, 0, 3) });
     }
@@ -280,7 +280,7 @@ fn earlier_group_destroys_head_without_transferring_excess() {
 #[test]
 fn missing_head_keeps_punch_table_and_rear_arc() {
     let mut r = dice(|r| r.d6() == 6 && r.d6() == 2);
-    assert_eq!(crate::quad6::physical_location(&headless(), PhysTable::Punch, Arc::Rear, &mut r),
+    assert_eq!(crate::quad6::physical_location(&board(), &headless(), PhysTable::Punch, Arc::Rear, &mut r),
         (LOC_RT, true, false));
 }
 
@@ -289,7 +289,7 @@ fn missing_head_fall_and_volley() {
     let mut m = headless();
     let r = dice(|r| r.roll_2d6() == 12 && r.roll_2d6() == 8);
     apply_fall_arc(&board(), &mut m, 0, false, &mut r.clone(), Some(Arc::Front));
-    let hit = roll_volley_location(Arc::Front, &m, 0, 5, &mut r.clone());
+    let hit = roll_volley_location(&board(), Arc::Front, &m, false, 0, 5, &mut r.clone());
     assert_eq!((m.armor[LOC_LT], hit), (15, (LOC_LT, false, false)));
 }
 
@@ -324,7 +324,7 @@ fn hex_shot_keeps_declared_kind() {
         }
         assert_eq!(phase_history::check_volley(&out[0], &d, &hexes), Ok(()));
         let _guard = alternating_turns::scoped(&[d], &hexes, &[], &[]);
-        resolve_declared_weapon_phase(&b, &mut out, &[d], &mut Rng::new(2));
+        resolve_declared_weapon_phase(&mut b.clone(), &mut out, &[d], &mut Rng::new(2));
         results.push(([0, 1, 2].map(|i| out[0].ammo[i].shots), out[0].weapon_heat_this_turn));
     }
     let mut out = ms;
@@ -361,7 +361,7 @@ fn reinforced_caseless_unit_and_hex() {
                 fire_smoke::resolve(&b, &ms, &mut out, &[h], &mut rng);
             } else {
                 let shot = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
-                resolve_weapon_phase(&b, &mut out, &[shot], &mut rng);
+                resolve_weapon_phase(&mut b.clone(), &mut out, &[shot], &mut rng);
             }
             let a = &out[0];
             assert_ne!(a.mount(0).flags & MOUNT_FEED_BROKEN, 0);
@@ -419,7 +419,7 @@ fn spent_spike_slot_on_a_new_record() {
 #[test]
 fn no_second_aim_roll_at_an_absent_head() {
     let mut r = dice(|r| r.d6() == 4 && r.roll_2d6() == 8);
-    let at = crate::wet6::aimed_location(&headless(), Arc::Rear, LOC_HD, false, false, &mut r);
+    let at = crate::wet6::aimed_location(&board(), &headless(), Arc::Rear, LOC_HD, false, false, &mut r);
     assert_eq!(at, (LOC_LT, true, false));
 }
 
@@ -522,7 +522,7 @@ fn os_hex_and_unit_expenditure() {
             let mut ms = [a, t];
             let d = WeaponDeclaration { weapon_mask: 1, target_idx: 1, ..WeaponDeclaration::hold(0) };
             let _turn = alternating_turns::scoped(&[d], &[], &[], &[]);
-            resolve_declared_weapon_phase(&b, &mut ms, &[d], &mut rng.clone());
+            resolve_declared_weapon_phase(&mut b.clone(), &mut ms, &[d], &mut rng.clone());
             check(&ms[0]);
             if kind == Munition::Inferno {
                 assert_eq!(ms[1].outside_heat, if hit { 8 } else { 0 });

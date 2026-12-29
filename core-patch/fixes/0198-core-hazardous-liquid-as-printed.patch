@@ -34,28 +34,30 @@
  import megamek.common.internationalization.I18n;
  import megamek.common.rolls.Roll;
  import megamek.common.units.ConvInfantry;
-@@ -133,9 +134,18 @@
+@@ -133,10 +134,18 @@
                || depth > 1) {
              toHitTable = ToHitData.HIT_BELOW;
          }
+-
+-        // A Mek's full hit location table knows no random side
+-        int side = ((entity instanceof Mek) && (toHitTable == ToHitData.HIT_NORMAL)) ? Compute.randomInt(4)
+-              : ToHitData.SIDE_RANDOM;
 +        boolean isAsPrinted = (entity instanceof Mek) && Game.rulesManager.getRulesTerrain().isHazardousLiquidAsPrinted();
 +        if (isAsPrinted) {
 +            boolean isOnlyLegs = !entity.isProne() && !eruption && (depth <= 1);
 +            toHitTable = isOnlyLegs ? ToHitData.HIT_KICK : ToHitData.HIT_NORMAL;
 +        }
- 
--        // The full hit location tables know no random side
--        int side = (toHitTable == ToHitData.HIT_NORMAL) ? Compute.randomInt(4) : ToHitData.SIDE_RANDOM;
-+        // The full hit location tables know no random side; from the front a kick hits either leg
++
++        // A Mek's full hit location table knows no random side; from the front a kick hits either leg
 +        int side = switch (toHitTable) {
-+            case ToHitData.HIT_NORMAL -> Compute.randomInt(4);
++            case ToHitData.HIT_NORMAL -> (entity instanceof Mek) ? Compute.randomInt(4) : ToHitData.SIDE_RANDOM;
 +            case ToHitData.HIT_KICK -> ToHitData.SIDE_FRONT;
 +            default -> ToHitData.SIDE_RANDOM;
 +        };
  
          //Calculate damage per TO:AR p. 47 "HAZARDOUS LIQUID POOLS TABLE"
          int totalDamage = Math.floorDiv(Compute.d6(hazardousLiquidClass.numberOfDice), hazardousLiquidClass.divisor)
-@@ -143,8 +153,8 @@
+@@ -144,8 +153,8 @@
          totalDamage *= getHazardousLiquidPoolDamageMultiplierForUnsealed(entity);
          totalDamage = (int) (Math.floor(totalDamage / getHazardousLiquidPoolDamageDivisorForInfantry(entity)));
  

@@ -76,6 +76,15 @@ fn only_the_request_can_supply_quiet_rounds() {
 
 // The side's focus target, unit 202, was destroyed earlier in the round.
 #[test]
+fn simultaneous_firing_is_also_movement_context() {
+    let frame = include_str!("dead_focus_move.txt").replace("END\n", "SIMFIRE\t1\nEND\n");
+    assert!(frame.contains("SIMFIRE\t1\n"));
+    let reply = answer(&frame);
+    assert!(reply.starts_with("MOVE\t104\t"), "{reply}");
+    assert!(answer(&frame.replace("SIMFIRE\t1","SIMFIRE\t2")).starts_with("UNSUPPORTED"));
+}
+
+#[test]
 fn a_destroyed_focus_target_does_not_stop_the_move() {
     let reply = answer(include_str!("dead_focus_move.txt"));
     assert!(reply.starts_with("MOVE\t104\t"), "{reply}");
@@ -263,6 +272,39 @@ fn a_fall_in_a_boosted_move_does_not_stop_the_move() {
     assert!(reply.starts_with("MOVE\t202\t"), "{reply}");
 }
 
+// Round 15 of a game on 28 December 2026: an IndustrialMek fell while it stood up, its engine stalled, and MegaMek asked how it goes
+// on. It stays, with the MP and the mode of the move so far.
+#[test]
+fn an_engine_that_stalls_in_the_move_ends_it() {
+    let request = include_str!("stalled_window.txt");
+    assert_eq!(answer(request).trim_end(), "MOVE\t1\t7\t10\t0\t2\t2\tH");
+    // The same Mek with its engine running goes on.
+    let running = answer(&request.replace("\tstalled=1\tstall_new=1", "").replace("\t3\t4\t0\t1\t1\t", "\t3\t4\t0\t1\t0\t"));
+    assert!(running.starts_with("MOVE\t1\t"), "{running}");
+}
+
+// The last modular plate of the enemy went in this phase. Used up exactly it slows the Mek until the phase ends, by a larger hit no more
+// (Entity.getDamageReductionFromModularArmor); the rows are the same but for the MP.
+#[test]
+fn a_used_up_plate_counts_until_the_phase_ends_or_not() {
+    let request = include_str!("plates_used_up.txt");
+    let with = |mp: &str| answer(&request.replace("\t4\t6\t0\t0,64", &format!("\t{mp}\t0\t0,64")));
+    for mp in ["4\t6", "5\t8"] {
+        assert!(!with(mp).contains("UNSUPPORTED"), "{}", with(mp));
+    }
+    assert!(with("3\t5").contains("MP"));
+}
+
+// The arm went with its torso. Its modular plate is missing in MegaMek, not destroyed, and is still reported with ten points.
+#[test]
+fn the_plate_of_a_lost_limb_does_not_stop_the_bot() {
+    let request = include_str!("plate_of_a_lost_arm.txt");
+    let reply = answer(request);
+    assert!(!reply.contains("UNSUPPORTED"), "{reply}");
+    // A whole arm cannot have more than is left of its plate.
+    assert!(answer(&request.replace("modular1=0,0,0,10,10,10", "modular1=0,0,0,11,10,10")).contains("invalid modular armour"));
+}
+
 // MegaMek reports the clubs that rubble holds in every kind of request.
 #[test]
 fn rubble_does_not_stop_the_move() {
@@ -446,6 +488,21 @@ fn under(request: &str, rows: &str) -> String {
 }
 
 #[test]
+fn mixed_contact_is_not_a_mek_or_a_destination() {
+    let request = include_str!("dead_focus_move.txt");
+    let lone: String = request.lines()
+        .filter(|line| !matches!(line.split('\t').nth(1), Some("203")) || line.starts_with("HEX\t"))
+        .map(|line| format!("{line}\n")).collect::<String>().replace("FOCUS\t202\t", "FOCUS\t-1\t");
+    assert!(answer(&lone).starts_with("UNSUPPORTED"));
+    assert!(answer(&under(&lone, "CONTACT\t1\t0\t3\t12\t1\n")).starts_with("UNSUPPORTED"));
+    assert!(answer(&under(&lone, "CONTACT\t1\t1\t999\t12\t1\n")).starts_with("UNSUPPORTED"));
+    let (reply, units) = answer_and_units(&under(&lone, "CONTACT\t1\t1\t3\t12\t1\n"));
+    assert!(reply.starts_with("MOVE\t104\t"), "{reply}");
+    assert!(!reply.starts_with("MOVE\t104\t3\t12\t"), "{reply}");
+    assert_eq!(units.lines().filter(|line| line.starts_with("MEK\t")).count(), 7);
+}
+
+#[test]
 fn weather_is_read_in_every_phase() {
     let rows = "WEATHER\t1\t3\t4\t1\t4\t2\t1\nSNOW\t1\t1\nRAPIDS\t2\t2\t1\n";
     for (request, kinds) in [(include_str!("dead_focus_move.txt"), ["MOVE\t104\t"; 2]), (include_str!("dead_focus_fire.txt"), ["FIRE\t104\t", "PASS\t104"])] {
@@ -502,4 +559,45 @@ UNIT|102|0|Blackjack BJ-1|20|15|1|2|3|4|0|0|0|0|1|2|2|6|9,18,10,13,8,5,17,13,7,6
     let ask = |extra: &str| answer(&flat("", "FOCUS", 7, 101, &format!("{rows}{extra}")));
     assert!(ask("").starts_with("UNSUPPORTED\tambiguous roster or overlap"));
     assert_eq!(ask("CDORDER|1|101|201|1|2|20|14").trim(), "FOCUS\t201\t-1");
+}
+
+#[test]
+fn simultaneous_movement_accepts_mixed_contacts() {
+    let request = include_str!("dead_focus_move.txt");
+    let mixed = under(request, "SIMFIRE\t1\nMIXED_GAME\t1\nCONTACT\t2\t1\t3\t12\t1\t5:6:12:18\n");
+    let reply = answer(&mixed);
+    assert!(reply.starts_with("MOVE\t104\t"), "{reply}");
+}
+
+/// A Mek and other units of ours are still to move, and so is an enemy Mek. The unit named by WAITS goes first if our Mek is then to
+/// move after the enemy's, and not if nothing changes but that the unit has gone.
+#[test]
+fn another_unit_goes_before_a_mek_if_that_is_worth_it() {
+    let request = include_str!("another_unit_first.txt").replace("\r\n", "\n");
+    let row = request.lines().find(|l| l.starts_with("WAITS\t")).unwrap();
+    assert_eq!(row, "WAITS\t104\t10\t10");
+    let ask = |other: &str| answer(&request.replacen(row, other, 1));
+    assert_eq!(answer(&request).trim(), "WAIT\t104");
+    assert_eq!(ask("WAITS\t104\t01\t01").trim(), "ACT\t102");
+    assert_eq!(answer(&request.replacen(&format!("{row}\n"), "", 1)).trim(), "ACT\t102");
+    for wrong in ["WAITS\t104\t1\t10", "WAITS\t104\t100\t10", "WAITS\t104\t10", "WAITS\t104\t12\t10"] {
+        assert!(ask(wrong).starts_with("UNSUPPORTED"), "{wrong}");
+    }
+}
+
+/// A LAM of ours that Princess Fixed plays, on its legs: read from the file in its GUEST row, a Mek of the side that is not in the seat.
+#[test]
+fn a_guest_is_a_mek_that_another_player_moves() {
+    let request = include_str!("guest_first.txt").replace("\r\n", "\n");
+    let row = request.lines().find(|l| l.starts_with("GUEST\t201\t")).unwrap();
+    let (first, units) = answer_and_units(&request);
+    assert!(units.lines().any(|l| l.starts_with("MEK\t201\t") && l.contains("ally: true")), "{units}");
+    assert_eq!(first.trim(), "WAIT\t201");
+    assert_eq!(answer(&request.replace("WAITS\t201\n", "")).trim(), "ACT\t202");
+    for wrong in ["WAITS\t101", "WAITS\t202", "WAITS\t999", "WAITS"] {
+        assert!(answer(&request.replace("WAITS\t201", wrong)).starts_with("UNSUPPORTED"), "{wrong}");
+    }
+    for wrong in [String::new(), format!("{row}\n{row}\n"), format!("{row}\n{}\n", row.replace("201", "7")), row.replace("Searchlight", "Avionics") + "\n"] {
+        assert!(answer(&request.replace(&format!("{row}\n"), &wrong)).starts_with("UNSUPPORTED"), "{}", &wrong[..wrong.len().min(20)]);
+    }
 }

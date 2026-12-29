@@ -10,9 +10,18 @@ thread_local! {
     static PHYSICAL: RefCell<Vec<PhysicalDeclaration>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Declarations alternate in this game.
+#[path = "blind_fire.rs"]
+pub mod blind;
+
+/// Full turn-by-turn commitments (the legacy simultaneous engine lacks them).
 pub fn on() -> bool {
-    crate::game_rules::on(crate::game_rules::ALTERNATING_FIRE) && crate::game_rules::options().declarations == crate::game_rules::Declarations::Alternating
+    crate::game_rules::on(crate::game_rules::ALTERNATING_FIRE) && crate::game_rules::options().declarations != crate::game_rules::Declarations::Simultaneous
+}
+
+/// Optional correction for alternating fire. Blind planning always uses it.
+pub fn indirect_plan() -> bool {
+    static ORDINARY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    blind::on() || *ORDINARY.get_or_init(|| std::env::var("BOT_INDIRECT_PLAN").as_deref() == Ok("1"))
 }
 
 /// The Weapon Attack Phase's public declarations so far, in order.
@@ -39,6 +48,7 @@ pub fn clear() {
     HEX.with(|c| c.borrow_mut().clear());
     CLUBS.with(|c| c.borrow_mut().clear());
     SPOTS.with(|c| c.borrow_mut().clear());
+    ARROW_SPOTS.with(|c| c.borrow_mut().clear());
     FIRE.with(|c| c.borrow_mut().clear());
     PHYSICAL.with(|c| c.borrow_mut().clear());
 }
@@ -64,11 +74,17 @@ pub fn fire_turns(mechs: &[Mech], loser: u8, winner: u8) -> Vec<u8> {
 /// enemy it can attack. A target number above 12 still counts, as in MegaMek's `Compute.canPhysicalTarget`.
 pub fn physical_turn_eligible(board: &Board, mechs: &[Mech], i: usize) -> bool {
     let a = &mechs[i];
+    if a.alive && !a.shutdown && !a.pilot_unconscious && a.charge.is_none() && a.saw_turn(board) {
+        return true;
+    }
     if !a.alive || a.shutdown || a.pilot_unconscious || a.prone || a.charge.is_some() {
         return false;
     }
     if crate::game_rules::on(crate::game_rules::ATTACK_TURN_ELIGIBILITY) && !crate::game_rules::physical_no_cap() {
         return crate::game_rules::physical_uncapped(|| physical_turn_eligible(board, mechs, i));
+    }
+    if crate::bldhit6::reaches_structure(board, a) {
+        return true; // Core p.135
     }
     mechs.iter().any(|b| {
         if !b.alive || a.team == b.team || a.pos.distance(b.pos) != 1 {
@@ -77,7 +93,8 @@ pub fn physical_turn_eligible(board: &Board, mechs: &[Mech], i: usize) -> bool {
         if crate::combat::kick_to_hit(board, a, b).is_some() || crate::displace::push_to_hit(board, a, b).is_some() {
             return true;
         }
-        [0, -1, 1].iter().copied().any(|twist| {
+        // One hexside of torso twist, for a tripod too: `PunchAttackAction.canPunchAfterTorsoTwist` asks no further.
+        [0, -1, 1].into_iter().any(|twist| {
             (!a.twisted_in_weapon_phase || twist == a.torso_twist)
                 && ((0..2).any(|arm| crate::combat::punch_to_hit_with_twist(board, a, b, arm, twist).is_some())
                     || (0..3).any(|k| crate::combat::melee_to_hit(board, a, b, k, twist).is_some()))
@@ -182,17 +199,27 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
     if !t.alive {
         return out;
     }
+    // A public spot from outside the roster cannot be inferred by the
+    // ordinary direct-fire estimate, even with proposal spotting disabled.
+    let spots = (indirect_plan() || declared.iter().any(|d| d.x6().outside_target != 0))
+        .then(|| crate::spotter_plan::plan_with_hex(
+        board, mechs, declared, &hex_attacks(), &spot_orders()));
     let mut by_arc: Vec<(crate::los::Arc, f32)> = vec![];
     let mut heats = crate::heat_worth::Heats::on(board, t);
     for d in declared {
         let loaded = crate::loads::switched(mechs, d.attacker_idx, d.other_load);
         let mechs = &loaded[..];
         let a = &mechs[d.attacker_idx];
-        for (target, mask, sec) in [(Some(d.target_idx), d.weapon_mask, false), (d.secondary_target_idx, d.secondary_weapon_mask, true)] {
+        let more = d.has_more().then(|| d.groups(mechs));
+        let normal = [(Some(d.target_idx), d.weapon_mask, false), (d.secondary_target_idx, d.secondary_weapon_mask, true)];
+        for (target, mask, sec) in normal.into_iter().filter(|_| more.is_none())
+            .chain(more.iter().flatten().map(|g| (Some(g.0),g.1,g.2))) {
             if target != Some(unit) || mask == 0 {
                 continue;
             }
             let sec = if t.x6_empty() { sec } else { crate::stealth6::role(mechs, d, unit, sec) };
+            // The role in which the shots will be resolved: +1 for the secondary target in any arc (Core p.64).
+            let secondary = crate::stealth6::is_secondary(mechs, d, unit);
             let mut dmg = 0.0;
             for w in 0..usize::from(a.num_weapons) {
                 if mask & (1 << w) == 0 {
@@ -202,10 +229,18 @@ pub fn incoming_declared(board: &Board, mechs: &[Mech], declared: &[WeaponDeclar
                 // A declared bin tells the munition of the shot.
                 let units = crate::fire6::firing(mechs, d.attacker_idx, w, d.bin[w]);
                 let a = &units[d.attacker_idx];
-                let Some((tn, _)) = weapon_to_hit(board, a, t, w, d.posture(), sec) else { continue };
+                let hit = match &spots {
+                    Some(plan) => crate::combat::weapon_to_hit_planned(board, &units, d.attacker_idx,
+                        unit, w, d.posture(), secondary, plan),
+                    None => weapon_to_hit(board, a, t, w, d.posture(), sec).map(|(n,c)| (n,c,false)),
+                };
+                let Some((tn, cover, indirect)) = hit else { continue };
                 let p = p2d6(tn);
                 let wt = a.weapons[w].wtype;
-                dmg += p * crate::fire6::expected(board, &units, a, t, w, d.x6().shots[w], false) + heats.add(wt, p);
+                let heat_hit = if crate::heat_worth::flamer_cover(wt, cover) {
+                    p * (1.0 - crate::quad6::leg_hit_frac(t, crate::los::combat_arc(board, a, t)))
+                } else { p };
+                dmg += p * crate::fire6::expected(board, &units, a, t, w, d.x6().shots[w], indirect) + heats.add(wt, heat_hit);
                 if !crate::armour6::fireproof(t) {
                     out.heat += p * wt.mean_heat();
                 }
@@ -242,15 +277,21 @@ pub fn view(board: &Board, mechs: &[Mech], declared: &[WeaponDeclaration], team:
     if declared.is_empty() {
         return (v, sig);
     }
-    let plasma_waits = mechs.iter().enumerate().any(|(i, m)| m.alive && m.team == team && !declared.iter().any(|d| d.attacker_idx == i)
-        && (0..m.num_weapons as usize).any(|w| m.weapons[w].wtype.rolls_heat() && m.weapon_ready(w)));
+    let heat_weapon_waits = mechs.iter().enumerate().any(|(i, m)| m.alive && m.team == team && !declared.iter().any(|d| d.attacker_idx == i)
+        && (0..m.num_weapons as usize).any(|w| crate::heat_worth::values_heat(m.weapons[w].wtype) && m.weapon_ready(w)));
     for (i, m) in mechs.iter().enumerate() {
         if !m.alive {
             continue;
         }
         if m.team == team {
             if declared.iter().any(|d| d.attacker_idx == i) {
-                v[i].pilot_unconscious = true;
+                // Core pp.62,70. Mask guns only on this proposal copy. The pilot
+                // may still spot and the immutable commitment still scores.
+                if indirect_plan() {
+                    for gun in &mut v[i].weapons { gun.destroyed = true; }
+                } else {
+                    v[i].pilot_unconscious = true;
+                }
                 continue;
             }
             let inc = incoming_declared(board, mechs, declared, i);
@@ -272,7 +313,7 @@ pub fn view(board: &Board, mechs: &[Mech], declared: &[WeaponDeclaration], team:
             }
             // What friends have declared makes more heat worth less, which counts for a plasma weapon still to fire.
             let heat = inc.heat.round().clamp(0.0, 15.0) as u8;
-            if heat > 0 && plasma_waits {
+            if heat > 0 && heat_weapon_waits {
                 v[i].outside_heat = v[i].outside_heat.saturating_add(heat);
                 sig.push((i, heat, false));
             }
@@ -288,7 +329,13 @@ pub fn merge(plan: &[WeaponDeclaration], declared: &[WeaponDeclaration]) -> Vec<
 
 /// Expected damage of one declaration, both targets.
 pub fn declaration_value(board: &Board, mechs: &[Mech], d: &WeaponDeclaration) -> f32 {
+    if indirect_plan() {
+        return crate::spotter_plan::planned_damage(board, mechs, d, &declared());
+    }
     let mut e = 0.0;
+    if d.has_more() {
+        return d.groups(mechs).iter().map(|g| incoming_declared(board,mechs,std::slice::from_ref(d),g.0).damage).sum();
+    }
     for t in [Some(d.target_idx), d.secondary_target_idx].into_iter().flatten() {
         if t != d.attacker_idx && t < mechs.len() {
             e += incoming_declared(board, mechs, std::slice::from_ref(d), t).damage;
@@ -300,17 +347,51 @@ pub fn declaration_value(board: &Board, mechs: &[Mech], d: &WeaponDeclaration) -
     e
 }
 
-/// Which unit declares next: the one whose planned declaration is worth least, so the strongest fire is declared
-/// last. Ties: the lower index.
+/// Which unit declares next. The default keeps the strongest fire for last.
+/// BOT_FIRE_BIG_FIRST=1 tries the reverse order, deferring endangered or heat-exposed Meks.
 pub fn pick_next(board: &Board, mechs: &[Mech], plan: &[WeaponDeclaration], pool: &[usize]) -> usize {
-    let val = |i: usize| plan.iter().find(|d| d.attacker_idx == i).map_or(0.0, |d| declaration_value(board, mechs, d));
+    static BIG_FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let big_first = *BIG_FIRST.get_or_init(|| std::env::var("BOT_FIRE_BIG_FIRST").is_ok_and(|v| v == "1"));
+    pick_fire_actor(board, mechs, plan, pool, big_first)
+}
+
+fn pick_fire_actor(board: &Board, mechs: &[Mech], plan: &[WeaponDeclaration], pool: &[usize], big_first: bool) -> usize {
+    let joint = indirect_plan().then(|| {
+        let mut all = declared();
+        for &d in plan {
+            if !all.iter().any(|x| x.attacker_idx == d.attacker_idx) { all.push(d); }
+        }
+        all
+    });
+    let value = |i: usize| plan.iter().find(|d| d.attacker_idx == i).map_or(0.0, |d| match &joint {
+        Some(all) => crate::spotter_plan::planned_damage(board, mechs, d, all),
+        None => declaration_value(board, mechs, d),
+    });
+    let made = if big_first { declared() } else { Vec::new() };
+    let blind = blind::on();
+    let rank = |i: usize| {
+        let damage = value(i);
+        if !big_first {
+            // Declaring blind, waiting brings no information: the largest first leaves the smaller volleys free to redirect.
+            return (false, if blind { damage } else { -damage });
+        }
+        let mek = &mechs[i];
+        let incoming = incoming_declared(board, mechs, &made, i);
+        let threatened = mek.health_frac() <= 0.25 || incoming.p_destroyed >= LIKELY;
+        let hot = i32::from(mek.heat) + i32::from(mek.movement_heat) - i32::from(mek.base_cooling()) >= 5;
+        let heat_exposed = hot && !crate::armour6::fireproof(mek) && (incoming.heat > 0.0 || mechs.iter().enumerate().any(|(j, foe)| {
+            foe.team != mek.team && fire_turn_eligible(foe) && !made.iter().any(|d| d.attacker_idx == j)
+                && (0..usize::from(foe.num_weapons)).any(|w| foe.weapons[w].wtype.mean_heat() > 0.0
+                    && crate::quad6::twists(foe).iter().any(|&twist| weapon_to_hit(board, foe, mek, w, twist, false).is_some()))
+        }));
+        (threatened || heat_exposed, damage)
+    };
     let mut best = pool[0];
-    let mut bv = val(best);
+    let mut best_rank = rank(best);
     for &i in &pool[1..] {
-        let x = val(i);
-        if x < bv {
-            best = i;
-            bv = x;
+        let candidate = rank(i);
+        if candidate.0 < best_rank.0 || (candidate.0 == best_rank.0 && candidate.1 > best_rank.1) {
+            (best, best_rank) = (i, candidate);
         }
     }
     best
@@ -351,7 +432,8 @@ pub fn physical_key(d: &PhysicalDeclaration) -> String {
 thread_local! {
     static HEX: RefCell<Vec<crate::fire_smoke::HexAttack>> = const { RefCell::new(Vec::new()) };
     static CLUBS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    static SPOTS: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    static SPOTS: RefCell<Vec<crate::target6::SpotOrder>> = const { RefCell::new(Vec::new()) };
+    static ARROW_SPOTS: RefCell<Vec<crate::target6::SpotOrder>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn hex_attacks() -> Vec<crate::fire_smoke::HexAttack> {
@@ -363,7 +445,7 @@ pub fn club_finders() -> Vec<usize> {
 }
 
 /// Units that spot by an order of their own, each with its target.
-pub fn spot_orders() -> Vec<(usize, usize)> {
+pub fn spot_orders() -> Vec<crate::target6::SpotOrder> {
     SPOTS.with(|c| c.borrow().clone())
 }
 
@@ -371,6 +453,9 @@ pub fn extras_key(i: usize) -> String {
     let mut out = String::new();
     for a in hex_attacks().iter().filter(|a| a.attacker == i) {
         out.push_str(&format!(" h{}:{},{}{}", a.w_idx, a.hex.x, a.hex.y, a.x6().key()));
+    }
+    if let Some((_,t))=spot_orders().into_iter().find(|x|x.0==i) {
+        out.push_str(&format!(" spot{t:?}"));
     }
     if club_finders().contains(&i) {
         out.push_str(" club");
@@ -385,10 +470,31 @@ pub fn commit_extras(board: &Board, mechs: &mut [Mech], d: &mut WeaponDeclaratio
     let i = d.attacker_idx;
     let team = mechs[i].team;
     let made = declared();
+    let artillery=crate::area6::on_board(mechs);
+    let spots = crate::spotter_plan::bound(board, mechs, i, &made);
     assert!(!made.iter().any(|x| x.attacker_idx == i));
     if mechs[i].shutdown || mechs[i].pilot_unconscious || !fire_turn_eligible(&mechs[i]) {
         return;
     }
+    // A turn has shots at structures or a missile, not both: a launch that pays goes first.
+    let mut launch = *d;
+    if board.has_bld() { crate::artillery_plan::join(board, mechs, &mut launch); }
+    if board.has_bld() && launch.x6().launches == 0 && crate::artillery_plan::arrows(board, mechs, &launch).is_empty() {
+        let spots = spots || plan.iter().any(|x| crate::spotter_plan::named(x) == Some(i));
+        let at_structure = crate::bldcalc6::decide(board, mechs, d, spots, true);
+        if !at_structure.is_empty() {
+            HEX.with(|c| c.borrow_mut().extend(at_structure));
+            return;
+        }
+    }
+    if artillery && crate::area6::enabled() {
+        let mine = crate::artillery_plan::cannons(board, mechs, d);
+        if !mine.is_empty() {
+            HEX.with(|c| c.borrow_mut().extend(mine));
+            return;
+        }
+    }
+    crate::artillery_plan::join(board, mechs, d);
     if crate::game_rules::on(crate::game_rules::FIRE_AND_SMOKE) && !mechs[i].prone && (0..mechs[i].num_weapons as usize)
         .any(|w| crate::special6::igniter(board.switches, mechs[i].weapons[w].wtype) && mechs[i].weapon_ready(w))
     {
@@ -416,13 +522,14 @@ pub fn commit_extras(board: &Board, mechs: &mut [Mech], d: &mut WeaponDeclaratio
         }
     }
     // An ally names the unit as its spotter: +1 to its own shots (Core p.70).
-    let spots = made.iter().chain(plan).any(|x| crate::spotter_plan::named(x) == Some(i));
+    let spots = spots || plan.iter().any(|x| crate::spotter_plan::named(x) == Some(i));
     if let Some((rest, mine)) = crate::munition6::choose_hex(board, mechs, d, &hex_attacks(), spots) {
         *d = rest;
         HEX.with(|c| c.borrow_mut().extend(mine));
         return;
     }
-    if crate::equipment_rules::find_clubs_for(board, mechs, &[*d], Some(i)).is_some() {
+    let bound = spots || spot_orders().iter().any(|&(s,_)| s == i) || mechs[i].tagged.is_some();
+    if !bound && crate::equipment_rules::find_clubs_for(board, mechs, &[*d], Some(i)).is_some() {
         *d = WeaponDeclaration::hold(i); // An empty declaration still uses the unit's turn.
         CLUBS.with(|c| c.borrow_mut().push(i));
         return;
@@ -430,15 +537,20 @@ pub fn commit_extras(board: &Board, mechs: &mut [Mech], d: &mut WeaponDeclaratio
     let shots = crate::heat6::choose(board, mechs, d, spots);
     if !shots.is_empty() {
         HEX.with(|c| c.borrow_mut().extend(shots));
+    } else if crate::standalone_spot::enabled() && !spots && *d == WeaponDeclaration::hold(i) {
+        if let Some(t) = crate::standalone_spot::choose(board, mechs, i, &made, &spot_orders()) {
+            SPOTS.with(|c| c.borrow_mut().push((i, crate::target6::Target::Unit(t))));
+        }
     }
 }
 
 pub(crate) struct ScopeGuard {
     fire: Vec<WeaponDeclaration>,
     physical: Vec<PhysicalDeclaration>,
+    _arrows: ArrowSpotGuard,
     hex: Vec<crate::fire_smoke::HexAttack>,
     clubs: Vec<usize>,
-    spots: Vec<(usize, usize)>,
+    spots: Vec<crate::target6::SpotOrder>,
 }
 impl Drop for ScopeGuard {
     fn drop(&mut self) {
@@ -449,19 +561,41 @@ impl Drop for ScopeGuard {
         SPOTS.with(|v| v.replace(std::mem::take(&mut self.spots)));
     }
 }
+/// The spotters of the missiles that `orders`, just accepted, send at a hex out of sight: each is bound to that hex for the phase.
+pub fn declare_arrow_spots(orders: &[crate::arrow6::Order]) {
+    ARROW_SPOTS.with(|c| c.borrow_mut().extend(orders.iter().filter_map(|o| Some((o.spotter?, crate::target6::Target::Clear(o.aim))))));
+}
+pub(crate) fn arrow_spots() -> Vec<crate::target6::SpotOrder> {
+    ARROW_SPOTS.with(|c| c.borrow().clone())
+}
+pub(crate) struct ArrowSpotGuard(Vec<crate::target6::SpotOrder>);
+impl Drop for ArrowSpotGuard {
+    fn drop(&mut self) {
+        ARROW_SPOTS.with(|c| c.replace(std::mem::take(&mut self.0)));
+    }
+}
+pub(crate) fn arrow_spots_scoped(rows: &[crate::target6::SpotOrder]) -> ArrowSpotGuard {
+    ArrowSpotGuard(ARROW_SPOTS.with(|c| c.replace(rows.to_vec())))
+}
+
 /// The Fire Phase's public record, to resolve the same orders more than once.
-pub struct Orders(Vec<WeaponDeclaration>, Vec<crate::fire_smoke::HexAttack>, Vec<usize>, Vec<(usize, usize)>);
+pub struct Orders(Vec<WeaponDeclaration>, Vec<crate::fire_smoke::HexAttack>, Vec<usize>, Vec<crate::target6::SpotOrder>, Vec<crate::target6::SpotOrder>);
 impl Orders {
-    pub fn now() -> Self { Self(declared(), hex_attacks(), club_finders(), spot_orders()) }
+    pub fn now() -> Self { Self(declared(), hex_attacks(), club_finders(), spot_orders(), arrow_spots()) }
     pub fn shots(&self) -> &[WeaponDeclaration] { &self.0 }
     /// In force until the guard is dropped.
-    pub fn again(&self) -> impl Sized + 'static { scoped(&self.0, &self.1, &self.2, &self.3) }
+    pub fn again(&self) -> impl Sized + 'static { scoped_with_arrows(&self.0, &self.1, &self.2, &self.3, &self.4) }
 }
 pub(crate) fn scoped(shots:&[WeaponDeclaration], hex:&[crate::fire_smoke::HexAttack], clubs:&[usize],
-                     spots:&[(usize, usize)]) -> ScopeGuard {
+                     spots:&[crate::target6::SpotOrder]) -> ScopeGuard {
+    scoped_with_arrows(shots, hex, clubs, spots, &[])
+}
+pub(crate) fn scoped_with_arrows(shots: &[WeaponDeclaration], hex: &[crate::fire_smoke::HexAttack], clubs: &[usize],
+                                spots: &[crate::target6::SpotOrder], arrows: &[crate::target6::SpotOrder]) -> ScopeGuard {
     ScopeGuard {
         fire: FIRE.with(|v| v.replace(shots.to_vec())),
         physical: PHYSICAL.with(|v| v.replace(vec![])),
+        _arrows: arrow_spots_scoped(arrows),
         hex: HEX.with(|v| v.replace(hex.to_vec())),
         clubs: CLUBS.with(|v| v.replace(clubs.to_vec())),
         spots: SPOTS.with(|v| v.replace(spots.to_vec())),
@@ -478,6 +612,39 @@ mod dealt_checks {
         assert_eq!(Dealt::new(&sides).unwrap().sides(), sides);
         assert_eq!(Dealt::new(&[1; 64]).unwrap().sides(), [1; 64]);
         assert!(Dealt::new(&[0; 65]).is_none() && Dealt::new(&[2]).is_none());
+    }
+
+    #[test]
+    fn big_first_defers_a_dying_or_heat_exposed_mek() {
+        use crate::hex::Coord;
+        use crate::mech::{EngineType, WeaponType, LOC_CT, LOC_RA};
+        let new = |id: u8, team: u8, x, y| {
+            let mut m = Mech::new_empty(id, team, 0, "Test", 55, 1000, false, EngineType::Standard, false,
+                5, 0, 10, [20; 11], [true; 2], [true; 2]);
+            (m.pos, m.facing, m.gunnery) = (Coord::new(x, y), 3 * team, 3);
+            m
+        };
+        let mut ms = [new(0, 0, 5, 9), new(1, 0, 6, 9), new(2, 1, 5, 6)];
+        ms[0].add_weapon(WeaponType::LargeLaser, LOC_RA, false).unwrap();
+        ms[1].add_weapon(WeaponType::MediumLaser, LOC_RA, false).unwrap();
+        let plan = [0, 1].map(|i| WeaponDeclaration { target_idx: 2, weapon_mask: 1, ..WeaponDeclaration::hold(i) });
+        let board = Board::new_flat(12, 12);
+        let pick = |ms: &[Mech], first| pick_fire_actor(&board, ms, &plan, &[0, 1], first);
+        assert_eq!(pick(&ms, false), 1);
+        assert_eq!(pick(&ms, true), 0);
+        let enabled = std::env::var("BOT_FIRE_BIG_FIRST").as_deref() == Ok("1");
+        assert_eq!(pick_next(&board, &ms, &plan, &[0, 1]), usize::from(!enabled));
+        let full = ms[0];
+        ms[0].armor.fill(0);
+        ms[0].internal.fill(1);
+        assert_eq!(pick(&ms, true), 1);
+        ms[0] = full;
+        ms[0].movement_heat = 16;
+        ms[2].add_weapon(WeaponType::Flamer, LOC_CT, false).unwrap();
+        assert_eq!(pick(&ms, true), 1);
+        ms[2].facing = 0;
+        assert!(crate::quad6::twists(&ms[2]).iter().all(|&twist| weapon_to_hit(&board, &ms[2], &ms[0], 0, twist, false).is_none()));
+        assert_eq!(pick(&ms, true), 0, "the flamer cannot bear on it");
     }
 
     #[test]

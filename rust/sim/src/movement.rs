@@ -3,27 +3,113 @@
 use crate::hex::{opposite_facing, rotate_facing, Board, Coord, Hex};
 use crate::mech::{Mech, MoveMode};
 
-/// Two bits per MP, up to 32 MP. Each action is stored at its starting MP; extra terrain MP stay zero. A stand takes
+/// Two bits per MP, up to 40 MP. Each action is stored at its starting MP; extra terrain MP stay zero. A stand takes
 /// two MP, so its four bits hold the chosen facing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 // Bit k of the second field: the step at MP k is backward. Third field: a declared charge or DFA as kind << 6 |
-// (target index + 1), or 0.
-pub struct RunPath(u64, u32, u8);
+// (target index + 1), or 0. The last two are 0 on a board without structures. Fifth: bit 7 a careful entry (Core p.133), bit k
+// below it: the path goes under the k-th bridge it meets, not over its deck. Sixth: bit k: the k-th forced entry of the path fails
+// on purpose (p.133).
+// The three bytes in the original path's padding store two extra turn bits per MP: all seven admitted tripods run at most 11 MP.
+pub struct RunPath(u128, u64, u8, [u8; 3], u8, u16);
+
+/// Prints the last fields only where one is set.
+impl std::fmt::Debug for RunPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(a, b, c, _, marks, fails) = self;
+        let mut d = f.debug_tuple("RunPath");
+        d.field(a).field(b).field(c);
+        if self.wide() != 0 {
+            d.field(&self.wide());
+        }
+        if (*marks, *fails) != (0, 0) {
+            d.field(marks).field(fails);
+        }
+        d.finish()
+    }
+}
+
+const CAREFUL: u8 = 1 << 7;
 
 impl RunPath {
-    pub(crate) const MAX_MP: u8 = (u64::BITS / 2) as u8;
+    pub const MAX_MP: u8 = 40;
+    /// Bridges and forced entries of one path that the marks can name. An entry costs 2 MP, so no path has more.
+    pub(crate) const MAX_BRIDGES: usize = 7;
+    pub(crate) const MAX_ENTRIES: usize = u16::BITS as usize;
 
-    pub(crate) fn start(standing_up: bool, facing: u8) -> Self {
-        Self(if standing_up { u64::from(facing) } else { 0 }, 0, 0)
+    /// A careful entry into a building (Core p.133).
+    #[inline]
+    pub fn careful(self) -> bool {
+        self.4 & CAREFUL != 0
     }
 
-    fn append(self, mp: usize, action: u64) -> Self {
+    pub fn with_care(self) -> Self {
+        Self(self.0, self.1, self.2, self.3, self.4 | CAREFUL, self.5)
+    }
+
+    /// Bit k: under the k-th bridge the path meets.
+    #[inline]
+    pub fn under(self) -> u8 {
+        self.4 & !CAREFUL
+    }
+
+    pub fn with_under(self, bridges: u8) -> Self {
+        Self(self.0, self.1, self.2, self.3, self.4 & CAREFUL | bridges & !CAREFUL, self.5)
+    }
+
+    /// Bit k: the k-th forced entry of the path fails on purpose.
+    #[inline]
+    pub fn fails(self) -> u16 {
+        self.5
+    }
+
+    pub fn with_fails(self, entries: u16) -> Self {
+        Self(self.0, self.1, self.2, self.3, self.4, entries)
+    }
+
+    /// The marks for `MoveCandidate::key`: `,c` careful, `,n<bridges>`, `,f<entries>`.
+    fn marks_key(self) -> String {
+        let mut k = String::new();
+        if self.careful() {
+            k.push_str(",c");
+        }
+        if self.under() != 0 {
+            k.push_str(&format!(",n{:x}", self.under()));
+        }
+        if self.5 != 0 {
+            k.push_str(&format!(",f{:x}", self.5));
+        }
+        k
+    }
+
+    /// The same action and direction fields used by the live route encoder.
+    pub fn fields(self) -> (u128, u64) {
+        (self.0, self.1)
+    }
+
+    pub(crate) fn start(standing_up: bool, facing: u8) -> Self {
+        Self(if standing_up { u128::from(facing) } else { 0 }, 0, 0, [0; 3], 0, 0)
+    }
+
+    fn append(self, mp: usize, action: u128) -> Self {
         assert!(mp < Self::MAX_MP as usize, "run path exceeds search budget");
-        Self(self.0 | (action << (2 * mp)), self.1, self.2)
+        Self(self.0 | (action << (2 * mp)), self.1, self.2, self.3, self.4, self.5)
     }
 
     pub(crate) fn turn(self, mp: usize, delta: i8) -> Self {
-        self.append(mp, if delta < 0 { 2 } else { 3 })
+        let mut p=self.append(mp, if delta < 0 { 2 } else { 3 });
+        if delta.unsigned_abs()>1 {
+            p.3[mp/4] |= (delta.unsigned_abs()-1) << (mp%4*2);
+        }
+        p
+    }
+
+    fn wide(self) -> u32 {
+        u32::from_le_bytes([self.3[0],self.3[1],self.3[2],0])
+    }
+
+    pub fn turn_size(self,mp:u32)->i8 {
+        if mp>=12 {1} else {1+((self.wide()>>(mp*2))&3) as i8}
     }
 
     pub(crate) fn forward(self, mp: usize) -> Self {
@@ -32,7 +118,7 @@ impl RunPath {
 
     pub(crate) fn backward(self, mp: usize) -> Self {
         let mut path = self.forward(mp);
-        path.1 |= 1u32 << mp;
+        path.1 |= 1u64 << mp;
         path
     }
 
@@ -61,7 +147,7 @@ impl RunPath {
         std::iter::from_fn(move || {
             let mp = left.trailing_zeros();
             left &= left.wrapping_sub(1);
-            (mp < u32::BITS).then_some(mp)
+            (mp < u64::BITS).then_some(mp)
         })
     }
 
@@ -72,13 +158,13 @@ impl RunPath {
     pub(crate) fn segment(self, count: u8, backward: bool) -> u8 {
         if count == 0 { return 1; }
         // Most recent step (01), skipping turns and unused terrain MP.
-        let moved = self.0 & !(self.0 >> 1) & 0x5555_5555_5555_5555;
+        let moved = self.0 & !(self.0 >> 1) & u128::MAX / 3;
         let shift = self.shifts().last();
         debug_assert!(moved != 0 || shift.is_some());
-        let straight = 63u32.checked_sub(moved.leading_zeros()).map(|bit| bit / 2);
+        let straight = 127u32.checked_sub(moved.leading_zeros()).map(|bit| bit / 2);
         // The bit that tells the direction: the step's own, or the one after a shift's.
         let last = if shift > straight { shift.map_or(0, |mp| mp + 1) } else { straight.unwrap_or(0) };
-        if (self.1 & (1u32 << last) != 0) == backward { count + 1 } else { 1 }
+        if (self.1 & (1u64 << last) != 0) == backward { count + 1 } else { 1 }
     }
 
     /// The charge (1) or DFA (2) this move declares, with the target's index.
@@ -90,7 +176,7 @@ impl RunPath {
     /// This path with a charge or DFA at its end.
     pub(crate) fn with_attack(self, kind: u8, target: usize) -> Self {
         debug_assert!(target < 63 && (1..=2).contains(&kind));
-        Self(self.0, self.1, (kind << 6) | (target as u8 + 1))
+        Self(self.0, self.1, (kind << 6) | (target as u8 + 1), self.3, self.4, self.5)
     }
 
     /// The facing at the end of the path from `facing`.
@@ -99,10 +185,13 @@ impl RunPath {
         for mp in self.shifts() {
             bits &= !(3 << (2 * mp));
         }
+        let mut mp=0;
         while bits != 0 {
+            let n=self.turn_size(mp);
+            mp+=1;
             match bits & 3 {
-                2 => facing = rotate_facing(facing, -1),
-                3 => facing = rotate_facing(facing, 1),
+                2 => facing = rotate_facing(facing, -n),
+                3 => facing = rotate_facing(facing, n),
                 _ => {}
             }
             bits >>= 2;
@@ -117,36 +206,30 @@ impl RunPath {
 
     /// The changes of facing, each once, after its last hexside: (hex, facing after it, MP spent). The facing chosen on
     /// standing up is none.
-    pub(crate) fn turns(self, mut pos: Coord, mut facing: u8, standing_up: bool) -> impl Iterator<Item = (Coord, u8, u8)> {
-        let mut bits = self.0;
-        let mut spent = if standing_up { 2 } else { 0 };
-        if standing_up {
-            facing = (bits & 15) as u8;
-            bits >>= 4;
-        }
-        let mut turning = false;
+    pub(crate) fn turns(self, mut pos: Coord, facing: u8, standing_up: bool) -> impl Iterator<Item = (Coord, u8, u8)> {
+        let (mut left, mut facing) = self.actions(facing, standing_up);
+        let mut turned = None; // the MP of the last action, if it was a turn
         std::iter::from_fn(move || {
-            while bits != 0 || turning {
-                let action = bits & 3;
-                // The action is already decoded. A marked turn is a shift.
-                let shift = action >= 2 && self.1 >> spent & 1 != 0;
-                if turning && (action < 2 || shift) {
-                    turning = false;
-                    return Some((pos, facing, spent));
-                }
-                match action {
-                    1 => pos = pos.neighbor(if self.1 >> spent & 1 != 0 { opposite_facing(facing) } else { facing }),
-                    2 | 3 if shift => pos = self.shifted(pos, facing, u32::from(spent)),
-                    2 | 3 => {
-                        facing = rotate_facing(facing, if action == 2 { -1 } else { 1 });
-                        turning = true;
+            while let Some((action, mp)) = left.peek() {
+                // A marked turn is a shift.
+                let shift = action >= 2 && self.1 >> mp & 1 != 0;
+                if let Some(last) = turned {
+                    if action < 2 || shift || mp != last + 1 {
+                        turned = None;
+                        return Some((pos, facing, last + 1));
                     }
-                    _ => {}
                 }
-                bits >>= 2;
-                spent += 1;
+                left.pass(mp);
+                if action == 1 {
+                    pos = pos.neighbor(if self.1 >> mp & 1 != 0 { opposite_facing(facing) } else { facing });
+                } else if shift {
+                    pos = self.shifted(pos, facing, u32::from(mp));
+                } else {
+                    facing = rotate_facing(facing, self.turn_size(mp.into()) * if action == 2 { -1 } else { 1 });
+                    turned = Some(mp);
+                }
             }
-            None
+            turned.take().map(|last| (pos, facing, last + 1))
         })
     }
 
@@ -155,37 +238,57 @@ impl RunPath {
         self.steps(pos, facing, standing_up).map(|(p, f, _, _)| (p, f))
     }
 
-    pub(crate) fn steps(self, mut pos: Coord, mut facing: u8, standing_up: bool)
+    pub(crate) fn steps(self, mut pos: Coord, facing: u8, standing_up: bool)
         -> impl Iterator<Item = (Coord, u8, bool, u8)> {
-        let mut bits = self.0;
-        let mut spent = if standing_up { 2 } else { 0 };
-        if standing_up {
-            facing = (bits & 15) as u8;
-            bits >>= 4;
-        }
+        let (mut left, mut facing) = self.actions(facing, standing_up);
         std::iter::from_fn(move || {
-            while bits != 0 {
-                let step = bits & 3;
-                let before = spent;
-                spent += 1;
-                bits >>= 2;
-                match step {
-                    1 => {
-                        let back = self.1 & (1u32 << before) != 0;
-                        pos = pos.neighbor(if back { opposite_facing(facing) } else { facing });
-                        return Some((pos, facing, back, before));
-                    }
-                    2 | 3 if self.1 >> before & 1 != 0 => {
-                        pos = self.shifted(pos, facing, u32::from(before));
-                        return Some((pos, facing, self.1 >> (before + 1) & 1 != 0, before + 1));
-                    }
-                    2 => facing = rotate_facing(facing, -1),
-                    3 => facing = rotate_facing(facing, 1),
-                    _ => {}
+            while let Some((action, before)) = left.peek() {
+                left.pass(before);
+                let marked = self.1 >> before & 1 != 0;
+                if action == 1 {
+                    pos = pos.neighbor(if marked { opposite_facing(facing) } else { facing });
+                    return Some((pos, facing, marked, before));
                 }
+                if marked {
+                    pos = self.shifted(pos, facing, u32::from(before));
+                    return Some((pos, facing, self.1 >> (before + 1) & 1 != 0, before + 1));
+                }
+                let n = self.turn_size(before.into());
+                facing = rotate_facing(facing, if action == 2 { -n } else { n });
             }
             None
         })
+    }
+
+    /// The actions of the path and the facing it starts with.
+    #[inline]
+    fn actions(self, facing: u8, standing_up: bool) -> (Actions, u8) {
+        let (low, high) = (self.0 as u64, (self.0 >> 64) as u64);
+        if standing_up { (Actions { low: low & !15, high }, (low & 15) as u8) } else { (Actions { low, high }, facing) }
+    }
+}
+
+/// The actions of a path that are still to come, two bits per MP in two words: almost every path ends in the first. MP without
+/// an action are passed over.
+#[derive(Clone, Copy)]
+struct Actions {
+    low: u64,
+    high: u64,
+}
+
+impl Actions {
+    /// The next action and its MP.
+    #[inline(always)]
+    fn peek(&self) -> Option<(u8, u8)> {
+        let (word, base) = if self.low != 0 { (self.low, 0) } else if self.high != 0 { (self.high, 32) } else { return None };
+        let k = word.trailing_zeros() & !1;
+        Some(((word >> k & 3) as u8, base + (k / 2) as u8))
+    }
+
+    /// Takes the action at `mp`.
+    #[inline(always)]
+    fn pass(&mut self, mp: u8) {
+        if mp < 32 { self.low &= !(3 << (2 * mp)) } else { self.high &= !(3 << (2 * mp - 64)) }
     }
 }
 
@@ -213,6 +316,17 @@ crate::x6::debug_x6!(MoveCandidate {
 });
 
 impl MoveCandidate {
+    // A jump has no ground actions. Reuse their word for the chosen path
+    // instead of enlarging every ground candidate (Core pp.51, 132).
+    pub fn jump_route(&self) -> u32 {
+        if self.mode == MoveMode::Jump { self.run_path.0 as u32 } else { 0 }
+    }
+
+    pub(crate) fn set_jump_route(&mut self, path: u32) {
+        debug_assert_eq!(self.mode, MoveMode::Jump);
+        self.run_path.0 = u128::from(path);
+    }
+
     /// Target movement modifier for a mode and hexes moved.
     #[inline]
     pub const fn tmm_for(mode: MoveMode, hexes_moved: u8) -> i32 {
@@ -234,17 +348,27 @@ impl MoveCandidate {
     /// The move named by its content, for traces: end hex, facing, mode, hexes, MP, heat, stand, prone, boosters and
     /// path.
     pub fn key(&self) -> String {
-        let RunPath(a, b, c) = self.run_path;
+        let RunPath(mut a, b, c, ..) = self.run_path;
+        let wide=self.run_path.wide();
+        let mut extra=if wide==0 {String::new()} else {format!(".v1-{wide:x}")};
+        extra.push_str(&self.x6().key());
+        if self.jump_route() != 0 {
+            extra.push_str(&format!(",j1.{a:x}"));
+            a = 0;
+        }
         format!("{},{},{},{},{},{},{},{},{},{},{:x}.{:x}.{}", self.dest.x, self.dest.y, self.facing, self.mode as u8,
             self.hexes_moved, self.mp_spent, self.heat, u8::from(self.attempt_stand), u8::from(self.end_prone),
-            self.boost, a, b, c) + &self.x6().key()
+            self.boost, a, b, c) + &extra + &self.run_path.marks_key()
     }
 
-    /// Ends as `other` does, for a search that takes one move per end. A boosted run may fail, so it is another choice.
+    /// Ends as `other` does, for a search that takes one move per end. A boosted run may fail, so it is another choice; so is the
+    /// roof of a building beside its inside, or a deck beside the ground under it.
     pub fn same_end(&self, other: &Self) -> bool {
         self.dest == other.dest && self.facing == other.facing && (self.boost != 0) == (other.boost != 0)
             // Core pp.78, 194, 196. The same approach can end in three different charges.
             && self.x6().charge_weapon == other.x6().charge_weapon
+            && self.x6().stand == other.x6().stand
+            && self.jump_route() == other.jump_route()
     }
 
     /// Target movement modifier this move earns.
@@ -269,6 +393,7 @@ impl MoveCandidate {
 
 /// MP to step from `from` to the adjacent hex `to` (Core pp.46-48, 51). `max_elev`: 2, or 1 with a damaged hip or
 /// destroyed leg (pp.47, 90). Road to road: 1 MP less for a level change (p.53), but no level more: Core patch 0014.
+/// The two hexes alone: on a board, which may have structures or know where its roads lead, ask `step_mp_on`.
 #[inline]
 pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
     let f_floor = from.floor_elevation();
@@ -276,7 +401,7 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
     let floor_diff = t_floor.abs_diff(f_floor);
 
     let road_to_road = from.road && to.road;
-    if floor_diff > max_elev as u8 || to.pit {
+    if floor_diff > max_elev as u8 || to.pit || to.impassable {
         return None;
     }
 
@@ -301,8 +426,42 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
     Some(cost as u8 + u8::from(to.building_class != 0))
 }
 
+/// `step_mp_cost` from the hex `a` to its neighbour `b`, each at its ground level: with the exits of the roads (Core p.53), if the
+/// board knows them.
 #[inline]
-pub(crate) fn ordinary_step(from: Hex, to: Hex, max_elev: i8, m: &Mech) -> Option<u8> {
+pub fn step_mp_on(board: &Board, a: Coord, b: Coord, max_elev: i8) -> Option<u8> {
+    if board.has_records() {
+        let (from, to) = (board.site(a), board.site(b));
+        let less = crate::terrain6::relief(from, to);
+        let (from, to) = crate::terrain6::meet(from, to);
+        return step_mp_cost(from, to, max_elev).map(|mp| mp - less);
+    }
+    step_mp_cost(board.get(a), board.get(b), max_elev)
+}
+
+/// The step from hex `a` (`from`) to its neighbour `b` (`to`) for a search, `None` if it is closed to `m`.
+#[inline]
+pub(crate) fn ordinary_step(board: &Board, (a, from): (Coord, Hex), (b, to): (Coord, Hex), max_elev: i8, m: &Mech) -> Option<u8> {
+    if board.has_records() {
+        let (from, to) = (board.site(a), board.site(b));
+        if crate::bldmove6::asks(from, to) {
+            return crate::bldmove6::step(from, to, max_elev, m);
+        }
+        return met_step(from, to, max_elev, m);
+    }
+    plain_step(from, to, max_elev, m)
+}
+
+/// `plain_step` on a board that knows its roads.
+pub(crate) fn met_step(from: crate::x6::Site, to: crate::x6::Site, max_elev: i8, m: &Mech) -> Option<u8> {
+    let less = crate::terrain6::relief(from, to);
+    let (from, to) = crate::terrain6::meet(from, to);
+    plain_step(from, to, max_elev, m).map(|mp| mp - less)
+}
+
+/// The step between two hexes without a record.
+#[inline]
+pub(crate) fn plain_step(from: Hex, to: Hex, max_elev: i8, m: &Mech) -> Option<u8> {
     if to.building_class != 0 {
         // Core pp.131-133. Forced entry only; careful entry is a separate whole-turn order.
         let class = match m.tonnage {
@@ -315,7 +474,11 @@ pub(crate) fn ordinary_step(from: Hex, to: Hex, max_elev: i8, m: &Mech) -> Optio
             return None;
         }
     }
-    step_mp_cost(from, to, max_elev)
+    let cost=step_mp_cost(from, to, max_elev)?;
+    if m.is_superheavy() && (to.water==0 || !crate::ground::along_road(from,to)) {
+        return Some(cost - u8::from(to.woods!=0) - to.rough_mp(from.road && to.road) as u8);
+    }
+    Some(cost)
 }
 
 /// Core p.49. A legal first step beyond the MP available is a complete run and cannot be extended.
@@ -329,7 +492,7 @@ fn minimum_forward(board: &Board, m: &Mech, occupied: &[bool], max_elev: i8) -> 
         return None;
     }
     let to = board.get(dest);
-    let cost = ordinary_step(board.get(m.pos), to, max_elev, m)?;
+    let cost = ordinary_step(board, (m.pos, board.get(m.pos)), (dest, to), max_elev, m)?;
     (cost > run).then_some(MoveCandidate {
         dest, facing: m.facing, mode: MoveMode::Run, hexes_moved: 1, mp_spent: cost, heat: 2,
         attempt_stand: false, end_prone: false, entered_water: to.water > 0, boost: 0,
@@ -350,14 +513,17 @@ fn add_minimum_step(out: &mut Vec<MoveCandidate>, step: MoveCandidate) -> usize 
 }
 
 /// Core pp.46-47. A backward step changes level by at most one, and not at all with a damaged hip or missing leg.
-pub(crate) fn reverse_allowed(from: Hex, to: Hex, restricted: bool) -> bool {
+pub(crate) fn reverse_allowed(board: &Board, (a, from): (Coord, Hex), (b, to): (Coord, Hex), restricted: bool) -> bool {
+    if board.has_records() {
+        return crate::bldmove6::reverse(board.site(a), board.site(b), restricted);
+    }
     from.floor_elevation().abs_diff(to.floor_elevation()) <= u8::from(!restricted)
 }
 
 /// Core p.50. A submerged jet gives no MP.
 pub fn launch_mp(mech: &Mech, origin: Hex) -> u8 {
     let jump = mech.effective_jump_mp();
-    if jump == 0 || origin.water == 0 {
+    if jump == 0 || origin.water == 0 || mech.has_mechanical_jump() {
         return jump;
     }
     if origin.water >= 2 {
@@ -365,7 +531,7 @@ pub fn launch_mp(mech: &Mech, origin: Hex) -> u8 {
     }
     let mut under = 0;
     for &leg in crate::quad6::legs(mech) {
-        if mech.leg_flooded(leg) { continue; }
+        if leg==crate::big_meks::CL || mech.leg_flooded(leg) { continue; }
         under += mech.working_jets(leg);
     }
     crate::cooling6::launch(mech, jump, under)
@@ -382,6 +548,9 @@ pub struct MoveScratch {
     run_path: Vec<RunPath>,
     pub(crate) occupied_enemy: Vec<bool>,
     pub(crate) occupied_any: Vec<bool>,
+    /// The roofs and decks of `occupied_any` and `occupied_enemy`; empty on a board without structures.
+    pub upper_any: Vec<bool>,
+    pub upper_enemy: Vec<bool>,
     jump_parent: Vec<u8>,
     jump_queue: Vec<Coord>,
     pareto_hexes: Vec<i16>,
@@ -396,7 +565,7 @@ pub struct MoveScratch {
     pub full_hazards: Vec<u8>,
     /// Each entry carries its own prefix: a later visit can replace the slot before the entry is expanded.
     full_buckets: [Vec<(u16, u8, u8, u8, bool, RunPath)>; RunPath::MAX_MP as usize + 1],
-    /// Dial's algorithm buckets (MP 0..=32).
+    /// Dial's algorithm buckets by MP spent.
     buckets: [Vec<(u16, u8, u8, bool)>; RunPath::MAX_MP as usize + 1],
     pub(crate) ground_paths: crate::move_window::SearchScratch,
     /// Extra drop and charge sources of the last menu (`move_paths::Sources`).
@@ -405,7 +574,7 @@ pub struct MoveScratch {
 
 impl Default for MoveScratch {
     fn default() -> Self {
-        Self::new(16 * 17)
+        Self::new(0) // `prepare_occupancy` gives it the size of the board
     }
 }
 
@@ -421,6 +590,8 @@ impl MoveScratch {
             run_path: vec![RunPath::default(); num_hexes * 6],
             occupied_enemy: vec![false; num_hexes],
             occupied_any: vec![false; num_hexes],
+            upper_any: Vec::new(),
+            upper_enemy: Vec::new(),
             jump_parent: Vec::new(),
             jump_queue: Vec::new(),
             pareto_hexes: vec![-1; num_hexes * 6],
@@ -429,9 +600,9 @@ impl MoveScratch {
             pareto_emitted_mp: vec![u8::MAX; num_hexes * 6],
             pareto_water: vec![false; num_hexes * 6],
             pareto_haz: vec![0; num_hexes * 6],
-            full_hazards: Vec::with_capacity(512),
-            full_buckets: std::array::from_fn(|_| Vec::with_capacity(64)),
-            buckets: std::array::from_fn(|_| Vec::with_capacity(64)),
+            full_hazards: Vec::new(),
+            full_buckets: std::array::from_fn(|_| Vec::new()),
+            buckets: std::array::from_fn(|_| Vec::new()),
             ground_paths: Default::default(),
             path_sources: Default::default(),
         }
@@ -479,7 +650,9 @@ pub fn enumerate_moves(
     scratch: &mut MoveScratch,
     out: &mut Vec<MoveCandidate>,
 ) {
-    list_moves(board, mechs, mech_idx, scratch, out);
+    if !crate::bldmove6::menu(board, mechs, mech_idx, scratch, out) {
+        list_moves(board, mechs, mech_idx, scratch, out);
+    }
     if mech_idx < mechs.len() {
         if mechs[mech_idx].run_only && !crate::map_entry::chooses_again(board, &mechs[mech_idx]) {
             as_runs(out);
@@ -490,6 +663,9 @@ pub fn enumerate_moves(
             out.retain(|c| !c.attempt_stand || c.dest == m.pos && c.facing == m.facing && c.hexes_moved == m.hexes_moved * u8::from(m.mwin.is_some()));
         }
         finish_menu(board, m, out);
+        if board.has_bld() {
+            crate::bldcalc6::leave_out(m, out);
+        }
     }
 }
 
@@ -501,7 +677,8 @@ fn as_runs(out: &mut Vec<MoveCandidate>) {
     }
 }
 
-fn list_moves(
+/// The menu of a board without structures, or of one search copy of a board with them (`bldmove6::menu`).
+pub(crate) fn list_moves(
     board: &Board,
     mechs: &[Mech],
     mech_idx: usize,
@@ -545,14 +722,39 @@ fn list_moves(
     let eff_walk = mech.effective_walk_mp();
     // A unit whose booster failed keeps the MP of the one that did not (Core p.204).
     let eff_run = if mech.run_only { crate::boosters::run_limit(mech) } else { mech.effective_run_mp() };
-    let eff_jump = launch_mp(mech, board.get(mech.pos));
+    let eff_jump = launch_mp(mech, crate::bldbridge6::underfoot(board, mech));
     if eff_walk == 0 && eff_jump == 0 {
         return;
     }
 
-    let n_hexes = (board.width as usize) * (board.height as usize);
     prepare_occupancy(board, mechs, mech_idx, scratch);
+    let reach = eff_run.max(eff_walk).max(eff_jump).max(if crate::boosters::ready(mech, false) != 0 { crate::boosters::run_mp(mech, 2) } else { 0 });
+    let charges = &mut scratch.path_sources.charges;
+    if crate::menu_memo::menu(board, mechs, mech_idx, reach, (&scratch.occupied_any, &scratch.occupied_enemy), out, charges) {
+        #[cfg(feature = "check_hits")]
+        {
+            let (kept, sources) = (std::mem::take(out), charges.clone());
+            out.push(kept[0]);
+            own_moves(board, mech, (eff_walk, eff_run, eff_jump), scratch, out);
+            assert!(*out == kept && scratch.path_sources.charges == sources, "menu kept");
+        }
+    } else {
+        scratch.path_sources.clear();
+        own_moves(board, mech, (eff_walk, eff_run, eff_jump), scratch, out);
+        crate::menu_memo::keep(board, mech, out, &scratch.path_sources.charges);
+    }
+    // Core pp.78-79: charges and deaths from above after the ordinary moves.
+    if crate::attack_rules::on(crate::attack_rules::CHARGES | crate::attack_rules::DFA) {
+        crate::charge_dfa::append_attacks(board, mechs, mech_idx, &scratch.path_sources.charges, out);
+    }
+    crate::boosters::name_devices(mech, out);
+}
 
+/// The moves of a unit that can move, without charges and deaths from above. Of the other units it knows only the hexes they hold, in
+/// `scratch`: `menu_memo` relies on it.
+fn own_moves(board: &Board, mech: &Mech, (eff_walk, eff_run, eff_jump): (u8, u8, u8), scratch: &mut MoveScratch,
+    out: &mut Vec<MoveCandidate>) {
+    let n_hexes = (board.width as usize) * (board.height as usize);
     let start_idx = board.index(mech.pos);
     let hip_or_leg_restricted = mech.has_hip_or_leg_level_restriction();
     let max_elev: i8 = if hip_or_leg_restricted { 1 } else { 2 };
@@ -561,14 +763,14 @@ fn list_moves(
     if mech.prone {
         let turn_limit = if mech.has_destroyed_gyro() { eff_walk.min(1) } else { eff_walk };
         for df in [-1i8, 1i8, -2, 2, 3] {
-            if df.unsigned_abs() <= turn_limit {
+            if mech.turn_cost(df) <= turn_limit {
                 let nf = rotate_facing(mech.facing, df);
                 out.push(MoveCandidate {
                     dest: mech.pos,
                     facing: nf,
                     mode: MoveMode::Walk,
                     hexes_moved: 0,
-                    mp_spent: df.unsigned_abs(),
+                    mp_spent: mech.turn_cost(df),
                     heat: 1,
                     attempt_stand: false,
                     end_prone: true,
@@ -576,7 +778,7 @@ fn list_moves(
                     run_path: RunPath::default(),
                     boost: 0, x6: Default::default(),
                 });
-            } else if crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && df.unsigned_abs() <= eff_run {
+            } else if crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && mech.turn_cost(df) <= eff_run {
                 // Core pp.44, 51: a prone unit declares walk or run first, so a declared run may turn up to its
                 // Running MP.
                 out.push(MoveCandidate {
@@ -584,7 +786,7 @@ fn list_moves(
                     facing: rotate_facing(mech.facing, df),
                     mode: MoveMode::Run,
                     hexes_moved: 0,
-                    mp_spent: df.unsigned_abs(),
+                    mp_spent: mech.turn_cost(df),
                     heat: 2,
                     attempt_stand: false,
                     end_prone: true,
@@ -663,7 +865,7 @@ fn list_moves(
 
                 if mp + 1 <= max_mp as usize {
                     let nmp = (mp + 1) as u8;
-                    for df in [-1i8, 1i8] {
+                    for &df in mech.turns_available(mp) {
                         let nf = rotate_facing(fac, df);
                         let nst = h_idx * 6 + (nf as usize);
                         if nmp < scratch.walk_mp[nst]
@@ -683,7 +885,7 @@ fn list_moves(
                     let f_idx = board.index(fwd);
                     if !scratch.occupied_enemy[f_idx] {
                         let to_hex = board.hexes[f_idx];
-                        if let Some(cost) = ordinary_step(cur_hex, to_hex, max_elev, mech) {
+                        if let Some(cost) = ordinary_step(board, (cur_coord, cur_hex), (fwd, to_hex), max_elev, mech) {
                             let nmp = (mp as u8).saturating_add(cost);
                             if nmp <= max_mp {
                                 let nhex = scratch.run_path[st].segment(hexes, false);
@@ -708,9 +910,9 @@ fn list_moves(
                     let b_idx = board.index(back);
                     if !scratch.occupied_enemy[b_idx] {
                         let to_hex = board.hexes[b_idx];
-                        let elev_ok = reverse_allowed(cur_hex, to_hex, hip_or_leg_restricted);
+                        let elev_ok = reverse_allowed(board, (cur_coord, cur_hex), (back, to_hex), hip_or_leg_restricted);
                         if elev_ok {
-                            if let Some(cost) = ordinary_step(cur_hex, to_hex, max_elev, mech) {
+                            if let Some(cost) = ordinary_step(board, (cur_coord, cur_hex), (back, to_hex), max_elev, mech) {
                                 let nmp = (mp as u8).saturating_add(cost);
                                 if nmp <= max_mp {
                                     let nhex = scratch.run_path[st].segment(hexes, true);
@@ -813,7 +1015,7 @@ fn list_moves(
 
                 if mp + 1 <= max_mp as usize {
                     let nmp = (mp + 1) as u8;
-                    for df in [-1i8, 1i8] {
+                    for &df in mech.turns_available(mp) {
                         let nf = rotate_facing(fac, df);
                         let nst = h_idx * 6 + (nf as usize);
                         if nmp < scratch.run_mp[nst]
@@ -836,7 +1038,7 @@ fn list_moves(
                     let f_idx = board.index(fwd);
                     if !scratch.occupied_enemy[f_idx] {
                         let to_hex = board.hexes[f_idx];
-                        if let Some(cost) = ordinary_step(cur_hex, to_hex, max_elev, mech) {
+                        if let Some(cost) = ordinary_step(board, (cur_coord, cur_hex), (fwd, to_hex), max_elev, mech) {
                             let nmp = (mp as u8).saturating_add(cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 });
                             if nmp <= max_mp {
                                 let nhex = hexes + 1;
@@ -946,11 +1148,6 @@ fn list_moves(
     // Jump: standing only, any final facing.
     emit_jump_moves(board, mech, eff_jump, scratch, out);
     append_jump_in_place(board, mech, eff_jump, out); // Core p.50
-    // Core pp.78-79: charges and deaths from above after the ordinary moves.
-    if crate::attack_rules::on(crate::attack_rules::CHARGES | crate::attack_rules::DFA) {
-        crate::charge_dfa::append_attacks(board, mechs, mech_idx, &scratch.path_sources.charges, out);
-    }
-    crate::boosters::name_devices(mech, out);
 }
 
 /// Core p.51: a unit that did not jump may drop to the ground for 1 MP, without damage. For every standing ground
@@ -1028,7 +1225,8 @@ pub fn drop_frontier(board: &Board, mech: &Mech, drops: &[MoveCandidate]) -> Vec
 
 #[inline]
 fn legal_jump_step(board: &Board, origin: Coord, next: Coord, radius: i32, ceiling: i32) -> bool {
-    origin.distance(next) == radius && i32::from(board.get(next).floor_elevation()) <= ceiling
+    let hex = board.get(next);
+    !hex.impassable && origin.distance(next) == radius && i32::from(hex.floor_elevation()) <= ceiling
 }
 
 /// Core pp.50-51. Only steps that increase the distance to the origin by one, so every path is shortest. Occupants
@@ -1069,11 +1267,12 @@ fn prepare_jump_paths(board: &Board, origin: Coord, mp: u8, scratch: &mut MoveSc
 
 #[inline]
 /// Core p.50: a jump in place costs 1 MP: any facing, 0 hexes moved, 3 heat.
-fn append_jump_in_place(board: &Board, mech: &Mech, eff_jump: u8, out: &mut Vec<MoveCandidate>) {
-    if !crate::game_rules::on(crate::game_rules::COCKPITS_AND_BOOSTERS) || eff_jump == 0 || mech.prone || mech.mwin.is_some() {
+pub(crate) fn append_jump_in_place(board: &Board, mech: &Mech, eff_jump: u8, out: &mut Vec<MoveCandidate>) {
+    if mech.has_mechanical_jump() { return; }
+    if !crate::game_rules::on(crate::game_rules::COCKPITS_AND_BOOSTERS) || eff_jump == 0 || mech.prone || mech.mwin.is_some() || board.get(mech.pos).impassable {
         return;
     }
-    let here = board.get(mech.pos);
+    let here = crate::bldbridge6::underfoot(board, mech);
     for fac in 0..6u8 {
         out.push(MoveCandidate {
             dest: mech.pos,
@@ -1091,7 +1290,7 @@ fn append_jump_in_place(board: &Board, mech: &Mech, eff_jump: u8, out: &mut Vec<
     }
 }
 
-fn emit_jump_moves(
+pub(crate) fn emit_jump_moves(
     board: &Board,
     mech: &Mech,
     eff_jump: u8,
@@ -1123,6 +1322,7 @@ fn emit_jump_moves(
                 }
                 let heat = mech.jump_heat(dist as u8);
                 for fac in 0..6u8 {
+                    if mech.has_mechanical_jump() && fac != mech.facing { continue; }
                     out.push(MoveCandidate {
                         dest,
                         facing: fac,
@@ -1241,7 +1441,7 @@ fn run_longest_path_dijkstra(
 
             if mp + 1 <= max_mp_usize {
                 let nmp = (mp + 1) as u8;
-                for df in [-1i8, 1i8] {
+                for &df in mech.turns_available(mp) {
                     let nf = rotate_facing(fac, df);
                     let nst = slot(h_idx, nf, reversing);
                     if (hexes as i16) > scratch.pareto_hexes[nst] {
@@ -1260,7 +1460,7 @@ fn run_longest_path_dijkstra(
                     let f_idx = board.index(fwd);
                     if !scratch.occupied_enemy[f_idx] {
                         let to_hex = board.hexes[f_idx];
-                        if let Some(cost) = ordinary_step(cur_hex, to_hex, max_elev, mech) {
+                        if let Some(cost) = ordinary_step(board, (cur_coord, cur_hex), (fwd, to_hex), max_elev, mech) {
                             let nmp = mp_u8.saturating_add(cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 });
                             if (nmp as usize) <= max_mp_usize {
                                 let nhex = if reversing { 1 } else { hexes + 1 };
@@ -1285,9 +1485,9 @@ fn run_longest_path_dijkstra(
                     if !scratch.occupied_enemy[b_idx] {
                         let to_hex = board.hexes[b_idx];
                         let elev_change = to_hex.floor_elevation() != cur_hex.floor_elevation();
-                        let elev_ok = reverse_allowed(cur_hex, to_hex, hip_or_leg_restricted);
+                        let elev_ok = reverse_allowed(board, (cur_coord, cur_hex), (back, to_hex), hip_or_leg_restricted);
                         if elev_ok {
-                            if let Some(cost) = ordinary_step(cur_hex, to_hex, max_elev, mech) {
+                            if let Some(cost) = ordinary_step(board, (cur_coord, cur_hex), (back, to_hex), max_elev, mech) {
                                 let nmp = mp_u8.saturating_add(cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 });
                                 if (nmp as usize) <= max_mp_usize {
                                     let nhex = if reversing { hexes + 1 } else { 1 };
@@ -1323,15 +1523,30 @@ pub(crate) fn prepare_occupancy(
         scratch.occupied_any[i] = false;
         scratch.occupied_enemy[i] = false;
     }
+    scratch.upper_any.clear();
+    scratch.upper_enemy.clear();
+    if board.has_bld() {
+        scratch.upper_any.resize(n_hexes, false);
+        scratch.upper_enemy.resize(n_hexes, false);
+    }
     for (i, other) in mechs.iter().enumerate() {
         if i == mech_idx || !crate::displace::occupies_ground(other) {
             continue;
         }
         let idx = board.index(other.pos);
-        scratch.occupied_any[idx] = true;
         // Core p.49: a 'Mech may pass through the hex of an immobile enemy, but not end there.
-        if other.team != mech.team && !(crate::attack_rules::on(crate::attack_rules::PASS_IMMOBILE_ENEMY) && other.is_immobile()) {
-            scratch.occupied_enemy[idx] = true;
+        let bars = other.is_superheavy() || mech.is_superheavy() && other.team == mech.team
+            || other.team != mech.team && !(crate::attack_rules::on(crate::attack_rules::PASS_IMMOBILE_ENEMY) && other.is_immobile());
+        let at = crate::bld6::place(other);
+        // Core p.241: no superheavy goes in below a unit on a roof that it would reach through.
+        let above = mech.is_superheavy() && board.has_bld() && at.1 == crate::bld6::ROOF && board.bld(other.pos).levels < 3;
+        if above || !board.has_bld() || crate::bld6::same_place(board, at, (other.pos, crate::bld6::GROUND)) {
+            scratch.occupied_any[idx] = true;
+            scratch.occupied_enemy[idx] |= bars;
+        }
+        if board.has_bld() && (crate::bld6::same_place(board, at, (other.pos, crate::bld6::ROOF)) || crate::bldsight6::fills_roof(board, other)) {
+            scratch.upper_any[idx] = true;
+            scratch.upper_enemy[idx] |= bars;
         }
     }
 }
@@ -1397,7 +1612,7 @@ fn enumerate_moves_full_inner(
 
     let eff_walk = mech.effective_walk_mp();
     let eff_run = mech.effective_run_mp();
-    let eff_jump = launch_mp(mech, board.get(mech.pos));
+    let eff_jump = launch_mp(mech, crate::bldbridge6::underfoot(board, mech));
     if eff_walk == 0 && eff_jump == 0 {
         return;
     }
@@ -1411,7 +1626,7 @@ fn enumerate_moves_full_inner(
     if mech.prone {
         let turn_limit = if mech.has_destroyed_gyro() { eff_walk.min(1) } else { eff_walk };
         for df in [-1i8, 1i8, -2i8, 2i8, 3i8] {
-            let mp_req = df.unsigned_abs();
+            let mp_req = mech.turn_cost(df);
             if mp_req <= turn_limit {
                 let nf = rotate_facing(mech.facing, df);
                 out.push(MoveCandidate {
@@ -1427,7 +1642,7 @@ fn enumerate_moves_full_inner(
                     run_path: RunPath::default(),
                     boost: 0, x6: Default::default(),
                 });
-            } else if crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && df.unsigned_abs() <= eff_run {
+            } else if crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && mech.turn_cost(df) <= eff_run {
                 // Core pp.44, 51: a prone unit declares walk or run first, so a declared run may turn up to its
                 // Running MP.
                 out.push(MoveCandidate {
@@ -1435,7 +1650,7 @@ fn enumerate_moves_full_inner(
                     facing: rotate_facing(mech.facing, df),
                     mode: MoveMode::Run,
                     hexes_moved: 0,
-                    mp_spent: df.unsigned_abs(),
+                    mp_spent: mech.turn_cost(df),
                     heat: 2,
                     attempt_stand: false,
                     end_prone: true,
@@ -1589,6 +1804,9 @@ pub fn compute_unit_reach(
     scratch: &mut MoveScratch,
     out_facing_mask: &mut Vec<u8>,
 ) {
+    if let Some((b, ms)) = crate::bldmove6::reach_view(board, mechs, mech_idx) {
+        return compute_unit_reach(&b, &ms, mech_idx, scratch, out_facing_mask);
+    }
     let n_hexes = (board.width as usize) * (board.height as usize);
     out_facing_mask.resize(n_hexes, 0);
     out_facing_mask.fill(0);
@@ -1606,7 +1824,7 @@ pub fn compute_unit_reach(
 
     let eff_walk = mech.effective_walk_mp();
     let eff_run = mech.effective_run_mp();
-    let eff_jump = launch_mp(mech, board.get(mech.pos));
+    let eff_jump = launch_mp(mech, crate::bldbridge6::underfoot(board, mech));
     if eff_walk == 0 && eff_jump == 0 {
         return;
     }
@@ -1618,8 +1836,8 @@ pub fn compute_unit_reach(
     if mech.prone {
         let turn_limit = if mech.has_destroyed_gyro() { eff_walk.min(1) } else { eff_walk };
         for df in [-1i8, 1i8, -2i8, 2i8, 3i8] {
-            if df.unsigned_abs() <= turn_limit
-                || (crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && df.unsigned_abs() <= eff_run)
+            if mech.turn_cost(df) <= turn_limit
+                || (crate::move_rules::on(crate::move_rules::PRONE_RUN_TURN) && !mech.has_destroyed_gyro() && mech.turn_cost(df) <= eff_run)
             {
                 let nf = rotate_facing(mech.facing, df);
                 out_facing_mask[start_idx] |= 1u8 << nf;
@@ -1713,7 +1931,7 @@ pub fn compute_unit_reach(
                 if scratch.jump_parent[d_idx] == u8::MAX || board.hexes[d_idx].pit {
                     continue;
                 }
-                out_facing_mask[d_idx] |= 0x3F;
+                out_facing_mask[d_idx] |= if mech.has_mechanical_jump() { 1 << mech.facing } else { 0x3F };
             }
         }
     }
@@ -1757,7 +1975,7 @@ impl Window {
         };
         out.push(stop);
         for offset in [-1i8, 1, -2, 2, 3] {
-            let cost = offset.unsigned_abs();
+            let cost = m.turn_cost(offset);
             if cost <= left && (!m.has_destroyed_gyro() || cost == 1) {
                 out.push(MoveCandidate {
                     facing: rotate_facing(m.facing, offset),
@@ -1808,14 +2026,15 @@ impl Window {
                 let a = board.get(m.pos);
                 let b = board.get(next);
                 let limited = m.has_hip_or_leg_level_restriction();
-                if back && !reverse_allowed(a, b, limited) {
+                if back && !reverse_allowed(board, (m.pos, a), (next, b), limited) {
                     continue;
                 }
-                let Some(cost) = ordinary_step(a, b, if limited { 1 } else { 2 }, m) else {
+                let Some(cost) = ordinary_step(board, (m.pos, a), (next, b), if limited { 1 } else { 2 }, m) else {
                     continue;
                 };
                 let cost = cost + if shift.is_some() { crate::quad6::Shift::EXTRA } else { 0 };
-                if cost > left - 2 || b.building_class != 0 {
+                // Into a building or onto a bridge only in a new order (`move_window`, `bldmove6::menu`).
+                if cost > left - 2 || b.building_class != 0 || board.has_bld() && board.bld(next).class != 0 {
                     continue;
                 }
                 let history = match shift {
@@ -1871,7 +2090,7 @@ pub(crate) fn commit_windowed(
     }
     let mut paid = 0;
     crate::combat::apply_move_segment(
-        &state.board,
+        &mut state.board,
         &mut state.mechs,
         id,
         segment,
@@ -1921,3 +2140,18 @@ pub(crate) fn commit_windowed(
     });
     false
 }
+
+#[cfg(test)]
+#[test]
+fn mek_b_long_route_preserves_the_last_step_and_turn() {
+    let path = RunPath::start(false, 0).forward(0).turn(32, 1).backward(39);
+    let from = Coord::new(4, 4);
+    let steps: Vec<_> = path.steps(from, 0, false).collect();
+    assert_eq!(steps, [(from.neighbor(0), 0, false, 0), (from.neighbor(0).neighbor(4), 1, true, 39)]);
+    assert_eq!(path.end_facing(0), 1);
+    assert_eq!(path.segment(1, true), 2);
+}
+
+#[cfg(test)]
+#[path = "path_walk_checks.rs"]
+mod path_walk_checks;

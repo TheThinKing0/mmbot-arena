@@ -1398,6 +1398,12 @@ public class WeaponFireInfo {
                 }
             } else {
                 // Firing direct Homing shot
+                if (owner.isPrincessFixed() && shooter instanceof megamek.common.units.Mek
+                      && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
+                      && weapon.getType() instanceof megamek.common.weapons.artillery.ArrowIV
+                      && target.getTargetType() == Targetable.TYPE_HEX_ARTILLERY) {
+                    return realToHitData; // ArtilleryTargetingControl evaluates the TAG radius.
+                }
                 if (Compute.isTargetTagged(target, game)) {
                     // If the target is already TAGged, it's just the original check.
                     return realToHitData;

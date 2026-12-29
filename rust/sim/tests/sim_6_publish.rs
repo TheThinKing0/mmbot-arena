@@ -254,5 +254,6 @@ fn an_old_unit_is_left_alone() {
     let mut d = Shot { target_idx: 1, weapon_mask: 1, ..Shot::hold(0) };
     spotter_plan::set_named(&mut d, Some(1)); // a name without an indirect volley stands too, as before
     assert_eq!(phase_history::settled(&b, &ms, d), d);
+    spotter_plan::set_named(&mut d, None); // the name lies in the record where 28 weapons fill the mask
     assert!(d.aim == [AIM_NONE; MAX_WEAPONS] && d.x6_empty());
 }

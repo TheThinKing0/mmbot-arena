@@ -95,7 +95,7 @@ impl Mech {
     pub fn sensors_blind(&self) -> bool {
         match torso_sensor_hits(self) {
             Some((_, total)) => total >= 3,
-            None => self.sensor_hits >= 2,
+            None => self.sensor_hits >= 2 || self.x6().industrial() && self.sensor_hits != 0,
         }
     }
 
@@ -104,7 +104,7 @@ impl Mech {
     pub fn sensor_fire_mod(&self) -> i32 {
         match torso_sensor_hits(self) {
             Some((_, total)) => match total { 0 => 0, 1 => 2, _ => 4 },
-            None => if self.sensor_hits == 1 { 2 } else { 0 },
+            None => i32::from(self.x6().industrial_fire()) + if self.sensor_hits == 1 { 2 } else { 0 },
         }
     }
 
@@ -124,13 +124,14 @@ impl Mech {
             return 0;
         }
         let torso = game_rules::on(game_rules::TORSO_COCKPIT) && self.torso_cockpit();
-        match self.heat {
+        let ordinary = match self.heat {
             h if h >= 20 => 2,
             h if torso && h >= 15 => 2,
             h if torso && h >= 1 => 1,
             h if h >= 10 => 1,
             _ => 0,
-        }
+        };
+        self.weather.life_support(self.heat, torso, ordinary)
     }
 }
 
@@ -156,7 +157,7 @@ pub fn has_console(m: &Mech) -> bool {
 
 /// The console's warrior is conscious. Its spotting takes no modifier (p.203).
 pub fn console_active(m: &Mech) -> bool {
-    has_console(m) && m.crew2.active()
+    m.tech_bonus()!=0 || has_console(m) && m.crew2.active()
 }
 
 fn member(m: &Mech, role: usize) -> Warrior {
@@ -359,34 +360,37 @@ pub fn club_to_hit(board: &crate::hex::Board, a: &Mech, t: &Mech, phys_twist: i8
             return None;
         }
     }
-    let (af, tf) = (board.get(a.pos).floor_elevation(), board.get(t.pos).floor_elevation());
-    if t.prone {
+    let (af, tf) = (crate::bld6::floor(board, a), crate::bld6::floor(board, t));
+    if t.is_superheavy() && af!=tf {
+        crate::big_meks::contact(t.prone,i32::from(tf-af),crate::combat::PhysicalKind::Club)?;
+    } else if t.prone {
         if af != tf && af != tf - 1 {
             return None;
         }
     } else if (af - tf).abs() > 1 {
         return None;
     }
-    let twist = if a.twisted_in_weapon_phase { a.torso_twist } else { phys_twist.clamp(-1, 1) };
+    let twist = if a.twisted_in_weapon_phase { a.torso_twist } else { a.twist_limit(phys_twist) };
     if !crate::los::weapon_in_arc(a.pos, a.facing, twist, LOC_CT, false, t.pos) {
         return None;
     }
     let actuators: i32 = (0..2).map(|k| 2 * i32::from(a.arm_upper_hit[k]) + 2 * i32::from(!a.arm_has_lower[k])).sum();
-    let tn = i32::from(a.piloting) + a.sensor_physical_mod() - 1 + a.attacker_move_mod()
+    let tn = i32::from(a.piloting) + a.sensor_physical_mod() + a.physical_mod(t) + a.industrial_attack_mod() + i32::from(crate::mek_c::modular(a)) - 1 + a.attacker_move_mod()
         + if a.claw.contains(&true) { 2 } else { 0 }
         + i32::from(a.spotting && !crate::attack_rules::on(crate::attack_rules::SPOTTING_FREE_PHYSICAL))
         + t.tmm() - if t.prone { 2 } else { 0 }
         + crate::combat::contact_modifier(board, a, t, crate::combat::Contact::Weapon)?
-        + crate::probe::target_cover(board, a, t)
+        + crate::probe::target_cover(board, a, t) + crate::bldhit6::contact_mod(board, a, t, crate::combat::PhysTable::Full)
         + actuators + crate::gear6::both_arms_mod(a);
     // above 12 still counts for the turn list, as for the other physical attacks
     if tn > 12 && !game_rules::physical_no_cap() { None } else { Some(tn) }
 }
 
 /// The club a unit can find in its hex (Core p.79): a girder in rubble, else a tree in woods or jungle. Needs working
-/// shoulders and hands or claws, power and a conscious crew. A built-in physical weapon is no bar.
+/// shoulders and hands or claws, power and a conscious crew. A built-in physical weapon is no bar. Nothing lies or grows on a roof
+/// or a deck.
 pub fn findable_club(board: &crate::hex::Board, m: &Mech) -> Option<crate::mech::MeleeWeapon> {
-    can_take_club(m).then(|| terrain_club(board, m.pos)).flatten()
+    (can_take_club(m) && !crate::bldhit6::aloft(board, m)).then(|| terrain_club(board, m.pos)).flatten()
 }
 
 /// The club that lies or grows in a hex, limbs left out.
@@ -451,7 +455,7 @@ pub(crate) fn find_clubs_for(board: &crate::hex::Board, mechs: &mut [Mech],
     }
     let mut finders = Vec::new();
     for i in 0..mechs.len() {
-        if actor.is_some_and(|k| k != i) {
+        if actor.is_some_and(|k| k != i) || crate::area6::on_board(mechs) && decls.iter().any(|d| crate::spotter_plan::named(d) == Some(i)) {
             continue;
         }
         // a girder first, then a limb (both last), then a tree (one hit)
@@ -524,7 +528,7 @@ pub fn choose_bin(m: &Mech, wtype: crate::mech::WeaponType) -> Option<Option<usi
     for i in 0..m.num_ammo as usize {
         let b = m.ammo[i];
         let loc = b.loc as usize;
-        if b.destroyed || b.wtype != wtype || b.shots == 0 || m.bins_flooded(loc) {
+        if b.destroyed || b.wtype != wtype || b.shots == 0 || crate::mek_mortars::carried(b.munition) || m.bins_flooded(loc) {
             continue;
         }
         let exposed = matches!(loc, LOC_CT | LOC_LT | LOC_RT) && (m.armor[loc] == 0 || m.armor[loc + 7] == 0);
@@ -542,7 +546,7 @@ pub fn bin_usable(m: &Mech, wtype: crate::mech::WeaponType, i: usize) -> bool {
         return false;
     }
     let b = m.ammo[i];
-    !b.destroyed && b.wtype == wtype && b.shots > 0 && !m.bins_flooded(b.loc as usize)
+    !b.destroyed && b.wtype == wtype.ammunition() && b.shots > 0 && !crate::mek_mortars::carried(b.munition) && !m.bins_flooded(b.loc as usize)
 }
 
 /// Remaining-ammunition class of a bin: 0 = 2 shots or fewer, 1 = more.

@@ -50,17 +50,18 @@ pub fn bin_damage(b: &AmmoBin) -> u32 {
 /// A working pod of this kind sits on the unit.
 #[inline]
 pub fn carries(m: &Mech, kind: u8) -> bool {
-    m.x6().pods != [0; 8] && m.x6().pods.iter().any(|p| p & kind != 0)
+    m.x6().center_pods[0] & kind != 0 || m.x6().pods != [0; 8] && m.x6().pods.iter().any(|p| p & kind != 0)
 }
 
 /// End of a phase: pods that struck in it begin to work, those on a destroyed location are gone (Core p.193). True if a unit
 /// has pods.
 pub fn end_phase(mechs: &mut [Mech]) -> bool {
     let mut any = false;
-    for m in mechs.iter_mut().filter(|m| m.x6().pods != [0; 8] || m.x6().pods_new != [0; 8]) {
+    for m in mechs.iter_mut().filter(|m| m.x6().pods != [0; 8] || m.x6().pods_new != [0; 8] || m.x6().center_pods != [0; 2]) {
         any = true;
         let whole = m.internal;
         let mut x = m.x6_mut();
+        x.center_pods=if x.center_leg[1]==0 {[0;2]} else {[x.center_pods[0]|x.center_pods[1],0]};
         for loc in 0..8 {
             let new = std::mem::take(&mut x.pods_new[loc]);
             x.pods[loc] = if whole[loc] == 0 { 0 } else { x.pods[loc] | new };
@@ -120,14 +121,18 @@ pub fn threat(w: WeaponType, s: &Shot) -> Option<f32> {
 }
 
 /// Attaches a lasting pod; false for an explosive one, which is an ordinary hit. `aim`: the location aimed at.
-pub fn attach(t: &mut Mech, munition: Munition, arc: Arc, aim: Option<usize>, partial_cover: bool, rng: &mut Rng) -> bool {
+pub fn attach(board: &Board, t: &mut Mech, munition: Munition, arc: Arc, aim: Option<usize>, partial_cover: bool, rng: &mut Rng) -> bool {
     let Some(pod) = pod_of(munition) else { return false };
     let (mut loc, ..) = match aim {
-        Some(at) => crate::wet6::aimed_location(t, arc, at, partial_cover, false, rng),
-        None => crate::combat::roll_on(t, arc, rng),
+        Some(at) => crate::wet6::aimed_location(board, t, arc, at, partial_cover, false, rng),
+        None => crate::combat::roll_on_with_cover(board, t, arc, partial_cover, rng),
     };
     if partial_cover && t.is_leg(loc) {
         return true;
+    }
+    if loc==crate::big_meks::CL {
+        if t.structure_at(loc)>0 {t.x6_mut().center_pods[1]|=pod;return true;}
+        loc=LOC_CT;
     }
     while t.internal[loc] == 0 {
         match inward_location(loc) {
@@ -364,10 +369,11 @@ fn add_pods(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration) {
             continue;
         }
         let taken = [d.posture()];
-        let twists: &[i8] = if fired != 0 { &taken } else if a.is_quad() { crate::tag6::twists(a, crate::quad6::twists(a)) } else if a.prone { &[0] } else { crate::tag6::twists(a, &[0, -1, 1]) };
+        let twists: &[i8] = if fired != 0 { &taken } else if a.is_quad() || a.is_tripod() { crate::tag6::twists(a, crate::quad6::twists(a)) } else if a.prone { &[0] } else { crate::tag6::twists(a, &[0, -1, 1]) };
         let mut best = (LEAST, 0, Munition::Standard, 0i8, false);
         for &twist in twists {
-            let front = |t: usize| crate::quad6::in_forward_arc(a, twist, mechs[t].pos);
+            // Asked only beside other shots, whose twist is `d`'s.
+            let front = |t: usize| crate::mek_turrets::front(a, d, mechs[t].pos);
             for t in (0..mechs.len()).filter(|&t| mechs[t].alive && mechs[t].team != a.team && !crate::charge_dfa::airborne(&mechs[t])) {
                 let second = fired != 0 && t != d.target_idx;
                 let open = d.secondary_target_idx == Some(t) || d.secondary_target_idx.is_none() && (front(d.target_idx) || !front(t));
@@ -419,10 +425,10 @@ fn sent_already(mechs: &[Mech], team: u8, d: &WeaponDeclaration) -> Vec<(usize, 
     let declared = crate::alternating_turns::declared();
     for s in declared.iter().filter(|s| s.attacker_idx != d.attacker_idx && mechs[s.attacker_idx].team == team).chain([&*d]) {
         let m = &mechs[s.attacker_idx];
-        for (mask, t) in [(s.weapon_mask, Some(s.target_idx)), (s.secondary_weapon_mask, s.secondary_target_idx)] {
+        for (mask, second) in [(s.weapon_mask, false), (s.secondary_weapon_mask, true)] {
             for w in (0..m.num_weapons as usize).filter(|&w| mask >> w & 1 == 1 && is_launcher(m.weapons[w].wtype)) {
                 let kind = pod_of(fires(m, w, s.bin[w]));
-                out.extend(t.zip(kind));
+                out.extend(if second { s.secondary_for(w) } else { Some(s.target_idx) }.zip(kind));
             }
         }
     }

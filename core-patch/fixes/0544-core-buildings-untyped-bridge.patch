@@ -1,0 +1,83 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -103,7 +103,8 @@ public final class CoreBipedBuildings {
+             return 0;
+         }
+         int type = structure.getBuildingType().getTypeValue();
+-        return (type >= CoreBuildings.LIGHT) && (type <= CoreBuildings.HARDENED) ? type : 0;
++        // Core p.53: a bridge without a defined class is Medium
++        return (type >= CoreBuildings.LIGHT) && (type <= CoreBuildings.HARDENED) ? type : CoreBuildings.MEDIUM;
+     }
+ 
+     /** Core pp.53, 131, 135: a bridge deck is a roof for support */
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreUntypedBridgeTest.java
+@@ -0,0 +1,68 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.CoreBipedBuildings;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.core.CoreBuildings;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++/** Core p.53 */
++class CoreUntypedBridgeTest {
++
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private int kind(String rules, int type) {
++        h = new CoreBuildingsHarness(rules, CLEAR, "0 \"bridge:" + type + ":9;bridge_elev:2;bridge_cf:40\"", CLEAR);
++        int kind = CoreBipedBuildings.structureKind(h.game, hex(2), h.game.getBoard().getBoardId());
++        h.close();
++        return kind;
++    }
++
++    @Test
++    void theTypeIsTheClassAndAnyOtherValueIsMedium() {
++        assertEquals(CoreBuildings.LIGHT, kind(OptionsConstants.RULES_CORE, 1));
++        assertEquals(CoreBuildings.HEAVY, kind(OptionsConstants.RULES_CORE, 3));
++        assertEquals(CoreBuildings.MEDIUM, kind(OptionsConstants.RULES_CORE, 5), "p.53: not defined, so Medium");
++        assertEquals(0, kind(OptionsConstants.RULES_TW, 5));
++    }
++}

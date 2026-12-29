@@ -107,7 +107,7 @@ pub fn on(k: u8) -> bool {
 /// counted 1 a sink; the Heat Phase gives a double heat sink 2 (Core p.103).
 #[inline]
 pub fn leg_sinks_in_water(m: &Mech) -> u8 {
-    if on(HEAT_SUM) { m.submerged_leg_sink_cooling() } else { m.leg_heat_sinks.min(6) }
+    if m.x6().laser_sinks() || m.x6().compact_sinks() || on(HEAT_SUM) { m.submerged_leg_sink_cooling() } else { m.leg_heat_sinks.min(6) }
 }
 
 /// Heat from outside that the Heat Phase will add and a planner's sum does not hold yet (Core pp.102-103): burning hexes entered,

@@ -30,7 +30,7 @@ fn arm(m: &mut Mech, w: WeaponType, loc: usize, bins: &[Munition]) -> usize {
 fn until(ms: &[Mech], d: WeaponDeclaration, done: impl Fn(&[Mech]) -> bool) -> Vec<Mech> {
     (0..2000).find_map(|seed| {
         let mut after = ms.to_vec();
-        combat::resolve_weapon_phase(&Board::new_flat(16, 24), &mut after, &[d], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut Board::new_flat(16, 24), &mut after, &[d], &mut Rng::new(seed));
         done(&after).then_some(after)
     }).expect("no such roll in 2000 seeds")
 }
@@ -118,7 +118,7 @@ fn an_aimed_pod_sits_where_it_was_aimed() {
     let mut on_ct = 0;
     for seed in 0..400 {
         let mut t = unit(1, 1, 5, 7);
-        assert!(narc6::attach(&mut t, Munition::Standard, Arc::Front, Some(LOC_CT), true, &mut Rng::new(seed)));
+        assert!(narc6::attach(&Board::new_flat(1, 1), &mut t, Munition::Standard, Arc::Front, Some(LOC_CT), true, &mut Rng::new(seed)));
         assert_eq!((t.x6().pods_new[LOC_LL], t.x6().pods_new[LOC_RL]), (0, 0), "legs behind cover are rolled again");
         assert_eq!(t.x6().pods_new.iter().filter(|&&p| p != 0).count(), 1);
         on_ct += i32::from(t.x6().pods_new[LOC_CT] != 0);
@@ -155,7 +155,7 @@ fn nemesis_draws_no_missile_of_a_system_switched_off() {
         let ms = [a, unit(1, 1, 5, 5), friend];
         let struck = (0..200).any(|seed| {
             let mut after = ms;
-            combat::resolve_weapon_phase(&Board::new_flat(16, 24), &mut after, &[at(1, w)], &mut Rng::new(seed));
+            combat::resolve_weapon_phase(&mut Board::new_flat(16, 24), &mut after, &[at(1, w)], &mut Rng::new(seed));
             after[2].total_armor() < 220
         });
         assert_eq!(struck, !off);
@@ -216,19 +216,27 @@ fn dice(want: &[u8]) -> Rng {
 #[test]
 fn fix25_only_the_laser_can_still_hit_the_enemy() {
     let mut a = unit(0, 0, 5, 12);
-    let srm = arm(&mut a, WeaponType::SRM6, LOC_RA, &[Munition::ArtemisIv]);
-    let laser = usize::from(a.add_weapon(WeaponType::MediumLaser, LOC_LA, false).unwrap());
+    // The LRM's five-point groups resolve before the three-point laser.
+    let lrm = arm(&mut a, WeaponType::LRM10, LOC_RA, &[Munition::ArtemisIv]);
+    let laser = usize::from(a.add_weapon(WeaponType::ERSmallLaser, LOC_LA, false).unwrap());
     let mut friend = unit(2, 0, 5, 10);
     friend.x6_mut().pods[LOC_CT] = NEMESIS;
     let ms = [a, unit(1, 1, 5, 7), friend];
-    let d = WeaponDeclaration { weapon_mask: 1 << srm | 1 << laser, ..at(1, srm) };
+    let d = WeaponDeclaration { weapon_mask: 1 << lrm | 1 << laser, ..at(1, lrm) };
     let lost = |want: &[u8]| {
         let mut after = ms;
-        combat::resolve_weapon_phase(&Board::new_flat(16, 24), &mut after, &[d], &mut dice(want));
+        // These scripts name the diversion roll first, then the laser. The
+        // current largest-group order resolves a medium laser before an SRM.
+        let mut b = Board::new_flat(16, 24);
+        let mut rolls = want.to_vec();
+        if bot_sim::shot_order::of(&b, &a, &after[1], &d, d.weapon_mask).next() == Some(laser) {
+            rolls.swap(0, 1);
+        }
+        combat::resolve_weapon_phase(&mut b, &mut after, &[d], &mut dice(&rolls));
         assert_eq!((after[2].total_armor(), after[0].ammo[0].shots), (220, 5));
         220 - after[1].total_armor()
     };
-    assert_eq!(lost(&[3, 12, 2]), 5, "friend, laser");
+    assert_eq!(lost(&[3, 12, 2]), 3, "friend, laser");
     assert_eq!(lost(&[3, 2, 12, 7]), 0);
 }
 
@@ -249,7 +257,7 @@ fn fix25_anti_missile_systems_follow_the_diversion() {
             m.ams_ammo = 12;
         }
         ms[2].facing = 3;
-        combat::resolve_weapon_phase(&Board::new_flat(16, 24), &mut ms, &[at(1, w)], &mut dice(rolls));
+        combat::resolve_weapon_phase(&mut Board::new_flat(16, 24), &mut ms, &[at(1, w)], &mut dice(rolls));
         ([2, 1].map(|i| 220 - ms[i].total_armor()), [2, 1].map(|i| ms[i].ams_ammo), ms[1].weapon_heat_this_turn)
     };
     let tn = |moved: u8, y: i16| {
@@ -286,19 +294,26 @@ fn haywire_and_ecm_pods() {
 #[test]
 fn fix25_no_roll_on_the_far_friend() {
     let mut a = unit(0, 0, 5, 14);
-    let srm = arm(&mut a, WeaponType::SRM6, LOC_RA, &[Munition::NarcEquipped]);
-    let laser = usize::from(a.add_weapon(WeaponType::MediumLaser, LOC_LA, false).unwrap());
+    let lrm = arm(&mut a, WeaponType::LRM10, LOC_RA, &[Munition::NarcEquipped]);
+    let laser = usize::from(a.add_weapon(WeaponType::ERSmallLaser, LOC_LA, false).unwrap());
     let (mut near, mut far) = (unit(2, 0, 5, 12), unit(3, 0, 5, 11));
     near.x6_mut().pods[LOC_CT] = NEMESIS;
     far.x6_mut().pods[LOC_CT] = NEMESIS;
-    let d = WeaponDeclaration { weapon_mask: 1 << srm | 1 << laser, ..at(1, srm) };
+    let d = WeaponDeclaration { weapon_mask: 1 << lrm | 1 << laser, ..at(1, lrm) };
     let lost = |want: &[u8]| {
         let mut after = [a, unit(1, 1, 5, 9), near, far];
-        combat::resolve_weapon_phase(&Board::new_flat(16, 24), &mut after, &[d], &mut dice(want));
+        // These scripts name the diversion roll first, then the laser. The
+        // current largest-group order resolves a medium laser before an SRM.
+        let mut b = Board::new_flat(16, 24);
+        let mut rolls = want.to_vec();
+        if bot_sim::shot_order::of(&b, &a, &after[1], &d, d.weapon_mask).next() == Some(laser) {
+            rolls.swap(0, 1);
+        }
+        combat::resolve_weapon_phase(&mut b, &mut after, &[d], &mut dice(&rolls));
         [1, 2, 3].map(|i| 220 - after[i].total_armor())
     };
     assert_eq!(lost(&[2, 2, 12, 7]), [0, 0, 0], "near, laser");
-    assert_eq!(lost(&[2, 12, 2, 2]), [5, 0, 0], "near, laser");
+    assert_eq!(lost(&[2, 12, 2, 2]), [3, 0, 0], "near, laser");
 }
 
 #[test]
@@ -338,14 +353,14 @@ fn fix25_nemesis_draws_guided_missiles_to_the_nearest_friend() {
         let (mut diverted, mut control) = (ms.clone(), ms.clone());
         control[2].x6_mut().pods[LOC_CT] = NEMESIS;
         for m in [&mut diverted, &mut control] {
-            combat::resolve_weapon_phase(&Board::new_flat(16, 24), m, &[d], &mut Rng::new(seed));
+            combat::resolve_weapon_phase(&mut Board::new_flat(16, 24), m, &[d], &mut Rng::new(seed));
         }
         assert_eq!(diverted[2].total_armor(), control[2].total_armor(), "no homing bonus on diversion");
     }
     d.bin[w] = plain;
     for seed in 0..100 {
         let mut after = ms.clone();
-        combat::resolve_weapon_phase(&Board::new_flat(16, 24), &mut after, &[d], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut Board::new_flat(16, 24), &mut after, &[d], &mut Rng::new(seed));
         assert!(whole(&after, 2) && whole(&after, 3));
     }
     // The bots take the other missiles.
@@ -416,8 +431,28 @@ fn fix25_nemesis_spends_one_roll_only() {
     let mut rng = dice(&[2, 12, 7]);
     let mut expected = rng;
     expected.roll_2d6();
-    combat::resolve_weapon_phase(&b, &mut ms, &[at(1, w)], &mut rng);
+    combat::resolve_weapon_phase(&mut b.clone(), &mut ms, &[at(1, w)], &mut rng);
     assert_eq!(ms[1..].iter().map(Mech::total_armor).collect::<Vec<_>>(), [220; 3]);
     assert_eq!((ms[0].ammo[0].shots, ms[0].weapon_heat_this_turn), (5, 4));
     assert_eq!(rng.next_u64(), expected.next_u64());
+}
+
+#[test]
+fn explosive_pods_damage_the_target_building() {
+    use bot_sim::{bld6, bldfire6, fire_smoke::HexAttack, x6::{Bld, HexAttackX6}};
+    for (weapon, expected) in [(WeaponType::NarcBeacon, 4), (WeaponType::INarcBeacon, 6)] {
+        let mut m = unit(0, 0, 3, 3);
+        let w = arm(&mut m, weapon, LOC_RA, &[Munition::NarcExplosive]);
+        let mut b = Board::new_flat(8, 8);
+        let hex = Coord::new(3, 2);
+        *b.bld_mut(hex) = Bld { class: bld6::LIGHT, levels: 2, ..Default::default() };
+        let attack = HexAttack { attacker: 0, w_idx: w, hex, secondary: false, twist: 0,
+            x6: HexAttackX6 { kind: bldfire6::AT_BUILDING, ..Default::default() } };
+        let tn = bldfire6::attack_to_hit(&b, &m, &attack).unwrap();
+        let before = m;
+        let mut ledger = bldfire6::Ledger::default();
+        bldfire6::shoot(&mut m, &before, &attack, tn, &mut ledger, &mut Rng::new(1));
+        assert_eq!(ledger.points(0, hex), expected);
+        assert_eq!(m.ammo[0].shots, 5);
+    }
 }

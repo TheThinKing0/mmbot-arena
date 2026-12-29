@@ -137,7 +137,7 @@ fn an_angel_jams_a_bloodhound_and_a_switch_ends_a_probe() {
 /// Rounds used and damage done by Streak SRM 6 attacks over many seeds.
 fn streaks(kind: Option<u8>, ecm_y: i16, ams: bool) -> Vec<(u16, u32)> {
     (0..200).map(|seed| {
-        let b = Board::new_flat(16, 30);
+        let mut b = Board::new_flat(16, 30);
         let mut ms = vec![unit(0, 0, 18), unit(1, 1, 15), unit(2, 1, ecm_y)];
         ms[0].add_weapon(WeaponType::StreakSRM6, LOC_RT, false).unwrap();
         ms[0].add_ammo(WeaponType::StreakSRM6, LOC_LT, 1);
@@ -151,7 +151,7 @@ fn streaks(kind: Option<u8>, ecm_y: i16, ams: bool) -> Vec<(u16, u32)> {
         let total = |m: &Mech| m.total_armor() + m.total_internal();
         let (rounds, points) = (ms[0].ammo[0].shots, total(&ms[1]));
         let d = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
-        combat::resolve_weapon_phase(&b, &mut ms, &[d], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut b, &mut ms, &[d], &mut Rng::new(seed));
         (rounds - ms[0].ammo[0].shots, points - total(&ms[1]))
     }).collect()
 }
@@ -178,7 +178,7 @@ fn streak_under_an_angel_suite() {
 /// The lasers resolve first and nearly always take the suite's torso; the Streak salvo must still roll for its missiles.
 #[test]
 fn a_suite_lost_in_the_phase_works_to_its_end() {
-    let b = Board::new_flat(16, 30);
+    let mut b = Board::new_flat(16, 30);
     let mut ms = vec![unit(0, 0, 18), unit(1, 1, 15), unit(2, 0, 16)];
     for _ in 0..12 {
         ms[2].add_weapon(WeaponType::MediumLaser, LOC_CT, false).unwrap();
@@ -193,7 +193,7 @@ fn a_suite_lost_in_the_phase_works_to_its_end() {
     let (mut lost, mut full, n) = (0, 0, 100);
     for seed in 0..n {
         let mut after = ms.clone();
-        combat::resolve_weapon_phase(&b, &mut after, &[shot(2, 0xfff), shot(0, 1)], &mut Rng::new(seed));
+        combat::resolve_weapon_phase(&mut b, &mut after, &[shot(2, 0xfff), shot(0, 1)], &mut Rng::new(seed));
         lost += u64::from(after[1].internal[LOC_RT] == 0);
         full += u64::from(after[0].total_damage_dealt == 12);
     }
@@ -320,13 +320,13 @@ fn calculators() {
 fn field_state_follows_a_push() {
     let mut pushed = 0;
     for seed in 0..60 {
-        let b = Board::new_flat(16, 30);
+        let mut b = Board::new_flat(16, 30);
         let mut ms = vec![unit(0, 0, 20), unit(1, 1, 14), unit(2, 1, 19)];
         ms[0].vr_pod = true;
         fit_ecm(&mut ms[1], ECM_ANGEL, LOC_RT);
         let push = combat::PhysicalDeclaration { attacker_idx: 2, target_idx: 0, kind: combat::PhysicalKind::Push, physical_twist: 0,
             table: combat::PhysTable::Full, x6: Default::default() };
-        combat::resolve_physical_phase(&b, &mut ms, &[push], &mut Rng::new(seed));
+        combat::resolve_physical_phase(&mut b, &mut ms, &[push], &mut Rng::new(seed));
         let away = ms[0].pos.distance(ms[1].pos) == 7;
         pushed += u32::from(away);
         combat::resolve_end_phase(&b, &mut ms, &mut Rng::new(seed));

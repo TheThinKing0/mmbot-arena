@@ -395,6 +395,31 @@ public class Princess extends BotClient {
     @Override
     protected int pickTagTarget(GameCFREvent evt) {
         List<Integer> TAGTargets = evt.getTAGTargets();
+        if (this instanceof UnifiedNativeBot nativeBot && Wire6.on() && !TAGTargets.isEmpty()
+              && Wire6.arrowGame(getGame())) {
+            // Feedback arrives outside the normal turn callback.
+            try (var ignored = LeagueSeat.bind(nativeBot)) {
+                String ids = java.util.stream.IntStream.range(0, TAGTargets.size()).mapToObj(k -> {
+                    int id = TAGTargets.get(k);
+                    var target = getGame().getTarget(evt.getTAGTargetTypes().get(k), id);
+                    if (target instanceof Entity unit) {
+                        return id + ":" + Math.max(0, BotWire.battleValue(unit)) + ":" + Math.max(0, unit.getTotalArmor());
+                    }
+                    int worth = 0;
+                    if (target != null) {
+                        for (Entity u : getGame().getEntitiesVector(target.getPosition(), target.getBoardId())) {
+                            worth += (getLocalPlayer().isEnemyOf(u.getOwner()) ? 1 : -2) * BotWire.battleValue(u);
+                        }
+                    }
+                    return k + ":" + Math.max(0, worth) + ":100";
+                }).collect(java.util.stream.Collectors.joining(","));
+                int choice = Integer.parseInt(nativeBot.askNative(LeagueSeat.executable(), "IVHOME\t" + ids + "\n").strip());
+                if (choice < 0 || choice >= TAGTargets.size()) throw new IllegalArgumentException("invalid TAG selection");
+                return choice;
+            } catch (Exception | LeagueSeat.Refusal ex) {
+                LOGGER.warn("Arrow IV target exchange failed, using the artillery evaluation", ex);
+            }
+        }
         List<Integer> TAGTargetTypes = evt.getTAGTargetTypes();
         Map<Coords, Integer> tagTargetHexes = new HashMap<>(); // maps coordinates to target index
 
@@ -1274,7 +1299,7 @@ public class Princess extends BotClient {
         final Game currentGame = getGame();
         Entity firstWalkOnUnit = null;
         for (Entity entity : currentGame.inGameTWEntities()) {
-            if (!turn.isValidEntity(entity, currentGame) || !entity.shouldDeploy(currentGame.getRoundCount())) {
+            if (!turn.isValidEntity(entity, currentGame) || isPrincessFixed() && !MixedTurns.available(currentGame, entity) || !entity.shouldDeploy(currentGame.getRoundCount())) {
                 continue;
             }
             if (!canWalkOnThisRound(entity)) {
@@ -1913,12 +1938,19 @@ public class Princess extends BotClient {
                 final Map<WeaponMounted, Double> ammoConservation = calcAmmoConservation(shooter);
 
                 // entity that can act this turn make sure weapons are loaded
-                final FiringPlan plan = getFireControl(shooter).getBestFiringPlan(shooter,
+                final FiringPlan ordinary = getFireControl(shooter).getBestFiringPlan(shooter,
                       getHonorUtil(),
                       game,
                       ammoConservation);
+                ArrowVolley mission = this instanceof PrincessFixed fixed
+                      ? ArrowVolley.choose(fixed, shooter, ordinary, ammoConservation) : null;
+                final FiringPlan plan = mission == null ? ordinary : mission.guns;
                 if ((plan != null) && (plan.getExpectedDamage() > 0)) {
                     getFireControl(shooter).loadAmmo(shooter, plan);
+                }
+                if (mission != null && plan.isEmpty()) {
+                    sendAttackData(shooter.getId(), mission.orders());
+                    return;
                 }
                 // loading ammo drops any shot that no bin has shots left for
                 if ((plan != null) && !plan.isEmpty() && (plan.getExpectedDamage() > 0)) {
@@ -2033,7 +2065,7 @@ public class Princess extends BotClient {
                         }
                     }
 
-                    EntityAction spotAction = getFireControl(shooter).getSpotAction(plan, shooter, fireControlState);
+                    EntityAction spotAction = mission == null ? getFireControl(shooter).getSpotAction(plan, shooter, fireControlState) : null;
                     // If the unit's own shot is too trivial to be worth the spotting penalty, spot instead of firing -
                     // unless the shot is what switches Triple-Strength Myomer on this turn, in which case the heat it
                     // builds is worth more than the trivial damage suggests.
@@ -2041,7 +2073,7 @@ public class Princess extends BotClient {
                           && (plan.getExpectedDamage() < FireControl.MIN_USEFUL_FIRING_DAMAGE)
                           && !getFireControl(shooter).firingActivatesTsm(shooter, plan);
                     if (!spotInsteadOfTrivialFire) {
-                        actions.addAll(plan.getEntityActionVector());
+                        actions.addAll(mission == null ? plan.getEntityActionVector() : mission.orders());
                     }
                     if (spotAction != null) {
                         actions.add(spotAction);
@@ -3152,7 +3184,7 @@ public class Princess extends BotClient {
 
         // if, even after initializing entities, we have no valid entities
         // we'll let the game determine
-        Entity fallbackEntity = game.getFirstEntity(turn);
+        Entity fallbackEntity = isPrincessFixed() ? MixedTurns.first(game, turn) : game.getFirstEntity(turn);
         if (!orderedEntities.isEmpty()) {
             LOGGER.info("[FiringOrder] Turn {} accepts none of the {} queued unit(s); the game picks {}",
                   game.getTurnIndex(), orderedEntities.size(),
@@ -3171,7 +3203,7 @@ public class Princess extends BotClient {
         if (turn == null) {
             return false;
         }
-        boolean isAcceptedByTurn = turn.isValidEntity(entity, game);
+        boolean isAcceptedByTurn = turn.isValidEntity(entity, game) && (!isPrincessFixed() || MixedTurns.available(game, entity));
         boolean wasRefusedThisPhase = isRefusedThisPhase(entity);
         return isAcceptedByTurn && !wasRefusedThisPhase;
     }
@@ -3254,7 +3286,7 @@ public class Princess extends BotClient {
                 continue;
             }
 
-            if (isRefusedThisPhase(entity)) {
+            if (isRefusedThisPhase(entity) || isPrincessFixed() && !MixedTurns.available(currentGame, entity)) {
                 msg.append("had its move refused by the server this phase.");
                 continue;
             }
@@ -3362,7 +3394,7 @@ public class Princess extends BotClient {
         try {
             initialize();
             // get the first entity that can act this turn
-            final Entity attacker = game.getFirstEntity(getMyTurn());
+            final Entity attacker = isPrincessFixed() ? MixedTurns.first(game, getMyTurn()) : game.getFirstEntity(getMyTurn());
 
             // If my unit is forced to withdraw, don't attack unless I've been
             // attacked or I have no retreat path anyway.
@@ -3393,7 +3425,7 @@ public class Princess extends BotClient {
         try {
             initialize();
             // get the first entity that can act this turn
-            final Entity attacker = game.getFirstEntity(getMyTurn());
+            final Entity attacker = isPrincessFixed() ? MixedTurns.first(game, getMyTurn()) : game.getFirstEntity(getMyTurn());
 
             // If my unit is forced to withdraw, don't attack unless I've been
             // attacked or I have no retreat path anyway.

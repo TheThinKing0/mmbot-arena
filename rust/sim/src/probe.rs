@@ -19,6 +19,9 @@ pub(crate) fn refresh(board: &Board, mechs: &mut [Mech]) {
 
 /// Range of the working probe of `m`, 0 without one.
 pub fn range(m: &Mech) -> i32 {
+    if m.x6().ecm_kind == crate::mech::ECM_NOVA && !m.probe_in_suite && !m.probe_jammed && crate::ecm6::suite_works(m) {
+        return 5;
+    }
     if m.probe_range == 0 || !m.has_bap || m.probe_jammed || m.shutdown || crate::ecm6::switched_off(m, crate::mech::SYS_PROBE) {
         return 0;
     }
@@ -46,6 +49,9 @@ pub(crate) fn sensor_checks(mechs: &mut [Mech], rng: &mut crate::rng::Rng) {
 
 /// Smoke points in the hex of target `t`: foliage takes none of the hex's two points for a 'Mech that rises above it.
 fn smoke_at(board: &Board, t: &Mech) -> i32 {
+    if board.has_bld() {
+        return crate::bldsight6::target_smoke(board, t);
+    }
     let h = board.get(t.pos);
     if h.above_foliage(t.prone) { i32::from(h.haze) } else { smoke(h) }
 }
@@ -91,7 +97,9 @@ pub fn spotter_relief(board: &Board, a: &Mech, s: &Mech, t: &Mech) -> i32 {
     }
 }
 
-/// Terrain modifier of a physical attack: that of the target's hex.
+/// Terrain modifier of a physical attack: that of the target's hex, where the target stands in it. The walls around it are not in
+/// it: `bldhit6::target_mod`.
 pub(crate) fn target_cover(board: &Board, a: &Mech, t: &Mech) -> i32 {
-    i32::from(board.get(t.pos).shelter(t.prone)) - 2 * i32::from(t.stuck) - if range(a) == 0 { 0 } else { smoke_at(board, t) }
+    let hex = if board.has_bld() { crate::bldsight6::unit_cover(board, t) } else { t.shelter(board.get(t.pos)) };
+    i32::from(hex) - 2 * i32::from(t.stuck) - if range(a) == 0 { 0 } else { smoke_at(board, t) }
 }

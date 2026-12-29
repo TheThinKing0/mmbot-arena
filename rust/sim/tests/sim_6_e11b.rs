@@ -323,7 +323,7 @@ fn critical_hits_pass_reactive_slots_one_by_one() {
 fn the_phases_name_the_source() {
     let duel = |kind: u8, wtype: Option<WeaponType>| {
         on(|| (0..200).map(|seed| {
-            let b = board();
+            let mut b = board();
             let mut ms = vec![unit(0), unit(kind)];
             ms[1].id = 1;
             ms[1].team = 1;
@@ -340,10 +340,10 @@ fn the_phases_name_the_source() {
                     ms[0].num_ammo = 1;
                 }
                 let d = WeaponDeclaration { target_idx: 1, weapon_mask: 1 << i, ..WeaponDeclaration::hold(0) };
-                combat::resolve_weapon_phase(&b, &mut ms, &[d, WeaponDeclaration::hold(1)], &mut rng);
+                combat::resolve_weapon_phase(&mut b, &mut ms, &[d, WeaponDeclaration::hold(1)], &mut rng);
             } else {
                 let d = PhysicalDeclaration { attacker_idx: 0, target_idx: 1, kind: PhysicalKind::Kick, physical_twist: 0, table: PhysTable::Full, x6: Default::default() };
-                combat::resolve_physical_phase(&b, &mut ms, &[d], &mut rng);
+                combat::resolve_physical_phase(&mut b, &mut ms, &[d], &mut rng);
             }
             FULL.iter().map(|&x| u32::from(x)).sum::<u32>() - ms[1].total_armor()
         }).find(|&lost| lost > 0).expect("a hit"))

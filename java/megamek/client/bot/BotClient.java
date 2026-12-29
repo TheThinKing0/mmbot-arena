@@ -162,6 +162,16 @@ public abstract class BotClient extends Client {
     private volatile int lastActedTurnIndex = -1;
     private volatile boolean sentEmpty;
 
+    private boolean privateFiring() {
+        return this instanceof megamek.client.bot.princess.PrincessFixed
+              && megamek.client.bot.princess.BlindFire.privatePhase(game);
+    }
+
+    protected final int calculationIndex() {
+        return privateFiring() ? megamek.client.bot.princess.BlindFire.remaining(game, localPlayerNumber)
+              : game.getTurnIndex();
+    }
+
     protected boolean emptyReturned(int index, int previous) {
         return sentEmpty && index == lastCalculatedTurnIndex && index == lastActedTurnIndex
               && previous == localPlayerNumber;
@@ -236,7 +246,7 @@ public abstract class BotClient extends Client {
     public void sendAttackData(int entityId, Vector<EntityAction> attacks) {
         sentEmpty = attacks.isEmpty();
         lastActedEntityId = entityId;
-        lastActedTurnIndex = game.getTurnIndex();
+        lastActedTurnIndex = calculationIndex();
         super.sendAttackData(entityId, attacks);
     }
 
@@ -338,12 +348,12 @@ public abstract class BotClient extends Client {
             // Lifecycle bracket plus a Throwable net: a calc thread that dies uncaught leaves the
             // server waiting on a move forever, with nothing in any log. Both freeze investigations
             // needed exactly these lines.
-            LOGGER.info("{}: calc thread started for phase {}, turnIndex {}",
+            if (!privateFiring()) LOGGER.info("{}: calc thread started for phase {}, turnIndex {}",
                   getName(), getGame().getPhase(), game.getTurnIndex());
             try {
                 calculateMyTurn();
                 flushConn();
-                LOGGER.info("{}: calc thread finished for phase {}, turnIndex {}",
+                if (!privateFiring()) LOGGER.info("{}: calc thread finished for phase {}, turnIndex {}",
                       getName(), getGame().getPhase(), game.getTurnIndex());
             } catch (Throwable t) {
                 LOGGER.error(t, getName() + ": calc thread DIED for phase " + getGame().getPhase()
@@ -375,27 +385,32 @@ public abstract class BotClient extends Client {
                 // which silently dropped every second-and-later turn of a multi-unit bot - caught
                 // verbatim by this very log line ("myTurn true ... -> skipping") after ~50 corrupted
                 // benchmark games. A turn the server says is ours is ours.
+                if (BotClient.this instanceof megamek.client.bot.princess.PrincessFixed fixed
+                      && fixed.answerMixedReaction()) return;
                 boolean myTurn = isMyTurn();
                 // The one exception: the server refused our move and handed the same turn back. A walk-on is both a
                 // move and a deployment; it is tried on other hexes first and only left out once those run out
                 boolean isSimultaneous = getGame().getPhase().isSimultaneous(getGame());
-                if (myTurn && recoverTurn(game.getTurnIndex(), e.getPreviousPlayerId(), isSimultaneous)) return;
+                int slot = calculationIndex();
+                // With more than two players Princess Fixed fires for the bots. Another player's order is no new turn for it.
+                if (privateFiring() && slot == 0 && !megamek.client.bot.princess.BlindFire.active(game)) return;
+                if (myTurn && recoverTurn(slot, e.getPreviousPlayerId(), isSimultaneous)) return;
                 if (myTurn && isRefusedDeploymentRestart(game.getTurnIndex(), e.getPreviousPlayerId(),
                       isSimultaneous)) {
                     startRefusedDeploymentOver();
-                } else if (myTurn && isRefusedTurnRestart(game.getTurnIndex(), e.getPreviousPlayerId(),
-                      isSimultaneous)) {
+                } else if (myTurn && isRefusedTurnRestart(slot, e.getPreviousPlayerId(),
+                      isSimultaneous && !privateFiring())) {
                     startRefusedTurnOver();
                 }
-                boolean alreadySpawnedForThisTurn = (game.getTurnIndex() == lastCalculatedTurnIndex);
-                LOGGER.info("{}: turn change - phase {}, turnIndex {}, prevPlayer {}, me {}, "
+                boolean alreadySpawnedForThisTurn = (slot == lastCalculatedTurnIndex);
+                if (!privateFiring()) LOGGER.info("{}: turn change - phase {}, turnIndex {}, prevPlayer {}, me {}, "
                             + "myTurn {}, alreadySpawnedForThisTurn {} -> {}",
                       getName(), getGame().getPhase(), game.getTurnIndex(), e.getPreviousPlayerId(),
                       localPlayerNumber, myTurn, alreadySpawnedForThisTurn,
                       myTurn && !alreadySpawnedForThisTurn ? "SPAWNING calc thread" : "skipping");
 
                 if (myTurn && !alreadySpawnedForThisTurn) {
-                    lastCalculatedTurnIndex = game.getTurnIndex();
+                    lastCalculatedTurnIndex = slot;
                     // Run bot's turn processing in a separate thread.
                     // So calling thread is free to process the other actions.
                     Thread worker = new Thread(new CalculateBotTurn(),

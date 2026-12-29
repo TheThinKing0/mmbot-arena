@@ -1,0 +1,256 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -107,6 +107,41 @@ public final class CoreBipedBuildings {
+         return inside(game, attacker, target) && (levels(game, target) >= (target.isProne() ? 1 : 2));
+     }
+ 
++    /** Core p.135: the civilian building beside the target that would have given it partial cover, or null */
++    public static Coords civilianCover(Game game, Entity attacker, Entity target) {
++        if (!active(game) || (attacker == null) || !(target instanceof megamek.common.units.Mek) || target.isProne()
++              || (target.getPosition() == null) || (attacker.getPosition() == null)
++              || (attacker.getBoardId() != target.getBoardId())
++              || !game.hasBoardLocation(attacker.getPosition(), attacker.getBoardId())
++              || !game.hasBoardLocation(target.getPosition(), target.getBoardId())
++              || !game.getBoard(target.getBoardId()).isGround()) {
++            return null;
++        }
++        int boardId = target.getBoardId();
++        int top = game.getHex(target.getPosition(), boardId).getLevel() + target.getElevation() + target.getHeight();
++        int attackerTop = game.getHex(attacker.getPosition(), boardId).getLevel() + attacker.getElevation()
++              + attacker.getHeight();
++        if (attackerTop > top) {
++            return null;
++        }
++        // Core pp.56, 135. Only the last intervening pair can be adjacent on a divided line.
++        var chosen = LosEffects.calculateLOS(game, attacker, target).getSelectedSplitHexes();
++        for (Coords coords : Coords.intervening(attacker.getPosition(), target.getPosition(), true)) {
++            if (!chosen.isEmpty() && !chosen.contains(coords)) {
++                continue;
++            }
++            if ((coords.distance(target.getPosition()) != 1) || coords.equals(attacker.getPosition())
++                  || (kind(game, coords, boardId) != CoreBuildings.CIVILIAN)) {
++                continue;
++            }
++            Hex hex = game.getHex(coords, boardId);
++            if ((hex.getLevel() < top) && (hex.getLevel() + hex.terrainLevel(Terrains.BLDG_ELEV) == top)) {
++                return coords;
++            }
++        }
++        return null;
++    }
++
+     /** Core p.135: one unit on the roof, the other inside, in the same or adjacent buildings of two or more levels */
+     public static boolean blocks(Game game, Entity first, Entity second, Coords firstPosition, Coords secondPosition,
+           int boardId) {
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -52,6 +52,7 @@ import megamek.common.game.Game;
+ import megamek.common.game.IGame;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.Dropship;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+@@ -1900,8 +1901,11 @@ public class LosEffects {
+ 
+         // Partial Cover related code
+         boolean potentialCover = false;
++        // Core p.135: no cover from the levels of a civilian building; the ground below still covers
++        boolean coreCivilianOnly = (bldg != null) && (bldgEl > 0) && CoreBipedBuildings.active(game)
++              && (CoreBipedBuildings.kind(game, coords, ai.boardId) == CoreBuildings.CIVILIAN);
+         // check for target partial cover
+-        if (targetAdjacent && ai.targetIsMek) {
++        if (targetAdjacent && ai.targetIsMek && !(coreCivilianOnly && (hexEl < ai.targetAbsHeight))) {
+             if (los.blocked && partialCover) {
+                 los.targetCover = COVER_FULL;
+                 potentialCover = true;
+@@ -1913,7 +1917,7 @@ public class LosEffects {
+             }
+         }
+         // check for attacker partial (horizontal) cover
+-        if (attackerAdjacent && ai.attackerIsMek) {
++        if (attackerAdjacent && ai.attackerIsMek && !(coreCivilianOnly && (hexEl < ai.attackAbsHeight))) {
+             if (los.blocked && partialCover) {
+                 los.attackerCover = COVER_FULL;
+                 potentialCover = true;
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1803,6 +1803,14 @@ public class WeaponHandler implements AttackHandler, Serializable {
+             }
+ 
+             applyEntityDamage(entityTarget, nDamage, vPhaseReport);
++            // Core p.135
++            if (entityTarget.locationIsLeg(hit.getLocation())) {
++                Coords civilian = CoreBipedBuildings.civilianCover(game, attackingEntity, entityTarget);
++                if (civilian != null) {
++                    vPhaseReport.addAll(gameManager.damageBuilding(
++                          game.getBoard(entityTarget.getBoardId()).getBuildingAt(civilian), nDamage, civilian));
++                }
++            }
+             if (damageType.equals(DamageType.ANTI_TSM) && (target instanceof Mek)
+                   && entityTarget.antiTSMVulnerable()) {
+                 vPhaseReport.addAll(gameManager.doGreenSmokeDamage(entityTarget));
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreCivilianCoverTest.java
+@@ -0,0 +1,160 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core p.135: a Wolverine at 0101 fires at an Atlas at 0103 over a Level 1 building */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreCivilianCoverTest {
++    private CoreBuildingsHarness h;
++    private Entity wolverine;
++    private Entity atlas;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    private void setUp(String rules, String between) {
++        h = new CoreBuildingsHarness(rules, CLEAR, between, CLEAR, CLEAR);
++        wolverine = h.unit(WOLVERINE, 1, 0, 1, 0, 3);
++        atlas = h.unit(ATLAS, 2, 1, 3, 0, 0);
++    }
++
++    private int targetNumber() {
++        int laser = wolverine.getEquipmentNum(weapons(wolverine, "Medium Laser").get(0));
++        h.game.setPhase(megamek.common.enums.GamePhase.FIRING);
++        return new WeaponAttackAction(1, 2, laser).toHit(h.game).getValue();
++    }
++
++    @Test
++    void noCoverAndALegHitDestroysIt() {
++        setUp(OptionsConstants.RULES_CORE, civilian(1));
++        assertEquals(4, targetNumber(), "p.135: a civilian building never gives partial cover");
++        int leg = atlas.getArmor(Mek.LOC_RIGHT_LEG);
++        h.declare(wolverine, atlas, weapons(wolverine, "Medium Laser").subList(0, 1));
++        h.dice.totals(12, 5);
++        h.resolveAttacks();
++        assertEquals(leg - 5, atlas.getArmor(Mek.LOC_RIGHT_LEG), "the attack itself is unchanged");
++        assertTrue(h.hasBuilding(2), "destroyed at the end of the phase");
++        h.endOfPhase();
++        assertFalse(h.hasBuilding(2), "p.135: a leg hit destroys the civilian building");
++        assertFalse(h.hasRubble(2));
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void aVehicleDoesNotPassDamageOnToTheBuilding() {
++        setUp(OptionsConstants.RULES_CORE, civilian(1));
++        assertEquals(hex(2), megamek.common.CoreBipedBuildings.civilianCover(h.game, wolverine, atlas));
++        var tank = new megamek.common.units.Tank();
++        tank.setOwner(atlas.getOwner());
++        tank.setGame(h.game);
++        tank.setPosition(atlas.getPosition());
++        tank.setElevation(atlas.getHeight() - tank.getHeight());
++        assertEquals(null, megamek.common.CoreBipedBuildings.civilianCover(h.game, wolverine, tank));
++    }
++
++    @org.junit.jupiter.params.ParameterizedTest
++    @org.junit.jupiter.params.provider.ValueSource(ints = { 1, 2 })
++    void aLegHitDestroysOnlyTheBuildingOnTheChosenSide(int choice) {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR);
++        var from = new megamek.common.board.Coords(0, 1);
++        var to = new megamek.common.board.Coords(2, 1);
++        var line = megamek.common.board.Coords.intervening(from, to, true);
++        StringBuilder board = new StringBuilder("size 3 3\n");
++        for (int y = 0; y < 3; y++) {
++            for (int x = 0; x < 3; x++) {
++                var at = new megamek.common.board.Coords(x, y);
++                String hex = at.equals(line.get(1)) || at.equals(line.get(2)) ? civilian(1) : CLEAR;
++                board.append(String.format("%s %s %s \"\"\n", "hex", at.getBoardNum(), hex));
++            }
++        }
++        h.game.setBoard(megamek.utils.BoardLoader.initializeBoard(board.append("end").toString()));
++        wolverine = h.unit(WOLVERINE, 1, 0, 2, 0, 1);
++        atlas = h.unit(ATLAS, 2, 1, 3, 0, 4);
++        atlas.setPosition(to);
++        h.game.setPhase(megamek.common.enums.GamePhase.FIRING);
++        var open = megamek.common.SplitSightLine.open(h.game, 1, 2);
++        org.junit.jupiter.api.Assertions.assertNotNull(open);
++        h.game.chooseSightLine(open, java.util.List.of(line.get(choice)));
++        assertEquals(line.get(choice), megamek.common.CoreBipedBuildings.civilianCover(h.game, wolverine, atlas));
++        h.declare(wolverine, atlas, weapons(wolverine, "Medium Laser").subList(0, 1));
++        h.dice.totals(12, 5);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertFalse(h.game.getBoard().getHex(line.get(choice)).containsTerrain(megamek.common.units.Terrains.BUILDING));
++        assertTrue(h.game.getBoard().getHex(line.get(3 - choice)).containsTerrain(megamek.common.units.Terrains.BUILDING));
++        wolverine.setPosition(new megamek.common.board.Coords(-1, 0));
++        assertEquals(null, megamek.common.CoreBipedBuildings.civilianCover(h.game, wolverine, atlas));
++    }
++
++    @Test
++    void aTorsoHitLeavesIt() {
++        setUp(OptionsConstants.RULES_CORE, civilian(1));
++        h.declare(wolverine, atlas, weapons(wolverine, "Medium Laser").subList(0, 1));
++        h.dice.totals(12, 7);
++        h.resolveAttacks();
++        h.endOfPhase();
++        assertTrue(h.hasBuilding(2));
++        assertEquals(0, h.dice.left());
++    }
++
++    @Test
++    void mekScaleBuildingStillCovers() {
++        setUp(OptionsConstants.RULES_CORE, building(1, 1));
++        assertEquals(5, targetNumber());
++    }
++
++    @Test
++    void totalWarfareCovers() {
++        setUp(OptionsConstants.RULES_TW, civilian(1));
++        assertEquals(5, targetNumber());
++    }
++}

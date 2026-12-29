@@ -727,7 +727,6 @@ pub fn pool_manifest_hash(designs: &[(String, String)]) -> String {
 }
 
 /// The weapon and the ammunition that a slot line of a design stands for, if the import accepts it.
-#[cfg(test)]
 pub(crate) fn weapon_of_line(line: &str, default_clan: bool) -> Option<(WeaponType, bool)> {
     let (tok, _) = clean_slot_token(line);
     if slot_class(&tok, default_clan) != SlotClass::Modelled {
@@ -1176,7 +1175,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                 // One-ton AMS bins.
                 let capacity = if tok.starts_with("cl") { 24 } else { 12 };
                 let idx = mech.num_ammo;
-                if (idx as usize) < crate::mech::MAX_AMMO_BINS {
+                if (idx as usize) < crate::mek_b_records::bins() {
                     let wtype = if capacity == 24 { WeaponType::ClanAMSAmmo } else { WeaponType::ISAMSAmmo };
                     mech.ammo[idx as usize] = crate::mech::AmmoBin {
                         wtype, loc: loc as u8, shots: capacity, destroyed: false, munition: Munition::Standard,
@@ -1247,7 +1246,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
             if let Some((wtype, half)) = match_ammo_token(&tok, is_clan) {
                 active_weapon = None;
                 let idx = mech.num_ammo;
-                if (idx as usize) < crate::mech::MAX_AMMO_BINS {
+                if (idx as usize) < crate::mek_b_records::bins() {
                     let shots = wtype.spec().ammo_per_ton;
                     mech.ammo[idx as usize] = crate::mech::AmmoBin {
                         wtype,
@@ -1279,7 +1278,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
                     }
                 }
                 let idx = mech.num_weapons;
-                if (idx as usize) < crate::mech::MAX_WEAPONS {
+                if (idx as usize) < crate::mek_b_records::weapons() {
                     mech.weapons[idx as usize] = crate::mech::MountedWeapon {
                         wtype,
                         loc: loc as u8,

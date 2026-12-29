@@ -1,0 +1,134 @@
+--- a/megamek/src/megamek/common/weapons/handlers/CLIATMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/CLIATMHandler.java
+@@ -529,7 +529,7 @@ public class CLIATMHandler extends ATMHandler {
+             sSalvoType = " IIW missile(s) ";
+             Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+                   : null;
+-            final boolean targetInBuilding = Compute.isInBuilding(game,
++            final boolean targetInBuilding = !isCoreOccupant(entityTarget) && Compute.isInBuilding(game,
+                   entityTarget);
+             final boolean bldgDamagedOnMiss = targetInBuilding
+                   && !(target instanceof Infantry)
+@@ -646,7 +646,7 @@ public class CLIATMHandler extends ATMHandler {
+             }
+             Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+                   : null;
+-            final boolean targetInBuilding = Compute.isInBuilding(game,
++            final boolean targetInBuilding = !isCoreOccupant(entityTarget) && Compute.isInBuilding(game,
+                   entityTarget);
+             final boolean bldgDamagedOnMiss = targetInBuilding
+                   && !(target instanceof Infantry)
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -2053,6 +2053,12 @@ public class WeaponHandler implements AttackHandler, Serializable {
+         return CoreBuildingAttacks.isStructureTarget(game, target);
+     }
+ 
++    /** Core p.136: a building neither shields a Mek inside it nor takes the shots that miss it */
++    protected final boolean isCoreOccupant(@Nullable Entity entityTarget) {
++        return CoreBipedBuildings.inside(game, attackingEntity, entityTarget)
++              && !(weapon.hasModes() && weapon.curMode().isIndirect());
++    }
++
+     /** @return the missiles of a full rack, for each firing trooper of a battle armor squad */
+     protected final int fullRack(int rackSize) {
+         return ((attackingEntity instanceof BattleArmor squad) && (weapon.getLocation() == BattleArmor.LOC_SQUAD)
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMSwarmHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMSwarmHandler.java
+@@ -80,7 +80,7 @@ public class LRMSwarmHandler extends LRMHandler {
+         }
+         Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+               : null;
+-        final boolean targetInBuilding = Compute.isInBuilding(game,
++        final boolean targetInBuilding = !isCoreOccupant(entityTarget) && Compute.isInBuilding(game,
+               entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+               && !(target instanceof Infantry)
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreBuildingOccupantMissileTest.java
+@@ -0,0 +1,85 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarness.*;
++import static megamek.server.totalWarfare.CoreBuildingsHarnessA.buildingDamage;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Timeout;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++
++/** Core p.136: Swarm and improved ATM missiles at an Atlas inside a Heavy building at 0102 */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreBuildingOccupantMissileTest {
++    private CoreBuildingsHarness h;
++
++    @AfterEach
++    void close() {
++        if (h != null) {
++            h.close();
++        }
++    }
++
++    @ParameterizedTest
++    @CsvSource({
++          "ISLRM5, IS Ammo LRM-5 Swarm, 7, 1, 3",
++          "CLiATM3, Clan Ammo iATM-3 IMP, 0, 2, 3" })
++    void theBuildingDoesNotShieldTheMekInside(String weapon, String ammunition, int cluster, int groups, int damage)
++          throws Exception {
++        h = new CoreBuildingsHarness(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR, CLEAR, CLEAR);
++        Entity shooter = h.unit(ATLAS, 1, 0, 5, 0, 0);
++        Entity target = h.unit(ATLAS, 2, 1, 2, 0, 3);
++        int start = armorAndStructure(target);
++        h.dice.totals(12);
++        if (cluster > 0) {
++            h.dice.totals(cluster);
++        }
++        for (int group = 0; group < groups; group++) {
++            h.dice.totals(7);
++        }
++        CoreBuildingsHarnessA.fire(h, shooter, target, CoreBuildingsHarnessA.arm(shooter, weapon, ammunition));
++        assertEquals(damage, damageTaken(target, start), "p.136");
++        assertEquals(0, buildingDamage(h));
++        assertEquals(0, h.dice.left());
++        h.endOfPhase();
++        assertTrue(h.hasBuilding(2));
++    }
++}

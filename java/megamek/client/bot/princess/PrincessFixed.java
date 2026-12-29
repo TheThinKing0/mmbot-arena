@@ -18,9 +18,16 @@
  */
 package megamek.client.bot.princess;
 
+import java.util.List;
+import java.util.Vector;
+
 import jakarta.annotation.Nullable;
 
+import megamek.common.actions.EntityAction;
+import megamek.common.board.Coords;
+
 import megamek.client.bot.AIType;
+import megamek.common.InfantryActionDeclaration;
 import megamek.common.enums.GamePhase;
 import megamek.common.game.Game;
 import megamek.common.moves.MovePath;
@@ -75,25 +82,138 @@ public class PrincessFixed extends Princess {
         super(name, host, port);
     }
 
+    static Entity arrowSpotter(Game g, Entity shooter, megamek.common.units.Targetable aim,
+          megamek.common.equipment.AmmoMounted ammo, Vector<EntityAction> bindings) {
+        if (!megamek.common.actions.ArtilleryAttackAction.needsArrowSpotter(g, shooter, aim, ammo)) return null;
+        Entity best = null;
+        int penalty = Integer.MAX_VALUE;
+        for (Entity unit : g.getEntitiesVector()) {
+            if (unit.getOwnerId() != shooter.getOwnerId() || bindings.stream().anyMatch(a ->
+                  a instanceof megamek.common.actions.SpotAction spot
+                  && ((spot.getEntityId() == unit.getId()) != (spot.getTargetId() == aim.getId())))) continue;
+            var mods = megamek.common.compute.Compute.namedSpotterModifiers(g, shooter, unit, aim);
+            if (mods != null && mods.getValue() < penalty) {
+                best = unit;
+                penalty = mods.getValue();
+            }
+        }
+        return best;
+    }
+
+    // Record at the packet boundary: even a pass names its actor, and an abandoned plan is not an order.
+    void logMixedOrder(int id, String summary) {
+        BotDecisionLog.order(getGame(), id, AIType.PRINCESS_FIXED.displayName(), "princess-fixed", false, "", summary);
+    }
+
+    @Override
+    public void moveEntity(int id, MovePath path) {
+        if (MixedUnits.active(getGame())) logMixedOrder(id, UnifiedNativeBot.moveSummary(path));
+        super.moveEntity(id, path);
+    }
+
+    @Override
+    public void deploy(int id, Coords at, int board, int facing, int elevation, List<Entity> loaded, boolean assaultDrop) {
+        if (MixedUnits.active(getGame())) logMixedOrder(id, "dest=" + at + " f=" + facing);
+        super.deploy(id, at, board, facing, elevation, loaded, assaultDrop);
+    }
+
+    @Override
+    public void sendAttackData(int id, Vector<EntityAction> attacks) {
+        if (MixedUnits.active(getGame()) && id != Entity.NONE) {
+            logMixedOrder(id, UnifiedNativeBot.fireSummary(getGame(), attacks));
+        }
+        super.sendAttackData(id, attacks);
+    }
+
+    @Override
+    public void sendPrePhaseData(int id) {
+        if (MixedUnits.active(getGame()) && id != Entity.NONE) logMixedOrder(id, "");
+        super.sendPrePhaseData(id);
+    }
+
+    @Override
+    public void sendInfantryActionDeclaration(InfantryActionDeclaration declaration) {
+        if (MixedUnits.active(getGame())) {
+            declaration.committedUnitIds().forEach(id -> logMixedOrder(id, ""));
+        }
+        super.sendInfantryActionDeclaration(declaration);
+    }
+
+    private final MixedReactions reactions = new MixedReactions();
+
+    public boolean answerMixedReaction() {
+        var game = getGame();
+        if (!MixedUnits.active(game)) return false;
+        var turn = BlindFire.turn(game, localPlayerNumber);
+        if (!MixedTurns.special(turn)) return false;
+        if (!turn.isValid(localPlayerNumber, game) || !reactions.claim(game, turn)) return true;
+        if (turn instanceof megamek.common.turns.UnloadStrandedTurn unload) {
+            int[] chosen = java.util.Arrays.stream(getStrandedEntities())
+                  .filter(id -> unload.isValid(localPlayerNumber, game.getEntity(id), game)).toArray();
+            for (int id : chosen) BotDecisionLog.order(game, id, getAIType().displayName(), "princess-fixed", false, "", "");
+            sendUnloadStranded(chosen);
+        } else if (turn instanceof megamek.common.turns.SpecificEntityTurn named) {
+            var actor = game.getEntity(named.getEntityNum());
+            if (actor == null || actor.getOwnerId() != localPlayerNumber) return true;
+            Vector<EntityAction> actions;
+            try {
+                actions = MixedReactions.actions(game, actor, named);
+            } catch (RuntimeException unavailable) {
+                // An empty declaration is a legal reaction on each of these turns.
+                actions = new Vector<>();
+            }
+            BotDecisionLog.order(game, actor.getId(), getAIType().displayName(), "princess-fixed", false, "",
+                  UnifiedNativeBot.fireSummary(getGame(), actions));
+            super.sendAttackData(actor.getId(), actions);
+        }
+        flushConn();
+        return true;
+    }
+
     private volatile int mustLeave = Entity.NONE;
 
     // Only an empty order handed back by the server warrants a refresh. Ordinary turn-list
     // broadcasts and calculation retries must never grant another attempt for the same turn.
-    private static final class Refresh {
+    private final PrivatePackets privatePackets = new PrivatePackets();
+
+    @Override
+    protected void handlePacket(megamek.common.net.packets.Packet packet) {
+        if (privatePackets == null || getGame() == null
+              || (!BlindFire.enabled(getGame())
+                  && packet.command() != megamek.common.net.enums.PacketCommand.SENDING_GAME_SETTINGS)) {
+            super.handlePacket(packet);
+        }
+        else privatePackets.accept(this, getGame(), localPlayerNumber, packet, super::handlePacket);
+    }
+
+    @Override
+    void announceSpotting(megamek.common.actions.EntityAction spot, Entity actor) {
+        if (!BlindFire.privatePhase(getGame())) super.announceSpotting(spot, actor);
+    }
+
+    @Override
+    public void changePhase(GamePhase next) {
+        var previous = getGame().getPhase();
+        super.changePhase(next);
+        if (previous.isFiring()) BlindFire.release(getGame(), BlindFire.resolved(next));
+    }
+
+    private final class Refresh {
+        final long token = ++nextRefresh;
         final int index, round;
         final GamePhase phase;
         final Object reports;
         boolean received, finished;
 
         Refresh(Game game) {
-            index = game.getTurnIndex();
+            index = calculationIndex();
             round = game.getCurrentRound();
             phase = game.getPhase();
             reports = game.getAllReports();
         }
 
         boolean current(Game game) {
-            return index == game.getTurnIndex() && round == game.getCurrentRound()
+            return index == calculationIndex() && round == game.getCurrentRound()
                   && phase == game.getPhase() && reports == game.getAllReports();
         }
 
@@ -107,11 +227,22 @@ public class PrincessFixed extends Princess {
 
     private final Object refreshLock = new Object();
     private Refresh refresh;
+    private long nextRefresh;
 
-    public void turnState(Object required, boolean reply) {
+    boolean expectsRefresh(Object token) {
+        synchronized (refreshLock) {
+            return refresh != null && !refresh.received && !refresh.finished && refresh.current(getGame())
+                  && Long.valueOf(refresh.token).equals(token);
+        }
+    }
+
+    public void turnState(Object required, boolean reply) { turnState(required, reply, null); }
+
+    public void turnState(Object required, boolean reply, Object token) {
         mustLeave = required instanceof Integer id ? id : Entity.NONE;
         synchronized (refreshLock) {
-            if (reply && refresh != null && refresh.current(getGame()) && !refresh.received && !refresh.finished) {
+            if (reply && refresh != null && (Long.valueOf(refresh.token).equals(token)
+                  || token == null && !BlindFire.active(getGame())) && refresh.current(getGame()) && !refresh.received && !refresh.finished) {
                 refresh.received = true;
                 restartAfterRefresh();
             }
@@ -134,7 +265,7 @@ public class PrincessFixed extends Princess {
                 if (refresh == request && !request.received && request.current(getGame()) && isMyTurn()) request.stop();
             }
         });
-        send(new megamek.common.net.packets.Packet(megamek.common.net.enums.PacketCommand.SENDING_TURNS, true));
+        send(new megamek.common.net.packets.Packet(megamek.common.net.enums.PacketCommand.SENDING_TURNS, true, request.token));
         flushConn();
     }
 
@@ -155,7 +286,11 @@ public class PrincessFixed extends Princess {
         Entity actor = path.getEntity();
         if (forcedExit(actor, path)) {
             MovePath exit = BotWire.leaveFallHex(getGame(), actor);
-            if (exit != null) return exit;
+            if (exit != null) {
+                if (MixedUnits.active(getGame()) && this instanceof UnifiedNativeBot bot)
+                    bot.mixedFailure("its route could not be played");
+                return exit;
+            }
         }
         return path;
     }

@@ -48,7 +48,7 @@
 +    /** The modifiers the unit adds as spotter, or null if it may not spot for this attack. */
 +    private static @Nullable ToHitData namedSpotterModifiers(Game game, Entity attacker, Entity other,
 +          Targetable target) {
-+        if (!(other instanceof Mek) || (other.getId() == attacker.getId()) || attacker.isEnemyOf(other)
++        if ((other == null) || (other.getId() == attacker.getId()) || attacker.isEnemyOf(other)
 +              || !other.isDeployed()
 +              || (other.getPosition() == null) || other.isHidden() || !other.canSpot()
 +              || (other.getDisplacementAttack() instanceof ChargeAttackAction)
@@ -435,7 +435,7 @@
      /**
 --- /dev/null
 +++ b/megamek/unittests/megamek/server/totalWarfare/SpotterBindingTest.java
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,488 @@
 +/*
 + * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
 + *
@@ -905,14 +905,23 @@
 +        assertFalse(s1.isSpotting(), "nobody is bound");
 +    }
 +
++    /** Core p.145: other units can spot too, as far as MegaMek lets them. */
 +    @Test
-+    void coreVehicleCannotBeNamedSpotter() {
++    void coreAnyUnitThatMaySpotCanBeNamed() {
 +        place(OptionsConstants.RULES_CORE, true, false);
 +        Entity tank = vedette(8, new Coords(2, 4));
 +        WeaponAttackAction attack = indirect(a1, t1);
 +        declare(a1, new SpotAction(tank.getId(), t1), attack);
-+        assertFalse(spots(tank, t1), "a non-'Mek spots only by its own spot order");
-+        assertFalse(accepted(attack), "the named unit may not be named, so nobody spots: refused");
++        assertTrue(spots(tank, t1), "the named vehicle spots");
++        assertTrue(accepted(attack));
++
++        place(OptionsConstants.RULES_CORE, true, false);
++        tank = vedette(8, new Coords(2, 4));
++        ((Tank) tank).setStunnedTurns(1);
++        attack = indirect(a1, t1);
++        declare(a1, new SpotAction(tank.getId(), t1), attack);
++        assertFalse(spots(tank, t1), "a stunned crew cannot spot");
++        assertFalse(accepted(attack));
 +    }
 +}
 --- /dev/null

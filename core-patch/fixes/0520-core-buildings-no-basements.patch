@@ -1,0 +1,277 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -154,7 +154,10 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+             // at index (numFloors).
+             // if bridge is present, bridge will be numFloors+1
+             double[] loads = new double[numLoads + 1];
+-            final int coreKind = CoreBipedBuildings.structureKind(getGame(), coords, bldg.getBoardId());
++            final boolean coreStructure = CoreStructureDamage.covers(getGame(), coords, bldg.getBoardId());
++            // a wall top keeps the check by construction factor for a unit that moves onto it
++            final boolean coreLoad = coreStructure && (!checkBecauseOfDamage
++                  || (CoreBipedBuildings.wallKind(getGame(), coords, bldg.getBoardId()) == 0));
+             // track all units that might fall into the basement
+             Vector<Entity> basement = new Vector<>();
+ 
+@@ -162,6 +165,7 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+             for (int i = 0; (i < 2) && recheckLoop; i++) {
+                 recheckLoop = false;
+                 Arrays.fill(loads, 0);
++                double mekGroundLoad = 0;
+ 
+                 // Walk through the entities in this position.
+                 Vector<Entity> unitsAsVector = new Vector<>(unitsInHex);
+@@ -192,12 +196,21 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+                         continue; // under the bridge even at same level
+                     }
+ 
++                    // A Mek cannot fall through the floor, but still weighs on a tank's floor.
++                    if (coreStructure && (entityElev == 0) && (bridgeEl == Terrain.LEVEL_NONE)
++                          && (entity instanceof Mek)) {
++                        mekGroundLoad += entity.getWeight();
++                        continue;
++                    }
++
+                     // Core pp.134-135: only moving onto a roof or a deck tests its support, by weight class
+-                    if ((coreKind > 0) && CoreBipedBuildings.biped(entity)) {
++                    if (coreLoad && CoreBipedBuildings.biped(entity)) {
+                         continue;
+                     }
+ 
+-                    if (entityElev == 0) {
++                    // Core pp.130-137 omit basements for Meks. Other units keep MegaMek's floor check.
++                    boolean noBasement = coreStructure && (entity instanceof Mek);
++                    if ((entityElev == 0) && !noBasement) {
+                         basement.add(entity);
+                     }
+ 
+@@ -226,13 +239,20 @@ public class BuildingCollapseHandler extends AbstractTWRuleHandler {
+                             // exceeds the building's current CF it collapses.
+                             if (floor != 0) {
+                                 collapse = true;
+-                            } else if (!bldg.getBasementCollapsed(coords)) {
++                            } else if (!noBasement && !bldg.getBasementCollapsed(coords)) {
+                                 basementCollapse = true;
+                             }
+                         }
+                     } // End increase-load
+                 } // Handle the next entity.
+ 
++                // Check the complete load, independent of the order of the occupants.
++                if (mekGroundLoad > 0) {
++                    basementMap.clear();
++                    basementCollapse = !basement.isEmpty() && !bldg.getBasementCollapsed(coords)
++                          && (loads[0] + mekGroundLoad > currentCF);
++                }
++
+                 // Track all entities that fell into the basement.
+                 if (basementCollapse) {
+                     basementMap.put(BoardLocation.of(coords, bldg.getBoardId()), basement);
+--- a/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
++++ b/megamek/src/megamek/server/totalWarfare/CoreStructureDamage.java
+@@ -60,6 +60,12 @@ final class CoreStructureDamage {
+     private int round;
+     private int attacker = Entity.NONE;
+ 
++    /** Do the Core building rules cover the building, bridge or wall in this hex? */
++    static boolean covers(Game game, Coords coords, int boardId) {
++        return (CoreBipedBuildings.structureKind(game, coords, boardId) > 0)
++              || (CoreBipedBuildings.wallKind(game, coords, boardId) > 0);
++    }
++
+     void begin(Game currentGame) {
+         unresolved.clear();
+         damage.clear();
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -5605,7 +5605,8 @@ public class TWGameManager extends AbstractGameManager {
+                         LOGGER.error("Invalid packet data:", e);
+                     }
+ 
+-                    if (bldg.rollBasement(nextPos, board, mainPhaseReport)) {
++                    if ((!(entity instanceof Mek) || !CoreStructureDamage.covers(game, nextPos, board.getBoardId()))
++                          && bldg.rollBasement(nextPos, board, mainPhaseReport)) {
+                         sendChangedHex(nextPos);
+                         Vector<IBuilding> buildings = new Vector<>();
+                         buildings.add(bldg);
+@@ -10669,7 +10670,8 @@ public class TWGameManager extends AbstractGameManager {
+         if (!coreIntoBuilding && !coreIntoWall && destHex.containsTerrain(Terrains.BLDG_ELEV)
+               && (entity.getElevation() == 0)) {
+             bldg = game.getBoard(entity).getBuildingAt(dest);
+-            if (bldg.rollBasement(dest, game.getBoard(entity), displacementReport)) {
++            if ((!(entity instanceof Mek) || !CoreStructureDamage.covers(game, dest, entity.getBoardId()))
++                  && bldg.rollBasement(dest, game.getBoard(entity), displacementReport)) {
+                 sendChangedHex(dest);
+                 Vector<IBuilding> buildings = new Vector<>();
+                 buildings.add(bldg);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CoreNoBasementTest.java
+@@ -0,0 +1,169 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.enums.BasementType;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.IBuilding;
++import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.130-137: a building has no basement */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CoreNoBasementTest {
++
++    private static final int BASEMENT_COLLAPSE = 2112;
++
++    private CoreBuildingsHarnessC h;
++    private IBuilding building;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    /** 55 tons at the ground level of a Medium building, whose construction factor another unit has brought to 39 */
++    private Entity damagedByAnotherUnit(String rules) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, building(2, 2), CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 2, 0, 0);
++        building = h.game.getBoard().getBuildingAt(hex(2));
++        assertEquals(BasementType.UNKNOWN, building.getBasement(hex(2)));
++        h.roll(new DiceByMethod());
++        h.game.setPhase(GamePhase.FIRING);
++        building.setCurrentCF(39, hex(2));
++        h.endOfPhase();
++        return wolverine;
++    }
++
++    @Test
++    void theMekInsideDoesNotBreakAFloor() {
++        Entity wolverine = damagedByAnotherUnit(OptionsConstants.RULES_CORE);
++        assertTrue(h.hasBuilding(2));
++        assertEquals(39, building.getCurrentCF(hex(2)), "nothing is taken off for a basement");
++        assertFalse(building.getBasementCollapsed(hex(2)));
++        assertFalse(h.reported(BASEMENT_COLLAPSE));
++        assertFalse(wolverine.hasFallen());
++    }
++
++    @Test
++    void aVehicleCanStillBreakTheFloorUnderCore() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, building(2, 2), CLEAR);
++        Entity tank = megamek.testUtilities.MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        tank.setId(1);
++        tank.setOwner(h.game.getPlayer(0));
++        h.game.addEntity(tank);
++        tank.setPosition(hex(2));
++        tank.setElevation(0);
++        tank.setDeployed(true);
++        building = h.game.getBoard().getBuildingAt(hex(2));
++        h.roll(new DiceByMethod());
++        h.game.setPhase(GamePhase.FIRING);
++        building.setCurrentCF(39, hex(2));
++        h.endOfPhase();
++        assertNotEquals(39, building.getCurrentCF(hex(2)), "vehicle load exceeds the damaged floor");
++    }
++
++    @org.junit.jupiter.params.ParameterizedTest
++    @org.junit.jupiter.params.provider.ValueSource(booleans = { true, false })
++    void aMixedFloorCountsBothWeightsButOnlyTheVehicleFalls(boolean tankFirst) {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, building(3, 2), CLEAR);
++        Entity mek = h.unit(WOLVERINE, 1, 0, 2, 0, 0);
++        Entity tank = megamek.testUtilities.MMTestUtilities.getEntityForUnitTesting("Vedette Medium Tank", true);
++        tank.setId(2);
++        tank.setOwner(mek.getOwner());
++        h.game.addEntity(tank);
++        tank.setPosition(hex(2));
++        tank.setElevation(0);
++        tank.setDeployed(true);
++        building = h.game.getBoard().getBuildingAt(hex(2));
++        assertEquals(90, building.getCurrentCF(hex(2)));
++        var here = megamek.common.board.BoardLocation.of(hex(2), building.getBoardId());
++        var units = tankFirst ? java.util.List.of(tank, mek) : java.util.List.of(mek, tank);
++        var fallen = new java.util.ArrayList<Entity>();
++        var handler = new BuildingCollapseHandler(h.gameManager) {
++            @Override
++            public void collapseBasement(IBuilding bldg,
++                  java.util.Map<megamek.common.board.BoardLocation, java.util.List<Entity>> occupants,
++                  megamek.common.board.Coords where, java.util.Vector<megamek.common.Report> reports) {
++                fallen.addAll(occupants.get(here));
++                super.collapseBasement(bldg, occupants, where, reports);
++            }
++        };
++        h.roll(new DiceByMethod());
++        handler.checkForCollapse(building, java.util.Map.of(here, units), hex(2), false, new java.util.Vector<>());
++        assertEquals(java.util.List.of(tank), fallen);
++        assertTrue(building.getCurrentCF(hex(2)) < 90);
++    }
++
++    @Test
++    void totalWarfareKeepsItsBasements() {
++        damagedByAnotherUnit(OptionsConstants.RULES_TW);
++        assertNotEquals(39, building.getCurrentCF(hex(2)));
++    }
++
++    @Test
++    void aMekOnAWallTopThatFallsIsNotWeighed() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, wall(40, 2), CLEAR);
++        Entity wolverine = h.unit(WOLVERINE, 1, 0, 2, 2, 0);
++        h.roll(new DiceByMethod().totals("resolvePilotingRolls", 2));
++        h.game.setPhase(GamePhase.FIRING);
++        wolverine.damageThisPhase = 20;
++        h.endPhase();
++        assertTrue(wolverine.isProne());
++        assertTrue(h.hasBuilding(2), "pp.131, 134: a check only on moving onto the wall");
++    }
++
++    @Test
++    void aQuadDisplacedIntoAWallFindsNoBasement() {
++        h = new CoreBuildingsHarnessC(OptionsConstants.RULES_CORE, CLEAR, wall(90, 4), CLEAR);
++        Entity quad = h.unit("Great Turtle GTR-1", 1, 0, 3, 0, 0);
++        h.roll(new DiceByMethod());
++        h.game.setPhase(GamePhase.PHYSICAL);
++        h.gameManager.doEntityDisplacement(quad, hex(3), hex(2), null);
++        assertEquals(hex(2), quad.getPosition());
++        assertFalse(h.reported(BASEMENT_COLLAPSE));
++        assertFalse(h.game.getBoard().getHex(hex(2)).containsTerrain(Terrains.BLDG_BASEMENT_TYPE));
++    }
++}

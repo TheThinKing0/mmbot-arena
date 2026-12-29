@@ -1,0 +1,267 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -1882,6 +1882,7 @@ report.unknownOwner=Unknown owner
+ 8101=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): it holds.
+ 8102=The building in hex <data> takes a Destroy Check for the entry of <data> (<data>) (needs <data>, rolls <data>): <span class='info'>BUILDING DESTROYED</span>.
+ 8103=The building in hex <data> takes a Destroy Check for the entry of <data> (<data>) (needs <data>, rolls <data>): the building holds.
++8104=<data> (<data>) cannot force its way into the building in hex <data> and does not follow.
+ 
+ # Core buildings: entry and roof movement
+ 
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -37,6 +37,7 @@ package megamek.common.actions;
+ import java.io.Serial;
+ 
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+ import megamek.common.ToHitData;
+@@ -274,8 +275,9 @@ public class PushAttackAction extends DisplacementAttackAction {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is prone");
+         }
+ 
+-        // Can't target units in buildings (from the outside).
+-        if (targetInBuilding) {
++        // Can't target units in buildings (from the outside); Core p.136: buildings do not prevent physical attacks
++        final boolean coreInterior = CoreBipedBuildings.inside(game, ae, te);
++        if (targetInBuilding && !coreInterior) {
+             if (!Compute.isInBuilding(game, ae)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+             } else if (!game.getBoard(ae).getBuildingAt(ae.getPosition()).equals(bldg)) {
+@@ -318,7 +320,11 @@ public class PushAttackAction extends DisplacementAttackAction {
+         toHit.append(Compute.getAttackerTerrainModifier(game, attackerId));
+ 
+         // target terrain
+-        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding && !coreInterior));
++        if (coreInterior) {
++            // Core p.136
++            toHit.addModifier(CoreBipedBuildings.full(game, ae, te) ? 2 : 1, "target in building");
++        }
+         // Core p.124: an active probe ignores the smoke of the target's hex
+         toHit.append(Compute.getProbeTargetSmokeModifier(game, ae, te, false));
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -16330,6 +16330,7 @@ public class TWGameManager extends AbstractGameManager {
+             }
+             addReport(r);
+ 
++            final int targetElevation = te.getElevation();
+             // the pusher follows into src unless it has been moved
+             attackerAdvanceHex = isMovedSincePhysicalAttacksBegan(ae) ? null : src;
+             try {
+@@ -16347,7 +16348,7 @@ public class TWGameManager extends AbstractGameManager {
+                 r.addDesc(ae);
+                 addReport(r);
+             } else if (!te.getPosition().equals(src)) {
+-                ae.setPosition(src);
++                followPush(ae, src, targetElevation);
+             }
+         } else {
+             // target immovable
+@@ -16376,6 +16377,49 @@ public class TWGameManager extends AbstractGameManager {
+         addNewLines();
+     }
+ 
++    /**
++     * Core p.83: the pusher moves into the hex and to the level of its target: onto the roof, with its support check (p.134),
++     * or inside, by a forced entry (p.133). One that cannot force its way in stays in its hex.
++     *
++     * @param targetElevation the elevation the target had in that hex
++     */
++    private void followPush(Entity pusher, Coords hex, int targetElevation) {
++        int boardId = pusher.getBoardId();
++        boolean coreLevel = CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(pusher)
++              && (CoreStructureDamage.covers(game, hex, boardId)
++              || CoreStructureDamage.covers(game, pusher.getPosition(), boardId));
++        if (!coreLevel) {
++            pusher.setPosition(hex);
++            return;
++        }
++        int kind = EntryRules.type(game, pusher, hex);
++        boolean inside = (kind > 0) && (targetElevation == 0);
++        int strength = EntryRules.weight(pusher) + (((pusher instanceof Mek mek) && mek.hasActiveTSM()) ? 1 : 0);
++        if (inside && (strength < CoreBuildings.forcedEntryMinimum(kind))) {
++            Report r = new Report(8104);
++            r.subject = pusher.getId();
++            r.indent(2);
++            r.addDesc(pusher);
++            r.add(hex.getBoardNum(), true);
++            addReport(r);
++            return;
++        }
++        pusher.setPosition(hex);
++        pusher.setElevation(targetElevation);
++        if (inside) {
++            PilotingRollData entryRoll = pusher.getBasePilotingRoll();
++            entryRoll.addModifier(1, "forced building entry");
++            if ((doSkillCheckWhileMoving(pusher, 0, hex, hex, entryRoll, false) > 0)
++                  && coreEntryDestroys(pusher, hex, kind, mainPhaseReport)) {
++                collapseCoreHex(game.getBoard(pusher).getBuildingAt(hex), hex, kind, mainPhaseReport);
++            }
++        } else if (kind > 0) {
++            EntryResolver.roof(this, pusher, hex);
++        } else if (targetElevation > 0) {
++            EntryResolver.bridge(this, pusher, hex, targetElevation, true);
++        }
++    }
++
+     /**
+      * Moves the pushes, in attack order, to the end of the phase's attacks and notes where every unit is. A push does
+      * no damage, so only its displacement is late. Core p.76
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/CorePushAtOccupantTest.java
+@@ -0,0 +1,150 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static megamek.server.totalWarfare.CoreBuildingsHarnessC.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.actions.PushAttackAction;
++import megamek.common.enums.GamePhase;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.Timeout;
++
++/** Core pp.83, 133-134, 136: a push from 0103 at an Atlas at 0102 */
++@Timeout(value = 60, unit = TimeUnit.SECONDS)
++class CorePushAtOccupantTest {
++
++    private static final String ENTRY_ROLL = "doSkillCheckWhileMoving";
++    private static final String ENTRY_CHECK = "coreEntryDestroys";
++
++    private CoreBuildingsHarnessC h;
++    private Entity pusher;
++    private Entity atlas;
++
++    @AfterEach
++    void close() {
++        h.close();
++    }
++
++    private void place(String rules, String targetHex, int targetElevation, String unit, String pusherHex,
++          int pusherElevation) {
++        h = new CoreBuildingsHarnessC(rules, CLEAR, targetHex, pusherHex);
++        pusher = h.unit(unit, 2, 0, 3, pusherElevation, 0);
++        atlas = h.unit(ATLAS, 1, 1, 2, targetElevation, 0);
++        h.game.setPhase(GamePhase.PHYSICAL);
++    }
++
++    private int targetNumber(String rules, String targetHex) {
++        place(rules, targetHex, 0, ARCHER, CLEAR, 0);
++        int value = PushAttackAction.toHit(h.game, 2, atlas).getValue();
++        h.close();
++        return value;
++    }
++
++    @Test
++    void aBuildingDoesNotPreventAPush() {
++        int open = targetNumber(OptionsConstants.RULES_CORE, CLEAR);
++        assertEquals(open + 2, targetNumber(OptionsConstants.RULES_CORE, building(3, 2)), "p.136: fully inside");
++        assertEquals(open + 1, targetNumber(OptionsConstants.RULES_CORE, building(3, 1)), "p.136: partial cover");
++        assertEquals(TargetRoll.IMPOSSIBLE, targetNumber(OptionsConstants.RULES_TW, building(3, 2)),
++              "Total Warfare control");
++    }
++
++    private void push(int entryRoll, int destroyCheck) {
++        DiceByMethod dice = new DiceByMethod().totals("preTreatPhysicalAttack", 12).totals("resolvePilotingRolls", 12);
++        if (entryRoll > 0) {
++            dice.totals(ENTRY_ROLL, entryRoll);
++        }
++        if (destroyCheck > 0) {
++            dice.totals(ENTRY_CHECK, destroyCheck);
++        }
++        h.roll(dice);
++        h.push(pusher, atlas);
++        h.endPhase();
++        assertTrue(dice.allUsed(), "every given roll is made");
++        assertEquals(hex(1), atlas.getPosition());
++    }
++
++    @Test
++    void thePusherForcesItsWayIn() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, ARCHER, CLEAR, 0);
++        push(6, 0);
++        assertEquals(hex(2), pusher.getPosition(), "p.83");
++        assertEquals(0, pusher.getElevation());
++        assertTrue(h.hasBuilding(2), "p.133: 6 passes the entry roll, no Destroy Check");
++    }
++
++    @Test
++    void aFailedEntryRollCanBringTheBuildingDown() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, ARCHER, CLEAR, 0);
++        int start = armorAndStructure(pusher);
++        push(5, 10);
++        assertFalse(h.hasBuilding(2), "p.133: 5 against 6, then 10 against 10");
++        assertEquals(7, damageTaken(pusher, start), "p.137: one level");
++        assertFalse(pusher.isProne(), "p.133: the entry roll causes no fall");
++    }
++
++    @Test
++    void aPusherTooLightForTheBuildingDoesNotFollow() {
++        place(OptionsConstants.RULES_CORE, building(3, 3), 0, WOLVERINE, CLEAR, 0);
++        push(0, 0);
++        assertEquals(hex(3), pusher.getPosition(), "p.132: Medium does not force its way into Heavy");
++        assertTrue(h.reported(8104));
++        assertTrue(h.hasBuilding(2));
++    }
++
++    @Test
++    void fromRoofToRoof() {
++        place(OptionsConstants.RULES_CORE, building(3, 1), 1, ARCHER, building(3, 1), 1);
++        push(0, 0);
++        assertEquals(hex(2), pusher.getPosition());
++        assertEquals(1, pusher.getElevation(), "p.134: Heavy carries it");
++        assertTrue(h.hasBuilding(2));
++    }
++
++    @Test
++    void fromARoofOntoGroundOfTheSameLevel() {
++        place(OptionsConstants.RULES_CORE, "1 \"\"", 0, ARCHER, building(3, 1), 1);
++        push(0, 0);
++        assertEquals(hex(2), pusher.getPosition());
++        assertEquals(0, pusher.getElevation(), "p.83: at the level the target had");
++    }
++}

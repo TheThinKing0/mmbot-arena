@@ -31,7 +31,7 @@ impl Mobility {
             gyro: m.has_destroyed_gyro(),
             walk: m.effective_walk_mp(),
             run: m.effective_run_mp(),
-            launch: launch_mp(m, board.get(m.pos)),
+            launch: launch_mp(m, bot_sim::bldbridge6::underfoot(board, m)),
         }
     }
 }
@@ -88,5 +88,21 @@ impl Approaches {
             .copied();
         self.by_actor[i] = Some((key, enemy, next));
         next
+    }
+}
+
+/// Over deep water a unit jumps from the deck and not from the bottom.
+#[test]
+fn a_unit_on_a_deck_jumps_dry() {
+    use bot_sim::{bld6::{BRIDGE, DECK, HEAVY, UNDER}, x6::Bld};
+    let mut m = Mech::from_template(0, 0, 0);
+    (m.pos, m.active_jump_jets) = (Coord::new(3, 3), 4);
+    let mut board = Board::new_flat(8, 8);
+    board.get_mut(m.pos).water = 2;
+    assert!(m.effective_jump_mp() > 0 && Mobility::of(&board, &m).launch == 0);
+    *board.bld_mut(m.pos) = Bld { class: HEAVY, kind: BRIDGE, deck: 1, ..Default::default() };
+    for (stand, launch) in [(UNDER, 0), (DECK, m.effective_jump_mp())] {
+        m.x6_mut().stand = stand;
+        assert_eq!(Mobility::of(&board, &m).launch, launch);
     }
 }

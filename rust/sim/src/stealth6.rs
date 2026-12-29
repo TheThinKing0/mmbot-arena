@@ -105,16 +105,35 @@ pub fn switches(m: &Mech) -> Vec<u16> {
 /// `t`, one of the two targets of `d`, counts as the secondary one: a target in the front arc is the primary one, whatever
 /// the order they are named in (Core p.64).
 pub fn is_secondary(mechs: &[Mech], d: &WeaponDeclaration, t: usize) -> bool {
+    if d.has_more() { return d.groups(mechs).iter().any(|g| g.0 == t && g.2); }
     let Some(s) = d.secondary_target_idx.filter(|&s| s != d.target_idx) else { return false };
     if d.weapon_mask == 0 || d.secondary_weapon_mask & !d.weapon_mask == 0 {
         return false;
     }
-    (t == s) != swaps(&mechs[d.attacker_idx], d.posture(), &mechs[d.target_idx], &mechs[s])
+    let a = &mechs[d.attacker_idx];
+    (t == s) != (!crate::mek_turrets::front(a, d, mechs[d.target_idx].pos) && crate::mek_turrets::front(a, d, mechs[s].pos))
 }
 
-fn swaps(a: &Mech, posture: i8, first: &Mech, second: &Mech) -> bool {
-    let front = |t: &Mech| crate::quad6::in_forward_arc(a, posture, t.pos);
-    !front(first) && front(second)
+/// On: every shot at a secondary target pays its +1 in the value of a volley, in any arc, and a turret counts as it will turn
+/// (Core p.64). `BOT_SECOND_TARGET=0` for games recorded before 28 December 2026.
+pub fn true_roles() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::mek_groups::on("BOT_SECOND_TARGET"))
+}
+
+fn swaps(mechs: &[Mech], i: usize, posture: i8, first: usize, first_mask: u32, second: usize) -> bool {
+    let a = &mechs[i];
+    let (one, two) = (mechs[first].pos, mechs[second].pos);
+    if crate::mek_turrets::independent(a) && true_roles() {
+        // The turrets turn as they will when the volley is declared, every gun that is left for the second target included.
+        let guns = (0..a.num_weapons as usize).filter(|&w| a.weapon_ready(w)).fold(0, |all, w| all | 1u32 << w);
+        let mut d = WeaponDeclaration { target_idx: first, torso_twist: posture, weapon_mask: first_mask,
+            secondary_target_idx: Some(second), secondary_weapon_mask: guns & !first_mask, ..WeaponDeclaration::hold(i) };
+        crate::mek_turrets::settle(mechs, &mut d);
+        return !crate::mek_turrets::front(a, &d, one) && crate::mek_turrets::front(a, &d, two);
+    }
+    let front = |t| crate::quad6::in_forward_arc(a, posture, t);
+    !front(one) && front(two)
 }
 
 /// `t` cannot be shot at in the role that `d` gives it.
@@ -128,12 +147,13 @@ pub fn role(mechs: &[Mech], d: &WeaponDeclaration, t: usize, named: bool) -> boo
 }
 
 /// How the split search may add `second` to a volley at `first`: `None` not at all, else whether `second` is asked as a
-/// secondary target.
-pub fn split_role(a: &Mech, posture: i8, first: &Mech, second: &Mech) -> Option<bool> {
-    if !no_secondary(first) && !no_secondary(second) {
+/// secondary target. `first_mask`: the guns that fire at `first`.
+pub fn split_role(mechs: &[Mech], i: usize, posture: i8, first: usize, first_mask: u32, second: usize) -> Option<bool> {
+    if !no_secondary(&mechs[first]) && !no_secondary(&mechs[second]) {
         return Some(true);
     }
-    let swapped = swaps(a, posture, first, second);
+    let swapped = swaps(mechs, i, posture, first, first_mask, second);
+    let (first, second) = (&mechs[first], &mechs[second]);
     (!no_secondary(if swapped { first } else { second })).then_some(!swapped)
 }
 
@@ -193,14 +213,15 @@ fn next_turn(board: &Board, mechs: &[Mech], i: usize, m: &Mech) -> f32 {
         }
     }
     // The share of the volley that is worth its heat, by the bots' own price of an end-of-turn heat.
-    let start = i32::from(m.heat) + i32::from(m.engine_hits) * 5 + MOVES + i32::from(heat(m)) - i32::from(m.base_cooling());
+    let start = i32::from(m.heat) + i32::from(m.engine_heat()) + MOVES + i32::from(heat(m)) - i32::from(m.base_cooling())
+        - i32::from(crate::terrain6::snow_cooling(board, m));
     let ammo = if m.has_live_ammo() { crate::struct6::heat_blast_share(m) } else { 0.0 };
     let weights = crate::queen_planner::PlannerConfig::default().w;
     let kept = (0..=4)
         .map(|q| {
             let share = q as f32 / 4.0;
             let end = start + (heat_of_best * share).round() as i32;
-            best * share - crate::queen_planner::heat_cost(&weights, end, ammo)
+            best * share - crate::queen_planner::heat_cost(m, &weights, end, ammo)
         })
         .fold(f32::NEG_INFINITY, f32::max);
     kept - taken + ecm6::cover_value(board, mechs, i, m)
