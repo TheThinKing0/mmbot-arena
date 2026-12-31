@@ -39,6 +39,27 @@ public final class X6 {
     /** On in every kit. -Dqueen.x6=false for a comparison. */
     public static boolean on() { return !"false".equals(System.getProperty("queen.x6")); }
 
+    public static boolean enabled(Game game, String property, int required) {
+        if (!on() || !KitCapabilities.enabled(property)
+              || !megamek.common.options.OptionsConstants.RULES_CORE.equals(game.getOptions().stringOption(
+                    megamek.common.options.OptionsConstants.RULES_SYSTEM))) return false;
+        try {
+            return (KitCapabilities.equipment() & required) == required;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    public static boolean mines(Game game) {
+        return enabled(game, "queen.mines", (1 << 24) | 32 | 8);
+    }
+
+    public static boolean c3(Game game) {
+        // Permission to hide is not evidence of a hidden contact.
+        return enabled(game, "queen.c3", 272) && !game.getOptions().booleanOption("double_blind")
+              && game.getEntitiesVector().stream().noneMatch(Entity::isHidden);
+    }
+
     static boolean localTurrets(Entity m) {
         return BigMeks.group("BOT_MEKS_C") && m.getMisc().stream()
               .anyMatch(t -> is(t, MiscType.F_SHOULDER_TURRET) || is(t, MiscType.F_HEAD_TURRET));
@@ -102,6 +123,14 @@ public final class X6 {
         }
         // Core p.193. Ordinary Narc uses M_NARC_EX. Only iNarc uses this flag for explosive pods.
         if (set.contains(AmmoType.Munitions.M_EXPLOSIVE)) return type.getAmmoType() == AmmoType.AmmoTypeEnum.INARC ? 15 : -1;
+        if (KitCapabilities.enabled("queen.mines")) {
+            if (set.contains(AmmoType.Munitions.M_THUNDER_AUGMENTED)) return 32;
+            if (set.contains(AmmoType.Munitions.M_THUNDER_INFERNO)) return 33;
+            if (set.contains(AmmoType.Munitions.M_THUNDER_ACTIVE)) return 34;
+            if (set.contains(AmmoType.Munitions.M_THUNDER_VIBRABOMB)) return 35;
+        }
+        if (KitCapabilities.enabled("queen.mines") && type.getAmmoType() == AmmoType.AmmoTypeEnum.ARROW_IV
+              && set.contains(AmmoType.Munitions.M_FASCAM)) return 25;
         AmmoType.Munitions[] known = { AmmoType.Munitions.M_ARMOR_PIERCING, AmmoType.Munitions.M_CASELESS, AmmoType.Munitions.M_FLAK,
               AmmoType.Munitions.M_PRECISION, AmmoType.Munitions.M_CLUSTER, AmmoType.Munitions.M_AX_HEAD, AmmoType.Munitions.M_INFERNO,
               AmmoType.Munitions.M_SEMIGUIDED, AmmoType.Munitions.M_THUNDER, null, null, AmmoType.Munitions.M_EXTENDED_RANGE,
@@ -377,6 +406,15 @@ public final class X6 {
         r.add("shield_raised", raised);
         var hex = m.getPosition() == null ? null : g.getBoard(m).getHex(m.getPosition());
         if (Wire6.structuresOn()) r.add("wind_psr", g.getPlanetaryConditions().getWindPilotPenalty(m));
+        if (KitCapabilities.stability() && m instanceof Mek) {
+            // This loss is separate from the piloting penalty. MegaMek applies it after heat.
+            var sky = g.getPlanetaryConditions();
+            int loss = Math.max(0, -sky.getMovementMods(m));
+            if (loss > 0 && sky.getWind().isTornadoF1ToF3() && sky.getWeather().isClear()
+                  && m.getCrew().getOptions().stringOption(megamek.common.options.OptionsConstants.MISC_ENV_SPECIALIST)
+                        .equals(megamek.common.units.Crew.ENVIRONMENT_SPECIALIST_WIND)) loss--;
+            if (loss != 0) r.add("wind_mp", loss);
+        }
         if (hex != null && m.isDeployed() && Wire6.structuresOn()) {  // a unit still to walk on may have a place in name
             int up = m.getElevation();
             if (hex.containsTerrain(Terrains.BUILDING) && !hex.containsTerrain(Terrains.BRIDGE)) {
@@ -408,6 +446,8 @@ public final class X6 {
         for (WeaponMounted w : m.getWeaponList()) {
             int[] at = place(m, w);
             if (at == null || pointDefence(w) != 0 || w.getType().hasAnyFlag(WeaponType.F_B_POD, WeaponType.F_VGL)) continue;
+            if ((w.getType().hasFlag(WeaponType.F_C3M) || w.getType().hasFlag(WeaponType.F_C3MBS))
+                  && c3(g)) continue;
             String p = "w@" + at[0] + "." + at[1] + ".";
             r.add(p + "jammed", w.isJammed() ? 1 : 0);
             if (w.isOneShot() && w.getLinkedAmmo() != null)

@@ -491,6 +491,71 @@ mod tests {
         }
     }
     #[test]
+    fn superheavy_passage_is_separate_from_ending_in_the_hex() {
+        use crate::movement::{prepare_occupancy, MoveScratch};
+        let b = Board::new_flat(7, 7);
+        let mut scratch = MoveScratch::new(49);
+        for (moving, resident, enemy, barred) in [
+            (55, 55, false, false), (55, 135, false, true), (135, 55, false, true),
+            (55, 135, true, true), (135, 135, true, true),
+        ] {
+            let mut a = tripod();
+            a.tonnage = moving;
+            let mut t = tripod();
+            t.id = 2;
+            t.team = if enemy { 0 } else { a.team };
+            t.tonnage = resident;
+            t.shutdown = true;
+            t.pos = a.pos.neighbor(0);
+            let h = b.index(t.pos);
+            prepare_occupancy(&b, &[a, t], 0, &mut scratch);
+            assert!(scratch.occupied_any[h]);
+            assert_eq!(scratch.occupied_enemy[h], barred);
+        }
+    }
+    #[test]
+    fn passage_uses_one_level_per_resident() {
+        use crate::bld6::{BRIDGE, DECK, HEAVY, INSIDE, ROOF, UNDER};
+        use crate::movement::{prepare_occupancy, MoveScratch};
+        use crate::x6::Bld;
+        let mut a = tripod();
+        let at = a.pos.neighbor(0);
+        let mut b = Board::new_flat(7,7);
+        let mut scratch = MoveScratch::new(49);
+        let k = b.index(at);
+        for (kind,levels,upper,lower,overlap) in [
+            (BRIDGE,2,DECK,UNDER,false), (BRIDGE,3,DECK,UNDER,false),
+            (0,2,ROOF,INSIDE,true), (0,3,ROOF,INSIDE,false),
+        ] {
+            *b.bld_mut(at) = Bld { class: HEAVY, kind, levels, deck: levels, ..Default::default() };
+            let mut above = tripod();
+            above.id = 2;
+            above.pos = at;
+            above.x6_mut().stand = upper;
+            above.shutdown = true;
+            above.team = 0;
+            let mut below = above;
+            below.id = 3;
+            below.tonnage = 55;
+            below.x6_mut().stand = lower;
+            for residents in [[a,above,below],[a,below,above]] {
+                prepare_occupancy(&b,&residents,0,&mut scratch);
+                assert!(scratch.upper_enemy[k] && scratch.occupied_any[k]);
+                assert_eq!(scratch.occupied_enemy[k],overlap);
+            }
+            above.team = a.team;
+            above.tonnage = 55;
+            prepare_occupancy(&b,&[a,above],0,&mut scratch);
+            assert_eq!(scratch.occupied_any[k],overlap);
+            assert_eq!(scratch.occupied_enemy[k],overlap);
+            a.tonnage = 55;
+            prepare_occupancy(&b,&[a,above],0,&mut scratch);
+            assert!(!scratch.occupied_enemy[k]);
+            a.tonnage = 135;
+        }
+    }
+
+    #[test]
     fn turns_and_costs() {
         use crate::movement::*;
         let mut b = Board::new_flat(7, 7);

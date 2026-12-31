@@ -47,7 +47,7 @@ pub(super) fn offers(
             .max_by(|&(a, i), &(b, j)| a.total_cmp(&b).then_with(|| score[i].total_cmp(&score[j])))
     };
     if plan.brawl {
-        let damage = std::array::from_fn::<_, 12, _>(|d| reach_damage(me, d.max(1) as i32, 0));
+        let damage = std::array::from_fn::<_, 12, _>(|d| reach_damage(me, d.max(1) as i32, 0, Default::default()));
         let kick = if me.effective_walk_mp() > 0 {
             me.tonnage / 5
         } else {

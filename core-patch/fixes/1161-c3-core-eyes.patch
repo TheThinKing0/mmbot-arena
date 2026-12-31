@@ -1,0 +1,170 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1749,10 +1749,13 @@ public class Compute {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target in dead zone");
+         }
+ 
+-        // find any c3 spotters that could help
+-        Entity c3spotter = ComputeC3Spotter.findC3Spotter(game, attackingEntity, target, allECMInfo);
+-        // Check for C3 spotters under ECM
+-        Entity c3spotterWithECM = ComputeC3Spotter.findC3SpotterUnderECM(game, attackingEntity, target, allECMInfo);
++        boolean coreC3 = attackingEntity instanceof Mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++              && (attackingEntity.hasC3() || attackingEntity.hasC3i());
++        var eyes = coreC3 ? ComputeC3Spotter.coreEyes(game, (Mek) attackingEntity, target, isIndirect, allECMInfo) : null;
++        Entity c3spotter = coreC3 ? eyes.clear()
++              : ComputeC3Spotter.findC3Spotter(game, attackingEntity, target, allECMInfo);
++        Entity c3spotterWithECM = coreC3 ? eyes.degraded()
++              : ComputeC3Spotter.findC3SpotterUnderECM(game, attackingEntity, target, allECMInfo);
+ 
+         if (isIndirect) {
+             c3spotter = attackingEntity; // no c3 when using indirect fire
+@@ -1784,6 +1787,9 @@ public class Compute {
+         // determine which range we're using
+         boolean usingC3 = false;
+ 
++        if (coreC3 && ComputeC3Spotter.preferClear(range, c3range, c3ecmRange)) {
++            c3ecmRange = range;
++        }
+         int usingRange = Game.rulesManager.getRulesC3().getC3RangeToUse(range, c3range, c3ecmRange);
+         if (usingRange != RangeType.RANGE_OUT) {
+             usingC3 = true;
+@@ -1848,7 +1854,7 @@ public class Compute {
+             // report c3 adjustment
+             int rangeModifier = 0;
+             Game.rulesManager.getRulesC3().getC3RangeModifier(mods, range, usingRange, c3ecmRange, c3range,
+-                  c3spotterWithECM.getC3ecmAffected(), attackingEntity);
++                  coreC3 || c3spotterWithECM.getC3ecmAffected(), attackingEntity);
+         }
+ 
+         // Variable Range Targeting quirk modifier (BMM pg. 86)
+@@ -1896,9 +1902,9 @@ public class Compute {
+ 
+         // add any target stealth modifier
+         if (target instanceof Entity entity) {
+-            TargetRoll tmpTR = entity.getStealthModifier(usingRange, attackingEntity);
++            TargetRoll tmpTR = entity.getStealthModifier(coreC3 && usingC3 ? range : usingRange, attackingEntity);
+             if ((tmpTR != null) && (tmpTR.getValue() != 0)) {
+-                mods.append(entity.getStealthModifier(usingRange, attackingEntity));
++                mods.append(entity.getStealthModifier(coreC3 && usingC3 ? range : usingRange, attackingEntity));
+             }
+         }
+ 
+--- a/megamek/src/megamek/common/compute/ComputeC3Spotter.java
++++ b/megamek/src/megamek/common/compute/ComputeC3Spotter.java
+@@ -325,6 +325,78 @@ public class ComputeC3Spotter {
+         return false;
+     }
+ 
++    // Core pp.198-200. Keep both distances until the weapon's brackets are known.
++    // Never write a per-attack ECM result to a shared spotter Entity.
++    record CoreEyes(Entity clear, Entity degraded) {}
++
++    static CoreEyes coreEyes(Game game, Mek shooter, Targetable target, boolean indirect,
++          @Nullable List<ECMInfo> supplied) {
++        CoreEyes none = new CoreEyes(shooter, shooter);
++        if (indirect || !attackerCanUseC3(shooter, game) || !connected(game, shooter)) {
++            return none;
++        }
++        List<ECMInfo> fields = supplied == null ? ComputeECM.computeAllEntitiesECMInfo(game.getEntitiesVector()) : supplied;
++        boolean jammed = degraded(game, shooter, fields);
++        int clear = Compute.effectiveDistance(game, shooter, target, false);
++        int degraded = clear;
++        Entity near = shooter;
++        Entity under = shooter;
++        for (SpotterInfo info : collectSpotters(game, shooter, target)) {
++            if (!(info.spotter() instanceof Mek eye) || !connected(game, eye)
++                  || LosEffects.calculateLOS(game, eye, target).isBlocked()) {
++                continue;
++            }
++            if (jammed || degraded(game, eye, fields)) {
++                if (info.rangeToTarget() < degraded) {
++                    degraded = info.rangeToTarget();
++                    under = eye;
++                }
++            } else if (info.rangeToTarget() < clear) {
++                clear = info.rangeToTarget();
++                near = eye;
++            }
++        }
++        return new CoreEyes(near, under);
++    }
++
++    private static boolean connected(Game game, Mek node) {
++        if (node.hasC3i()) {
++            return true;
++        }
++        for (int depth = 0; depth <= 2; depth++) {
++            int id = node.designatedC3Master();
++            if (id == Entity.NONE || id == node.getId()) {
++                return node.hasC3M() || node.hasC3MM();
++            }
++            if (!(game.getEntity(id) instanceof Mek parent) || !parent.isDeployed() || parent.isOffBoard()
++                  || parent.isDestroyed() || parent.isShutDown() || parent.c3StealthCut()
++                  || EquipmentActivation.isC3SwitchedOff(parent) || !(parent.hasC3M() || parent.hasC3MM())) {
++                return false;
++            }
++            node = parent;
++        }
++        return false;
++    }
++
++    private static boolean degraded(Game game, Mek node, List<ECMInfo> fields) {
++        if (jammedAt(node, fields)) {
++            return true;
++        }
++        int id = node.designatedC3Master();
++        return !node.hasC3i() && id != Entity.NONE && id != node.getId()
++              && game.getEntity(id) instanceof Mek parent && jammedAt(parent, fields);
++    }
++
++    static boolean jammedAt(Mek node, List<ECMInfo> fields) {
++        ECMInfo field = ComputeECM.getECMEffects(node, node.getPosition(), node.getPosition(), true, fields);
++        return field != null && (field.isAngelECM() || (!node.hasBoostedC3() && field.isECM()));
++    }
++
++    static boolean preferClear(int actual, int clear, int degraded) {
++        // Long to clear medium ties long to degraded short. Prefer the clear member.
++        return clear < actual && 2 * (actual - clear) >= actual - degraded;
++    }
++
+     private record SpotterInfo(Entity spotter, int rangeToTarget) {}
+ 
+     private ComputeC3Spotter() {}
+--- a/megamek/unittests/megamek/common/compute/ComputeC3SpotterTest.java
++++ b/megamek/unittests/megamek/common/compute/ComputeC3SpotterTest.java
+@@ -97,6 +97,35 @@ class ComputeC3SpotterTest {
+         org.junit.jupiter.api.Assertions.assertTrue(mek.c3StealthCut());
+     }
+ 
++    @Test
++    void coreUsesAClearMemberOnATieAndNeitherForIndirectFire() {
++        org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.preferClear(3, 2, 1));
++        org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.preferClear(3, 1, 1));
++        org.junit.jupiter.api.Assertions.assertFalse(ComputeC3Spotter.preferClear(3, 3, 1));
++        Mek shooter = mock(Mek.class);
++        var eyes = ComputeC3Spotter.coreEyes(mockGame, shooter, mock(Targetable.class), true, List.of());
++        assertSame(shooter, eyes.clear());
++        assertSame(shooter, eyes.degraded());
++    }
++
++    @Test
++    void coreEcmAtTheEndpointUsesThatComputersBoosting() {
++        Mek mek = mock(Mek.class);
++        Coords pos = new Coords(4, 6);
++        when(mek.getPosition()).thenReturn(pos);
++        ECMInfo field = mock(ECMInfo.class);
++        when(field.isECM()).thenReturn(true);
++        List<ECMInfo> fields = List.of(field);
++        try (var ecm = mockStatic(ComputeECM.class)) {
++            ecm.when(() -> ComputeECM.getECMEffects(mek, pos, pos, true, fields)).thenReturn(field);
++            org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.jammedAt(mek, fields));
++            when(mek.hasBoostedC3()).thenReturn(true);
++            org.junit.jupiter.api.Assertions.assertFalse(ComputeC3Spotter.jammedAt(mek, fields));
++            when(field.isAngelECM()).thenReturn(true);
++            org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.jammedAt(mek, fields));
++        }
++    }
++
+     @BeforeAll
+     static void beforeAll() {
+         EquipmentType.initializeTypes();

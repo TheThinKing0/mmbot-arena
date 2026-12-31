@@ -332,7 +332,14 @@ public abstract class PathRanker implements IPathRanker {
             BigDecimal count = BigDecimal.ZERO;
             BigDecimal interval = new BigDecimal(5);
             boolean pathsHaveExpectedDamage = false;
+
+            long rankUntil = owner instanceof PrincessFixed fixed && KitCapabilities.stability()
+                  ? fixed.requestDeadline() - java.util.concurrent.TimeUnit.SECONDS.toNanos(4) : Long.MAX_VALUE;
+            int stride = PrincessFixed.pathStride(game, validPaths.size());
+            int index = 0;
             for (MovePath path : validPaths) {
+                if (!returnPaths.isEmpty() && System.nanoTime() >= rankUntil) break;
+                if (index++ % stride != 0 && !returnPaths.isEmpty()) continue;
                 try {
                     count = count.add(BigDecimal.ONE);
 
@@ -362,7 +369,7 @@ public abstract class PathRanker implements IPathRanker {
             // if we're trying to fight, but aren't going to be doing any damage no matter
             // how we move
             // then let's try to get closer
-            if (noDamageButCanDoDamage
+            if (noDamageButCanDoDamage && System.nanoTime() < rankUntil
                   && (behaviorTracker.getBehaviorType(mover, getOwner()) == BehaviorType.Engaged)) {
                 behaviorTracker.overrideBehaviorType(mover, BehaviorType.MoveToContact);
                 return rankPaths(getOwner().getMovePathsAndSetNecessaryTargets(mover, true),
@@ -464,7 +471,14 @@ public abstract class PathRanker implements IPathRanker {
         boolean needToUnjamRAC = mover.canUnjamRAC();
         int walkMP = mover.getWalkMP();
 
+
+        long checkUntil = owner instanceof PrincessFixed fixed && KitCapabilities.stability()
+              ? fixed.requestDeadline() - java.util.concurrent.TimeUnit.SECONDS.toNanos(10) : Long.MAX_VALUE;
+        int stride = owner instanceof PrincessFixed ? PrincessFixed.pathStride(game, startingPathList.size()) : 1;
+        int index = 0;
         for (MovePath path : startingPathList) {
+            if (!returnPaths.isEmpty() && System.nanoTime() >= checkUntil) break;
+            if (index++ % stride != 0 && !returnPaths.isEmpty()) continue;
             // just in case
             if ((path == null) || !path.isMoveLegal()) {
                 continue;

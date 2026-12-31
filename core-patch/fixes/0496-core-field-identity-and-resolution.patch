@@ -1,0 +1,574 @@
+--- a/megamek/src/megamek/client/Client.java
++++ b/megamek/src/megamek/client/Client.java
+@@ -841,6 +841,10 @@
+         Minefield minefield = packet.getMinefield(0);
+ 
+         if (minefield != null) {
++            if (megamek.common.rules.core.CoreMines.enabled() && minefield.coreId() != 0) {
++                if (!getLocalPlayer().containsMinefield(minefield)) getLocalPlayer().addMinefield(minefield);
++                if (game.getMinefields(minefield.getCoords()).contains(minefield)) return;
++            }
+             game.addMinefield(minefield);
+         }
+     }
+@@ -849,6 +853,7 @@
+         Minefield minefield = packet.getMinefield(0);
+ 
+         if (minefield != null) {
++            if (megamek.common.rules.core.CoreMines.enabled() && minefield.coreId() != 0) getLocalPlayer().removeMinefield(minefield);
+             game.removeMinefield(minefield);
+         }
+     }
+@@ -858,6 +863,10 @@
+         Vector<Minefield> newMines = new Vector<>();
+         for (Minefield mf : packet.getMinefieldVector(0)) {
+             if (getLocalPlayer().containsMinefield(mf)) {
++                if (megamek.common.rules.core.CoreMines.enabled() && mf.coreId() != 0) {
++                    getLocalPlayer().removeMinefield(mf);
++                    getLocalPlayer().addMinefield(mf);
++                }
+                 newMines.add(mf);
+             }
+         }
+--- a/megamek/src/megamek/client/ui/dialogs/phaseDisplay/MineDensityDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/phaseDisplay/MineDensityDialog.java
+@@ -62,13 +62,17 @@
+     //private JFrame frame;
+ 
+     public MineDensityDialog(JFrame frame) {
++        this(frame, 30, 5);
++    }
++
++    public MineDensityDialog(JFrame frame, int maximum, int step) {
+         super(frame, Messages.getString("MineDensityDialog.title"), true);
+         super.setResizable(false);
+         //frame = frame;
+         butOk.addActionListener(this);
+ 
+         choDensity.removeAllItems();
+-        for (int i = 30; i >= 5; i = i - 5) {
++        for (int i = maximum; i >= step; i -= step) {
+             choDensity.addItem(Integer.toString(i));
+         }
+         choDensity.setSelectedIndex(0);
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/DeployMinefieldDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/DeployMinefieldDisplay.java
+@@ -377,11 +377,17 @@
+         } else if (deployingFortifications()) {
+             deployFortification(game, event.getBoardLocation(), coords);
+         } else {
++            boolean coreField = deployingConventionalMinefields() && megamek.common.rules.core.CoreMines.enabled();
++            int remaining = 30;
+             // first check that there is not already a mine of this type
+             // deployed
+             Enumeration<?> mfs = game.getMinefields(coords).elements();
+             while (mfs.hasMoreElements()) {
+                 Minefield mf = (Minefield) mfs.nextElement();
++                if (coreField && mf.getType() == Minefield.TYPE_CONVENTIONAL) {
++                    if (mf.getPlayerId() == p.getId()) remaining -= mf.getDensity();
++                    if (remaining >= 10) continue;
++                }
+                 if (currentCommand == DeployMinefieldCommand.getActualCommands()[mf.getType()]) {
+                     clientgui.addToast(ToastLevel.ERROR,
+                           Messages.getString("DeployMinefieldDisplay.DuplicateMinefield"));
+@@ -390,7 +396,7 @@
+             }
+ 
+             Minefield mf = null;
+-            if (sea && !(deployingConventionalMinefields() || deployingInfernoMinefields())) {
++            if (sea && (coreField || !(deployingConventionalMinefields() || deployingInfernoMinefields()))) {
+                 clientgui.addToast(ToastLevel.ERROR,
+                       Messages.getString("DeployMinefieldDisplay.WaterPlacement"));
+                 return;
+@@ -407,7 +413,8 @@
+                         return;
+                     }
+                 }
+-                MineDensityDialog mfd = new MineDensityDialog(clientgui.getFrame());
++                MineDensityDialog mfd = coreField ? new MineDensityDialog(clientgui.getFrame(), remaining, 10)
++                      : new MineDensityDialog(clientgui.getFrame());
+                 runWithSuspendedTooltips(() -> mfd.setVisible(true));
+ 
+                 if (mfd.getDensity() > 0) {
+--- a/megamek/src/megamek/common/equipment/AmmoType.java
++++ b/megamek/src/megamek/common/equipment/AmmoType.java
+@@ -16441,6 +16441,13 @@
+     }
+ 
+     public static boolean canDeliverMinefield(AmmoType at) {
++        if (at != null && megamek.common.rules.core.CoreMines.enabled() && at.getMunitionType().contains(Munitions.M_THUNDER)) {
++            return switch (at.getAmmoType()) {
++                case LRM, LRM_IMP, NLRM -> megamek.common.rules.core.CoreMines.thunder(at.getRackSize()) != 0;
++                case TBOLT_10, TBOLT_15, TBOLT_20 -> true;
++                default -> false;
++            };
++        }
+         return (at != null) &&
+               ((at.getAmmoType() == AmmoTypeEnum.LRM) ||
+                     (at.getAmmoType() == AmmoTypeEnum.LRM_IMP) ||
+--- a/megamek/src/megamek/common/equipment/Minefield.java
++++ b/megamek/src/megamek/common/equipment/Minefield.java
+@@ -97,6 +97,19 @@
+     private boolean detonated = false;
+     // Core p.156. Remaining groups and attack number are independent.
+     private int coreTarget;
++    private long coreId;
++    private boolean corePublic;
++
++    public long coreId() { return coreId; }
++    public boolean corePublic() { return corePublic; }
++    public void announceCore() { corePublic = true; }
++
++    // Keep identities across packets and copies. Density is mutable and never part of identity.
++    public void identifyCore() {
++        if (coreId == 0 && type == TYPE_CONVENTIONAL) {
++            coreId = java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
++        }
++    }
+     private boolean weaponDelivered = true;
+ 
+     private Minefield() {
+@@ -121,6 +134,7 @@
+         Minefield mf = new Minefield();
+ 
+         mf.type = type;
++        if (megamek.common.rules.core.CoreMines.enabled()) mf.identifyCore();
+         mf.density = density;
+         mf.coords = coords;
+         mf.playerId = playerId;
+@@ -162,6 +176,8 @@
+         mf.coords = coords;
+         mf.density = density;
+         mf.coreTarget = coreTarget;
++        mf.coreId = coreId;
++        mf.corePublic = corePublic;
+         mf.oneUse = oneUse;
+         mf.type = type;
+         mf.sea = sea;
+@@ -180,13 +196,14 @@
+             return false;
+         }
+         final Minefield other = (Minefield) obj;
++        if (coreId != 0 || other.coreId != 0) return coreId == other.coreId && playerId == other.playerId;
+         return (playerId == other.playerId) && Objects.equals(coords, other.coords) &&
+               (type == other.type);
+     }
+ 
+     @Override
+     public int hashCode() {
+-        return Objects.hash(playerId, coords, type);
++        return coreId == 0 ? Objects.hash(playerId, coords, type) : Objects.hash(playerId, coreId);
+     }
+ 
+     public void setDensity(int density) {
+@@ -208,6 +225,10 @@
+     }
+ 
+     public void reinforceCore(int incoming, int room) {
++        if (coreTrigger() == 7) {
++            if (density == 25 && room >= 5) setDensity(30);
++            return;
++        }
+         if (room > 0) {
+             coreTarget = Math.max(7, coreTrigger() - incoming / 10);
+             setDensity(density + Math.min(room, incoming));
+--- a/megamek/src/megamek/common/rules/core/CoreMines.java
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -33,6 +33,14 @@
+ package megamek.common.rules.core;
+ 
+ import megamek.common.game.Game;
++import megamek.common.board.Coords;
++import megamek.common.equipment.Minefield;
++import megamek.common.equipment.MiscType;
++import megamek.common.Report;
++import megamek.server.totalWarfare.TWGameManager;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Vector;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ 
+@@ -42,7 +50,7 @@
+     }
+ 
+     public static boolean applies(Entity unit) {
+-        return Game.rulesManager instanceof CoreRulesManager && unit instanceof Mek;
++        return enabled() && unit instanceof Mek;
+     }
+ 
+     public static boolean detects(int distance, int range) {
+@@ -60,4 +68,87 @@
+             default -> 0;
+         };
+     }
++
++    public static boolean enabled() {
++        return Boolean.getBoolean("queen.mines") && Game.rulesManager instanceof CoreRulesManager;
++    }
++
++    // Only the legacy fall-in-place call specifies 12 instead of the entry sentinel.
++    public static boolean attackOnEntry(Minefield field, int requested) {
++        return field.getType() != Minefield.TYPE_CONVENTIONAL || requested != 12;
++    }
++
++    public static Vector<Report> damage(TWGameManager manager, Entity entity, megamek.common.HitData hit, int points) {
++        hit.makeMineDamage();
++        return manager.damageEntity(entity, hit, points, false, megamek.common.weapons.DamageType.NONE, false, true);
++    }
++
++    public static boolean placement(int current, int density, boolean water) {
++        return !water && (density == 10 || density == 20 || density == 30) && current + density <= 30;
++    }
++
++    public static boolean detects(Entity unit, Coords at) {
++        // Preplaced fields are indexed by coordinates on the primary board only.
++        if (unit.getBoardId() != megamek.common.game.IGame.DEFAULT_BOARD_ID
++              || unit.getGame() == null || unit.getPosition() == null || at == null
++              || !detects(unit.getPosition().distance(at), unit.getBAPRange())) {
++            return false;
++        }
++        var board = unit.getGame().getBoard(unit);
++        var hex = board == null ? null : board.getHex(at);
++        if (hex == null) {
++            return false;
++        }
++        for (var chip : unit.getMisc()) {
++            if (!chip.getType().hasFlag(MiscType.F_BAP) || chip.isInoperable() || chip.isModeTurnedOff()) continue;
++            boolean wet = unit.getLocationStatus(chip.getLocation()) == megamek.common.interfaces.ILocationExposureStatus.WET;
++            if (wet != (hex.depth() > 0)) continue;
++            boolean bloodhound = chip.getType().hasFlag(MiscType.F_BLOODHOUND);
++            if (!jammed(unit, unit.getPosition(), bloodhound) && !jammed(unit, at, bloodhound)) return true;
++        }
++        return false;
++    }
++
++    private static boolean jammed(Entity unit, Coords at, boolean bloodhound) {
++        return bloodhound ? megamek.common.compute.ComputeECM.isAffectedByAngelECM(unit, at, at)
++              : megamek.common.compute.ComputeECM.isAffectedByECM(unit, at, at);
++    }
++
++    // The same arc boundary and per-controller rolls as the cannon series.
++    public static Coords limitScatter(Coords aim, Coords end, Coords origin, int facing, int arc) {
++        int distance = aim.distance(end);
++        if (distance == 0) {
++            return aim;
++        }
++        int direction = aim.direction(end);
++        Coords last = aim;
++        for (int step = 0; step < distance; step++) {
++            Coords next = last.translated(direction);
++            if (origin.equals(next) || !megamek.common.compute.ComputeArc.isInArc(origin, facing, next, arc)) {
++                break;
++            }
++            last = next;
++        }
++        return last;
++    }
++
++    public static void clearCoreImpact(Coords pos, Entity attacker, Vector<Report> reports,
++          Game game, TWGameManager manager) {
++        var fields = new ArrayList<>(game.getMinefields(pos));
++        if (clearForAnyController(fields, field -> manager.clearMinefield(field, attacker, 5, reports))) {
++            fields.forEach(manager::removeMinefield);
++        }
++    }
++
++    static boolean clearForAnyController(List<Minefield> fields, java.util.function.Predicate<Minefield> roll) {
++        var owners = new java.util.HashSet<Integer>();
++        boolean cleared = false;
++        for (Minefield field : fields) {
++            if (owners.add(field.getPlayerId())) {
++                cleared |= roll.test(field);
++            }
++        }
++        return cleared;
++    }
++
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
++++ b/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
+@@ -135,8 +135,10 @@
+                 field = Minefield.createMinefield(coords, playerId, Minefield.TYPE_CONVENTIONAL, Math.min(30, damage));
+             } else {
+                 field = own.get(0);
+-                gameManager.removeMinefield(field);
+                 field.reinforceCore(damage, room);
++                gameManager.checkForRevealMinefield(field, game.getEntity(entityId));
++                gameManager.sendChangedMines(coords);
++                return;
+             }
+             game.addMinefield(field);
+             gameManager.checkForRevealMinefield(field, game.getEntity(entityId));
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2164,7 +2164,7 @@
+                 var mined = getGame().getMinedCoords();
+                 while (mined.hasMoreElements()) {
+                     Coords at = mined.nextElement();
+-                    if (megamek.common.rules.core.CoreMines.detects(entity.getPosition().distance(at), entity.getBAPRange())) {
++                    if (megamek.common.rules.core.CoreMines.detects(entity, at)) {
+                         for (Minefield field : getGame().getMinefields(at)) {
+                             if (field.getType() == Minefield.TYPE_CONVENTIONAL) {
+                                 gameManager.revealMinefield(entity.getOwner(), field);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -8475,8 +8475,12 @@
+         Mounted<?> minesweeper = getActiveMinesweeper(entity);
+ 
+         Vector<Minefield> fieldsToRemove = new Vector<>();
++        // A fall in place is not a second entry (Core p.156).
++        int requested = target;
+         // loop through mines in this hex
+         for (Minefield mf : game.getMinefields(c)) {
++            if (megamek.common.rules.core.CoreMines.applies(entity)
++                  && !megamek.common.rules.core.CoreMines.attackOnEntry(mf, requested)) continue;
+             // VibraBombs and EMP mines are handled differently (proximity-based detection)
+             if ((mf.getType() == Minefield.TYPE_VIBRABOMB) || (mf.getType() == Minefield.TYPE_EMP) ||
+                   (mf.getType() == Minefield.TYPE_TRIPWIRE) || (mf.getType() == Minefield.TYPE_PITFALL)) {
+@@ -8561,6 +8565,7 @@
+ 
+                         // Damage is dealt to the location of minesweeper
+                         HitData hit = new HitData(minesweeper.getLocation());
++                        if (megamek.common.rules.core.CoreMines.applies(entity)) hit.makeMineDamage();
+                         Vector<Report> damageReports = damageEntity(entity, hit, damage);
+                         for (Report r1 : damageReports) {
+                             r1.indent(1);
+@@ -8592,7 +8597,9 @@
+                   && mf.getType() == Minefield.TYPE_CONVENTIONAL;
+             if (coreField) {
+                 target = mf.coreTrigger();
++                mf.announceCore();
+                 revealMinefield(mf);
++                sendChangedMines(c);
+             } else if (target == -1) {
+                 target = mf.getTrigger();
+ 
+@@ -8676,7 +8683,9 @@
+                         hit = new HitData(minesweeper.getLocation());
+                     }
+                     hit.makeMineDamage();
+-                    vMineReport.addAll(damageEntity(entity, hit, cur_damage));
++                    vMineReport.addAll(coreField
++                          ? megamek.common.rules.core.CoreMines.damage(this, entity, hit, cur_damage)
++                          : damageEntity(entity, hit, cur_damage));
+                 }
+ 
+                 if (entity instanceof Tank) {
+@@ -8934,6 +8943,7 @@
+ 
+                         // Damage is dealt to the location of minesweeper
+                         HitData hit = new HitData(minesweeper.getLocation());
++                        if (megamek.common.rules.core.CoreMines.applies(entity)) hit.makeMineDamage();
+                         Vector<Report> damageReports = damageEntity(entity, hit, damage);
+                         for (Report r1 : damageReports) {
+                             r1.indent(1);
+@@ -9135,6 +9145,13 @@
+     private void removeMinefield(Player player, Minefield mf) {
+         if (player.containsMinefield(mf)) {
+             player.removeMinefield(mf);
+-            send(player.getId(), new Packet(PacketCommand.REMOVE_MINEFIELD, mf));
++            // Older peers match by player, type and hex. A delta can remove the wrong selection.
++            if (megamek.common.rules.core.CoreMines.enabled() && player.getMinefields().stream()
++                  .anyMatch(other -> other.getPlayerId() == mf.getPlayerId() && other.getType() == mf.getType()
++                        && other.getCoords().equals(mf.getCoords()))) {
++                sendKnownMinefields(player);
++            } else {
++                send(player.getId(), new Packet(PacketCommand.REMOVE_MINEFIELD, mf));
++            }
+         }
+     }
+@@ -11278,7 +11295,22 @@
+             return;
+         }
+         datasetLogger.append(game, true);
+-        // looks like mostly everything's okay
++        if (megamek.common.rules.core.CoreMines.enabled()) {
++            var used = new java.util.HashMap<Coords, Integer>();
++            var ids = new java.util.HashSet<Long>();
++            for (Minefield field : minefields) {
++                if (field.getType() != Minefield.TYPE_CONVENTIONAL) continue;
++                var at = field.getCoords();
++                if (field.getPlayerId() != connectionId || at == null || !game.getBoard().contains(at)) return;
++                int prior = used.computeIfAbsent(at, c -> game.getMinefields(c).stream()
++                      .filter(f -> f.getPlayerId() == connectionId && f.getType() == Minefield.TYPE_CONVENTIONAL)
++                      .mapToInt(Minefield::getDensity).sum());
++                field.identifyCore();
++                if (!ids.add(field.coreId()) || !megamek.common.rules.core.CoreMines.placement(prior,
++                      field.getDensity(), game.getBoard().getHex(at).containsTerrain(Terrains.WATER))) return;
++                used.put(at, prior + field.getDensity());
++            }
++        }
+         processDeployMinefields(minefields);
+         endCurrentTurn(null);
+     }
+@@ -27245,6 +27277,7 @@
+      */
+     Vector<Report> doEntityFall(Entity entity, Coords fallPos, int fallHeight, int facing,
+           PilotingRollData roll, boolean intoBasement, boolean fromCliff) {
++        boolean changedHex = !fallPos.equals(entity.getPosition());
+         entity.setFallen(true);
+ 
+         Vector<Report> vPhaseReport = new Vector<>();
+@@ -27651,7 +27684,8 @@
+         game.resetPSRs(entity);
+ 
+         // if there is a minefield in this hex, then the mek may set it off
+-        if (game.containsMinefield(fallPos) && enterMinefield(entity, fallPos, newElevation, true, vPhaseReport, 12)) {
++        if (game.containsMinefield(fallPos) && enterMinefield(entity, fallPos, newElevation, true, vPhaseReport,
++              changedHex && megamek.common.rules.core.CoreMines.applies(entity) ? -1 : 12)) {
+             resetMines();
+         }
+         // if we have to, check if the building/bridge we fell on collapses -
+@@ -31193,7 +31227,30 @@
+      * Sends notification to clients that the specified hex has changed.
+      */
+     public void sendChangedMines(Coords coords) {
++        if (megamek.common.rules.core.CoreMines.enabled()) {
++            for (Player player : game.getPlayersList()) {
++                if (game.getMinefields(coords).stream().anyMatch(player::containsMinefield)) {
++                    sendKnownMinefields(player);
++                }
++            }
++            return;
++        }
+         send(createMineChangePacket(coords));
++    }
++
++    // A legacy peer clears its local observation list on full sync, then ignores density deltas.
++    // Refresh only this seat's known fields, using authoritative instances for current densities.
++    private void sendKnownMinefields(Player player) {
++        var known = new Vector<Minefield>();
++        var mined = game.getMinedCoords();
++        while (mined.hasMoreElements()) {
++            for (Minefield field : game.getMinefields(mined.nextElement())) {
++                if (player.containsMinefield(field)) {
++                    known.add(field);
++                }
++            }
++        }
++        send(player.getId(), new Packet(PacketCommand.SENDING_MINEFIELDS, known));
+     }
+ 
+     public void sendVisibilityIndicator(Entity e) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/rules/core/CoreMineRegressionTest.java
+@@ -0,0 +1,118 @@
++package megamek.common.rules.core;
++
++import java.util.List;
++import java.util.concurrent.atomic.AtomicInteger;
++import megamek.common.board.Coords;
++import megamek.common.equipment.Minefield;
++import org.junit.jupiter.api.Test;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.Mockito.*;
++import megamek.common.equipment.AmmoType;
++import megamek.common.game.Game;
++
++class CoreMineRegressionTest {
++    private Minefield field(int player, int density) {
++        var f = Minefield.createMinefield(new Coords(5, 5), player, Minefield.TYPE_CONVENTIONAL, density);
++        f.identifyCore();
++        return f;
++    }
++
++    @Test
++    void sameOwnerSameTypeSeparateSelections() {
++        var first = field(11, 10);
++        var second = field(11, 10);
++        var copy = (Minefield) second.clone();
++        assertNotEquals(first, second);
++        assertEquals(second, copy);
++        copy.spendCoreGroup();
++        assertEquals(9, copy.coreTrigger());
++        assertEquals(second.hashCode(), copy.hashCode());
++        var fields = new java.util.ArrayList<>(List.of(first, second));
++        assertTrue(fields.remove(copy));
++        assertSame(first, fields.getFirst());
++    }
++
++    @Test
++    void heavyIsOnlyRestoredFromFiveGroups() {
++        for (int n = 1; n <= 6; n++) {
++            var f = field(1, 30);
++            for (int i = n; i < 6; i++) f.spendCoreGroup();
++            f.reinforceCore(10, 30 - f.getDensity());
++            assertEquals(7, f.coreTrigger());
++            assertEquals(n == 5 ? 30 : 5 * n, f.getDensity());
++        }
++    }
++
++    @Test
++    void eachControllerRollsEvenAfterSuccess() {
++        AtomicInteger rolls = new AtomicInteger();
++        assertTrue(CoreMines.clearForAnyController(List.of(field(1, 10), field(1, 20), field(2, 10)),
++              f -> rolls.getAndIncrement() == 0));
++        assertEquals(2, rolls.get());
++    }
++
++    @Test
++    void noWaterOrHalfStrengthOrOverCapacity() {
++        for (int d : new int[]{10, 20, 30}) {
++            assertTrue(CoreMines.placement(30 - d, d, false));
++            assertFalse(CoreMines.placement(30 - d, d, true));
++            assertFalse(CoreMines.placement(40 - d, d, false));
++            assertFalse(CoreMines.placement(0, d - 5, false));
++        }
++    }
++
++    @Test
++    void aFallInPlaceIsNotAnEntry() {
++        var heavy = field(1, 30);
++        assertFalse(CoreMines.attackOnEntry(heavy, 12));
++        assertTrue(CoreMines.attackOnEntry(heavy, -1));
++    }
++
++    @Test
++    void kickGroupUsesAreaDamageAndCannotBeShielded() {
++        var manager = mock(megamek.server.totalWarfare.TWGameManager.class);
++        var unit = mock(megamek.common.units.Mek.class);
++        var hit = new megamek.common.HitData(megamek.common.units.Mek.LOC_LEFT_LEG);
++        CoreMines.damage(manager, unit, hit, 5);
++        assertTrue(hit.isMineDamage());
++        verify(manager).damageEntity(unit, hit, 5, false, megamek.common.weapons.DamageType.NONE, false, true);
++    }
++
++    @Test
++    void enhancedLrmThunderIsAdmittedOnlyWithCoreSwitch() {
++        var prior = Game.rulesManager;
++        String value = System.getProperty("queen.mines");
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            var ammo = mock(AmmoType.class);
++            when(ammo.getAmmoType()).thenReturn(AmmoType.AmmoTypeEnum.NLRM);
++            when(ammo.getMunitionType()).thenReturn(java.util.EnumSet.of(AmmoType.Munitions.M_THUNDER));
++            when(ammo.getRackSize()).thenReturn(15);
++            System.setProperty("queen.mines", "false");
++            assertFalse(AmmoType.canDeliverMinefield(ammo));
++            System.setProperty("queen.mines", "true");
++            assertTrue(AmmoType.canDeliverMinefield(ammo));
++            when(ammo.getRackSize()).thenReturn(5);
++            assertFalse(AmmoType.canDeliverMinefield(ammo));
++        } finally {
++            Game.rulesManager = prior;
++            if (value == null) System.clearProperty("queen.mines");
++            else System.setProperty("queen.mines", value);
++        }
++    }
++
++    @Test void probesIgnoreCoordinatesOnOtherBoardsAndMissingHexes() {
++        var unit = mock(megamek.common.units.Mek.class);
++        var game = new Game();
++        game.setBoard(0, megamek.common.board.Board.createEmptyBoard(6, 4));
++        game.setBoard(1, megamek.common.board.Board.createEmptyBoard(4, 4));
++        when(unit.getGame()).thenReturn(game);
++        when(unit.getPosition()).thenReturn(new Coords(1, 1));
++        when(unit.getBAPRange()).thenReturn(4);
++        when(unit.getBoardId()).thenReturn(1);
++        assertFalse(CoreMines.detects(unit, new Coords(4, 1)));
++        assertFalse(CoreMines.detects(unit, new Coords(1, 1)));
++        when(unit.getBoardId()).thenReturn(0);
++        assertFalse(CoreMines.detects(unit, new Coords(-1, 1)));
++    }
++}

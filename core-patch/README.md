@@ -1,6 +1,6 @@
 # Core patch: changes to MegaMek's Core Rules
 
-The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 367 small changes. MMBot Arena
+The Core patch brings MegaMek closer to the 2026 Core Rulebook with errata v0.2, in 404 small changes. MMBot Arena
 contains all of them, and each is a separate patch file in `fixes/`. They apply under the rules system **Core Rules**.
 Total Warfare games play as before, except for the corrections that say "every rules system".
 
@@ -23,11 +23,11 @@ and `make-patched.sh` do this.
 - 0032: A prone Mek can declare a run and only stand up. MegaMek's movement controls do not offer this yet
   (pp. 44-45, 51, 63, 102)
 - 0033: Every rubble hex is ordinary rubble, for all units: +1 MP and a roll at +0 (p. 122)
-- 0034: A Mek may move through the hex of an immobile enemy Mek (p. 49)
+- 0034: A Mek may move through the hex of an immobile enemy Mek unless the enemy is superheavy (pp. 49, 240)
 - 0056: A Mek may jump into the hex it started in, for 1 MP (p. 50)
 - 0062: MASC and superchargers are engaged before the Mek moves, not partway after a fall (p. 204)
 - 0078: A failed MASC or supercharger roll leaves the normal Running MP. Its critical hits come at the end of the
-  movement and are lost if the game is saved before then (p. 204)
+  movement (p. 204)
 - 0088: A Mek walking onto the map may enter by a Depth 1 water hex (p. 224)
 - 0101: Ordinary ice costs no extra MP and needs no roll. It adds +1 to rolls made there for other reasons
   (pp. 48, 124, errata v0.2)
@@ -95,12 +95,18 @@ and `make-patched.sh` do this.
   (pp. 90, 238; new in 0.1.4)
 - 0456: A Mek rolls for its boosters before walking onto the map. If a roll fails, the player plots the run again
   from off the map (pp. 37, 49, 204, 224; new in 0.1.4)
-- 0206: A Mek may walk or jump onto the map through a hex that a friend or an immobile enemy Mek stands in
-  (pp. 48-50, 224; new in 0.2)
+- 0206: A Mek may walk or jump onto the map through a hex that a friend or an immobile enemy Mek stands in.
+  The restriction on walking past a superheavy Mek applies here too (pp. 48-50, 224, 240; new in 0.2)
 - 0991: The movement window lets the player choose such a hex and move on from it (pp. 48-50, 224; new in 0.2)
 - 0560: A Mek that falls in snow beside a lower hex slides down. Snow also cools a Mek on a roof, but not one inside a
   building (pp. 103, 121, 125, errata v0.2; new in 0.2)
 - 0968: A swamp costs a tripod 1 more MP, not 2 (p. 127; new in 0.2)
+- 1351: A superheavy Mek blocks Meks and vehicles even when immobile. It cannot walk through friendly Meks or
+  vehicles, even at the map edge (pp. 48-49, 224, 240; new in 0.3)
+- 1361: A unit on another board, or far enough above or below a moving unit, no longer blocks its way (pp. 48-49,
+  240-241; new in 0.3)
+- 1353: A tripod that has lost a leg cannot step sideways, even when backing up (pp. 236-237; new in 0.3)
+- 1364: A prone Mek cannot stand up under intact ice in Depth 1 water (pp. 51, 124, 127, errata v0.2; new in 0.3)
 
 ### Falls and displacement
 
@@ -134,6 +140,7 @@ and `make-patched.sh` do this.
   MegaMek chooses by default (p. 80; new in 0.1.4)
 - 0445: Quads and other Meks now follow the same displacement rules, including the free step aside in a domino
   effect and falls into water (pp. 80, 113-114, 238; new in 0.1.4)
+- 1300: Queen and Council can choose to step aside in a domino effect (p. 114; new in 0.3)
 
 ### Physical attacks
 
@@ -306,6 +313,8 @@ and `make-patched.sh` do this.
 - 0961: A prone superheavy Mek gets no partial cover (p. 240; new in 0.2)
 - 0965: Woods, jungle and smoke of two levels cover a superheavy Mek (p. 240; new in 0.2)
 - 0966: A superheavy tripod's technical officer spots without a modifier (pp. 203, 236; new in 0.2)
+- 1355: A tripod's leg weapons keep their arcs when the torso twists. Partial cover protects the center leg too
+  (p. 236; new in 0.3)
 
 ### Artillery
 
@@ -340,6 +349,30 @@ and `make-patched.sh` do this.
 - 1234: An Arrow IV's target hex and a unit always count as two targets for the penalty on a second target (pp. 64, 182;
   new in 0.2)
 - 1232: Tests of every Arrow IV ammunition. It changes no rule (pp. 182, 190-191; new in 0.2)
+- 1235: The bots can follow the smoke and fire from Arrow IV from turn to turn (pp. 121, 124, 190-191, errata v0.2;
+  new in 0.3)
+
+### Mines and Thunder
+
+- 0490: Thunder launchers of classes 10 to 15 lay ten points of mines. Class 20 lays twenty. Class 5 cannot fire
+  Thunder (p. 193; new in 0.3)
+- 0491: A missed Thunder shot scatters like a cannon shot and keeps its strength (pp. 181-182, 193; new in 0.3)
+- 0492: A Mek entering a conventional minefield reveals it. Roll for each field, even your own. Each hit uses up one
+  group (p. 156; new in 0.3)
+- 0493: Thunder reinforces only the firing player's own fields. Each player can have up to six groups in a hex
+  (pp. 156, 193; new in 0.3)
+- 0494: To clear mines with missiles, a Mek needs a launcher that can do at least 15 damage. On a hit, roll once
+  per player who laid mines there. A roll of 5 or more clears the hex (p. 156; new in 0.3)
+- 0495: At the end of a Mek's move a working active probe reveals conventional minefields in range (p. 156, errata
+  v0.2; new in 0.3)
+- 0496: Conventional minefields in one hex stay separate as they are found, hit and cleared. A fall in place does
+  not count as entering again (pp. 156, 200; new in 0.3)
+- 0497: If you have several conventional minefields in a hex, you choose which one to reinforce with Thunder
+  (pp. 156, 193; new in 0.3)
+- 0498: The game announces Thunder IV in flight. It delivers 30 points of mines on impact (pp. 190-191, 193;
+  new in 0.3)
+- 1164: When you rejoin, you see the minefields you knew about. If the game refuses a placement you can try again.
+  Infantry, hovercraft and VTOLs do not set off conventional mines (p. 156; new in 0.3)
 
 ### Damage and critical hits
 
@@ -436,6 +469,8 @@ and `make-patched.sh` do this.
   heat a turn. Heat dries up water and clears ice and snow; cold freezes water.
   The lobby shows Normal, Cold 1-3 or Heat 1-3 beside the temperature
   (pp. 79-80, 103-107, 120-125; new in 0.2)
+- 1350: Rain, snow, heat and cold change the ground at the start of a scenario too (pp. 120-125; new in 0.3)
+- 1363: Snowfall at the start of a scenario leaves deep snow in place (pp. 121, 125; new in 0.3)
 
 ### Buildings and bridges
 
@@ -545,6 +580,12 @@ and `make-patched.sh` do this.
 - 0588: A Narc or iNarc beacon can be fired at a Mek inside a building (pp. 188, 193; new in 0.2)
 - 0589: A Mek that fails the roll of a domino effect falls before the building or wall it is pushed into collapses
   (pp. 114, 137; new in 0.2)
+- 1220: A standing superheavy Mek needs two levels of clearance under a bridge (pp. 53, 241; new in 0.3)
+- 1221: The same clearance counts when passing an enemy. Measure from the surface of intact ice (pp. 53, 124, 241;
+  new in 0.3)
+- 1222: A paved bridge deck counts as road for the cost of a level change. The deck gives no discount to a Mek
+  passing below it (p. 53; new in 0.3)
+- 1223: A Mek stepping onto a bridge deck at water level pays no extra MP for wading (pp. 53, 127; new in 0.3)
 
 ### Equipment
 
@@ -569,8 +610,8 @@ and `make-patched.sh` do this.
   and adds to the anti-missile system's modifier (p. 206; new in 0.1.4)
 - 0437: A turret turns when torso twists are declared. A critical hit locks it in place. Its weapons can still fire
   (pp. 61, 205; new in 0.1.4)
-- 0457: The lobby and automatic loadouts offer special ammunition that matches the weapon's tech base unless both
-  tech bases are allowed (pp. 190-193, errata v0.2; new in 0.1.4)
+- 0457: The lobby and automatic loadouts offer special ammunition that matches the Mek's tech base, or the weapon's
+  on a Mixed Tech Mek, unless both tech bases are allowed (pp. 190-193, errata v0.2; new in 0.1.4)
 - 0458: An autocannon cannot switch between caseless ammunition and any other ammunition (p. 192; new in 0.1.4)
 - 0461: During shutdown a conscious pilot can change the number of active heat sinks but no other equipment settings
   (pp. 103-104, 117; new in 0.1.4)
@@ -584,6 +625,26 @@ and `make-patched.sh` do this.
   laser (pp. 61, 78-79, 185, 188; new in 0.1.4)
 - 1004: The critical hits of a failed MASC or supercharger survive saving and loading before the Mek has moved
   (p. 204; new in 0.2)
+- 1352: A Mek loaded from a file can no longer fire special ammunition that does not match its tech base. On a Mixed
+  Tech Mek the weapon's tech base counts (p. 190, errata v0.2; new in 0.3)
+- 1362: The game checks the bin you choose for a shot as well as the one already feeding the gun (pp. 190-193,
+  errata v0.2; new in 0.3)
+- 1365: A Beagle active probe takes one critical slot. Older designs and saved games keep their two-slot probes
+  (p. 250; new in 0.3)
+- 1354: Tests of saving and loading after a failed supercharger roll. Nothing changes in play (p. 204; new in 0.3)
+
+### C3
+
+- 1160: If stealth armor or a Null-Signature or Void-Signature System is on at the start of a turn, the C3 link is
+  cut for that turn (pp. 199, 209; new in 0.3)
+- 1161: For direct fire both the shooter and the C3 spotter must see the target. The range modifier takes account of
+  ECM and the weapon's range brackets (pp. 198-200; new in 0.3)
+- 1162: A unit keeps its assigned C3 master and computer through a temporary loss of contact (pp. 198-199;
+  new in 0.3)
+- 1163: If the company master or its computer is destroyed, each surviving lance keeps its own links (pp. 198-199;
+  new in 0.3)
+- 1400: Vehicles, VTOLs and battle armor share C3 ranges with Meks. A vehicle can be the master. A shutdown no
+  longer lowers the Battle Value of a C3 or C3i network (pp. 198-199, 220; new in 0.3)
 
 ### Turns and the server
 
@@ -611,6 +672,15 @@ and `make-patched.sh` do this.
   every rules system (pp. 61, 78-80; new in 0.1.4)
 - 0577: Joining or loading a game replaces old charges, pushes and deaths from above with those still pending, under
   every rules system (pp. 61, 78-80, 195-196; new in 0.1.4)
+- 1250: With initiative streak compensation on, the side that comes last adds 1 to its Initiative Die, up to 6. The
+  winner goes back to zero (p. 39; new in 0.3)
+- 0811: At initiative the bots get each side's objective points through the previous round (MegaMek objectives;
+  new in 0.3)
+- 1377: When you load an older save, the game gives the bots the points earned before the current round (MegaMek
+  objectives; new in 0.3)
+- 1360: Kit setup only. The server reads the kit's settings for bridges, minefields and C3 (new in 0.3)
+- 1376: A test of force numbering no longer depends on when the faction rules finish loading. Nothing changes in
+  play (new in 0.3)
 
 ## Known limits
 
@@ -625,8 +695,8 @@ The questions about sight lines and displacement after a death from above are of
 Even when enabled, the sight line question is skipped with simultaneous fire, double-blind play or the Tactical
 Operations sight and cover options.
 
-Without board setup, weather leaves the ground unchanged. Sleet, hail, ice storms, lightning storms and
-tornadoes keep MegaMek's own effects. Core temperature and wind through storm strength still count. Hover vehicles
-and VTOLs keep MegaMek's movement in wind (1006).
+Sleet, hail, ice storms, lightning storms and tornadoes keep MegaMek's own effects. Core temperature and wind through
+storm strength still count. Hover vehicles and VTOLs keep MegaMek's movement in wind (1006).
 
 The lobby checks special ammunition when choosing a loadout. A Mek loaded from a file keeps its ammunition (0457).
+The game checks it again before firing (1352, 1362).

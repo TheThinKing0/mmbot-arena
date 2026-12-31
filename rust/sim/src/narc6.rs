@@ -247,7 +247,7 @@ fn active(m: &Mech) -> bool {
 /// Expected damage of weapon `w` of `e` at `t` from where they stand, with `shift` on the target number.
 fn expected(board: &Board, e: &Mech, t: &Mech, w: usize, shift: i32, indirect: bool, ecm: EcmFlags) -> f32 {
     let d = e.pos.distance(t.pos);
-    let Some(range) = e.weapons[w].wtype.range_modifier(d) else { return 0.0 };
+    let Some(range) = crate::c3net6::range(e.weapons[w].wtype, d, false, indirect, ecm) else { return 0.0 };
     let hit = fire6::on_hit(board, e, t, w, 0, indirect, ecm).unwrap_or_else(|| crate::table6::hit_at(e, w, t, d, false, 0, indirect, ecm));
     prob_2d6(i32::from(e.gunnery) + e.attacker_move_mod() + t.earned_tmm() + range + shift) * hit
 }

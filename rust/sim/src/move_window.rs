@@ -264,7 +264,7 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
         mp_spent: w.paid,
         heat: m.movement_heat,
         attempt_stand: false,
-        end_prone: true,
+        end_prone: m.prone,
         entered_water: false,
         run_path: RunPath::default(),
         boost: 0, x6: Default::default(),
@@ -279,18 +279,18 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
             out.push(MoveCandidate { facing: rotate_facing(m.facing, df), mp_spent: w.paid + cost, ..stop });
         }
     }
-    if left >= 2 && can_attempt_stand(m) {
+    if !m.prone || left >= 2 && can_attempt_stand(m) {
         prepare_occupancy(board, mechs, idx, scratch);
         let restricted = m.has_hip_or_leg_level_restriction();
         let start_idx = board.index(m.pos);
         let seed = Seed {
             start_idx,
-            facings: 0x3F,
-            start_mp: 2,
+            facings: if m.prone { 0x3F } else { 1 << m.facing },
+            start_mp: if m.prone { 2 } else { 0 },
             budget: left,
             hexes: m.hexes_moved,
             back: w.backward,
-            standing_up: true,
+            standing_up: m.prone,
             backward_ok: m.move_mode == MoveMode::Walk,
             max_elev: if restricted { 1 } else { 2 },
             restricted,
@@ -314,7 +314,7 @@ pub fn window_menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut Move
                     hexes_moved: hexes,
                     mp_spent: w.paid + mp,
                     heat: m.movement_heat,
-                    attempt_stand: true,
+                    attempt_stand: m.prone,
                     end_prone: false,
                     entered_water: water,
                     run_path: path,
@@ -353,7 +353,7 @@ pub fn apply(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidat
     let mut seg = mv;
     if let Some(w) = win {
         let entering = ENTERING.with(|c| c.get()); // a walk-on move is no stop
-        if !mv.attempt_stand && !entering && !crate::bldmove6::walks_on(board, &before) {
+        if !mv.attempt_stand && !entering && !crate::bldmove6::walks_on(board, &before) && (before.prone || mv.dest == before.pos && mv.mp_spent == w.paid) {
             // A stop or a paid prone turn: no terrain checks (Core p.51).
             crate::move_rules::count(crate::move_rules::C_STOP);
             let m = &mut mechs[idx];
@@ -411,8 +411,14 @@ pub fn apply(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: MoveCandidat
     }
     let fell = (after.prone && (!before.prone || mv.attempt_stand)) || built && crate::bldmove6::take_stopped();
     let lost_leg = crate::quad6::legs_lost(&after) > crate::quad6::legs_lost(&before);
+    let shortened = board.mines.active() && !after.prone && total < mv.mp_spent && {
+        // Before the first step the unit still carries last turn's movement mode.
+        let mut initial = before;
+        initial.move_mode = seg.mode;
+        mode_limit(&after) < mode_limit(&initial) && mode_limit(&after) < mv.mp_spent
+    };
     if after.alive
-        && fell
+        && (fell || shortened)
         && !end_of_move_fall
         && !lost_leg
         && !after.is_immobile()

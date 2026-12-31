@@ -178,7 +178,7 @@ fn volley(a: &Mech, t: &Mech, dist: i32, ecm: EcmFlags) -> (f32, f32) {
         let wt = a.weapons[w].wtype;
         let shot = crate::fire6::altered(a, w, crate::combat::BIN_AUTO);
         let spec = shot.map_or_else(|| wt.spec(), |s| s.spec);
-        let Some(range) = wt.range_modifier(dist) else { continue };
+        let Some(range) = crate::c3net6::range(wt, dist, false, false, ecm) else { continue };
         let hit = shot.map_or_else(|| crate::table6::hit_at(a, w, t, dist, false, 0, false, ecm), |s| s.on_hit(t, false, ecm));
         let tn = i32::from(a.gunnery) + MOVES + 1 + range + i32::from(spec.to_hit_mod)
             + target_mod(t, band(wt, dist, false)) + own_mod(a);
@@ -204,9 +204,11 @@ fn next_turn(board: &Board, mechs: &[Mech], i: usize, m: &Mech) -> f32 {
     for e in &foes {
         let now = m.pos.distance(e.pos);
         let ranges = [(now - 6).max(1), (now - 2).max(1), now + 2];
+        let incoming = crate::c3net6::forecast(board, mechs, e, &still, false);
+        let outgoing = crate::c3net6::forecast(board, mechs, m, e, own);
         for d in ranges {
-            taken += volley(e, &still, d, EcmFlags::NONE).0 / (3.0 * friends);
-            let (dmg, heat) = volley(m, e, d, own);
+            taken += volley(e, &still, d, incoming).0 / (3.0 * friends);
+            let (dmg, heat) = volley(m, e, d, outgoing);
             if dmg > best {
                 (best, heat_of_best) = (dmg, heat);
             }

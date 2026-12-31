@@ -506,6 +506,20 @@ impl crate::hex::Board {
 
 x6! {
     MechX6 {
+        /// Stable controller ID plus one. Zero uses the offline team.
+        mine_player: u32,
+        /// Core pp.198-199. Zero network is unlinked, zero parent a root or peer.
+        c3_net: u16,
+        c3_parent: u16,
+        c3_kind: u8,
+        c3_slot: u8,
+        c3_off: bool,
+        c3_cut: bool,
+        /// Controller's computer number (0 company, 1..3 consolidated lances).
+        c3_port: u8,
+        c3_local: [u8; 3],
+        c3_local_slot: [u8; 3],
+        c3_local_off: [bool; 3],
         /// 0 biped, `QUAD`.
         entity_kind: u8,
         /// Core pp.236-237, 240. Version 1. No fields printed on existing designs.
@@ -514,6 +528,8 @@ x6! {
         center_leg: [u8; 7],
         /// Pilot, gunner and technical officer. Six hits means dead.
         crew_hits: [u8; 3],
+        /// Console1, skill ratings of the other warrior plus one, zero when unspecified.
+        console_skill: [u8; 2],
         crew_down: u8,
         crew_pending: u8,
         crew_new_ko: u8,
@@ -790,6 +806,8 @@ x6! {
     DeclarationX6 {
         /// Visible action outside the Mek projection. An anonymous pass has no declaration.
         public_action: bool,
+        /// Our Mek fired outside the Mek projection. It still pays the spotting modifier (Core p.70).
+        outside_attack: bool,
         /// Public indirect fire via a unit outside the Mek roster. Target index + 1 and Core p.70 modifier.
         outside_target: u8,
         outside_mod: i8,
@@ -835,13 +853,14 @@ impl DeclarationX6 {
 
     /// What stays public when no weapon fires.
     pub const fn without_shots(self) -> Self {
-        Self { public_action:self.public_action, launches:self.launches, sequence:self.sequence, charge_mask: self.charge_mask, charge_named: self.charge_named && self.charge_mask != 0, turret: self.turret, ..Self::NONE }
+        Self { public_action:self.public_action, outside_attack:self.outside_attack, launches:self.launches, sequence:self.sequence, charge_mask: self.charge_mask, charge_named: self.charge_named && self.charge_mask != 0, turret: self.turret, ..Self::NONE }
     }
 
     /// The end of a declaration's record: ` k<weapon>:<shots>,...`, ` g<weapon>:<level>,...`, ` e<mask>`, ` c`, ` q<facing>`.
     pub fn key(&self) -> String {
         let mut k = String::new();
         if self.public_action { k.push_str(" public1"); }
+        if self.outside_attack { k.push_str(" attack1"); }
         if self.outside_target != 0 { k.push_str(&format!(" spot1:{}:{}", self.outside_target, self.outside_mod)); }
         if self.spotter != 0 {
             k.push_str(&format!(" p{}", self.spotter));
@@ -877,6 +896,8 @@ x6! {
         bin: u8,
         /// Shots fired, 0 = the weapon's full rate.
         shots: u8,
+        /// Declared missile clearance, Core p.156.
+        clear_mines: bool,
         /// As `DeclarationX6::level`.
         level: u8,
         /// What is attacked: 0 the hex, 1 the building or wall in it, 2 the bridge (Core p.135).
@@ -887,6 +908,8 @@ x6! {
         spot_mod: i8,
         /// Clear and ignite are distinct MegaMek targets even at equal coordinates.
         ignite: bool,
+        /// Public Apollo area order, distinct from clearing or ignition (E31).
+        saturation: bool,
         /// 0 unsplit, 1 primary side, 2 alternate side, saved at declaration.
         line: u8,
         spot_line: u8,
@@ -899,8 +922,10 @@ impl HexAttackX6 {
         let mut key = format!("+{}.{}.{}", self.bin, self.shots, self.level);
         if self.kind != 0 { key.push_str(&format!(".{}", self.kind)); }
         if self.ignite { key.push_str(".ignite"); }
+        if self.saturation { key.push_str(".sat"); }
         if self.line != 0 || self.spot_line != 0 {key.push_str(&format!(".l{}:{}",self.line,self.spot_line));}
         if self.spotter != 0 { key.push_str(&format!(".s{}", self.spotter-1)); }
+        if self.clear_mines { key.push_str(".clear"); }
         key
     }
 }

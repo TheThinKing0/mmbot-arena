@@ -62,13 +62,14 @@ fn moved(mut m: Mech, c: MoveCandidate) -> Mech {
 }
 
 // Direct-fire range envelope only.
-fn envelope(board: &Board, a: &Mech, t: &Mech) -> f32 {
+fn envelope(board: &Board, units: &[Mech], a: &Mech, t: &Mech) -> f32 {
     let los = bot_sim::los::fire_los(board, a, t);
     if !los.has_los {
         return 0.;
     }
     let dist = a.pos.distance(t.pos);
-    let a = &*bot_sim::loads::at_distance(a, dist);
+    let pair = bot_sim::c3net6::forecast(board, units, a, t, false);
+    let a = &*bot_sim::loads::at_range(a, dist, pair);
     let covered = if los.partial_cover {
         leg_hit_frac(hit_arc(t.pos, t.facing, a.pos))
     } else {
@@ -80,7 +81,7 @@ fn envelope(board: &Board, a: &Mech, t: &Mech) -> f32 {
         let mut heats = bot_sim::heat_worth::Heats::on(board, t);
         for i in 0..a.num_weapons as usize {
             if let Some((tn, _, _)) =
-                weapon_to_hit_precomputed(board, a, t, i, twist, false, los, None, false)
+                weapon_to_hit_precomputed(board, a, t, i, twist, false, los, None, pair)
             {
                 let weapon = a.weapons[i].wtype;
                 let hit = prob_2d6(tn) * (1. - covered);
@@ -190,7 +191,7 @@ fn enemies(s: &PublicState) -> Vec<Enemy> {
         let allied_fire = vacant
             .iter()
             .filter(|m| m.alive && m.team == s.team())
-            .map(|m| envelope(&s.board, m, e))
+            .map(|m| envelope(&s.board, &s.mechs, m, e))
             .sum();
         let range = (0..e.num_weapons as usize)
             .filter(|&i| e.weapon_ready(i))
@@ -247,9 +248,9 @@ fn facts(s: &PublicState, id: usize, m: &Mech, opponents: &[Enemy], sight: Space
     let mut access = 0.0f32;
     for e in opponents {
         let foe = &e.unit;
-        let direct = envelope(&s.board, m, foe);
+        let direct = envelope(&s.board, &s.mechs, m, foe);
         outgoing = outgoing.max(direct);
-        incoming += envelope(&s.board, foe, m);
+        incoming += envelope(&s.board, &s.mechs, foe, m);
         goals[0] = goals[0].max(direct.min(e.allied_fire));
         goals[1] = goals[1].max(direct / (1 + e.support) as f32);
         let mut mask = 0u64;
@@ -276,7 +277,12 @@ fn facts(s: &PublicState, id: usize, m: &Mech, opponents: &[Enemy], sight: Space
                 continue;
             }
             let dist = next.distance(foe.pos);
-            let loaded = bot_sim::loads::at_distance(m, dist);
+            let pair = if bot_sim::c3net6::linked(m) {
+                let mut hyp = *m;
+                hyp.pos = next;
+                bot_sim::ecm6::pair(&s.board, &s.mechs, &hyp, foe)
+            } else { bot_sim::ecm6::EcmFlags::NONE };
+            let loaded = bot_sim::loads::at_range(m, dist, pair);
             let ready = (0..m.num_weapons as usize)
                 .filter(|&i| {
                     let w = loaded.weapons[i];
@@ -358,7 +364,16 @@ fn weigh_boosted(s: &PublicState, legal: &[MoveCandidate], rows: &mut [Facts]) {
 /// Reserve a nomination per active goal, then select the largest gain in represented goals.
 pub fn propose(s: &PublicState) -> Menu {
     s.validate().unwrap();
-    let legal = s.legal();
+    propose_legal(s, s.legal())
+}
+
+/// The same nominations for callers that have already listed this actor's menu.
+pub fn propose_menu(s: &PublicState, legal: Vec<MoveCandidate>) -> Menu {
+    s.validate().unwrap();
+    propose_legal(s, legal)
+}
+
+fn propose_legal(s: &PublicState, legal: Vec<MoveCandidate>) -> Menu {
     if legal.is_empty() {
         return Menu {
             legal,

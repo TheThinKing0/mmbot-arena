@@ -209,7 +209,24 @@ pub fn choose(
     tmm: i32,
     occupied: impl Fn(Coord) -> bool,
 ) -> Option<Forecast> {
+    choose_in(board, &[], unit, battery, (to, stand), prone, tmm, occupied)
+}
+
+pub fn choose_in(
+    board: &Board,
+    meks: &[crate::mech::Mech],
+    unit: &OtherUnit,
+    battery: &Battery,
+    (to, stand): crate::bld6::Place,
+    prone: bool,
+    tmm: i32,
+    occupied: impl Fn(Coord) -> bool,
+) -> Option<Forecast> {
     let mut at = unit.pose.hex?;
+    // Tank.isEligibleForFiring also excludes a surviving VTOL after a crash.
+    if matches!(&unit.body, Body::Vtol(_, f) if f.crashed_this_turn || f.pending_crash) {
+        return None;
+    }
     if !board.in_bounds(at) || !board.in_bounds(to) || unit.doomed || !unit.alive {
         return None;
     }
@@ -277,11 +294,14 @@ pub fn choose(
             let terrain = (sight.modifier - i32::from(sight.target_woods)).max(0)
                 + i32::from(board.get(to).shelter(prone));
             let base = i32::from(unit.gunnery) + tmm + terrain + i32::from(distance > 0);
+            let target = Pose { hex: Some(to), height: u8::from(!prone),
+                elevation: i16::from(crate::bld6::floor_at(board,to,stand)) - i16::from(board.get(to).elevation), ..Pose::default() };
+            let pair = crate::c3net6::mixed::pair(board, meks, None, unit.id, pose, target);
             for &gun in &battery.guns {
                 if !covers(unit, gun, at, to) {
                     continue;
                 }
-                let Some(bracket) = gun.weapon.range_modifier(range) else {
+                let Some(bracket) = crate::c3net6::range(gun.weapon, range, false, false, pair) else {
                     continue;
                 };
                 let tn = base + bracket + i32::from(gun.weapon.spec().to_hit_mod);
@@ -299,7 +319,10 @@ pub fn choose(
                 let Some(modifier) = gun.range.get(range as usize) else {
                     continue;
                 };
-                let tn = base.saturating_add(*modifier);
+                let saving = if pair.0 >= 256 && gun.range.iter().all(|v| matches!(v, 0 | 2 | 4)) {
+                    crate::c3net6::saving(range, pair, |r| gun.range[r as usize] / 2)
+                } else { 0 };
+                let tn = base.saturating_add(*modifier - saving);
                 if tn > 12 || gun.count == 0 {
                     continue;
                 }

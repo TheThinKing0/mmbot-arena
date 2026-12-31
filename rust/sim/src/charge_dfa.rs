@@ -346,14 +346,17 @@ pub fn declare(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: MoveCandid
             mv.hexes_moved - 1
         };
         let approach = MoveCandidate { hexes_moved: hexes, mp_spent: enter, ..mv };
+        let allowance = crate::boosters::run_limit(&mechs[idx]);
         // A fall in the approach opens a move window (Core p.51)
-        if crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) {
+        if board.mines.active() || crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) {
             crate::move_window::apply(board, mechs, idx, approach, rng, paid);
         } else {
             crate::combat::apply_move_segment(board, mechs, idx, approach, rng, paid);
         }
         let m = &mut mechs[idx];
-        if m.is_immobile() || m.prone || m.pos != from || m.mwin.is_some() {
+        let reduced = board.mines.active() && crate::boosters::run_limit(m) < allowance
+            && mv.mp_spent > crate::move_window::mode_limit(m);
+        if reduced || m.is_immobile() || m.prone || m.pos != from || m.mwin.is_some() {
             crate::attack_rules::count(crate::attack_rules::C_CD_CANCELLED);
             return;
         }
@@ -520,6 +523,7 @@ pub fn settle_before_physical(board: &mut Board, mechs: &mut [Mech], rng: &mut c
             crate::bldhit6::landed(board, mechs, i, rng);
         }
         let m = &mut mechs[i];
+        crate::mines6::enter(board, m, m.pos, false, rng);
         crate::combat::jump_landing(board, m, rubble, rng);
         crate::terrain6::settle(board, mechs, i, false, rng);
     }
@@ -604,6 +608,9 @@ pub fn forecast(board: &Board, mechs: &[Mech], idx: usize, cand: &MoveCandidate)
         f.miss_fall_levels = 2;
     }
     crate::melee6::forecast(board, a, t, cand, &mut f);
+    if board.mines.active() && !crate::mines6::above(board, t.pos, crate::bldhit6::stand_before(board, t)) {
+        f.taken_hit += 4. * f32::from(crate::mines6::price(board, a, t.pos));
+    }
     crate::bldhit6::forecast(board, a, t, cand, &mut f);
     f.p_hit = if f.tn > 12 { 0.0 } else { prob_2d6(f.tn) };
     let heavy = i32::from(f.dealt >= 20.0);

@@ -67,12 +67,13 @@ final class MixedTurns {
         return best;
     }
 
-    private static boolean takes(Game game, Entity unit) {
-        if (!MixedUnits.live(unit) || unit.isHidden()) return false;
+    static boolean takes(Game game, Entity unit) {
         var phase = game.getPhase();
+        // Fixed still owes deployment for its own hidden units.
+        if (!MixedUnits.live(unit) || unit.isHidden() && !(KitCapabilities.optionsTail() && phase.isDeployment())) return false;
         if (phase.isDeployment()) return unit.shouldDeploy(game.getRoundCount()) && !unit.isDeployed();
         if (phase.isMovement()) return unit.isDeployed() && unit.getPosition() != null
-              || unit instanceof Mek && BotWire.waiting(game, unit);
+              || unit instanceof Mek && BotWire.waiting(game, unit) || FieldOrders.entering(game, unit);
         return unit.isEligibleFor(phase) && !unit.isShutDown() && !unit.getCrew().isUnconscious();
     }
 
@@ -192,10 +193,11 @@ final class MixedTurns {
         var turn = BlindFire.turn(game, unit.getOwnerId());
         if (turn == null || special(turn)) return false;
         int from = Math.max(0, game.getTurnIndex());
-        if (BlindFire.active(game)) {
+        if (BlindFire.active(game) || KitCapabilities.optionsTail() && game.getPhase().isSimultaneous(game)) {
             var list = game.getTurnsList();
             while (from < list.size() && list.get(from) != turn) from++;
         }
+        if (FieldOrders.large(game)) return FieldOrders.available(game, unit, from, turn);
         var pool = Pool.of(game, unit.getOwnerId(), from, unit);
         int index = pool.units.indexOf(unit);
         return index >= 0 && (free(pool.edges, pool.units.size()) & (1L << index)) != 0;

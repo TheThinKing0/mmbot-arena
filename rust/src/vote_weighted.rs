@@ -4,6 +4,16 @@ mod fast{
 }
 pub(crate) use fast::{swap_memo,worker_memos};
 
+/// Use the weighted planner's exact query for the one-ply judge too.
+/// Pose, movement and posture can change, the equipment of each unit cannot.
+pub(super) fn quick_salvos(s: &PublicState)
+    -> impl Fn(&Mech, &Mech, bot_sim::los::LosResult, Option<i32>, bot_sim::ecm6::EcmFlags) -> f32 + '_
+{
+    let mut cfg = fast::PlannerConfig::default();
+    cfg.memo.get_mut().enable(&s.mechs);
+    move |a,t,los,spot,ecm| fast::memoized(&cfg, &s.board, a, t, 13, los, spot, ecm).0
+}
+
 struct Forecast{
     id:usize,
     units:Vec<Mech>,
@@ -56,11 +66,14 @@ impl<'s> Decision<'s>{
     }
     fn control(&mut self,id:Option<usize>)->MoveCandidate{
         let q=&mut self.scratch;
-        q.self_cands.clone_from(&self.legal);
+        // The planner reads the candidates and writes scores into separate
+        // vectors. Use this decision's list even for repeated single-ID calls.
+        std::mem::swap(&mut q.self_cands, &mut self.legal);
         q.requested.clear();q.requested.extend(id);
         q.values.clear();q.ids.clear();q.rank_only=id.is_none();
         q.remaining.clear();q.remaining.extend_from_slice(&self.s.order[1..]);
         let m=fast::choose_planned_move(&self.cfg,&self.s.board,&self.s.mechs,self.s.actor(),self.focus,q);
+        std::mem::swap(&mut q.self_cands, &mut self.legal);
         if id.is_none(){self.plain=self.scratch.plain;}
         m
     }
@@ -85,6 +98,17 @@ impl<'s> Decision<'s>{
         let q=super::council_move::forecast_score(&mut projection,self.s.team(),self.seed,32);
         assert!(q.is_finite());
         f.score=Some(q);self.evaluations+=1;q
+    }
+    // A projection can itself contain a full reply from each remaining
+    // unit. Do not start the next one after the clock has expired.
+    fn checked_marks(&mut self, ids: &[usize]) -> std::result::Result<Vec<f64>, &'static str> {
+        let mut marks = Vec::with_capacity(ids.len());
+        for &id in ids {
+            ponder::check()?;
+            marks.push(self.mark(id));
+        }
+        ponder::check()?;
+        Ok(marks)
     }
     /// Queen's scores, weighed.
     fn held(&self,scores:&[(usize,f32)])->Vec<(usize,f64)>{
@@ -115,23 +139,30 @@ pub struct Result{
     pub counts:[usize;4],
 }
 /// `FastPre` holds everything before the sampled evaluation, which is the only use of `seed`.
-pub enum FastPre{Move(MoveCandidate),Judge{share:f64,ids:Vec<usize>,cands:Vec<MoveCandidate>,p:Vec<f64>,q:Vec<f64>,units:Vec<Vec<Mech>>}}
-fn fast_pre(s:&PublicState,seed:u64,cache:&FastCache,legal:Vec<MoveCandidate>)->FastPre{
+pub enum FastPre{Move(MoveCandidate),Mixture(council_move::exposure::Distribution),Judge{share:f64,ids:Vec<usize>,cands:Vec<MoveCandidate>,p:Vec<f64>,q:Vec<f64>,units:Vec<Vec<Mech>>}}
+fn fast_pre(s:&PublicState,seed:u64,cache:&FastCache,legal:Vec<MoveCandidate>,sample:bool)->FastPre{
     let mut plan=Decision::with_menu(s,seed,true,legal);
     let fq=super::council_model();if fq==2{plan.cfg.roll_k=1;}   // the fast vote's variant in playouts (0 = exact)
     if plan.legal.len()<=1{return FastPre::Move(plan.control(None))}
     if fq == 1 {
         plan.scratch.pairs = cache.lock().unwrap().pairs.pop().unwrap_or_default();
         plan.scratch.pairs.prepare(&s.board, &s.mechs, &plan.cfg);
+        let saved = sample.then(|| fast::RANK_LOG.with(|slot| slot.replace(Some(Default::default()))));
         let chosen = plan.control(None);
         cache.lock().unwrap().pairs.push(std::mem::take(&mut plan.scratch.pairs));
+        if let Some(previous) = saved {
+            let (first, second, _) = fast::RANK_LOG.with(|slot| slot.replace(previous).unwrap());
+            if let Some(d) = council_move::exposure::distribution(
+                &s.mechs[s.actor()], &plan.legal, &first, &second, chosen
+            ) { return FastPre::Mixture(d); }
+        }
         return FastPre::Move(chosen);
     }
     plan.control(None);
     let mut scores=vec![];let (mut best,mut held)=(f64::NEG_INFINITY,0);
     for id in plan.scratch.ids.clone(){let v=plan.queen_score(id);scores.push((id,v));}
     for (id,v) in plan.held(&scores){if v>best{held=id;best=v;}}
-    let first=super::pretender::choose(s);
+    let first=super::pretender::choose_from(s,&plan.legal);
     let fi=plan.legal.iter().position(|&m|m==first).unwrap();
     if fi==held{return FastPre::Move(plan.legal[held])}
     let mut ids=vec![fi,held];ids.sort_unstable();plan.with_plain(&mut ids);
@@ -198,10 +229,11 @@ const FAST_CACHE_BYTES:usize=48<<20;
 pub fn fast_cache_clear(){FAST_CACHE.with(|c|{let c=c.borrow();c.lock().unwrap().clear();})}
 /// Same move as `fast_choose(s,seed)` for every state and seed.
 pub fn fast_choose_cached(s:&PublicState,seed:u64)->MoveCandidate{
-    with_legal(s, seed, || s.legal())
+    with_legal(s, seed, false, || s.legal())
 }
-pub(super) fn with_legal(s:&PublicState,seed:u64,legal: impl FnOnce() -> Vec<MoveCandidate>)->MoveCandidate{
-    let (units,rest)=super::council_move::cache_key(s).expect("invalid projected movement state");
+pub(super) fn with_legal(s:&PublicState,seed:u64,sample:bool,legal: impl FnOnce() -> Vec<MoveCandidate>)->MoveCandidate{
+    let (units,mut rest)=super::council_move::cache_key(s).expect("invalid projected movement state");
+    if sample { rest.push_str("|mixture"); }
     let cache=fast_cache_handle();
     let (key,length,hit)={
         let mut c=cache.lock().unwrap();
@@ -212,11 +244,13 @@ pub(super) fn with_legal(s:&PublicState,seed:u64,legal: impl FnOnce() -> Vec<Mov
         (key,length,hit)
     };
     let pre=match hit{Some(x)=>x,None=>{
-        let x=std::sync::Arc::new(fast_pre(s,seed,&cache,legal()));
+        let x=std::sync::Arc::new(fast_pre(s,seed,&cache,legal(),sample));
+        let length=length+match &*x { FastPre::Mixture(d)=>d.bytes(), _=>0 };
         {let mut c=cache.lock().unwrap();if !c.kept.contains_key(&key)&&c.bytes+length<=FAST_CACHE_BYTES{c.bytes+=length;c.kept.insert(key,x.clone());}}
         x}};
     match &*pre{
         FastPre::Move(m)=>*m,
+        FastPre::Mixture(d)=>d.draw(seed),
         FastPre::Judge{share,ids,cands,p,q,units}=>{
             let r:Vec<f64>=units.iter().map(|u|{
                 let mut projection=PublicState{board:s.board.clone(),order:vec![],focus:s.focus,mechs:u.clone()};
@@ -231,16 +265,40 @@ pub(super) fn with_legal(s:&PublicState,seed:u64,legal: impl FnOnce() -> Vec<Mov
     }
 }
 pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
-    let mut plan=Decision::new(s,seed,cache);
+    choose_menu(s,seed,cache,s.legal())
+}
+pub(super) fn ranked_menu(s:&PublicState,seed:u64,k:usize,legal:&[MoveCandidate])->Vec<usize>{
+    #[cfg(feature="check_hits")]
+    assert_eq!(legal, &s.legal()[..]);
+    rank_decision(Decision::with_menu(s,seed,false,legal.to_vec()),k)
+}
+pub(super) fn choose_menu(s:&PublicState,seed:u64,cache:bool,legal:Vec<MoveCandidate>)->Result{
+    // Untimed simulation callers require a move. A timed caller discards the
+    // cancelled simulation, including its placeholder, before publishing.
+    let first = legal.first().copied();
+    checked_menu(s,seed,cache,legal).unwrap_or_else(|_| Result {
+        path:(first.expect("empty movement menu"),false,false),ballot:None,counts:[0;4]
+    })
+}
+
+pub(super) fn checked_menu(s:&PublicState,seed:u64,cache:bool,legal:Vec<MoveCandidate>)
+    -> std::result::Result<Result, &'static str>
+{
+    #[cfg(feature="check_hits")]
+    assert_eq!(legal,s.legal());
+    let mut plan=Decision::with_menu(s,seed,cache,legal);
     if plan.legal.len()<=1{
-        return Result{path:(plan.control(None),false,false),ballot:None,counts:[0;4]};
+        return Ok(Result{path:(plan.control(None),false,false),ballot:None,counts:[0;4]});
     }
     let lap=audit::lap();
     plan.control(None);
+    // A cancelled rank-only pass can return before it fills scratch.ids.
+    ponder::check()?;
     let mut scores=vec![];
     let mut best=f64::NEG_INFINITY;
     let mut held=0;
     for id in plan.scratch.ids.clone(){
+        ponder::check()?;
         let v=plan.queen_score(id);
         assert!(v.is_finite());
         scores.push((id,v));
@@ -249,13 +307,13 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     for &(id,v) in &shown{if v>best{held=id;best=v;}}
     assert!(!scores.is_empty());
     audit::add(1,lap);
-    let first=audit::timed(0,||pretender::choose(s));
+    let first=audit::timed(0,||pretender::choose_from(s,&plan.legal));
     let lap=audit::lap();
-    let mut spatial=proposer::propose(s);
-    assert_eq!(plan.legal,spatial.legal);
+    let mut spatial=proposer::propose_menu(s,std::mem::take(&mut plan.legal));
+    plan.legal=spatial.legal;
     if plan.legal.iter().all(|m|m.dest==plan.legal[0].dest){spatial.finalists.truncate(2);}
     plan.with_plain(&mut spatial.finalists);
-    let marks=spatial.finalists.iter().map(|&i|plan.mark(i)).collect();
+    let marks=plan.checked_marks(&spatial.finalists)?;
     let proposer=spatial.finalists.iter().copied().zip(plan.weigh(&spatial.finalists,marks,plan.share()))
        .reduce(|a,b|if b.1>a.1||(a.1==b.1&&b.0<a.0){b}else{a}).unwrap().0;
     audit::add(2,lap);
@@ -266,7 +324,7 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     let mut ids=picks.to_vec();ids.sort_unstable();ids.dedup();plan.with_plain(&mut ids);
     let p=ids.iter().map(|&id|bot_sim::bot::score_move_candidate(&s.board,&s.mechs,s.actor(),&plan.legal[id]) as f64).collect();
     let q=ids.iter().map(|&id|scores.iter().find(|x|x.0==id).map_or_else(||plan.queen_score(id),|v|v.1)as f64).collect();
-    let r:Vec<f64>=ids.iter().map(|&id|plan.mark(id)).collect();
+    let r=plan.checked_marks(&ids)?;
     let (p,q,r)=(plan.weigh(&ids,p,1.05),plan.weigh(&ids,q,plan.queen_point()),plan.weigh(&ids,r,plan.share()));
     // BOT_VOTE_JUDGES: 0 = three equal judges, 1 = proposer mark r counted twice, 2 = Pretender's score p dropped and r
     // counted twice.
@@ -276,9 +334,9 @@ pub fn choose(s:&PublicState,seed:u64,cache:bool)->Result{
     let winner=policy::decide(&ids,&rows);
     audit::add(3,lap);
     let m=plan.cfg.memo.borrow();
-    Result{path:(plan.legal[winner],true,plan.legal[winner]!=plan.legal[held]),
+    Ok(Result{path:(plan.legal[winner],true,plan.legal[winner]!=plan.legal[held]),
             ballot:Some(policy::Ballot{stage:policy::classification(s),picks,ids,scores:rows,winner}),
-            counts:[plan.evaluations,plan.reuses,m.hit,m.miss]}
+            counts:[plan.evaluations,plan.reuses,m.hit,m.miss]})
 }
 
 /// Like ranked(), but keep the one-ply tail to fill a requested minimum.

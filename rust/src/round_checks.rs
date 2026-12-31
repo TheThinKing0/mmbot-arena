@@ -14,6 +14,65 @@ fn duel() -> PublicState {
 }
 
 #[test]
+fn exposure_only_reconsiders_later_enemy_moves_on_alternate_samples() {
+    let mut s = duel();
+    s.mechs[1].moved_this_turn = true;
+    s.order = vec![0];
+    let menu = s.legal();
+    let score = |m: &MoveCandidate| bot_sim::bot::score_move_candidate(&s.board, &s.mechs, 0, m);
+    let away = *menu.iter().filter(|m| m.dest != s.mechs[0].pos)
+        .min_by(|a, b| score(a).total_cmp(&score(b))).unwrap();
+    let menus = std::sync::Mutex::new(Menus::default());
+    let reply = |side, sample| exposure::reply(&s, side, Some(Mode { sample, ..Mode::default() }), away, &menus);
+    assert_eq!(search_plan::parse("").exposure, 0);
+    let prior = search_plan::swap(Some(search_plan::parse("exposure=1")));
+    assert_eq!(reply(0, 1), away);
+    assert_eq!(reply(1, 0), away);
+    let other = reply(1, 1);
+    assert!(menu.contains(&other) && score(&other) > score(&away));
+    assert_eq!(other.dest, s.mechs[0].pos);
+    assert_eq!(reply(1, 3), other);
+    search_plan::swap(prior);
+}
+
+#[test]
+fn reply_distribution_draws_after_the_cache_and_keeps_the_ordinary_vote() {
+    // Test binaries skip main, and another test may have cached the exact
+    // vote. A fresh process reads the released fast vote before first use.
+    if env::var_os("REPLY_CACHE_TEST_CHILD").is_none() {
+        let out = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "council_move::round_checks::reply_distribution_draws_after_the_cache_and_keeps_the_ordinary_vote",
+                   "--test-threads=1", "--nocapture"])
+            .env("REPLY_CACHE_TEST_CHILD", "1")
+            .env("BOT_COUNCIL_MODEL", "1")
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+        return;
+    }
+    assert_eq!(council_cfg().fq, 1);
+    let mut s = duel();
+    s.mechs[1].moved_this_turn = true;
+    s.order = vec![0];
+    let _guard = Local::enter();
+    let legal = s.legal();
+    let ordinary = vote_weighted::with_legal(&s, 7, false, || legal.clone());
+    let sampled = vote_weighted::with_legal(&s, 7, true, || legal.clone());
+    let pick = |seed, sample| vote_weighted::with_legal(&s, seed, sample, || panic!("expected cache hit"));
+    assert_eq!(pick(7, true), sampled);
+    assert_eq!(pick(7, false), ordinary);
+    let mut different = false;
+    for seed in 0..64 {
+        let m = pick(seed * (u64::MAX / 64), true);
+        assert!(legal.contains(&m));
+        different |= m != sampled;
+    }
+    assert!(different);
+    assert_eq!(search_plan::parse("exposure=2").exposure, 2);
+    assert_eq!(queen_plan::parse("exposure=2").search.exposure, 2);
+}
+
+#[test]
 fn cache_retains_the_declared_dfa_height_but_not_spent_mp() {
     let mut s = duel();
     s.mechs[1].moved_this_turn = true;
@@ -60,6 +119,34 @@ fn terminal_move_still_resolves_heat() {
 }
 
 #[test]
+fn mine_knowledge_changes_the_menu_key_and_public_binding() {
+    use bot_sim::{equipment_switches::{EquipmentSwitches, MINES}, mines6};
+    let mut s = duel();
+    s.board.switches = EquipmentSwitches::of(MINES);
+    let at = Coord::new(5, 7);
+    let history = || phase_history::PublicHistory {
+        phase: phase_history::PublicPhase { session: 1, round: 1, observer: 0, loser: 0, used: [0, 0], dealt: None },
+        actor_ids: &[7, 8], shots: &[], hex: &[], finders: &[], standalone: &[],
+    };
+    let bound = phase_history::bind_public(&s.board, &s.mechs, history()).unwrap();
+    let clean = cache_key(&s).unwrap();
+    mines6::place(&s.board, at, 1, 2).unwrap();
+    assert!(bound == phase_history::bind_public(&s.board, &s.mechs, history()).unwrap());
+    let mut observer = s.clone();
+    observer.board.mines.restrict(0);
+    assert_eq!(clean, cache_key(&observer).unwrap());
+    let mut scout = s.mechs[0];
+    scout.has_bap = true;
+    scout.probe_range = 4;
+    mines6::reveal_in(&s.board, &s.mechs, &scout);
+    assert_ne!(clean, cache_key(&s).unwrap());
+    assert!(bound != phase_history::bind_public(&s.board, &s.mechs, history()).unwrap());
+    let seeded = (0..100).find(|&n| Rng::new(n).roll_2d6() >= 5).unwrap();
+    assert!(mines6::clear(&s.board, at, &mut Rng::new(seeded)));
+    assert!(bound == phase_history::bind_public(&s.board, &s.mechs, history()).unwrap());
+}
+
+#[test]
 fn a_collapse_invalidates_a_cached_jump_despite_identical_units() {
     use bot_sim::{bld6, x6::Bld};
     let mut s = duel();
@@ -82,6 +169,7 @@ fn movement_forecast_accepts_a_fallen_charger_before_the_ranged_phase() {
     let mut s = duel();
     let mut waiting = s.mechs[0];
     waiting.id = 12;
+    waiting.team = 1;
     waiting.pos = Coord::new(8, 8);
     s.mechs.push(waiting);
     s.mechs[1].moved_this_turn = true;
@@ -93,6 +181,12 @@ fn movement_forecast_accepts_a_fallen_charger_before_the_ranged_phase() {
     assert!(!s.mechs[0].charge.unwrap().forced_miss);
     assert_eq!(phase_history::project_physical(&s.board, &s.mechs, 0, 0, &[]).err(), Some("unsettled movement displacement"));
 
+    // Core p.78. The target's teammate still gets a movement decision
+    // while the fallen attacker's charge awaits the end of ranged fire.
+    s.focus[1] = Some(0);
+    let mut s = input(&s, 0).unwrap();
+    assert_eq!(s.actor(), 2);
+    assert!(!s.legal().is_empty());
     let ctx = context(&s, 0).unwrap();
     assert_eq!(ctx.turns_used(), [0, 0]);
     assert!(ctx.declared().is_empty());

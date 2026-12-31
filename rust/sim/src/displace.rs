@@ -111,6 +111,7 @@ pub fn displace(board: &mut Board, mechs: &mut [Mech], unit: usize, dir: u8, psr
         }
     }
     if drop >= 2 {
+        crate::mines6::enter(board, &mut mechs[unit], to, immediate, rng);
         if slides(board) {
             crate::terrain6::blame(&mechs[unit], 0, rng); // p.114: automatic
         }
@@ -300,6 +301,7 @@ fn fall_from_above(board: &mut Board, mechs: &mut [Mech], faller: usize, target:
         }
         let slid = crate::terrain6::settle(board, mechs, target, immediate, rng);
         put(&mut mechs[faller], (here, t.x6().stand));
+        crate::mines6::enter(board, &mut mechs[faller], here, immediate, rng);
         apply_fall_arc(board, &mut mechs[faller], levels, immediate, rng, Some(Arc::Rear));
         let gone = crate::terrain6::settle(board, mechs, faller, immediate, rng);
         if board.has_bld() {
@@ -350,6 +352,7 @@ fn fall_from_above(board: &mut Board, mechs: &mut [Mech], faller: usize, target:
         let n = legal[rng.gen_range(legal.len())];
         let drop = low - level(board, n);
         mechs[target].pos = n;
+        crate::mines6::enter(board, &mut mechs[target], n, immediate, rng);
         if drop >= 2 {
             apply_fall(board, &mut mechs[target], drop as u8, immediate, rng);
             crate::terrain6::settle(board, mechs, target, immediate, rng);
@@ -405,6 +408,7 @@ fn fall_from_above(board: &mut Board, mechs: &mut [Mech], faller: usize, target:
             domino(board, mechs, faller, v, here.direction_to(n), immediate, rng);
         }
         mechs[faller].pos = n;
+        crate::mines6::enter(board, &mut mechs[faller], n, immediate, rng);
         apply_fall(board, &mut mechs[faller], levels, immediate, rng);
         crate::terrain6::settle(board, mechs, faller, immediate, rng);
     }

@@ -119,7 +119,7 @@ impl Roles {
     }
 }
 
-pub(crate) fn roles(_board:&Board, a:&Mech, ms:&[Mech], d:&Shot, hex:&[fire_smoke::HexAttack])
+pub(crate) fn roles(board:&Board, a:&Mech, ms:&[Mech], d:&Shot, hex:&[fire_smoke::HexAttack])
     -> Result<Roles,&'static str> {
     let owns = || hex.iter().filter(|h| h.attacker == d.attacker_idx);
     let first = owns().next();
@@ -133,7 +133,11 @@ pub(crate) fn roles(_board:&Board, a:&Mech, ms:&[Mech], d:&Shot, hex:&[fire_smok
     let explicit = crate::area6::armed(a);
     // Keep the original single-ignition policy for the unextended game.
     if !explicit {
-        return Ok(Roles { primary_hex: (!units || d.secondary_target_idx.is_none() && hex_is_primary(a,ms,d,hex)).then_some(first.target()), swapped });
+        // Core p.64. With the extended hex menu the sole forward
+        // target may be a hex even after two or more rear units.
+        let multi_hex = board.switches.on(crate::equipment_switches::HEX_SHOTS) && crate::multi_fire::enabled();
+        let leads = !units || (d.secondary_target_idx.is_none() || multi_hex) && hex_is_primary(a,ms,d,hex);
+        return Ok(Roles { primary_hex: leads.then_some(first.target()), swapped });
     }
     let primary_hex = owns().find(|h| !h.secondary).map(|h| h.target());
     if primary_hex.is_none() && !units
@@ -508,6 +512,7 @@ pub struct PublicBinding {
     phase: PublicPhase,
     ids: Vec<u32>,
     roster: Vec<String>,
+    mines: Vec<crate::mines6::Field>,
     board: (i16, i16, crate::hex::Hexes, crate::equipment_switches::EquipmentSwitches),
     /// The structures of the board; `None` where it has none.
     structures: Option<crate::x6::BoardX6>,
@@ -585,6 +590,7 @@ pub fn bind_public(board:&Board, mechs:&[Mech], h:PublicHistory<'_>) -> Result<P
     Ok(PublicBinding {
         orders:ordered_cd(mechs),
         phase:h.phase, ids:h.actor_ids.to_vec(), roster:mechs.iter().map(public_roster).collect(),
+        mines:board.mines.visible(h.phase.observer),
         lines:board.hex_lines.clone(),
         board:(board.width,board.height,board.hexes.clone(),board.switches), structures:board.structures_of().cloned(), rules:game_rules::options(),
         masks:(crate::move_rules::current_mask(),crate::attack_rules::current_mask(),game_rules::mask()),
@@ -647,19 +653,23 @@ fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smok
     let roles=roles(board,a,ms,d,hex)?;
     let legacy = !crate::area6::armed(a);
     for x in &own_hex {
-        if legacy && !board.switches.on(crate::equipment_switches::HEX_SHOTS) && !board.has_bld() && (d.secondary_target_idx.is_some() || x.target() != own_hex[0].target() ||
+        if legacy && !board.switches.on(crate::equipment_switches::HEX_SHOTS)
+            && !own_hex.iter().any(|h| h.x6().saturation) && !board.has_bld() && (d.secondary_target_idx.is_some() || x.target() != own_hex[0].target() ||
                       x.secondary == (roles.primary_hex == Some(x.target()))) {
             return Err("invalid hex role or target");
         }
         if x.w_idx>=a.num_weapons as usize || mounts&(1<<x.w_idx)!=0 ||
             x.twist!=twist || !a.weapon_ready(x.w_idx)
             // Inferno missiles may be fired at a hex to light it, whatever the switch (Core pp.123, 192).
-            || !(if x.x6().kind==crate::bldfire6::AT_GROUND {crate::heat6::hex_weapon(board.switches, a.weapons[x.w_idx].wtype) || crate::munition6::burns_hex(a, x)}
+            || !(if x.x6().kind==crate::bldfire6::AT_GROUND {crate::heat6::hex_weapon(board.switches, a.weapons[x.w_idx].wtype) || x.x6().saturation || crate::munition6::burns_hex(a, x) || crate::mines6::order(a,x)}
                 else {crate::bldfire6::may_attack(a.weapons[x.w_idx].wtype)})
             || !board.in_bounds(x.hex) {
             return Err("invalid repeated or unsupported hex commitment");
         }
         let structure = x.x6().kind!=crate::bldfire6::AT_GROUND;
+        if x.x6().saturation && (structure || x.x6().ignite || x.x6().spotter!=0 || !crate::area6::apollo(a,x.w_idx)) {
+            return Err("invalid Apollo saturation order");
+        }
         if (x.binding().is_none() || structure) && x.x6().spot_line!=0 || structure && (x.x6().line!=0 || x.x6().ignite) {
             return Err("spotter line without spotter");
         }
@@ -706,7 +716,7 @@ fn validate_public_shot(board:&Board, ms:&[Mech], prior:&[Shot], hex:&[fire_smok
         }
         // Core p.72: an announced shot above twelve misses. Check geometry
         // and binding without the planner's cutoff, just as for unit shots.
-        crate::attack_rules::uncapped(|| fire_smoke::planned_hex(board,a,h,Some(&plan)))
+        crate::attack_rules::uncapped(|| fire_smoke::planned_in(board,ms,a,h,Some(&plan)))
             .ok_or("illegal hex attack or missing spotter")?;
     }
     if d.x6().outside_target != 0 {
@@ -858,6 +868,12 @@ pub fn restore_own_bins_with_hex(import: &Imported, ms: &[Mech], own: &[Shot], l
         for (w,&bin) in exact.bin.iter().enumerate() {
             let fired=(d.weapon_mask|d.secondary_weapon_mask)&(1<<w)!=0;
             if fired && crate::area6::ambiguous(m,w) {
+                // TWGameManager.visibleArrows removes the preferred cannon bin
+                // even for teammates. Keep the already verified public load.
+                if m.ally && crate::stability() && bin == combat::BIN_AUTO {
+                    d.bin[w] = visible.bin[w];
+                    continue;
+                }
                 if bin >= m.num_ammo || !crate::fire6::bin_feeds(m,w,usize::from(bin)) {return Err("missing or invalid own cannon bin");}
                 continue;
             }
@@ -889,7 +905,7 @@ pub fn restore_own_bins_with_hex(import: &Imported, ms: &[Mech], own: &[Shot], l
     for h in &result.hex {
         let m = &ms[h.attacker];
         if m.team == prefix.observer && crate::area6::ambiguous(m,h.w_idx)
-            && !links.iter().any(|&(i,w,_)| i == h.attacker && w == h.w_idx) {
+            && !(m.ally && crate::stability()) && !links.iter().any(|&(i,w,_)| i == h.attacker && w == h.w_idx) {
             return Err("missing own cannon bin");
         }
     }
@@ -1026,6 +1042,9 @@ pub fn check_volley(a:&Mech, d:&Shot, hex:&[fire_smoke::HexAttack]) -> Result<()
     for h in hex.iter().filter(|h|h.attacker==d.attacker_idx) {
         if h.w_idx>=a.num_weapons as usize || mounts&(1<<h.w_idx)!=0 {
             return Err("invalid or repeated hex weapon");
+        }
+        if h.x6.clear_mines && !crate::mines6::can_clear(a.weapons[h.w_idx].wtype, crate::mines6::kind(a, h)) {
+            return Err("mine clearance requires 15 points of missile damage");
         }
         mounts|=1<<h.w_idx;
         hex_shots.push(crate::heat6::order(a,h,&mut all)?);

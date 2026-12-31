@@ -18,7 +18,7 @@ import megamek.common.units.Mek;
 
 /**
  * turns.jsonl of the Game Log: at the start of every movement, firing and physical turn, a person's too, what our bots' request says of the
- * game ({@link BotWire#snapshot}), and the same once at the end of each round. With it a game can be set up again exactly.
+ * game ({@link BotWire#snapshot}), and the same once at the end of each round. A snapshot is an observation, never a server replay.
  *
  * <p>A row has type, round, phase, turn, player (whose turn), kind (MOVE, FIRE, PHYS, END), id (the unit the turn belongs to, or -1: any of
  * the player's), rows and hexes. rows are the request's, without its first and last line;
@@ -35,12 +35,44 @@ final class GameLogTurns {
     /** How a unit came to its hex in this round: went backward (1), direction (6: none). For a move that goes on after a fall. */
     private final Map<Integer, int[]> entered = new HashMap<>();
     private String last = "";
+    private String base = "";
+    private long question;
+    private final Map<Integer, Position> positions = new HashMap<>();
+    private record Position(int x, int y, int facing, int elevation, int mp, int distance, boolean prone,
+          boolean done, int transport, boolean deployed, boolean alive, int owner, int team) {}
+
+    // A full BotWire scan per slot scales quadratically. Keep a phase base and the intervening changes.
+    // A question without a complete wire lives in events, so legacy readers never replay an incomplete request.
+    private static boolean incremental(Game game) {
+        return game.getEntitiesVector().size() + game.getOutOfGameEntitiesVector().size() > 32
+              || (long) game.getBoard().getWidth() * game.getBoard().getHeight() > 4096;
+    }
+
+    private void changes(Game game, ObjectNode row) {
+        for (var e : game.getEntitiesVector()) {
+            if (e instanceof megamek.common.units.EjectedCrew || e.isHidden()) continue;
+            var at = e.getPosition();
+            var pos = new Position(at == null ? -1 : at.getX(), at == null ? -1 : at.getY(), e.getFacing(),
+                  at == null ? 0 : e.getElevation(), e.mpUsed, e.delta_distance, e.isProne(), e.isDone(),
+                  e.getTransportId(), e.isDeployed(), GameLogCapture.alive(e), e.getOwnerId(),
+                  e.getOwner() == null ? Player.TEAM_NONE : e.getOwner().getTeam());
+            if (pos.equals(positions.put(e.getId(), pos))) continue;
+            var state = row.withArray("positionsV1").addObject().put("id", e.getId())
+                .put("player", pos.owner()).put("team", pos.team()).put("deployed", pos.deployed())
+                .put("alive", pos.alive()).put("carrier", pos.transport()).put("done", pos.done())
+                .put("mp", pos.mp()).put("distance", pos.distance()).put("prone", pos.prone());
+            if (pos.deployed() && at != null) state.put("x", pos.x()).put("y", pos.y())
+                .put("elevation", pos.elevation()).put("facing", pos.facing());
+        }
+    }
 
     void clear() {
         rows.clear();
         hexes.clear();
         entered.clear();
-        last = "";
+        positions.clear();
+        question = 0;
+        base = last = "";
     }
 
     void moved(int id, int[][] path, Coords now) {
@@ -63,36 +95,69 @@ final class GameLogTurns {
         }
     }
 
-    /** The row of the turn that begins, or null if there is none to write. */
     ObjectNode turn(Game game, ObjectNode row) {
-        var turn = game.getTurn();
+        return turn(game, row, Player.PLAYER_NONE);
+    }
+
+    ObjectNode turn(Game game, ObjectNode row, int viewer) {
+        boolean blind = BlindFire.privatePhase(game);
+        if (blind && viewer == Player.PLAYER_NONE) return null;
+        var turn = blind ? game.getTurnForPlayer(viewer) : game.getTurn();
         var phase = game.getPhase();
+        if (turn == null || turn.playerId() == Player.PLAYER_NONE || !phase.usesTurns()) return null;
         String kind = phase.isMovement() ? "MOVE" : phase.isFiring() ? "FIRE" : phase.isPhysical() ? "PHYS" : null;
-        if (turn == null || kind == null || turn.playerId() == Player.PLAYER_NONE) {
-            return null;
-        }
-        var unit = game.getEntitiesVector().stream().filter(e -> e.getOwnerId() == turn.playerId() && turn.isValid(e.getOwnerId(), e, game))
-            .min(Comparator.comparingInt(Entity::getId)).orElse(null);
-        String key = game.getCurrentRound() + "/" + phase + "/" + game.getTurnIndex();
-        // An accepted out-of-order shot removes a slot without advancing the index.
-        if (BlindFire.active(game)) key += "/" + game.getTurnsList().size();
-        if (unit == null || key.equals(last)) {
-            return null;
-        }
-        if (kind.equals("MOVE") && game.getTurnIndex() == 0) {
-            entered.clear();
-        }
-        ObjectNode made = write(game, row, kind, unit).put("player", turn.playerId())
-            .put("id", turn instanceof SpecificEntityTurn one ? one.getEntityNum() : -1);
+        String boundary = game.getCurrentRound() + "/" + phase;
+        int slot = blind ? BlindFire.remaining(game, viewer) : game.getTurnIndex();
+        String key = boundary + "/" + slot + "/" + turn.playerId() + "/" + (turn instanceof SpecificEntityTurn one ? one.getEntityNum() : -1);
+        if (key.equals(last)) return null;
+        boolean first = !boundary.equals(base);
         last = key;
-        return made;
+        base = boundary;
+        if (first) {
+            positions.clear();
+            if (phase.isMovement()) entered.clear();
+        }
+        row.put("player", turn.playerId()).put("id", turn instanceof SpecificEntityTurn one ? one.getEntityNum() : -1)
+            .put("questionV1", ++question);
+        var eligible = row.putArray("eligibleV1");
+        Entity unit = null;
+        for (var e : game.getEntitiesVector()) {
+            if (e.getOwnerId() != turn.playerId() || e.isHidden() || !turn.isValid(e.getOwnerId(), e, game)) continue;
+            eligible.add(e.getId());
+            if (unit == null || e.getId() < unit.getId()) unit = e;
+        }
+        if (kind != null) row.put("kind", kind);
+        if (unit != null && !(unit instanceof Mek) && row.path("id").asInt() < 0)
+            row.put("id", unit.getId()).put("anchorOnlyV1", true);
+        if (blind) {
+            // A reconnect may have installed enemy actions, twists, modes and feeds in the live Game.
+            // Never build a bot request from that object, even for a deferred write.
+            return row.put("type", "question").put("simultaneous_firing", 1)
+                .put("remainingV1", slot).put("gapV1", "private");
+        }
+        boolean compact = incremental(game);
+        if (compact) changes(game, row);
+        if (unit == null || kind == null || compact && !first)
+            return row.put("type", "question").put("gapV1", unit == null ? "actor" : kind == null ? "phase" : "delta");
+        try {
+            return write(game, row, kind, unit);
+        } catch (IllegalArgumentException | LeagueSeat.Refusal unsupported) {
+            return row.put("type", "question").put("gapV1", "wire");
+        }
     }
 
     /** The state at the end of a round, with what each unit did in it. */
     ObjectNode end(Game game, ObjectNode row) {
         var unit = game.getEntitiesVector().stream().filter(e -> e.isDeployed() && e.getPosition() != null)
             .min(Comparator.comparingInt(Entity::getId)).orElse(null);
-        return unit == null ? null : write(game, row, "END", unit).put("player", unit.getOwnerId()).put("id", -1);
+        if (unit == null) return row.put("type", "question").put("kind", "END").put("gapV1", "empty");
+        // A legacy request reader can only infer an unspecified END actor from a UNIT line.
+        row.put("player", unit.getOwnerId()).put("id", unit instanceof Mek ? -1 : unit.getId());
+        try {
+            return write(game, row, "END", unit);
+        } catch (IllegalArgumentException | LeagueSeat.Refusal unsupported) {
+            return row.put("type", "question").put("kind", "END").put("gapV1", "wire");
+        }
     }
 
     private ObjectNode write(Game game, ObjectNode out, String kind, Entity unit) {
@@ -115,19 +180,13 @@ final class GameLogTurns {
             }
         } else {
             int[] used = new int[2];
-            boolean blind = kind.equals("FIRE") && BlindFire.active(game);
-            // The live declaration bundle can include cannon solutions and spotter hexes.
-            String declared = kind.equals("FIRE") && !GameLogEvents.hasArtillery(game) ? BotWire.declRows(game, unit) : "";
-            if (blind) {
-                out.put("simultaneous_firing", 1);
-                used[0] = (int) declared.lines().filter(s -> s.startsWith("DECL\t")).count();
-            }
-            for (int i = 0; !blind && i < game.getTurnIndex() && i < game.getTurnsList().size(); i++) {
+            for (int i = 0; i < game.getTurnIndex() && i < game.getTurnsList().size(); i++) {
                 used[enemies(game, game.getTurnsList().get(i).playerId(), unit.getOwnerId()) ? 1 : 0]++;
             }
             text.append("USED\t").append(used[0]).append('\t').append(used[1]).append('\n');
             if (kind.equals("FIRE")) {
-                text.append(declared);
+                // A cannon or spotter can carry a solution that was never public.
+                if (!GameLogEvents.hasArtillery(game)) text.append(BotWire.declRows(game, unit));
             } else {
                 for (Entity e : game.getEntitiesVector()) {
                     if (e instanceof Mek && !e.isDestroyed() && !e.isDoomed() && !e.getCrew().isDead() && e.isDeployed() && e.getPosition() != null) {
@@ -155,7 +214,8 @@ final class GameLogTurns {
         var hex = new StringBuilder();
         for (; at <= lastHex; at++) {
             String line = lines.get(at);
-            if (hex.isEmpty() && (line.startsWith("WEATHER\t") || line.startsWith("GRAVITY\t"))) {
+            if (hex.isEmpty() && (line.startsWith("WEATHER\t") || line.startsWith("GRAVITY\t")
+                  || line.startsWith("LIMIT\t") || line.startsWith("OPTIONS\t"))) {
                 said.add(line);
                 continue;
             }
@@ -175,10 +235,17 @@ final class GameLogTurns {
             String line = lines.get(at);
             if (line.startsWith("GUEST\t")) continue;  // raw stand-in file, including names and free text
             if (line.startsWith("U1\t")) line = GameLogDesigns.publicSheet(line);
+            // The turn actor can be remote. Actual feeds belong only to a local seat's snapshot.
+            if (line.startsWith("OWNBIN\t")) continue;
             if (line.startsWith("FOCUS\t")) {
                 continue;  // a bot's plan, not the game's state
             }
             String[] f = line.split("\t", 3);
+            if (f[0].equals("C3V1") || f[0].equals("C3E1")) {
+                // Same audience convention as UNIT. Recover allegiance from the recorded roster.
+                f[2] = "?" + f[2].substring(f[2].indexOf('\t'));
+                line = String.join("\t", f);
+            }
             if (f[0].equals("UNIT") || f[0].equals("GONE")) {
                 String[] rest = f[2].split("\t", 3);  // enemy or not, name, the rest
                 f[2] = "?\t" + custom.getOrDefault(Integer.parseInt(f[1]), rest[1]) + "\t" + rest[2];

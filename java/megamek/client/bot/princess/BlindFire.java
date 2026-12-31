@@ -64,7 +64,9 @@ public final class BlindFire {
     }
 
     static boolean supported(Game g) {
-        if (!enabled(g) || g.getOptions().booleanOption(OptionsConstants.RPG_INDIVIDUAL_INITIATIVE)) return false;
+        if (!enabled(g)) return false;
+        if (FieldOrders.enabled()) return true;
+        if (g.getOptions().booleanOption(OptionsConstants.RPG_INDIVIDUAL_INITIATIVE)) return false;
         var seats = WirePhase.seats(g);
         return seats.size() == 2 && seats.getFirst().isEnemyOf(seats.getLast());
     }
@@ -75,7 +77,8 @@ public final class BlindFire {
     }
 
     static GameTurn turn(Game g, int owner) {
-        return active(g) ? g.getTurnForPlayer(owner) : g.getTurn();
+        return active(g) || KitCapabilities.optionsTail() && g.getPhase().isSimultaneous(g)
+              ? g.getTurnForPlayer(owner) : g.getTurn();
     }
 
     static Map<Integer,Integer> roster(Game g) {
@@ -133,10 +136,22 @@ public final class BlindFire {
 
     static synchronized void begin(Game g, int owner, String policy) {
         if (!active(g) || starts.containsKey(g) || !supported(g) || g.getActions().hasMoreElements()) return;
+        // Every client owns its own Game. For an arbitrary deal there is no
+        // single opposing player or initiative loser. Freeze a detached rules
+        // view and ask only about this seat's actual slots and legal offers.
+        if (FieldOrders.firingMenu(g)) {
+            starts.put(g, new Start(g.getCurrentRound(), owner, policy, -1, "", roster(g), MixedFire.copy(g, owner)));
+            return;
+        }
         var actor = g.getEntitiesVector().stream().filter(e -> e.getOwnerId() == owner
               && MixedUnits.commanded(e) && e.isDeployed() && !e.isOffBoard() && !e.isDestroyed()
               && e.getPosition() != null).findFirst().orElse(null);
-        if (actor == null) return;
+        if (actor == null) {
+            // A squad or vehicle still needs a private board after its last Mek falls.
+            if (SquadOrders.beside(g, owner) || MixedUnits.active(g) && GroundVehicles.owned(g, owner)) starts.put(g, new Start(g.getCurrentRound(), owner, policy,
+                  -1, "", roster(g), MixedFire.copy(g, owner)));
+            return;
+        }
         var seats = WirePhase.seats(g).stream().sorted(java.util.Comparator.comparingInt(p -> p.getTeam())).toList();
         if (seats.size() != 2) return;
         var a = g.getTeamForPlayer(seats.getFirst()).getInitiative();

@@ -22,7 +22,7 @@ impl std::fmt::Display for MtfParseError {
 impl std::error::Error for MtfParseError {}
 
 /// Strip slot annotations such as `(OMNIPOD)` or `(SPLIT)`. Returns `(cleaned_lowercase, is_rear_mounted)`.
-fn clean_slot_token(raw: &str) -> (String, bool) {
+pub(crate) fn clean_slot_token(raw: &str) -> (String, bool) {
     let mut s = raw.trim().to_string();
     let mut rear = false;
     if s.contains("(R)") || s.ends_with(" (R)") {
@@ -483,6 +483,17 @@ pub fn munition_of(tok: &str) -> Munition {
     if compact.contains("acid") {
         return Munition::Acid;
     }
+    if compact.contains("thunder") {
+        if compact.contains("arrowiv") { return Munition::ThunderIv; }
+        if compact.contains("augmented") { return Munition::ThunderAugmented; }
+        if compact.contains("vibrabomb") { return Munition::ThunderVibrabomb; }
+        if compact.contains("active") { return Munition::ThunderActive; }
+        if compact.contains("inferno") { return Munition::ThunderInferno; }
+    }
+    if crate::arrow_payload::enabled() && compact.contains("arrowiv") {
+        if compact.contains("inferno") { return Munition::InfernoIv; }
+        if compact.contains("smoke") { return Munition::SmokeIv; }
+    }
     if compact.contains("inferno") {
         return Munition::Inferno;
     }
@@ -579,7 +590,7 @@ pub fn slot_class(tok: &str, default_clan: bool) -> SlotClass {
         "isartemisiv" | "clartemisiv" | "clartemisv" => return Modelled,
         "istargetingcomputer" | "cltargetingcomputer" => return Modelled,
         "ismasc" | "clmasc" | "supercharger" => return Modelled,
-        // C3 is carried, never networked
+        // The file carries slots. c3net6 binds the selected computer at setup.
         "isc3slaveunit" | "isc3masterunit" | "isc3boostedsystemslaveunit" | "isc3masterboostedsystemunit" | "isc3iunit"
         | "clc3slaveunit" | "clc3masterunit" => return Inert,
         // A-Pods and B-Pods have no effect among 'Mechs, and neither explodes
@@ -1317,8 +1328,7 @@ fn parse_mtf_checked(content: &str, id: u8, team: u8, refused: &mut Vec<String>)
     }
 
     crate::split_weapons::join(&mut mech);
-    crate::unit_file::normalize_narc_bins(content, &mut mech);
-    crate::guidance::link(&mut mech, refused);
+    crate::munition6::finish_import(content, &mut mech, refused);
     mech.settle_loads();
 
     // Stealth Armor starts active if ECM is also mounted
@@ -1341,6 +1351,18 @@ pub fn parse_mtf_file<P: AsRef<Path>>(path: P, id: u8, team: u8) -> Result<Mech,
 mod tests {
     use super::*;
     use WeaponType::*;
+
+    #[test]
+    fn imported_artemis_v_checks_both_the_bin_and_the_sheet() {
+        let read = |base, gun, rounds| crate::new_design_checks::read(
+            &[("techbase", base)], &[(LOC_RT, gun, 1), (LOC_LT, rounds, 1)]);
+        let clan = "Clan Ammo LRM-10 (Clan) Artemis V-capable";
+        assert!(read("Inner Sphere", "ISLRM5", "IS Ammo LRM-5 Artemis V-capable").is_err());
+        assert!(read("Inner Sphere", "CLLRM10", clan).is_err());
+        for base in ["Clan", "Mixed (IS Chassis)", "Mixed (Clan Chassis)"] {
+            assert!(read(base, "CLLRM10", clan).is_ok(), "{base}");
+        }
+    }
 
     #[test]
     fn lone_artemis_v_in_last_torso_slot() {

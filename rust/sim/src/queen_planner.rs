@@ -503,6 +503,9 @@ fn evaluate_move(
     if fall_risk.is_none() && cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
         score -= w[W_RISKY];
     }
+    if crate::c3net6::linked(hyp) {
+        score += crate::c3net6::eye_value(board, mechs, mech_idx, hyp);
+    }
     score -= (cand.heat as f32) * w[W_MHEAT];
     if cand.x6().unjam {
         score += crate::ac6::unjam_value(hyp, cand);

@@ -45,7 +45,7 @@ final class TargetMenu {
     /** The most units, Meks and others, that the bot programs take in one request (MOST_UNITS). */
     private static final int MOST_UNITS = 48;
 
-    /** A unit without a sheet (support vehicle, ProtoMek, aircraft), or too many units, leaves the decision to the contact rows. */
+    /** Only the older protocol requires an all-or-nothing set of sheets. */
     static boolean enabled(Game g, Entity actor) {
         return described(g, actor) && g.getEntitiesVector().stream()
               .anyMatch(e -> MixedUnits.otherUnit(e) && visible(g, e, actor) && e.isEnemyOf(actor));
@@ -56,14 +56,28 @@ final class TargetMenu {
         if (!selected(g) || excluded(g)) return false;
         var others = g.getEntitiesVector().stream()
               .filter(e -> MixedUnits.otherUnit(e) && visible(g, e, actor)).toList();
+        if (FieldOrders.enabled()) return others.stream().anyMatch(TargetMenu::hasSheet);
         long meks = java.util.stream.Stream.concat(g.getEntitiesVector().stream(), g.getOutOfGameEntitiesVector().stream())
               .filter(MixedUnits::roster).count();
         return !others.isEmpty() && others.size() + meks <= MOST_UNITS && others.stream().allMatch(TargetMenu::hasSheet);
     }
 
-    private static boolean hasSheet(Entity e) {
+    static boolean hasSheet(Entity e) {
+        // A link has to resolve in the same snapshot.
+        if (FieldOrders.enabled() && e.getSwarmTargetId() != Entity.NONE) {
+            var host = e.getGame().getEntity(e.getSwarmTargetId());
+            if (host == null || !MixedUnits.roster(host) && !representable(host)) return false;
+        }
+        return representable(e);
+    }
+
+    private static boolean representable(Entity e) {
+        // A sheet has signed 16-bit coordinates. The attack menu itself uses
+        // full server IDs and distances even on boards longer than that.
+        if (FieldOrders.enabled() && (e.getPosition().getX() > Short.MAX_VALUE
+              || e.getPosition().getY() > Short.MAX_VALUE)) return false;
         try {
-            TargetSheets.append(new StringBuilder(), e, false);
+            TargetSheets.append(new StringBuilder(), e, false, false);
             return true;
         } catch (IllegalArgumentException | ArithmeticException unsupported) {
             return false;
@@ -81,10 +95,14 @@ final class TargetMenu {
     }
 
     static String sheets(Game g, Entity actor) {
+        return sheets(g, actor, false);
+    }
+
+    static String sheets(Game g, Entity actor, boolean recording) {
         var out = new StringBuilder(TargetSheets.header(actor));
         for (var e : g.getEntitiesVector()) {
-            if (MixedUnits.otherUnit(e) && visible(g, e, actor))
-                TargetSheets.append(out, e, e.isEnemyOf(actor));
+            if (MixedUnits.otherUnit(e) && visible(g, e, actor) && (!FieldOrders.enabled() || hasSheet(e)))
+                TargetSheets.append(out, e, e.isEnemyOf(actor), !recording && e.getOwnerId() == actor.getOwnerId());
         }
         return out.toString();
     }
@@ -100,7 +118,7 @@ final class TargetMenu {
      * or one group per BA mount. Range modifiers come from the game's own infantry table. */
     static void threats(StringBuilder out, Game g, Entity actor) {
         for (var e : g.getEntitiesVector()) {
-            if (!MixedUnits.otherUnit(e) || !visible(g, e, actor)) continue;
+            if (!MixedUnits.otherUnit(e) || !visible(g, e, actor) || FieldOrders.enabled() && !hasSheet(e)) continue;
             if (e instanceof ConvInfantry p) {
                 var primary = p.getSecondaryWeaponsPerSquad() >= 2 && p.getSecondaryWeapon() != null
                       ? p.getSecondaryWeapon() : p.getPrimaryWeapon();
@@ -166,15 +184,19 @@ final class TargetMenu {
 
     static String request(Entity a, boolean physical, int heat, List<MixedUnits.Offer> offers) {
         var g = a.getGame();
-        var out = new StringBuilder("TARGETS\t1\t").append(a.getId()).append(physical ? "\tPHYS\t" : "\tFIRE\t")
+        var out = new StringBuilder(GroundVehicles.commands(a) ? "TARGETS\t2\t" : "TARGETS\t1\t").append(a.getId()).append(physical ? "\tPHYS\t" : "\tFIRE\t")
               .append(heat).append('\t').append(a.isProne() ? 1 : 0).append('\n');
         for (var m : g.getEntitiesVector()) {
-            if (MixedUnits.roster(m) && visible(g, m, a))
+            if (!visible(g, m, a)) continue;
+            if (FieldOrders.enabled() && MixedUnits.otherUnit(m) && !hasSheet(m))
+                out.append("R1\t").append(m.getId()).append('\t').append(m.isEnemyOf(a) ? 1 : 0).append('\n');
+            if (MixedUnits.roster(m))
                 out.append("M1\t").append(m.getId()).append('\t').append(m.isEnemyOf(a) ? 1 : 0).append('\n');
         }
-        out.append("PRICE1\t").append(Math.max(0, a.getHeatCapacity() - a.getHeat() - a.heatBuildup))
+        out.append("PRICE1\t").append(GroundVehicles.commands(a) ? 0 : Math.max(0, a.getHeatCapacity() - a.getHeat() - a.heatBuildup))
               .append('\t').append(a.getCrew().getPiloting()).append('\t').append((int)Math.ceil(a.getWeight()/10.)).append('\n');
         out.append(sheets(g, a));
+        if (!physical && GroundVehicles.canClear(a)) out.append("J1\t").append(a.getId()).append('\n');
         for (var o : offers) {
             Entity t = g.getEntity(o.target());
             int bin = -1, rounds = 0, spend = 0;
@@ -191,6 +213,8 @@ final class TargetMenu {
                     spend = Math.max(1, w.getCurrentShots() * w.getNWeapons());
                 }
             } else if (o.action() instanceof BrushOffAttackAction brush) action = "B" + brush.getArm();
+            else if (o.action() instanceof megamek.common.actions.ClubAttackAction club) action = "C" + Math.max(0,club.getClub().getEquipmentNum());
+            else if (o.action() instanceof megamek.common.actions.PushAttackAction) action = "U0";
             else if (o.action() instanceof KickAttackAction kick) action = "K" + kick.getLeg();
             else if (o.action() instanceof PunchAttackAction punch) action = "P" + punch.getArm();
             else throw new IllegalArgumentException("unknown choice");

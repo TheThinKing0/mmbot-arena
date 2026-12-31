@@ -44,6 +44,14 @@ pub fn surface(h: Site, stand: u8) -> Site {
     Site { hex: Hex { road: true, ..covered(h, stand) }, bld: Bld { kind, ..h.bld }, exits, ..h }
 }
 
+pub(crate) fn raised_surface(h: Site) -> bool {
+    match mark(h) {
+        ON_DECK => h.bld.deck > 0,
+        ON_ROOF => h.bld.levels > 0,
+        _ => false,
+    }
+}
+
 fn mark(h: Site) -> u8 {
     if h.bld.class != 0 && h.bld.kind >= ON_ROOF { h.bld.kind } else { 0 }
 }
@@ -89,6 +97,12 @@ pub(crate) fn step(from: Site, to: Site, max_elev: i8, m: &Mech) -> Option<u8> {
             _ => None,
         };
     }
+    // A shallow approach can force the first hex onto the deck even on
+    // the underpass search. Turning climb mode off mid-span does not move
+    // a Mek through that deck when the water gets deeper.
+    if a == ON_DECK && bldbridge6::is_bridge(to) && from.bld.span == to.bld.span && crate::stability() {
+        return None;
+    }
     let closed = to.bld.class > CIVILIAN && to.bld.kind == WALL
         || building(to) && (!may_force(m, to.bld.class) || roof_ahead(from, to))
         || bldbridge6::is_bridge(to) && !bldbridge6::clears(to, false);
@@ -130,7 +144,7 @@ fn own_stand(board: &Board, m: &Mech) -> u8 {
 }
 
 /// The bridges a path has met, in order, the one of its first hex (a walk onto the map: its entry hex) included. `RunPath::under` has
-/// one bit for each: `bldbridge6::choices` takes a bridge over or under as a whole.
+/// one bit for each: `bldbridge6::routes` takes a bridge over or under as a whole.
 struct Met(Vec<u8>);
 
 impl Met {
@@ -257,7 +271,7 @@ fn fails_there(mv: &MoveCandidate, entry: Option<usize>) -> bool {
 
 // ---- search copies ----
 
-/// The surface of every hex, once for each ground search: a bridge is taken over or under as a whole (`bldbridge6::choices`),
+/// The surface of every hex, once for each ground search: a bridge is taken over or under as a whole (`bldbridge6::routes`),
 /// and a building that a deck leads onto is a roof in one search and entered in another.
 fn layers(board: &Board, m: &Mech) -> Vec<Vec<u8>> {
     let (n, start, own) = (board.hexes.len(), board.index(m.pos), own_stand(board, m));
@@ -275,8 +289,8 @@ fn layers(board: &Board, m: &Mech) -> Vec<Vec<u8>> {
     let off_map = terrain6::outside(Site::bare(Hex::default()));
     let reach = m.effective_walk_mp().max(crate::boosters::run_mp(m, 2));
     let mut out: Vec<Vec<u8>> = vec![];
-    for under in bldbridge6::choices(board, (m.walk_on == 0).then_some(m.pos), i32::from(reach)) {
-        let below = |h: Site| bldbridge6::is_bridge(h) && bldbridge6::stand_in(h, under) == UNDER;
+    for under in bldbridge6::routes(board, (m.walk_on == 0).then_some(m.pos), i32::from(reach)) {
+        let below = |h: Site| bldbridge6::is_bridge(h) && under.contains(&h.bld.span) && bldbridge6::clears(h, false);
         // Of each hex: reached at its ground level or on a deck, reached on its roof.
         let mut seen = vec![[false; 2]; n];
         let mut queue: Vec<Place> = if m.walk_on == 0 {
@@ -820,6 +834,8 @@ pub(crate) fn walk(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: &MoveC
     let pod = mechs[idx].vr_pod.then(|| mechs.to_vec());
     // The marks of the path are read before anything on the way comes down.
     let plan = stages(board, &mechs[idx], mv);
+    let allowance = crate::move_window::mode_limit(&mechs[idx]);
+    let planned = mv.mp_spent.saturating_add(mechs[idx].mwin.map_or(0, |w| w.paid));
     let mut distance = hexes;
     let mut from = surface(board.site(start), own_stand(board, &mechs[idx]));
     let trips = !walking && !mechs[idx].is_quad(); // in mud (pp.124, 239)
@@ -860,6 +876,7 @@ pub(crate) fn walk(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: &MoveC
         }
         (m.pos, m.hexes_moved) = (s.hex, traversed);
         stand_on(m, stand);
+        if crate::mines6::step(board,m,s.hex,allowance,planned,rng) { return false; }
         if !holds {
             fall_in(board, mechs, idx, to, careful, rng);
             return false;
@@ -1113,7 +1130,8 @@ pub fn risk(board: &Board, mechs: &[Mech], m: &Mech, mv: &MoveCandidate) -> Risk
             // Where the move ends the cover goes too, at the price it has when an enemy loses it (`destroyed_value`).
             let own = crate::bldcalc6::crash_loss(board, mechs, &u)
                 + if hex == mv.dest && stand == INSIDE { crate::bldcalc6::cover_worth(board, &u) } else { 0.0 };
-            let others = if hex == m.pos {
+            let others = if hex == m.pos || stand == DECK && crate::bldbridge6::enabled()
+                && board.in_bounds(m.pos) && board.bld(m.pos).kind == BRIDGE && board.bld(m.pos).span == to.bld.span {
                 let mut rest = mechs.to_vec();
                 rest.iter_mut().filter(|o| o.id == m.id).for_each(|o| o.alive = false);
                 crate::bldcalc6::destroyed_value(board, &rest, hex, m.team)

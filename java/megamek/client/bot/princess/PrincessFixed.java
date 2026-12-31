@@ -29,6 +29,8 @@ import megamek.common.board.Coords;
 import megamek.client.bot.AIType;
 import megamek.common.InfantryActionDeclaration;
 import megamek.common.enums.GamePhase;
+import megamek.common.equipment.Minefield;
+import megamek.common.rules.core.CoreMines;
 import megamek.common.game.Game;
 import megamek.common.moves.MovePath;
 import megamek.common.units.Entity;
@@ -82,6 +84,37 @@ public class PrincessFixed extends Princess {
         super(name, host, port);
     }
 
+    // A replacement or separately selected fixed client is also a private seat.
+    @Override
+    public void sendChat(String message) {
+        if (!KitCapabilities.privateSeat(getGame()) || "/defeat".equals(message) || "/victory".equals(message))
+            super.sendChat(message);
+    }
+
+    @Override
+    public void sendChat(String message, org.apache.logging.log4j.Level level) {
+        if (!KitCapabilities.privateSeat(getGame())) super.sendChat(message, level);
+    }
+
+    final void announcePrivateSeat() {
+        super.sendChat("Princess Fixed plays this whole game for " + getAIType().displayName() + ": Double Blind is on.");
+    }
+
+    /** Keep the planner's hex and choose the closest legal strength. A zero
+     * result tells it to try the next site. Only this seat's fields count. */
+    public int legalMineDensity(Coords at, int preferred, List<Minefield> pending) {
+        int prior = java.util.stream.Stream.concat(getLocalPlayer().getMinefields().stream(), pending.stream())
+              .filter(f -> f.getPlayerId() == localPlayerNumber && f.getType() == Minefield.TYPE_CONVENTIONAL
+                    && at.equals(f.getCoords())).mapToInt(Minefield::getDensity).sum();
+        boolean water = getBoard().getHex(at).containsTerrain(megamek.common.units.Terrains.WATER);
+        int best = 0;
+        for (int d = 10; d <= 30; d += 10) {
+            if (CoreMines.placement(prior, d, water) && (best == 0 || Math.abs(preferred - d) < Math.abs(preferred - best)))
+                best = d;
+        }
+        return best;
+    }
+
     static Entity arrowSpotter(Game g, Entity shooter, megamek.common.units.Targetable aim,
           megamek.common.equipment.AmmoMounted ammo, Vector<EntityAction> bindings) {
         if (!megamek.common.actions.ArtilleryAttackAction.needsArrowSpotter(g, shooter, aim, ammo)) return null;
@@ -100,26 +133,90 @@ public class PrincessFixed extends Princess {
         return best;
     }
 
+    private final Object clockLock = new Object();
+    private TurnStart clockTurn;
+    private long expires;
+
+    // A handed-back turn and BotClient's calculation retries share the same allowance.
+    public long requestDeadline() {
+        Game game = getGame();
+        long now = System.nanoTime();
+        long allowance = java.util.concurrent.TimeUnit.SECONDS.toNanos(KitCapabilities.stability() ? 50 : 60);
+        if (game == null || game.getTurnIndex() < 0 || !isMyTurn()) return now + allowance;
+        synchronized (clockLock) {
+            if (clockTurn == null || !clockTurn.sameSlot()) {
+                clockTurn = turnStart();
+                expires = now + allowance;
+            }
+            return expires;
+        }
+    }
+
+    // Each piloting check walks the route. Sample the whole list on large
+    // maps and in crowded games, keeping every candidate on ordinary sheets.
+    static int pathStride(Game game, int paths) {
+        if (!KitCapabilities.stability()) return 1;
+        var board = game.getBoard();
+        long area = (long) board.getWidth() * board.getHeight();
+        int units = game.getEntitiesVector().size();
+        if (area <= 1024 && units <= 24) return 1;
+        long limit = Math.max(16, 256L * 1024 * 12 / Math.max(1024, area) / Math.max(12, units));
+        return (int) Math.max(1, Math.ceilDiv(paths, limit));
+    }
+
+    // A simultaneous or concealed deployment can look empty to two seats.
+    // Give each a different first sample, preserving terrain rank within it.
+    // No other seat's orders are consulted and every site stays available.
+    @Override
+    protected List<Coords> prioritizeDeploymentCoords(Entity unit, List<Coords> sites) {
+        var game = getGame();
+        if (!KitCapabilities.stability() || !game.getPhase().isDeployment()) return sites;
+        if (!game.getPhase().isSimultaneous(game) && !unit.isHidden()
+              && !(this instanceof UnifiedNativeBot bot && bot.concealed())) return sites;
+        var seats = game.getPlayersList().stream().filter(p -> !p.isObserver())
+              .map(p -> p.getId()).sorted().toList();
+        int seat = seats.indexOf(unit.getOwnerId());
+        if (seat < 0 || seats.size() < 2) return sites;
+        var first = new java.util.ArrayList<Coords>(sites.size());
+        var rest = new java.util.ArrayList<Coords>();
+        for (var at : sites) {
+            if ((at.getX() + at.getY()) % seats.size() == seat) first.add(at);
+            else rest.add(at);
+        }
+        first.addAll(rest);
+        return first;
+    }
+
+    /** The expensive part of fixed deployment is rating every gun from every site. */
+    public final long deploymentScoreUntil() {
+        if (!KitCapabilities.stability()) return Long.MAX_VALUE;
+        return requestDeadline() - java.util.concurrent.TimeUnit.SECONDS.toNanos(4);
+    }
+
     // Record at the packet boundary: even a pass names its actor, and an abandoned plan is not an order.
+    boolean logAtSend() {
+        return MixedUnits.active(getGame());
+    }
+
     void logMixedOrder(int id, String summary) {
         BotDecisionLog.order(getGame(), id, AIType.PRINCESS_FIXED.displayName(), "princess-fixed", false, "", summary);
     }
 
     @Override
     public void moveEntity(int id, MovePath path) {
-        if (MixedUnits.active(getGame())) logMixedOrder(id, UnifiedNativeBot.moveSummary(path));
+        if (logAtSend()) logMixedOrder(id, UnifiedNativeBot.moveSummary(path));
         super.moveEntity(id, path);
     }
 
     @Override
     public void deploy(int id, Coords at, int board, int facing, int elevation, List<Entity> loaded, boolean assaultDrop) {
-        if (MixedUnits.active(getGame())) logMixedOrder(id, "dest=" + at + " f=" + facing);
+        if (logAtSend()) logMixedOrder(id, "dest=" + at + " f=" + facing);
         super.deploy(id, at, board, facing, elevation, loaded, assaultDrop);
     }
 
     @Override
     public void sendAttackData(int id, Vector<EntityAction> attacks) {
-        if (MixedUnits.active(getGame()) && id != Entity.NONE) {
+        if (logAtSend() && id != Entity.NONE) {
             logMixedOrder(id, UnifiedNativeBot.fireSummary(getGame(), attacks));
         }
         super.sendAttackData(id, attacks);
@@ -127,13 +224,13 @@ public class PrincessFixed extends Princess {
 
     @Override
     public void sendPrePhaseData(int id) {
-        if (MixedUnits.active(getGame()) && id != Entity.NONE) logMixedOrder(id, "");
+        if (logAtSend() && id != Entity.NONE) logMixedOrder(id, "");
         super.sendPrePhaseData(id);
     }
 
     @Override
     public void sendInfantryActionDeclaration(InfantryActionDeclaration declaration) {
-        if (MixedUnits.active(getGame())) {
+        if (logAtSend()) {
             declaration.committedUnitIds().forEach(id -> logMixedOrder(id, ""));
         }
         super.sendInfantryActionDeclaration(declaration);
@@ -141,20 +238,33 @@ public class PrincessFixed extends Princess {
 
     private final MixedReactions reactions = new MixedReactions();
 
+    boolean unloadStranded(Entity unit) {
+        BotDecisionLog.order(getGame(), unit.getId(), getAIType().displayName(), "princess-fixed",
+              false, "", "unload stranded unit");
+        return true;
+    }
+
     public boolean answerMixedReaction() {
         var game = getGame();
         if (!MixedUnits.active(game)) return false;
         var turn = BlindFire.turn(game, localPlayerNumber);
         if (!MixedTurns.special(turn)) return false;
-        if (!turn.isValid(localPlayerNumber, game) || !reactions.claim(game, turn)) return true;
+        if (!turn.isValid(localPlayerNumber, game)) return true;
         if (turn instanceof megamek.common.turns.UnloadStrandedTurn unload) {
+            if (!reactions.claim(game, turn)) return true;
             int[] chosen = java.util.Arrays.stream(getStrandedEntities())
-                  .filter(id -> unload.isValid(localPlayerNumber, game.getEntity(id), game)).toArray();
-            for (int id : chosen) BotDecisionLog.order(game, id, getAIType().displayName(), "princess-fixed", false, "", "");
+                  .filter(id -> unload.isValid(localPlayerNumber, game.getEntity(id), game))
+                  .filter(id -> unloadStranded(game.getEntity(id))).toArray();
             sendUnloadStranded(chosen);
         } else if (turn instanceof megamek.common.turns.SpecificEntityTurn named) {
             var actor = game.getEntity(named.getEntityNum());
-            if (actor == null || actor.getOwnerId() != localPlayerNumber) return true;
+            // A replacement entity packet may be behind the named reaction.
+            // Do not consume its duplicate guard until an answer is possible.
+            if (actor == null || actor.getOwnerId() != localPlayerNumber) {
+                requestFreshTurn();
+                return true;
+            }
+            if (!reactions.claim(game, turn)) return true;
             Vector<EntityAction> actions;
             try {
                 actions = MixedReactions.actions(game, actor, named);
@@ -172,18 +282,10 @@ public class PrincessFixed extends Princess {
 
     private volatile int mustLeave = Entity.NONE;
 
-    // Only an empty order handed back by the server warrants a refresh. Ordinary turn-list
-    // broadcasts and calculation retries must never grant another attempt for the same turn.
-    private final PrivatePackets privatePackets = new PrivatePackets();
-
-    @Override
-    protected void handlePacket(megamek.common.net.packets.Packet packet) {
-        if (privatePackets == null || getGame() == null
-              || (!BlindFire.enabled(getGame())
-                  && packet.command() != megamek.common.net.enums.PacketCommand.SENDING_GAME_SETTINGS)) {
-            super.handlePacket(packet);
-        }
-        else privatePackets.accept(this, getGame(), localPlayerNumber, packet, super::handlePacket);
+    // The bot can override handlePacket. Interpose before that first
+    // callback, including the server's mid-phase replay on reconnect.
+    {
+        connectionListener = new PrivatePackets().listener(this, connectionListener);
     }
 
     @Override
@@ -259,10 +361,13 @@ public class PrincessFixed extends Princess {
             }
             request = refresh = new Refresh(getGame());
         }
-        // An older server may not understand the request. Never resend on a timer.
+        // A slow server can still answer this request. Never retire or resend it on a timer.
         java.util.concurrent.CompletableFuture.delayedExecutor(10, java.util.concurrent.TimeUnit.SECONDS).execute(() -> {
             synchronized (refreshLock) {
-                if (refresh == request && !request.received && request.current(getGame()) && isMyTurn()) request.stop();
+                if (refresh == request && !request.received && request.current(getGame()) && isMyTurn()) {
+                    megamek.logging.MMLogger.create(PrincessFixed.class).warn(
+                          "Still waiting for a turn refresh after 10 seconds for {} turn {}", request.phase, request.index);
+                }
             }
         });
         send(new megamek.common.net.packets.Packet(megamek.common.net.enums.PacketCommand.SENDING_TURNS, true, request.token));
@@ -313,6 +418,21 @@ public class PrincessFixed extends Princess {
     @Override
     public IHonorUtil getHonorUtil() {
         return (honor != null) ? honor : super.getHonorUtil();  // null while Princess is built
+    }
+
+    // A walk-on is priced at the DEPLOY step. In extreme temperatures
+    // the building shelters infantry inside, not on the roof.
+    static void walkOn(Princess owner, MovePath path) {
+        var e = path.getEntity();
+        var game = path.getGame();
+        if (owner instanceof PrincessFixed && KitCapabilities.stability()
+              && e instanceof megamek.common.units.Infantry && !path.isJumping()
+              && path.getFinalClimbMode() && e.doomedInExtremeTemp()
+              && game.getPlanetaryConditions().isExtremeTemperature()
+              && game.getBoard(e).getHex(e.getPosition()).containsTerrain(megamek.common.units.Terrains.BUILDING)) {
+            path.addStep(megamek.common.enums.MoveStepType.CLIMB_MODE_OFF);
+        }
+        path.addStep(megamek.common.enums.MoveStepType.DEPLOY);
     }
 
     @Override

@@ -1,0 +1,77 @@
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -78,6 +78,28 @@
+     private int smokeIVEnds;
+     private boolean underlyingLightSmoke;
+ 
++    /** Core p.123, Flammable Hexes: a building hex burns whatever its terrain modification. */
++    public boolean coreFlammableHex() {
++        return containsTerrain(Terrains.BUILDING)
++              || ((containsTerrain(Terrains.WOODS) || containsTerrain(Terrains.JUNGLE))
++              && !containsTerrain(Terrains.ICE) && !containsTerrain(Terrains.BLACK_ICE)
++              && !containsTerrain(Terrains.MUD) && !containsTerrain(Terrains.SNOW)
++              && !containsTerrain(Terrains.SWAMP));
++    }
++
++    public int getCoreSmokeIV() { return smokeIVEnds; }
++
++    public int getCoreBaseSmoke() {
++        return smokeIVEnds == 0 ? Math.clamp(terrainLevel(Terrains.SMOKE), 0, 2)
++              : underlyingLightSmoke ? 1 : 0;
++    }
++
++    // Core p.190, E27. Expiration is checked before incrementing fireTurn.
++    public int getCoreInfernoIV() {
++        return terrainLevel(Terrains.FIRE) == Terrains.FIRE_LVL_INFERNO_IV && !coreFlammableHex()
++              ? Math.max(0, 3 - fireTurn) : 0;
++    }
++
+     public boolean strikeSmokeIV() {
+         int base = Math.max(0, terrainLevel(Terrains.SMOKE));
+         if (base >= 2 || (base == 1 && containsTerrain(Terrains.FIRE))) return false;
+@@ -90,7 +112,7 @@
+     public boolean ageSmokeIV(boolean wind) {
+         if (smokeIVEnds == 0) return false;
+         smokeIVEnds = wind ? 0 : smokeIVEnds - 1;
+-        if (smokeIVEnds == 2) return false;
++        if (smokeIVEnds == 2) return true; // publish the new age even while still heavy
+         if (terrainLevel(Terrains.SMOKE) > 2) return false; // another kind of smoke now occupies this hex
+         removeTerrain(Terrains.SMOKE);
+         if (!wind && (underlyingLightSmoke || smokeIVEnds > 0)) addTerrain(new Terrain(Terrains.SMOKE, 1));
+@@ -684,6 +706,9 @@
+             terrainCopy[i] = new Terrain(terrains.get(i));
+         }
+         Hex copy = new Hex(level, terrainCopy, theme, coords);
++        if (megamek.common.game.Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager) {
++            copy.fireTurn = fireTurn;
++        }
+         copy.smokeIVEnds = smokeIVEnds;
+         copy.underlyingLightSmoke = underlyingLightSmoke;
+         return copy;
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -182,7 +182,7 @@
+                     // Core p.190 (errata)
+                     if ((infernoIVTurns > 0)
+                           && (currentHex.terrainLevel(Terrains.FIRE) == Terrains.FIRE_LVL_INFERNO_IV)
+-                          && (currentHex.getFireTurn() >= infernoIVTurns) && !isFlammableHex(currentHex)) {
++                          && (currentHex.getFireTurn() >= infernoIVTurns) && !currentHex.coreFlammableHex()) {
+                         gameManager.removeFire(boardId, currentCoords, "Inferno IV fire in a hex that cannot burn");
+                         continue;
+                     }
+@@ -264,15 +264,6 @@
+         }
+     }
+ 
+-    /** Core p.123, Flammable Hexes: a building hex burns whatever its terrain modification. */
+-    private static boolean isFlammableHex(Hex hex) {
+-        return hex.containsTerrain(Terrains.BUILDING)
+-              || ((hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE))
+-              && !hex.containsTerrain(Terrains.ICE) && !hex.containsTerrain(Terrains.BLACK_ICE)
+-              && !hex.containsTerrain(Terrains.MUD) && !hex.containsTerrain(Terrains.SNOW)
+-              && !hex.containsTerrain(Terrains.SWAMP));
+-    }
+-
+     public Vector<Report> burnDownWoods(Coords coords, Board board) {
+         Vector<Report> burnReports = new Vector<>();
+         int burnDamage = 5;

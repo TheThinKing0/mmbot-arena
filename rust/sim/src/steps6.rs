@@ -42,6 +42,8 @@ pub enum Question {
     HeatOrder,
     /// Artemis IV or V of a launcher (Core pp.180, 197): 0 off, 1 on.
     Guidance(u8),
+    /// Core pp.180,198. Zero is the primary computer.
+    Computer(u8),
 }
 
 /// Core pp.103–104,117, 0461. Also applies when reverting a provisional heat order.
@@ -66,6 +68,12 @@ pub fn questions(step: Step, switches: EquipmentSwitches, m: &Mech) -> Vec<Quest
         out.push(Question::HeatOrder);
     }
     if matches!(step, Step::Start | Step::End) {
+        if switches.on(crate::equipment_switches::C3) && m.x6().c3_kind != 0 {
+            out.push(Question::Computer(0));
+            for (i, &kind) in m.x6().c3_local.iter().enumerate() {
+                if kind != 0 { out.push(Question::Computer(i as u8 + 1)); }
+            }
+        }
         out.extend(crate::ecm6::switches(switches, m).into_iter().map(Question::System));
     }
     // Gauss rifles (GAUSS) and arrays (E8)
@@ -103,6 +111,8 @@ impl Question {
             Question::System(bit) if bit & crate::ecm6::SYS_WATCHDOG != 0 => (!crate::ecm6::switched_off(m, bit)).into(),
             Question::System(bit) => (m.x6().sys_on & bit != 0).into(),
             Question::Defence(k) => crate::pd6::powered(m, k as usize).into(),
+            Question::Computer(0) => (!m.x6().c3_off).into(),
+            Question::Computer(k) => (!m.x6().c3_local_off[k as usize - 1]).into(),
             Question::Weapon(w) => (m.x6().weap_off >> w & 1 == 0).into(),
             Question::Sinks => m.x6().sinks_off,
             Question::Charge(w) => m.mount(w as usize).charge,
@@ -125,6 +135,7 @@ impl Question {
             }
             Question::Defence(k) => crate::pd6::set_power(m, k as usize, v != 0),
             Question::System(bit) => m.x6_mut().sys_on = m.x6().sys_on & !bit | if v == 0 { 0 } else { bit },
+            Question::Computer(k) => crate::c3net6::power(m, k, v != 0),
             Question::Weapon(w) => m.x6_mut().weap_off = m.x6().weap_off & !(1 << w) | u32::from(v == 0) << w,
             Question::Sinks => {
                 if m.x6().individual_sinks() {
@@ -145,7 +156,7 @@ impl Question {
     pub fn options(self, m: &Mech) -> Vec<u8> {
         match self {
             Question::System(SYS_STEALTH) if m.x6().sys_on & SYS_ECM == 0 => vec![0],
-            Question::System(_) | Question::Defence(_) | Question::Weapon(_) | Question::Guidance(_) => vec![0, 1],
+            Question::System(_) | Question::Defence(_) | Question::Weapon(_) | Question::Computer(_) | Question::Guidance(_) => vec![0, 1],
             Question::Sinks => (0..=m.active_heat_sinks).collect(),
             Question::Charge(_) => vec![0, 2],
             Question::Shield => {
@@ -172,10 +183,10 @@ pub fn value(step: Step, board: &Board, mechs: &[Mech], i: usize, q: Question, v
         return crate::ecm6::switch_value(v);
     }
     if let Question::Weapon(w) = q {
-        return crate::table6::switch_value(mechs, i, w as usize, v != 0);
+        return crate::table6::switch_on_board(Some(board), mechs, i, w as usize, v != 0);
     }
     match q {
-        Question::Charge(w) => return crate::special6::charge_value_in(mechs, i, w as usize, v, snow),
+        Question::Charge(w) => return crate::special6::charge_on_board(Some(board), mechs, i, w as usize, v, snow),
         Question::Guidance(w) => return crate::special6::guidance_value(mechs, i, w as usize, v != 0),
         Question::Defence(k) => return crate::special6::defence_value(mechs, i, mechs[i].x6().pd[k as usize].kind, v != 0, snow),
         Question::System(SYS_POINT_DEFENCE) => return crate::special6::laser_ams_value_in(mechs, i, v != 0, snow),
@@ -240,6 +251,7 @@ pub fn before_movement(first: bool, board: &Board, mechs: &mut [Mech], loser: u8
     }
     if first {
         run(Step::Start, board, mechs, loser, policy);
+        for m in mechs.iter_mut() { crate::c3net6::begin(m); }
     }
     run(Step::Movement, board, mechs, loser, policy);
 }

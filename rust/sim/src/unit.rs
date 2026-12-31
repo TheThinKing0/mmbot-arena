@@ -1,7 +1,7 @@
 //! Shared sheet vocabulary for mixed positions. See docs/core-rulebook/UNIT_MODEL.md.
 //! No legacy Mech, GameState or request grows when these types are compiled.
 use crate::hex::Coord;
-use crate::mech::{Mech, MOST_UNITS};
+use crate::mech::Mech;
 
 /// Server identity, independent of a compact Mek slot or a place in the turn list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -350,6 +350,9 @@ pub struct Mount {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bin {
+    /// LOC_NONE ammunition is integral to its unique launcher. Location is the
+    /// launcher's section for attribution only, never an independent ammo slot.
+    pub built_in: bool,
     pub id: EquipmentId,
     pub design: String,
     pub location: Location,
@@ -391,19 +394,16 @@ impl MixedState {
 
     /// Structural check after reading all rows. Legality and capacity belong to the lanes.
     pub fn validate(&self, mek_ids: &[EntityId]) -> Result<(), &'static str> {
-        if mek_ids.len() + self.others.len() > MOST_UNITS {
-            return Err("too many units");
-        }
-        let mut ids = Vec::new();
+        // These are server IDs, never indices into the fixed-size Mek simulator.
+        let mut ids = std::collections::HashSet::new();
         for id in mek_ids
             .iter()
             .copied()
             .chain(self.others.iter().map(|u| u.id))
         {
-            if id.0 < 0 || ids.contains(&id) {
+            if id.0 < 0 || !ids.insert(id) {
                 return Err("invalid or duplicate unit id");
             }
-            ids.push(id);
         }
         for u in &self.others {
             if u.pose.facing >= 6 {
@@ -449,6 +449,12 @@ impl MixedState {
                     return Err("duplicate equipment or invalid location");
                 }
                 equipment.push(id);
+            }
+            for b in u.bins.iter().filter(|b| b.built_in) {
+                let mut links=u.mounts.iter().filter(|m| m.bin==Some(b.id));
+                if links.next().map(|m|m.location)!=Some(b.location) || links.next().is_some() {
+                    return Err("built-in bin needs one matching launcher");
+                }
             }
             for m in &u.mounts {
                 if m.suit_mask & !mask != 0

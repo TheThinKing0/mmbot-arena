@@ -7,6 +7,7 @@ use search_plan::Network;
 
 include!("position_score_weights.rs");
 include!("round_limit_weights.rs");
+include!("bv5_adjust.rs");
 
 /// The ordinary search has just simulated the current round. Longer horizons
 /// take the original path exactly, including the selected score variant.
@@ -20,6 +21,11 @@ pub fn at_limit(s: &PublicState, team: u8, clock: round_limit::Clock) -> Option<
     } else {
         let features = terms(s).into_iter().chain([result, bv.gap()]);
         let z = features.zip(LIMIT[k-1]).map(|(x, w)| x*w).sum::<f64>();
+        let z = if search_plan::plan().limit == 2 {
+            let [scale, lead, gap, late_lead, late_gap] = BV5_ADJUST;
+            z * (1.0 + scale) + result * (lead + late_lead / k as f64)
+                + bv.gap() * (gap + late_gap / k as f64)
+        } else { z };
         (0.5*z).tanh()
     };
     Some(if team == 0 { v } else { -v })
@@ -73,7 +79,7 @@ fn guns(m: &Mech) -> [[f64; 3]; 2] {
 }
 
 /// The terms of terms.py for both sides: sums (compared as the logarithm of their ratio), then averages weighted by value.
-fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
+fn sides(s: &PublicState, mut observe: impl FnMut(usize, usize, (f32, f32, f32))) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
     let (mut logs, mut means, mut worth) = ([[0f64; LOGS]; 2], [[0f64; MEANS]; 2], [0f64; 2]);
     let n = s.mechs.len();
     let alive = |i: usize| s.mechs[i].alive;
@@ -82,6 +88,7 @@ fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
     for i in 0..n { for j in 0..n {
         if alive(i) && alive(j) && s.mechs[i].team != s.mechs[j].team {
             let v = volley(&s.board, &s.mechs, i, j);
+            observe(i, j, v);
             (shot[i * n + j], hits[i * n + j]) = (v.0, v.1 > 0.02);
         }
     } }
@@ -152,7 +159,12 @@ fn sides(s: &PublicState) -> ([[f64; LOGS]; 2], [[f64; MEANS]; 2]) {
 
 /// Log odds that side 0 wins.
 pub fn log_odds(s: &PublicState) -> f64 {
-    let (logs, means) = sides(s);
+    let (logs, means) = sides(s, |_, _, _| {});
+    fitted(&terms_from(&logs, &means))
+}
+
+pub(super) fn with_volleys(s: &PublicState, shots: &mut [(f32, f32, f32)]) -> f64 {
+    let (logs, means) = sides(s, |i, j, v| shots[i * s.mechs.len() + j] = v);
     fitted(&terms_from(&logs, &means))
 }
 
@@ -164,7 +176,7 @@ fn fitted(x: &[f64; LOGS + MEANS]) -> f64 {
 /// What the weights multiply, for side 0: the logarithms of the ratios, then the differences of the averages. `log_odds` is their sum
 /// by `LOG_WEIGHTS` and `MEAN_WEIGHTS`.
 pub fn terms(s: &PublicState) -> [f64; LOGS + MEANS] {
-    let (logs, means) = sides(s);
+    let (logs, means) = sides(s, |_, _, _| {});
     terms_from(&logs, &means)
 }
 
@@ -239,6 +251,12 @@ mod tests {
         round_limit::set(Some(clock(0)));
         let before = search_plan::swap(Some(search_plan::parse(search_plan::OWN)));
         assert_eq!(wide_leaf(&s, 0, wide_cfg()), normal);
+        round_limit::set(Some(clock(1)));
+        let original = at_limit(&s, 0, clock(1)).unwrap();
+        search_plan::set(search_plan::parse("limit=2"));
+        let adjusted = wide_leaf(&s, 0, wide_cfg());
+        assert_ne!(original, adjusted);
+        assert_eq!(adjusted, -wide_leaf(&s, 1, wide_cfg()));
         for q in [false, true] {
             let plan = if q {
                 queen_plan::parse(&format!("{};limit=1", queen_plan::BUNDLE)).search

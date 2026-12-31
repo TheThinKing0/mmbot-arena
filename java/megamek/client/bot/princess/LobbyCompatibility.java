@@ -44,6 +44,7 @@ public final class LobbyCompatibility {
 
     /** Why a game with a new bot cannot start, or null. */
     public static String blocked(Game game) {
+        if (KitCapabilities.privateSeat(game)) return null;
         if (X6.on() && !Guests.enabled()) {
             for (var unit : game.getEntitiesVector()) {
                 if (unit instanceof Mek && unsupportedLoadout(unit)) return loadWarning(unit);
@@ -55,6 +56,8 @@ public final class LobbyCompatibility {
     }
 
     public static List<String> issues(Game game, MapSettings settings) {
+        // No roster, loadout or board diagnostics for a seat that will never use them.
+        if (KitCapabilities.privateSeat(game)) return List.of();
         var problems = new ArrayList<String>();
         var options = game.getOptions();
         if (!OptionsConstants.RULES_CORE.equals(options.stringOption(OptionsConstants.RULES_SYSTEM))) {
@@ -66,7 +69,7 @@ public final class LobbyCompatibility {
         }
         if (options.booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_MEK_LANCE_MOVEMENT)
                 || options.booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_VEHICLE_LANCE_MOVEMENT)) {
-            problems.add("Lance Movement: on. Princess Fixed plays the turns for the new bots.");
+            problems.add("With Lance Movement on, Queen and Council can choose from a shorter list of moves.");
         }
         if (!options.booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_EJECTED_PILOTS_FLEE)) {
             problems.add("Ejected Crews Flee: off. While an ejected pilot is on the map, Princess Fixed plays the pilot's turns and some of the new bots' firing turns.");
@@ -83,16 +86,21 @@ public final class LobbyCompatibility {
         }
         String whole = wholeGame(game);
         if (whole != null) {
-            problems.add(whole + ": Princess Fixed plays the whole game for the new bots.");
+            problems.add(whole.equals("Hidden units")
+                    ? "Princess Fixed plays until the first initiative with all the hidden units revealed and visible to the bot."
+                    : whole + ": Princess Fixed plays the whole game for the new bots.");
         }
         var units = game.getEntitiesVector();
         for (var unit : units) {
             if (unit.isHidden()) continue;
             String name = unit.getDisplayName();
+            if (GroundVehicles.ground(unit)) continue;
+            if (SquadOrders.enabled() && MixedUnits.active(game) && !unit.isOffBoard()
+                  && unit instanceof megamek.common.battleArmor.BattleArmor squad && SquadOrders.supportedDesign(squad)) continue;
             if (!(unit instanceof Mek) || unit.isOffBoard()) {
                 if (unit.isOffBoard()) problems.add(name + ": off the board. The new bots do not attack this unit.");
                 else if (!MixedUnits.active(game)) problems.add(name + ": the new bots do not attack this unit, and Princess Fixed plays many of their turns.");
-                else if (unit.getOwner() != null && unit.getOwner().isBot()) problems.add(name + ": Princess Fixed plays this unit. Queen and Council command their Meks and fight all units.");
+                else if (unit.getOwner() != null && unit.getOwner().isBot()) problems.add(name + ": Princess Fixed plays this unit.");
                 continue;
             }
             if (Guests.is(unit)) {
@@ -116,7 +124,7 @@ public final class LobbyCompatibility {
             if (!(unit instanceof BipedMek) && !quad && !(BigMeks.enabled() && unit.isTripodMek()) || unit.isOffBoard() || unit.isAirborne()) {
                 problems.add(name + ": not a biped or quad Mek. Princess Fixed plays the new bots' whole side.");
             }
-            if (unit.hasAnyC3System() && units.stream().anyMatch(other -> other != unit && !other.isHidden() && unit.onSameC3NetworkAs(other))) {
+            if (!X6.c3(game) && unit.hasAnyC3System() && units.stream().anyMatch(other -> other != unit && !other.isHidden() && unit.onSameC3NetworkAs(other))) {
                 problems.add(name + ": is in a C3 network. Princess Fixed plays the turns for the new bots.");
             }
         }
@@ -124,12 +132,12 @@ public final class LobbyCompatibility {
             problems.add("Map type: not a ground map. Princess Fixed plays the turns for the new bots.");
         } else {
             int hexes = settings.getBoardWidth() * settings.getMapWidth() * settings.getBoardHeight() * settings.getMapHeight();
-            if (hexes > MOST_HEXES) {
+            if (!FieldOrders.enabled() && hexes > MOST_HEXES) {
                 problems.add(String.format(Locale.US, "This map has %,d hexes. The new bots play maps with up to %,d. Princess Fixed plays the turns for the new bots.",
                         hexes, MOST_HEXES));
             }
             var boards = new LinkedHashSet<>(settings.getBoardsSelectedVector());
-            if (boards.isEmpty()) problems.add("Map: no board selected. If it has terrain the new bots do not know, Princess Fixed plays the whole game for them.");
+            if (!FieldOrders.enabled() && boards.isEmpty()) problems.add("Map: no board selected. If it has terrain the new bots do not know, Princess Fixed plays the whole game for them.");
             for (String selected : boards) reviewBoard(selected, settings.getBoardsAvailableVector(), problems);
         }
         // What decides the whole game comes first.
@@ -4502,6 +4510,7 @@ public final class LobbyCompatibility {
         if (kinds.size() != 1) return false;
         return switch (kinds.iterator().next()) {
             case M_STANDARD -> family != AmmoType.AmmoTypeEnum.MPOD;
+            case M_INFERNO_IV, M_SMOKE -> family == AmmoType.AmmoTypeEnum.ARROW_IV && Wire6.payloads();
             case M_HOMING -> family == AmmoType.AmmoTypeEnum.ARROW_IV && Wire6.artilleryEnabled();
             case M_CLUSTER -> family == AmmoType.AmmoTypeEnum.AC_LBX || family == AmmoType.AmmoTypeEnum.SBGAUSS || family == AmmoType.AmmoTypeEnum.MPOD;
             case M_EXTENDED_RANGE, M_HIGH_EXPLOSIVE -> family == AmmoType.AmmoTypeEnum.ATM;
@@ -4540,6 +4549,17 @@ public final class LobbyCompatibility {
     }
 
     static boolean supportedLoad(Entity unit, AmmoType type) {
+        if (type.getAmmoType() == AmmoType.AmmoTypeEnum.ARROW_IV
+              && type.getMunitionType().contains(Munitions.M_FASCAM)) {
+            return unit.getGame() != null && X6.mines(unit.getGame()) && Wire6.artilleryEnabled();
+        }
+        if (X6.number(type) >= 32) {
+            return unit.getGame() != null && X6.mines(unit.getGame()) && AmmoType.canDeliverMinefield(type)
+                  && type.getAmmoType() == AmmoType.AmmoTypeEnum.LRM && type.getRackSize() >= 10;
+        }
+        if (type.getMunitionType().contains(Munitions.M_THUNDER)) {
+            return unit.getGame() != null && X6.mines(unit.getGame()) && AmmoType.canDeliverMinefield(type);
+        }
         // Core pp.190,193. Standard Narc pods have one shared type and aliases
         // for both tech bases. A Mixed Mek's launcher decides, even when the
         // chosen IS explosive pod itself has a perfectly valid IS name.
@@ -4592,6 +4612,7 @@ public final class LobbyCompatibility {
 
     /** The number of Meks, if it is more than the programs take, or 0. */
     static int tooMany(Game game) {
+        if (FieldOrders.enabled()) return 0;
         // The programs refuse a state with more Meks. Destroyed ones are counted, so a game cannot change hands as it shrinks.
         long meks = java.util.stream.Stream.concat(game.getEntitiesVector().stream(), game.getOutOfGameEntitiesVector().stream())
                 .filter(Mek.class::isInstance).map(unit -> unit.getId()).distinct().count();
@@ -4619,6 +4640,20 @@ public final class LobbyCompatibility {
     private static final java.util.Set<String> NO_MATTER_GROUPS = java.util.Set.of("allowedUnits", "gameMaster", "advancedAeroRules");
 
     /** What is not at its usual setting and is not described to the bot programs, by the names a player sees. */
+    private static final java.util.Set<String> SCORED = java.util.Set.of(
+            OptionsConstants.VICTORY_CHECK_VICTORY, OptionsConstants.VICTORY_USE_BV_DESTROYED,
+            OptionsConstants.VICTORY_USE_BV_RATIO, OptionsConstants.VICTORY_USE_KILL_COUNT,
+            OptionsConstants.VICTORY_COMMANDER_KILLED, OptionsConstants.VICTORY_ACHIEVE_CONDITIONS);
+
+    private static boolean described(Game game, String name) {
+        if (name.equals(OptionsConstants.INIT_INITIATIVE_STREAK_COMPENSATION)) return CoreRows.enabled();
+        if (name.equals(OptionsConstants.VICTORY_USE_GAME_TURN_LIMIT)) return true;
+        if (MixedUnits.mixedRoster(game) || FieldOrders.large(game) || game.getBoards().size()!=1) return false;
+        if (SCORED.contains(name)) return KitCapabilities.enabled("BOT_VICTORY");
+        return name.equals(OptionsConstants.VICTORY_USE_OBJECTIVES) && KitCapabilities.enabled("BOT_OBJECTIVES")
+              && !game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_SENSOR_CHECK);
+    }
+
     static List<String> untold(Game game) {
         var names = new ArrayList<String>();
         var conditions = game.getPlanetaryConditions();
@@ -4632,14 +4667,19 @@ public final class LobbyCompatibility {
         if (conditions.getAtmosphericTaint() != usual.getAtmosphericTaint()) names.add("tainted atmosphere");
         // Core p.121 goes no lower than 0.1 G.
         if (Math.round(conditions.getGravity() * 10) < 1) names.add("gravity (" + conditions.getGravity() + ")");
-        if (game.getPlayersList().stream().anyMatch(player -> player.hasMinefields())) names.add("minefields");
+        if (game.getPlayersList().stream().anyMatch(player -> player.hasMinefields()
+              && (!X6.mines(game) || player.getNbrMFActive() > 0 || player.getNbrMFVibra() > 0
+                    || player.getNbrMFCommand() > 0 || player.getNbrMFInferno() > 0 || player.getNbrMFEMP() > 0))) {
+            names.add("minefields");
+        }
         for (var groups = game.getOptions().getGroups(); groups.hasMoreElements(); ) {
             var group = groups.nextElement();
             if (NO_MATTER_GROUPS.contains(group.getKey())) continue;
             for (var options = group.getOptions(); options.hasMoreElements(); ) {
                 var option = options.nextElement();
                 if (option == null || OWN_LINE.contains(option.getName()) || NO_MATTER.contains(option.getName())
-                        || String.valueOf(option.getValue()).equals(String.valueOf(option.getDefault()))) continue;
+                        || String.valueOf(option.getValue()).equals(String.valueOf(option.getDefault()))
+                        || described(game, option.getName())) continue;
                 String name = option.getDisplayableName();
                 if (Boolean.FALSE.equals(option.getValue())) name += " (off)";
                 if (!names.contains(name)) names.add(name);
@@ -4651,7 +4691,8 @@ public final class LobbyCompatibility {
     /** Terrain the bridge describes to the bot programs, or that only changes the picture. Anything else is unknown to them. */
     private static boolean known(int terrain, int level) {
         return switch (terrain) {
-            case Terrains.WOODS, Terrains.JUNGLE, Terrains.SMOKE, Terrains.FIRE, Terrains.RAPIDS -> level <= 2;
+            case Terrains.FIRE -> level <= 2 || Wire6.payloads() && level == Terrains.FIRE_LVL_INFERNO_IV;
+            case Terrains.WOODS, Terrains.JUNGLE, Terrains.SMOKE, Terrains.RAPIDS -> level <= 2;
             case Terrains.FOLIAGE_ELEV -> level == 1 || level == 2;
             case Terrains.ROUGH, Terrains.SWAMP -> level <= 1;
             case Terrains.RUBBLE, Terrains.SAND, Terrains.MUD, Terrains.SNOW, Terrains.ULTRA_SUBLEVEL,
@@ -4669,6 +4710,7 @@ public final class LobbyCompatibility {
     static String unknownTerrain(Board board) {
         var names = new java.util.TreeSet<String>();
         boolean buildings = Wire6.structuresOn();
+        boolean bridges = Wire6.bridgesOn();
         for (int y = 0; y < board.getHeight(); y++) {
             for (int x = 0; x < board.getWidth(); x++) {
                 var hex = board.getHex(x, y);
@@ -4687,6 +4729,8 @@ public final class LobbyCompatibility {
                                         "bldg_basement_type", "bldg_base_collapsed", "bldg_fluff", "bldg_core_class" -> true;
                                 default -> false;
                             }) continue;
+                    if (bridges && (terrain == Terrains.BRIDGE || terrain == Terrains.BRIDGE_CF
+                            || terrain == Terrains.BRIDGE_ELEV)) continue;
                     // Details such as "bridge_cf" go with the bridge itself.
                     for (String whole : List.of("bldg", "building", "bridge", "fuel_tank")) if (name.startsWith(whole)) name = whole;
                     if (name.equals("bldg")) name = "building";
@@ -4703,14 +4747,14 @@ public final class LobbyCompatibility {
 
     private static void reviewBoard(String selected, List<String> offered, List<String> problems) {
         if (selected == null || selected.isBlank()) {
-            problems.add("Map: a board without a name. If it has terrain the new bots do not know, Princess Fixed plays the whole game for them.");
+            if (!FieldOrders.enabled()) problems.add("Map: a board without a name. If it has terrain the new bots do not know, Princess Fixed plays the whole game for them.");
             return;
         }
         String boardName = selected.startsWith(Board.BOARD_REQUEST_ROTATION)
                 ? selected.substring(Board.BOARD_REQUEST_ROTATION.length()) : selected;
         if (boardName.startsWith(MapSettings.BOARD_RANDOM) || boardName.startsWith(MapSettings.BOARD_SURPRISE)
                 || boardName.startsWith(MapSettings.BOARD_GENERATED)) {
-            problems.add(boardName.lines().findFirst().orElse("Map") + ": a random board. If it has terrain the new bots do not know, Princess Fixed plays the whole game for them.");
+            if (!FieldOrders.enabled()) problems.add(boardName.lines().findFirst().orElse("Map") + ": a random board. If it has terrain the new bots do not know, Princess Fixed plays the whole game for them.");
             return;
         }
         var board = new Board();
@@ -4733,7 +4777,7 @@ public final class LobbyCompatibility {
             return;
         }
         String terrain = unknownTerrain(board);
-        if (terrain != null) problems.add(boardName + " has " + terrain + ": Princess Fixed plays the whole game for the new bots.");
+        if (terrain != null && !(FieldOrders.enabled() && board.isGround())) problems.add(boardName + " has " + terrain + ": Princess Fixed plays the whole game for the new bots.");
     }
 
     private static Path availableBoard(String boardName, List<String> offered) throws IOException {

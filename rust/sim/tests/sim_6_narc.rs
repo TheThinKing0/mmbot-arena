@@ -73,7 +73,7 @@ fn homing_asks_for_ecm_at_the_target_only() {
     t.x6_mut().pods[LOC_CT] = HOMING;
     let s = fire6::altered(&a, w, BIN_AUTO).unwrap();
     // Bits: 1 at the attacker, 4 at the target.
-    let mods = |flags: u8| (narc6::to_hit_mod(&a, &t, Some(&s), false, EcmFlags(flags)), s.cluster_mod(&t, false, EcmFlags(flags)));
+    let mods = |flags: u8| (narc6::to_hit_mod(&a, &t, Some(&s), false, EcmFlags(flags.into())), s.cluster_mod(&t, false, EcmFlags(flags.into())));
     assert_eq!((mods(0), mods(1), mods(4), mods(5)), ((-1, 2), (-1, 2), (0, 0), (0, 0)));
     assert_eq!(s.cluster_mod(&t, true, EcmFlags::NONE), 0);
     t.x6_mut().pods = [0; 8];

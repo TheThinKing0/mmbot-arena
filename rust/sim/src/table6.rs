@@ -228,13 +228,17 @@ fn lasts(a: &Mech, w: usize) -> f32 {
 
 /// Is this one-shot weapon worth more kept for a closer shot, or a weapon that can charge worth more charging?
 pub fn keep(a: &Mech, w: usize, tn: i32, dist: i32) -> bool {
+    keep_in(a, w, tn, dist, false, EcmFlags::NONE)
+}
+
+pub(crate) fn keep_in(a: &Mech, w: usize, tn: i32, dist: i32, indirect: bool, ecm: EcmFlags) -> bool {
     if crate::special6::better_charged(a, w, tn, dist) {
         return true;
     }
     if !one_shot(a, w) {
         return false;
     }
-    let far = a.weapons[w].wtype.range_modifier(dist).unwrap_or(0);
+    let far = crate::c3net6::range(a.weapons[w].wtype, dist, false, indirect, ecm).unwrap_or(0);
     prob_2d6(tn) < LATER * lasts(a, w) * prob_2d6(tn - far)
 }
 
@@ -261,6 +265,10 @@ const HIT_BARE: f32 = 0.15;
 /// Worth next turn, in points of damage, of weapon `w` switched on or off: its fire at the nearest enemy, less the chance
 /// of its explosion. No dice.
 pub fn switch_value(mechs: &[Mech], i: usize, w: usize, on: bool) -> f32 {
+    switch_on_board(None, mechs, i, w, on)
+}
+
+pub(crate) fn switch_on_board(board: Option<&Board>, mechs: &[Mech], i: usize, w: usize, on: bool) -> f32 {
     let m = &mechs[i];
     let mut as_set = *m;
     let off = m.x6().weap_off & !(1 << w) | u32::from(!on) << w;
@@ -275,7 +283,8 @@ pub fn switch_value(mechs: &[Mech], i: usize, w: usize, on: bool) -> f32 {
             // The best range within one move.
             let now = e.pos.distance(m.pos).max(1);
             let dist = (now - reach).max(spec.min_range + 1).min(now);
-            wt.range_modifier(dist).map(|r| prob_2d6(i32::from(m.gunnery) + r + i32::from(spec.to_hit_mod) + 3))
+            let pair = board.map_or(crate::ecm6::EcmFlags::NONE, |b| crate::c3net6::forecast(b, mechs, m, e, false));
+            crate::c3net6::range(wt, dist, false, false, pair).map(|r| prob_2d6(i32::from(m.gunnery) + r + i32::from(spec.to_hit_mod) + 3))
         })
         .fold(0.0, f32::max);
     if is_array(wt) {

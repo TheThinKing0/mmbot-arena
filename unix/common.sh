@@ -23,6 +23,7 @@ is_game_data() {
     [ -f "$1/images/hexes/defaulthexset.txt" ] && [ -f "$1/images/hexes/atmospheric.tileset" ] &&
         [ -f "$1/universe/eras.xml" ] && [ -f "$1/sounds/call.wav" ] &&
         [ -d "$1/boards" ] && [ -d "$1/universe/factions" ] &&
+        [ -n "$(find "$1/universe/factions" -type f 2>/dev/null | head -n 1)" ] &&
         [ -n "$(find -L "$1/mekfiles/meks" -name '*.mtf' -type f 2>/dev/null | head -n 1)" ]
 }
 

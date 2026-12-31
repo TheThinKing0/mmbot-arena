@@ -1,6 +1,6 @@
 //! What structures mean for a decision: exact 2D6 sums and expected damage, no dice, no change of state. Every bot uses it.
 use crate::bld6::{self, BRIDGE, CIVILIAN, DECK, GROUND, INSIDE, ROOF};
-use crate::bldfire6::{self, attack_to_hit};
+use crate::bldfire6::{self, attack_in};
 use crate::combat::{prob_2d6, WeaponDeclaration};
 use crate::fire_smoke::HexAttack;
 use crate::hex::{Board, Coord};
@@ -120,13 +120,16 @@ pub fn destroyed_value(board: &Board, mechs: &[Mech], hex: Coord, team: u8) -> f
             }
         }
     }
-    mechs.iter().filter(|m| m.alive && hexes.contains(&m.pos)).map(|m| {
+    let other = if h.bld.kind == BRIDGE && crate::bldbridge6::enabled() {
+        crate::bldbridge6::other_loss(board, mechs, team, &hexes)
+    } else { 0.0 };
+    other + mechs.iter().filter(|m| m.alive && hexes.contains(&m.pos)).map(|m| {
         let mut v = crash_loss(board, mechs, m).min(crate::displace::remaining_points(m));
         if m.x6().stand == INSIDE {
             v += cover_worth(board, m);
         }
         if m.team == team { -v } else { v }
-    }).sum()
+    }).sum::<f32>()
 }
 
 /// A common twist and heat budget for each attacker. Compare collapse damage
@@ -135,7 +138,7 @@ pub fn stay_risk(board: &Board, mechs: &[Mech], me: &Mech) -> f32 {
     if !board.has_bld() || !board.in_bounds(me.pos) { return 0.0; }
     let b = board.bld(me.pos);
     if b.class == 0 { return 0.0; }
-    let loss = crash_loss(board, mechs, me);
+    let loss = crash_loss(board, mechs, me) + crate::bldbridge6::shared_loss(board, mechs, me);
     if loss <= 0.0 || b.doomed != 0 { return loss; }
     let Some(kind) = bldfire6::target_kind(board, me.pos) else { return 0.0 };
     let mut stands = 1.0;
@@ -143,17 +146,19 @@ pub fn stay_risk(board: &Board, mechs: &[Mech], me: &Mech) -> f32 {
     volleys.on(board);
     for (i, e) in mechs.iter().enumerate().filter(|(_, e)| e.alive && e.team != me.team && e.walk_on == 0
         && !e.shutdown && !e.pilot_unconscious && !e.sensors_blind() && e.charge.is_none()) {
-        let best = volleys.kept(board, e, me.pos, || volley_at(board, e, i, me.pos, kind));
+        // Other network members can move without changing the shooter or the board.
+        let calc = || volley_at(board, mechs, e, i, me.pos, kind);
+        let best = if crate::c3net6::linked(e) { calc() } else { volleys.kept(board, e, me.pos, calc) };
         if best <= 0.0 { continue; }
         let harm = best * loss;
-        if harm > 0.0 { stands *= 1.0 - best * harm / (harm + direct_points(board, e, me)); }
+        if harm > 0.0 { stands *= 1.0 - best * harm / (harm + direct_points(board, mechs, e, me)); }
     }
     VOLLEYS.with(|v| v.set(Some(volleys)));
     (1.0 - stands) * loss
 }
 
-/// Chance that one volley of `e`, number `i`, brings the structure in `hex` down: of its twists the best. Of the units it reads `e` alone.
-fn volley_at(board: &Board, e: &Mech, i: usize, hex: Coord, kind: u8) -> f32 {
+/// Chance that one volley of `e`, number `i`, brings the structure in `hex` down: of its twists the best. A direct C3 shot also reads the other network members.
+fn volley_at(board: &Board, mechs: &[Mech], e: &Mech, i: usize, hex: Coord, kind: u8) -> f32 {
     let (b, dist) = (board.bld(hex), e.pos.distance(hex));
     if dist == 0 || !crate::los::structure_los(board, e, hex, bldfire6::left_side(board, e, hex)).has_los { return 0.0; }
     let mut best = 0.0f32;
@@ -166,7 +171,7 @@ fn volley_at(board: &Board, e: &Mech, i: usize, hex: Coord, kind: u8) -> f32 {
             let best_load = ways(e, attack).into_iter().filter_map(|a| {
                 let heat = i32::from(bldfire6::shot_row(e, w, a.x6())?.heat) * i32::from(bldfire6::rate(e, w, a.x6()));
                 if heat > room { return None; }
-                let p = prob_2d6(attack_to_hit(board, e, &a)?);
+                let p = prob_2d6(attack_in(mechs, board, e, &a)?);
                 let damage = bldfire6::hit_points(e, w, a.x6(), dist);
                 Some((p, damage, heat))
             }).max_by(|a,b| (a.0 * a.1 as f32).total_cmp(&(b.0 * b.1 as f32)));
@@ -217,7 +222,7 @@ impl Volleys {
 }
 
 /// Direct fire from the current positions using one legal twist.
-fn direct_points(board: &Board, a: &Mech, t: &Mech) -> f32 {
+fn direct_points(board: &Board, mechs: &[Mech], a: &Mech, t: &Mech) -> f32 {
     if !a.alive || a.walk_on != 0 || a.shutdown || a.pilot_unconscious || a.sensors_blind()
         || !t.alive || t.walk_on != 0 || a.pos == t.pos { return 0.0; }
     let los = crate::los::unit_los(board, a, t);
@@ -230,7 +235,7 @@ fn direct_points(board: &Board, a: &Mech, t: &Mech) -> f32 {
             let wt = a.weapons[w].wtype;
             let heat = i32::from(wt.spec().heat);
             if heat > room { return None; }
-            let (tn, _, _) = crate::combat::weapon_to_hit_precomputed(board, a, t, w, twist, false, los, None, crate::ecm6::own(a))?;
+            let (tn, _, _) = crate::combat::weapon_to_hit_precomputed(board, a, t, w, twist, false, los, None, crate::c3net6::forecast(board, mechs, a, t, crate::ecm6::own(a)))?;
             room -= heat;
             Some(prob_2d6(tn) * wt.expected_damage_on_hit_with_mod(dist, 0))
         }).sum::<f32>()
@@ -250,8 +255,8 @@ fn screen_gain(board: &Board, mechs: &[Mech], i: usize, hex: Coord) -> f32 {
     let mut theirs = 0.0f32;
     for t in mechs.iter().filter(|t| t.team != a.team && t.alive && t.walk_on == 0 && !crate::charge_dfa::airborne(t)) {
         if a.pos.distance(hex) + hex.distance(t.pos) != a.pos.distance(t.pos) { continue; }
-        ours = ours.max(direct_points(&open, a, t) - direct_points(board, a, t));
-        theirs = theirs.max(direct_points(&open, t, a) - direct_points(board, t, a));
+        ours = ours.max(direct_points(&open, mechs, a, t) - direct_points(board, mechs, a, t));
+        theirs = theirs.max(direct_points(&open, mechs, t, a) - direct_points(board, mechs, t, a));
     }
     (0.5 * (ours - theirs)).clamp(-10.0, 10.0)
 }
@@ -421,7 +426,13 @@ fn spotter_of(board: &Board, mechs: &[Mech], i: usize, hex: Coord, bound: &Bound
 fn volleys_with(board: &Board, mechs: &[Mech], i: usize, beside: Option<&WeaponDeclaration>, bound: &Bound) -> Vec<Volley> {
     let m = &mechs[i];
     let mut out = vec![];
-    let hexes = targets(board, mechs, i);
+    let mut hexes = targets(board, mechs, i);
+    let crossings = crate::bldbridge6::offers(board, mechs, i);
+    for &(c, gain) in &crossings {
+        if !hexes.contains(&c) && gain + destroyed_value(board, mechs, c, m.team) > 0.0 {
+            hexes.push(c);
+        }
+    }
     let hold = WeaponDeclaration::hold(i);
     let d = beside.unwrap_or(&hold);
     if hexes.is_empty() || !m.alive || m.shutdown || m.pilot_unconscious || m.charge.is_some() || m.sensors_blind()
@@ -445,7 +456,8 @@ fn volleys_with(board: &Board, mechs: &[Mech], i: usize, beside: Option<&WeaponD
     for &hex in &hexes {
         let Some(kind) = bldfire6::target_kind(board, hex) else { continue };
         let b = board.bld(hex);
-        let gain = destroyed_value(board, mechs, hex, m.team) + screen_gain(board, mechs, i, hex);
+        let gain = destroyed_value(board, mechs, hex, m.team) + screen_gain(board, mechs, i, hex)
+            + crossings.iter().find(|(c, _)| *c == hex).map_or(0.0, |p| p.1);
         let blaze = crate::bldburn6::Blaze::new(board, mechs, i, hex);
         let (spotter, spot_mod) = spotter_of(board, mechs, i, hex, bound);
         // The client fires no weapon at a hex with reversed arms.
@@ -461,7 +473,7 @@ fn volleys_with(board: &Board, mechs: &[Mech], i: usize, beside: Option<&WeaponD
                 .flat_map(|w| ways(m, HexAttack { attacker: i, w_idx: w, hex, secondary: used != 0, twist, x6: HexAttackX6 { kind, spotter, spot_mod, ..Default::default() } }))
                 .filter_map(|attack| {
                     let w = attack.w_idx;
-                    let p = prob_2d6(attack_to_hit(board, m, &attack)?);
+                    let p = prob_2d6(attack_in(mechs, board, m, &attack)?);
                     let rate = bldfire6::rate(m, w, attack.x6());
                     let (points, heat) = crate::bldburn6::effect(m, w, attack.x6(), m.pos.distance(hex), rate);
                     let own = i32::from(bldfire6::shot_row(m, w, attack.x6())?.heat) * i32::from(rate);
@@ -543,9 +555,11 @@ pub fn choose(actor: usize, attacks: Vec<HexAttack>) {
     CHOSEN.with(|c| *c.borrow_mut() = Some((actor, attacks)));
 }
 
-fn legal(board: &Board, m: &Mech, d: &WeaponDeclaration, attacks: &[HexAttack], limit: i32) -> bool {
-    attacks.iter().all(|a| a.x6().kind != bldfire6::AT_GROUND && attack_to_hit(board, m, a).is_some_and(|tn| tn <= limit))
+/// Check one candidate and bind its turret bearings only if every shot fits.
+pub(crate) fn fit_volley(board: &Board, mechs: &[Mech], m: &Mech, d: &mut WeaponDeclaration, attacks: &[HexAttack], limit: i32) -> bool {
+    attacks.iter().all(|a| a.x6().kind != bldfire6::AT_GROUND && attack_in(mechs, board, m, a).is_some_and(|tn| tn <= limit))
         && crate::phase_history::check_volley(m, d, attacks).is_ok()
+        && crate::mek_turrets::settle_targets(mechs, d, attacks)
 }
 
 /// Declaration `d` without the weapons of `attacks`; its twist stands.
@@ -584,8 +598,8 @@ fn decide_with(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration, spotter
             return attacks;
         }
         // An illegal choice leaves the shared one: no turn is lost by it.
-        let rest = without(d, &attacks);
-        if attacks.iter().all(|a| a.attacker == i) && legal(board, &mechs[i], &rest, &attacks, limit) {
+        let mut rest = without(d, &attacks);
+        if attacks.iter().all(|a| a.attacker == i) && fit_volley(board, mechs, &mechs[i], &mut rest, &attacks, limit) {
             *d = rest;
             return attacks;
         }
@@ -595,7 +609,7 @@ fn decide_with(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration, spotter
     if d.weapon_mask != 0 {
         let own = bound.spots.len();
         bound.add(&[*d], &[]); // its own indirect volley at a unit needs its spotter
-        let row = volleys_with(board, mechs, i, Some(&*d), &bound).into_iter().find(|v| legal(board, &mechs[i], d, &v.attacks, limit));
+        let row = volleys_with(board, mechs, i, Some(&*d), &bound).into_iter().find(|v| fit_volley(board, mechs, &mechs[i], d, &v.attacks, limit));
         if let Some(v) = row.filter(|v| v.value > 0.0) {
             best = (v.value, *d, v.attacks);
         }
@@ -605,8 +619,8 @@ fn decide_with(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration, spotter
         if v.value - now <= best.0 {
             break;
         }
-        let alone = turned(WeaponDeclaration::hold(i), v.attacks[0].twist);
-        if legal(board, &mechs[i], &alone, &v.attacks, limit) {
+        let mut alone = turned(WeaponDeclaration::hold(i), v.attacks[0].twist);
+        if fit_volley(board, mechs, &mechs[i], &mut alone, &v.attacks, limit) {
             best = (v.value - now, alone, v.attacks);
             break;
         }

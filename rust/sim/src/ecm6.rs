@@ -10,7 +10,8 @@ pub const RADIUS: i32 = 6;
 
 /// Which ends of an attack lie inside ECM hostile to the attacker's side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EcmFlags(pub u8);
+// Low byte: ECM and TAG. Bytes 1 and 2: C3 sightings (part of cached pair equality).
+pub struct EcmFlags(pub u32);
 impl EcmFlags {
     pub const NONE: Self = Self(0);
     const STD: u8 = 1;
@@ -21,25 +22,25 @@ impl EcmFlags {
     const FIELDS: u8 = 15;
 
     fn new(attacker: u8, target: u8) -> Self {
-        Self(attacker | target << Self::TARGET)
+        Self(u32::from(attacker | target << Self::TARGET))
     }
     pub const fn any(self) -> bool {
-        self.0 & Self::FIELDS != 0
+        self.0 as u8 & Self::FIELDS != 0
     }
     pub const fn tagged(self) -> bool {
-        self.0 & Self::TAGGED != 0
+        self.0 as u8 & Self::TAGGED != 0
     }
     pub const fn attacker(self) -> bool {
-        self.0 & Self::STD != 0
+        self.0 as u8 & Self::STD != 0
     }
     pub const fn target(self) -> bool {
-        self.0 & Self::STD << Self::TARGET != 0
+        self.0 as u8 & Self::STD << Self::TARGET != 0
     }
     pub const fn attacker_angel(self) -> bool {
-        self.0 & Self::ANGEL != 0
+        self.0 as u8 & Self::ANGEL != 0
     }
     pub const fn target_angel(self) -> bool {
-        self.0 & Self::ANGEL << Self::TARGET != 0
+        self.0 as u8 & Self::ANGEL << Self::TARGET != 0
     }
     /// A Streak launcher rolls on the Cluster Hits Table (Core pp.187, 200).
     pub const fn breaks_streak(self) -> bool {
@@ -47,7 +48,7 @@ impl EcmFlags {
     }
 }
 /// Hostile ECM at the shooter alone.
-pub const JAMMED_SHOOTER: EcmFlags = EcmFlags(EcmFlags::STD);
+pub const JAMMED_SHOOTER: EcmFlags = EcmFlags(EcmFlags::STD as u32);
 /// A caller that knows only "inside at either end".
 impl From<bool> for EcmFlags {
     fn from(inside: bool) -> Self {
@@ -98,7 +99,7 @@ pub(crate) fn reaches_unit(board: &Board, m: &Mech, side: u8, receiver: &Mech) -
 }
 
 #[inline]
-fn reaches_at(board: &Board, m: &Mech, side: u8, pos: Coord, depth: impl FnOnce() -> u8) -> bool {
+pub(crate) fn reaches_at(board: &Board, m: &Mech, side: u8, pos: Coord, depth: impl FnOnce() -> u8) -> bool {
     // The distance comes first: most suites are too far away, and the rest costs more to ask.
     m.has_ecm && m.team != side && m.walk_on == 0 && m.pos.distance(pos) <= radius(m) && suite_works(m)
         && (m.x6_empty() || !crate::stealth6::silences(m))
@@ -149,14 +150,17 @@ fn pair_from<'a>(board: &Board, mechs: &[Mech], a: &Mech, t: &Mech, units: impl 
     for base in units {
         if base.team == a.team {
             if base.tagged.and_then(|k| mechs.get(k)).is_some_and(|u| u.id == t.id) {
-                at.0 |= EcmFlags::TAGGED;
+                at.0 |= EcmFlags::TAGGED as u32;
             }
             continue;
         }
         let m = if !base.x6_empty() && base.id == t.id && !t.x6_empty() { t } else { base };
         if !m.has_ecm { continue; }
-        if !at.attacker_angel() && reaches_unit(board, m, a.team, a) { at.0 |= strength(m); }
-        if !at.target_angel() && reaches_unit(board, m, a.team, t) { at.0 |= strength(m) << EcmFlags::TARGET; }
+        if !at.attacker_angel() && reaches_unit(board, m, a.team, a) { at.0 |= u32::from(strength(m)); }
+        if !at.target_angel() && reaches_unit(board, m, a.team, t) { at.0 |= u32::from(strength(m)) << EcmFlags::TARGET; }
+    }
+    if crate::c3net6::linked(a) && board.switches.on(crate::equipment_switches::C3) {
+        at.0 |= crate::c3net6::sightings(board, mechs, a, t);
     }
     at
 }
@@ -243,18 +247,19 @@ pub fn streak_share(spec: &WeaponSpec, ecm: EcmFlags) -> f32 {
 const POINT: f32 = 0.12;
 
 /// Expected damage that `e` loses against `f` if `mine` covers either of them and nothing did before.
-fn shots_lost(board: &Board, e: &Mech, f: &Mech, mine: &Mech) -> f32 {
+fn shots_lost(board: &Board, units: &[Mech], e: &Mech, f: &Mech, mine: &Mech) -> f32 {
     let d = e.pos.distance(f.pos);
     let probe = if e.probe_range == crate::probe::BLOODHOUND && mine.x6().ecm_kind != ECM_ANGEL { 0 } else { crate::probe::range(e) };
     let relief = if probe >= d && reaches_unit(board, mine, e.team, e) {
         if board.has_bld() { crate::bldsight6::target_smoke(board, f) } else { crate::probe::smoke(board.get(f.pos)) }
     } else { 0 };
     let at = |receiver| if reaches_unit(board, mine, e.team, receiver) { strength(mine) } else { 0 };
+    let pair = pair(board, units, e, f);
     let jam = EcmFlags::new(at(e), at(f));
     (0..e.num_weapons as usize)
         .filter(|&w| e.weapon_ready(w))
         .filter_map(|w| {
-            let range = e.weapons[w].wtype.range_modifier(d)?;
+            let range = crate::c3net6::range(e.weapons[w].wtype, d, false, false, pair)?;
             let hit = |ecm: EcmFlags| crate::fire6::on_hit(board, e, f, w, 0, false, ecm).unwrap_or_else(|| crate::table6::hit_at(e, w, f, d, false, 0, false, ecm));
             let (open, shut) = (hit(EcmFlags::NONE), hit(jam));
             let tn = i32::from(e.gunnery) + e.attacker_move_mod() + f.earned_tmm() + range;
@@ -279,7 +284,7 @@ pub fn cover_value(board: &Board, mechs: &[Mech], idx: usize, me: &Mech) -> f32 
             if (reaches_unit(board, me, e.team, e) || reaches_unit(board, me, e.team, f))
                 && field(board, others(), e.team, e) | field(board, others(), e.team, f) == 0
             {
-                sum += shots_lost(board, e, f, me);
+                sum += shots_lost(board, mechs, e, f, me);
             }
         }
     }

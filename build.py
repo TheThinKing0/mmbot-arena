@@ -141,7 +141,7 @@ def build(args, inputs: dict) -> None:
         target = kit / "Runtime" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.core / "megamek" / name, target)
-    manifest = {"version": inputs["release"], "jar": jar.name, "jar_sha256": sha256(jar.read_bytes()), "bots": bots,
+    manifest = {"capabilities": inputs["capabilities"], "version": inputs["release"], "jar": jar.name, "jar_sha256": sha256(jar.read_bytes()), "bots": bots,
                 "dependencies": [{"name": n, "sha256": sha256((args.libs / n).read_bytes())}
                                  for n in inputs["libraries"]],
                 "game_data": inputs["game_data"]}

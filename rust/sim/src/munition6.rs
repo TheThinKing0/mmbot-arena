@@ -14,7 +14,11 @@ use crate::los::{Arc, LosResult};
 use crate::rng::Rng;
 use crate::fire6;
 use crate::terrain6::Land;
-use crate::unit_file::legal;
+/// Unlike slot-name lookup, a loadout knows the base required by E26.
+/// A Clan bin in an edited pure IS file does not change the sheet's base.
+fn legal(w: WeaponType, clan: bool, torpedo: bool, kind: Munition) -> bool {
+    (kind != Munition::ArtemisV || clan) && crate::unit_file::legal(w, clan, torpedo, kind)
+}
 pub use crate::unit_file::bin_rounds as shots;
 
 const LOCATIONS: [&str; 8] = ["HD", "CT", "LT", "RT", "LA", "RA", "LL", "RL"];
@@ -22,6 +26,8 @@ const LOCATIONS: [&str; 8] = ["HD", "CT", "LT", "RT", "LA", "RA", "LL", "RL"];
 /// Word in a start file, place of the load in `WeaponType::loads` (`ANY` where the word does not say), munition.
 const WORDS: &[(&str, u8, Munition)] = &[
     ("standard", ANY, Munition::Standard),
+    ("inferno-iv", ANY, Munition::InfernoIv),
+    ("smoke-iv", ANY, Munition::SmokeIv),
     ("homing", ANY, Munition::Homing),
     ("coolant", ANY, Munition::FluidCoolant),
     ("ap", ANY, Munition::ArmorPiercing),
@@ -32,6 +38,12 @@ const WORDS: &[(&str, u8, Munition)] = &[
     ("inferno", ANY, Munition::Inferno),
     ("acid", ANY, Munition::Acid),
     ("semi-guided", ANY, Munition::SemiGuided),
+    ("thunder", ANY, Munition::Thunder),
+    ("thunder-iv", ANY, Munition::ThunderIv),
+    ("thunder-augmented", ANY, Munition::ThunderAugmented),
+    ("thunder-active", ANY, Munition::ThunderActive),
+    ("thunder-inferno", ANY, Munition::ThunderInferno),
+    ("thunder-vibrabomb", ANY, Munition::ThunderVibrabomb),
     ("artemis", ANY, Munition::ArtemisIv),
     ("artemis-v", ANY, Munition::ArtemisV),
     ("narc", ANY, Munition::NarcEquipped),
@@ -122,6 +134,21 @@ pub(crate) fn weapon_clan(m: &Mech, mixed: bool, w: WeaponType) -> bool {
     if mixed { w.spec().is_clan } else { m.is_clan }
 }
 
+/// Both MTF readers accept the historical Artemis-capable slot names without
+/// going through the alternate-load chooser. Check E26 before linking an FCS.
+pub(crate) fn finish_import(design: &str, m: &mut Mech, faults: &mut Vec<String>) {
+    m.mixed_tech = is_mixed(design);
+    for bin in &m.ammo[..m.num_ammo as usize] {
+        if bin.munition == Munition::ArtemisV
+            && (!bin.wtype.spec().is_clan || !weapon_clan(m, m.mixed_tech, bin.wtype))
+        {
+            faults.push("Artemis V ammunition needs a Clan launcher and a Clan or mixed sheet".into());
+        }
+    }
+    crate::unit_file::normalize_narc_bins(design, m);
+    crate::guidance::link(m, faults);
+}
+
 fn is_mixed(design: &str) -> bool {
     design.lines().filter_map(|l| l.split_once(':')).any(|(k, v)| {
         k.trim().eq_ignore_ascii_case("techbase") && v.to_lowercase().contains("mixed")
@@ -191,11 +218,14 @@ pub fn apply(sw: EquipmentSwitches, m: &mut Mech, mixed: bool, loadout: &str) ->
         }
         done |= 1 << i;
         let (word, half_load) = what.strip_suffix("/h").map_or((what, false), |w| (w, true));
+        if word.starts_with("thunder") && !sw.on(crate::equipment_switches::MINES) { return Err(bad("mines disabled")); }
         let &(_, load, munition) = WORDS.iter().find(|x| x.0 == word).ok_or_else(|| bad("unknown munition"))?;
         let b = m.ammo[i];
         let torpedoes = m.x6().torpedo_bins >> i & 1 == 1;
         let wtype = rounds_of_word(b.wtype, word, load).ok_or_else(|| bad("the weapon has no such load"))?;
-        if !legal(wtype, weapon_clan(m, mixed, wtype), torpedoes, munition) {
+        let thunder_iv = munition == Munition::ThunderIv && crate::arrow6::launcher(wtype) && !torpedoes
+            && sw.on(crate::equipment_switches::MINES);
+        if !thunder_iv && !legal(wtype, weapon_clan(m, mixed, wtype), torpedoes, munition) {
             return Err(bad("the weapon cannot use it"));
         }
         let per_ton = |w: WeaponType| u32::from(w.spec().ammo_per_ton.max(1));
@@ -299,6 +329,8 @@ fn helps(m: &Mech, wtype: WeaponType, munition: Munition, side: Side) -> bool {
         Munition::ArtemisV => guns().any(|w| w.artemis_v),
         Munition::NarcEquipped => side.narc,
         Munition::SemiGuided => side.tag,
+        // Explicit loads only. Keep random pre-game loads independent of minefield support.
+        k if k.thunder() || k == Munition::ThunderIv => false,
         Munition::Acid => side.special_armour,
         _ => true,
     }
@@ -555,7 +587,7 @@ pub fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, made: &[
             .map(|o| f32::from(crate::fire_smoke::BURN_HEAT) * crate::fire_smoke::expected_stay(o)).sum();
         let chance = |u: &Mech, a: &HexAttack, spare: i32| {
             let rack = u.weapons[a.w_idx].wtype.spec().cluster_rack;
-            crate::fire_smoke::hex_to_hit(board, u, a.w_idx, a.hex, a.twist, a.secondary).filter(|&tn| tn <= spare).map(|tn| (rack, crate::combat::prob_2d6(tn)))
+            crate::fire_smoke::hex_to_hit_in(board, mechs, u, a.w_idx, a.hex, a.twist, a.secondary).filter(|&tn| tn <= spare).map(|tn| (rack, crate::combat::prob_2d6(tn)))
         };
         let friends: Vec<(u8, f32)> = made.iter().filter(|a| a.hex == hex && burns_hex(&mechs[a.attacker], a))
             .filter_map(|a| chance(&mechs[a.attacker], a, 12)).collect();
@@ -609,6 +641,7 @@ pub fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, made: &[
 
 /// Heat that bin `b` gives its own unit when it explodes; no outside heat (Core p.192).
 pub fn bin_heat(b: &AmmoBin) -> u8 {
+    if b.munition == Munition::InfernoIv { return (b.shots * 10).min(BIN_HEAT_CAP) as u8; }
     if b.munition != Munition::Inferno {
         return 0;
     }
@@ -621,7 +654,7 @@ pub fn has_inferno_shot(m: &Mech) -> bool {
 }
 
 pub fn live_inferno(m: &Mech) -> bool {
-    m.ammo[..m.num_ammo as usize].iter().any(|b| b.munition == Munition::Inferno && !b.destroyed && b.shots > 0)
+    m.ammo[..m.num_ammo as usize].iter().any(|b| matches!(b.munition, Munition::Inferno | Munition::InfernoIv) && !b.destroyed && b.shots > 0)
 }
 
 /// Inferno Ammo Explosion Table (Core p.192).
@@ -651,7 +684,7 @@ pub(crate) fn inferno_rolls(land: &mut Land, mechs: &mut [Mech], i: usize, befor
     let mut best: Option<(u32, u16, usize)> = None;
     for k in crate::combat::heat_ammo_order(m) {
         let b = &m.ammo[k];
-        if b.munition != Munition::Inferno || b.destroyed || b.shots == 0 {
+        if !matches!(b.munition, Munition::Inferno | Munition::InfernoIv) || b.destroyed || b.shots == 0 {
             continue;
         }
         let rack = fire6::explosion_per_shot(b);

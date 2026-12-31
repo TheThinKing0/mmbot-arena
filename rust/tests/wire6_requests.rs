@@ -5,6 +5,10 @@ use std::process::{Command, Stdio};
 
 /// The answer and the units as the program read them.
 fn ask(request: &str) -> (String, String) {
+    ask_with(request, &[])
+}
+
+fn ask_with(request: &str, settings: &[(&str, &str)]) -> (String, String) {
     // One recorded request leaves the policy open; main's tests name Queen there too.
     let request = request.replacen("BOT2\tMOVE\t*\t", "BOT2\tMOVE\tqueen\t", 1);
     let (phase, body) = request.split_once('\n').unwrap();
@@ -13,7 +17,7 @@ fn ask(request: &str) -> (String, String) {
     if !phase.is_empty() {
         call.args(["--phase", phase]);
     }
-    call.env("BOT_DUMP_UNITS", "1");
+    call.env("BOT_DUMP_UNITS", "1").envs(settings.iter().copied());
     let mut child = call.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
@@ -254,5 +258,33 @@ fn fix28_fixed_rounds_in_both_fire_copies() {
         let request = format!("12345,1,{observer},{observer},0,0\n{body}{body}");
         let (reply, _) = ask(&request);
         assert!(reply.starts_with("FIRE\t") || reply.starts_with("PASS\t"), "{reply}");
+    }
+}
+
+/// Core pp.56,123. Both copies include the human's public non-flamer commitment.
+#[test]
+fn public_ppc_at_ground_precedes_our_normal_fire() {
+    let request = with_v6_rows(REQUESTS[4].1).replace(
+        "DECL\t201\t0\t101\t1:10,3:4,4:2,4:4,5:2\t-1\t-\t-\t4:2:1,5:2:1\t-1",
+        "DECL\t201\t0\t-1\t-\t-1\t-\t-\t-\t-1\nXHEX\t201\t4:2\t2\t30\t0\t0\t0");
+    assert_eq!(request.matches("XHEX\t201").count(),2);
+    for (mask, expected) in [("0","UNSUPPORTED\tinvalid repeated or unsupported hex commitment"),("8","FIRE\t101\t")] {
+        let (answer,log)=ask_with(&request,&[("BOT_ROWS","1"),("BOT_EQUIPMENT_RULES",mask)]);
+        assert!(answer.starts_with(expected),"{mask}: {answer} {log}");
+    }
+}
+
+/// The host sends surface ice plus depth. A human may arrive below it, or emerge into water.
+#[test]
+fn a_human_under_ice_does_not_cost_us_the_next_order() {
+    for ice in [1,0] {
+        let request = with_v6_rows(REQUESTS[4].1)
+            .replace("HEX\t2\t31\t2\t0\t0\t0\t0\t0\t0\t0",
+                &format!("HEX\t2\t31\t2\t0\t2\t0\t0\t{ice}\t0\t0"))
+            .replace("DECL\t201\t0\t101\t1:10,3:4,4:2,4:4,5:2\t-1\t-\t-\t4:2:1,5:2:1\t-1",
+                     "DECL\t201\t0\t-1\t-\t-1\t-\t-\t-\t-1\nXACT1\t201");
+        assert_eq!(request.matches("HEX\t2\t31\t2\t0\t2").count(),2);
+        let (answer,log) = ask_with(&request,&[("BOT_ROWS","1")]);
+        assert!(answer.starts_with("FIRE\t101\t") || answer.starts_with("PASS\t"),"{answer} {log}");
     }
 }

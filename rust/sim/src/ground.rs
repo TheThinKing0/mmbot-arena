@@ -43,8 +43,14 @@ pub fn swamp_mp(from: Hex, to: Hex) -> i32 {
 }
 
 // Rapids and torrents, which MegaMek makes of the water in heavy rain and strong wind. Core has no rule for them. Rolls
-// made there are at +2 or +3, except the roll for entering the water. MegaMek takes no MP for them from a 'Mech, which walks below the
-// surface, and moves nobody with the flow.
+// made there are at +2 or +3, except the roll for entering the water. MoveStep omits the current on the bottom,
+// but charges Terrain.movementCost on ice, even when the rapids appeared after the lake froze.
+#[inline]
+pub fn rapids_mp(from: Hex, to: Hex) -> u8 {
+    if to.rapids != 0 && to.ice.is_some() && !along_road(from, to) && crate::stability() {
+        to.rapids
+    } else { 0 }
+}
 
 /// The roll for entering water at `c` (Core pp.45, 50).
 pub fn roll_into_water(board: &Board, m: &Mech, c: Coord, rng: &mut Rng) -> bool {
@@ -265,6 +271,7 @@ pub(crate) fn stay(board: &Board, m: &mut Mech, rng: &mut Rng) {
 
 /// A jump has landed.
 pub(crate) fn land(board: &Board, m: &mut Mech, rng: &mut Rng) {
+    crate::mines6::enter(board, m, m.pos, true, rng);
     enter(board, m, m.pos, 4, true, rng);
     m.stuck |= magma(board, m, m.pos) == 2;
 }
@@ -272,6 +279,8 @@ pub(crate) fn land(board: &Board, m: &mut Mech, rng: &mut Rng) {
 /// `m` was displaced into its hex, without a fall, or `landed` there with a death from above.
 pub(crate) fn shoved(board: &Board, m: &mut Mech, landed: bool, immediate: bool, rng: &mut Rng) {
     (m.stuck, m.held_prone) = (false, false);
+    // A DFA already triggered its field at cd_land, including on a miss.
+    if !landed { crate::mines6::enter(board, m, m.pos, immediate, rng); }
     enter(board, m, m.pos, 6, immediate, rng);
     if m.alive && magma(board, m, m.pos) == 2 {
         m.stuck = landed || !roll_psr(m, 0, rng);
@@ -341,7 +350,7 @@ pub(crate) fn price_known(board: &Board, m: &Mech, mv: &MoveCandidate, hurts: bo
         } else { crate::move_paths::CERTAIN_FALL };
         cost = cost.saturating_add(loss).min(192);
     }
-    cost
+    cost.saturating_add(crate::mines6::path_price(board, m, mv))
 }
 
 /// Heat Phase heat of magma under `m`.

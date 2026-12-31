@@ -9,6 +9,10 @@ import megamek.common.enums.GamePhase;
 import megamek.common.game.Game;
 import megamek.common.game.GameTurn;
 import megamek.common.net.enums.PacketCommand;
+import megamek.common.net.events.ConnectedEvent;
+import megamek.common.net.events.DisconnectedEvent;
+import megamek.common.net.events.PacketReceivedEvent;
+import megamek.common.net.listeners.ConnectionListener;
 import megamek.common.net.packets.Packet;
 import megamek.common.units.Entity;
 
@@ -21,6 +25,42 @@ final class PrivatePackets {
     private boolean restored;
     private Packet joiningRoster;
     private Packet unclaimedTurns;
+
+    // AbstractClient installs its listener at connect time. Keep the same
+    // event queue and read game/seat on it, after earlier phase and seat packets.
+    ConnectionListener listener(PrincessFixed seat, ConnectionListener client) {
+        return new ConnectionListener() {
+            @Override public void connected(ConnectedEvent event) { client.connected(event); }
+            @Override public void disconnected(DisconnectedEvent event) { client.disconnected(event); }
+            @Override public void packetReceived(PacketReceivedEvent event) {
+                javax.swing.SwingUtilities.invokeLater(() -> {
+                    var g = seat.getGame();
+                    if (g != null && event.getPacket() != null)
+                        accept(seat, g, seat.getLocalPlayerNumber(), event.getPacket(), seat::handlePacket);
+                });
+            }
+        };
+    }
+
+    // Only call on a newly decoded packet or a detached rules copy.
+    // Integral rounds identify the design, not a player's ammunition choice.
+    private static void redact(Entity e, int owner) {
+        if (owner >= 0 && e.getOwnerId() == owner) return;
+        for (var w : e.getWeaponList()) {
+            var ammo = w.getLinkedAmmo();
+            if (ammo != null && ammo.getLocation() != Entity.LOC_NONE) w.setLinked(null);
+        }
+    }
+
+    static void redact(Game view, int owner) {
+        for (var player : view.getPlayersList()) if (player.getId() != owner) player.removeMinefields();
+        for (var e : view.getEntitiesVector()) redact(e, owner);
+    }
+
+    private static void roster(Object value, int owner) {
+        if (value instanceof Iterable<?> list)
+            for (var item : list) if (item instanceof Entity e) redact(e, owner);
+    }
 
     // A cold join has no opening snapshot. Never promote the live state to
     // one. Give the fixed fallback only public movement and equipment, using
@@ -40,18 +80,53 @@ final class PrivatePackets {
             e.setAlreadyTwisted(false);
             for (var w : e.getWeaponList()) {
                 if (w.isMekTurretMounted()) w.setFacing(0);
-                if (w.getLinkedAmmo() != null) w.setLinked(null);
                 if (w.getModesCount() > 0) w.setModeImmediately(w.getMode(0).getName());
             }
-            e.loadAllWeapons();
+            redact(e, owner);
         }
+    }
+
+    // Native planning requires an open board. The packet privacy boundary also
+    // applies when Princess Fixed is playing with only the server's partial view.
+    private static boolean privateFiring(Game g) {
+        return KitCapabilities.privateSeat(g) && g.getOptions().booleanOption(
+              megamek.common.options.OptionsConstants.INIT_SIMULTANEOUS_FIRING);
     }
 
     @SuppressWarnings("unchecked")
     void accept(PrincessFixed seat, Game g, int owner, Packet p, Consumer<Packet> deliver) {
         if (p.command() == PacketCommand.MULTI_PACKET) {
-            for (var item : (List<Packet>)p.getObject(0)) accept(seat, g, owner, item, deliver);
+            for (var item : (List<Packet>)p.getObject(0))
+                accept(seat, g, seat == null ? owner : seat.getLocalPlayerNumber(), item, deliver);
             return;
+        }
+        switch (p.command()) {
+            case PLAYER_ADD, PLAYER_UPDATE -> {
+                if (p.getObject(1) instanceof megamek.common.Player player && player.getId() != owner)
+                    player.removeMinefields();
+            }
+            case ENTITY_UPDATE -> {
+                if (p.getObject(1) instanceof Entity e) redact(e, owner);
+            }
+            case ENTITY_ADD, ENTITY_MULTI_UPDATE -> roster(p.getObject(0), owner);
+            case SENDING_ENTITIES -> {
+                roster(p.getObject(0), owner);
+                roster(p.getObject(1), owner);
+            }
+            default -> {}
+        }
+        // Even a reconnect with no opening snapshot may receive a replay
+        // before the first turn. Filter before either client consumes it.
+        if (p.command() == PacketCommand.ENTITY_ATTACK && (BlindFire.privatePhase(g)
+              || restored && (BlindFire.enabled(g) || privateFiring(g)))) {
+            if (owner < 0 || !(p.getObject(0) instanceof List<?> actions)) return;
+            var own = new Vector<EntityAction>();
+            for (var item : actions) if (item instanceof EntityAction action) {
+                var e = g.getEntity(action.getEntityId());
+                if (e != null && e.getOwnerId() == owner) own.add(action);
+            }
+            if (own.isEmpty()) return;
+            p = new Packet(p.command(),own,p.getObject(1));
         }
         if (p.command() == PacketCommand.SENDING_GAME_SETTINGS && Boolean.TRUE.equals(p.getObject(1))) {
             restored = true;
@@ -59,9 +134,11 @@ final class PrivatePackets {
             deferred.clear();
             last = raw = null;
             BlindFire.release(g, false);
+            // A load can replace a firing phase with another in the same round and Game.
+            BlindFire.reset(g);
         }
         if (restored && p.command() == PacketCommand.SENDING_ENTITIES
-              && p.getObject(3) instanceof List<?> && BlindFire.enabled(g)) {
+              && p.getObject(3) instanceof List<?> && (BlindFire.enabled(g) || privateFiring(g))) {
             joiningRoster = p;
             return;
         }
@@ -85,7 +162,7 @@ final class PrivatePackets {
             last = raw = null;
             restored = false;
         }
-        if (!BlindFire.active(g) || owner < 0 || !BlindFire.supported(g) || restored) {
+        if (owner < 0 || restored || !(BlindFire.active(g) || privateFiring(g) && g.getPhase().isFiring())) {
             deliver.accept(p);
             return;
         }
@@ -96,6 +173,16 @@ final class PrivatePackets {
                     return;
                 }
             }
+            case ENTITY_MULTI_UPDATE -> {
+                if (!(p.getObject(0) instanceof List<?> list)) return;
+                var others = new Vector<Entity>();
+                var own = new Vector<Entity>();
+                for (var item : list) if (item instanceof Entity e)
+                    (e.getOwnerId() == owner ? own : others).add(e);
+                if (!others.isEmpty()) deferred.add(new Packet(p.command(), others));
+                if (own.isEmpty()) return;
+                p = new Packet(p.command(), own);
+            }
             case SENDING_ENTITIES -> {
                 // A refresh is a complete roster. Refresh own units without
                 // substituting live enemy ammunition links or spotting flags.
@@ -105,21 +192,11 @@ final class PrivatePackets {
                     for (var item : list) {
                         Entity e = (Entity) item;
                         Entity before = g.getEntity(e.getId());
-                        safe.add(e.getOwnerId() != owner && before != null ? before : e);
+                        if (e.getOwnerId() == owner) safe.add(e);
+                        else if (before != null) safe.add(before);
+                        else if (!FieldOrders.enabled()) safe.add(e);
                     }
                     p = new Packet(p.command(),safe,p.getObject(1),p.getObject(2),p.getObject(3));
-                }
-            }
-            case ENTITY_ATTACK -> {
-                if (p.getObject(0) instanceof List<?> list) {
-                    var own = new Vector<EntityAction>();
-                    for (var item : list) {
-                        var action = (EntityAction)item;
-                        var e = g.getEntity(action.getEntityId());
-                        if (e != null && e.getOwnerId() == owner) own.add(action);
-                    }
-                    if (own.isEmpty()) return;
-                    p = new Packet(p.command(),own,p.getObject(1));
                 }
             }
             case SENDING_TURNS -> {

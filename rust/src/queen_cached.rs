@@ -527,6 +527,9 @@ fn evaluate_move(
     if fall_risk.is_none() && cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
         score -= w[W_RISKY];
     }
+    if bot_sim::c3net6::linked(hyp) {
+        score += bot_sim::c3net6::eye_value(board, mechs, mech_idx, hyp);
+    }
     score -= (cand.heat as f32) * w[W_MHEAT];
     // Core pp.83, 114: chance of being pushed off the map times the unit's worth.
     if bot_sim::move_rules::on(bot_sim::move_rules::PUSH_DANGER) {

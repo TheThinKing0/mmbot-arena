@@ -1,6 +1,6 @@
 //! Fire in structures (Core pp.102, 123-124, 131, 135-136, 189, 192) and quads on them (p.239).
 use crate::bld6::{self, BRIDGE, CIVILIAN, ROOF};
-use crate::bldfire6::{attack_to_hit, full_damage, shot_row, Ledger};
+use crate::bldfire6::{attack_in, full_damage, shot_row, Ledger};
 use crate::combat::prob_2d6;
 use crate::fire6;
 use crate::fire_smoke::{HexAttack, BURN_HEAT};
@@ -189,14 +189,14 @@ impl Blaze {
         for a in crate::alternating_turns::hex_attacks().iter().filter(|a| a.hex == hex && a.attacker != i) {
             let m = &mechs[a.attacker];
             let heat = effect(m, a.w_idx, a.x6(), m.pos.distance(hex), 1).1;
-            if let Some(tn) = attack_to_hit(board, m, a).filter(|_| heat.any()) {
+            if let Some(tn) = attack_in(mechs, board, m, a).filter(|_| heat.any()) {
                 others = add(&others, prob_2d6(tn), heat);
             }
         }
         let open = |k: usize, m: &Mech| k != i && m.team == team && m.alive && !m.shutdown && !m.pilot_unconscious && m.charge.is_none()
             && !m.sensors_blind() && !declared.iter().any(|d| d.attacker_idx == k);
         for (k, m) in mechs.iter().enumerate().filter(|&(k, m)| open(k, m)) {
-            for (tn, heat) in burners(board, m, k, hex) {
+            for (tn, heat) in burners(board, mechs, m, k, hex) {
                 others = add(&others, HELP * prob_2d6(tn), heat);
             }
         }
@@ -216,7 +216,7 @@ impl Blaze {
 }
 
 /// The unit's weapons that can heat the building in `hex`, each at its best posture and munition: (target number, heat).
-fn burners(board: &Board, m: &Mech, i: usize, hex: Coord) -> Vec<(i32, Heat)> {
+fn burners(board: &Board, mechs: &[Mech], m: &Mech, i: usize, hex: Coord) -> Vec<(i32, Heat)> {
     let Some(kind) = crate::bldfire6::target_kind(board, hex).filter(|_| hex != m.pos) else { return vec![] };
     let expected = |s: &(i32, Heat)| prob_2d6(s.0) * s.1.mean();
     (0..m.num_weapons as usize).filter(|&w| m.weapon_ready(w)).filter_map(|w| {
@@ -226,7 +226,7 @@ fn burners(board: &Board, m: &Mech, i: usize, hex: Coord) -> Vec<(i32, Heat)> {
             if !heat.any() {
                 return None;
             }
-            let tn = crate::quad6::twists(m).iter().filter_map(|&twist| attack_to_hit(board, m, &HexAttack { twist, ..a })).min()?;
+            let tn = crate::quad6::twists(m).iter().filter_map(|&twist| attack_in(mechs, board, m, &HexAttack { twist, ..a })).min()?;
             Some((tn, heat))
         }).max_by(|x, y| expected(x).total_cmp(&expected(y)))
     }).collect()

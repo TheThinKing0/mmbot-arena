@@ -89,7 +89,7 @@ pub fn on_roof(board: &Board, m: &Mech) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct Shell {
     launch: Launch,
-    aim: Coord,
+    pub(crate) aim: Coord,
     margin: i32,
     incoming: Option<Coord>,
     grid: bool,
@@ -117,7 +117,14 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     pub fn resolve(self,board:&Board,before:&[Mech],units:&mut [Mech],shooter:usize,mount:usize,
                    covered:Option<usize>,ledger:&mut crate::bldfire6::Ledger,rng:&mut Rng) -> Coord {
+        if apollo(&before[shooter], mount) {
+            let rack = before[shooter].weapons[mount].wtype.spec().cluster_rack;
+            saturation(self.aim, rack, i32::from(rng.roll_2d6())).resolve(
+                board,before,units,shooter,self.launch.origin,None,ledger,rng);
+            return self.aim;
+        }
         let center=self.launch.impact(self.aim,self.margin,false,rng);
+        crate::mines6::clear(board,center,rng);
         crate::artillery_log::impact(shooter,mount,if self.grid {"grid"} else {"unit"},self.aim,Some(center));
         let line=if self.aim==center && crate::move_rules::on(crate::move_rules::BORDER_HIT_ZONE) {
             self.incoming

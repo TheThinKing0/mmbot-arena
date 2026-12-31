@@ -22,9 +22,12 @@ pub const MUNITIONS: u32 = 32;
 // 64 is free: Minimum Movement onto the map is main's rule now, without a switch.
 /// Core pp.204, 224: a unit may activate its boosters as it walks onto the map; after a failure it chooses its entry hex again.
 pub const BOOSTED_WALK_ON: u32 = 128;
-// 256 is free: shots under water are main's rule now (Core patches 0273, 0274).
 /// Core p.195: a retractable blade is extended in a punch.
 pub const BLADE_IN_PUNCH: u32 = 512;
+/// Explicit lobby links and C3 Master TAGs (Core pp.198-200).
+pub const C3: u32 = 256;
+/// Conventional minefields and Thunder delivery, Core pp.156, 193.
+pub const MINES: u32 = 1 << 24;
 /// Core pp.131-137: buildings, walls and bridges. Asked where a board is read and nowhere else: with it off a board keeps no
 /// structure, as in release 0.1.3; with it on the rules ask the board (`Board::has_bld`).
 pub const STRUCTURES: u32 = 1024;
@@ -38,11 +41,19 @@ pub const WALK_ON_PATHS: u32 = 32768;
 pub const SIDE_CHOICE: u32 = 8192;
 /// Core p.80: the attacker chooses the hex after a death from above that missed. Off (owner, 18 Dec).
 pub const DFA_MISS_HEX: u32 = 16384;
-const ALL: u32 = 65535 & !(64 | 256);
+const ALL: u32 = (65535 & !64) | MINES;
 /// Switches that say what a board may hold, or which choice a rule of the board offers: they ask no unit anything between the
 /// phases. What a structure asks there hangs on `Board::has_bld()`. `AVALANCHE` is not among them: no cheap test says whether a
 /// board can slide.
 const OF_THE_BOARD: u32 = STRUCTURES | ROADS | WALK_ON_PATHS | SIDE_CHOICE | DFA_MISS_HEX;
+
+/// Optional Core choices. Keep legacy per-rule settings for replay.
+pub(crate) fn rows_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BOT_ROWS").is_ok_and(|v| v == "1"))
+}
+
+const ROWS: u32 = WEAPONS_OFF | ELECTRONICS_OFF | TAG_STEP | BOOSTED_WALK_ON | BLADE_IN_PUNCH;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EquipmentSwitches(u32);
@@ -73,7 +84,8 @@ impl EquipmentSwitches {
         static START: std::sync::OnceLock<EquipmentSwitches> = std::sync::OnceLock::new();
         *START.get_or_init(|| {
             let asked = std::env::var("BOT_EQUIPMENT_RULES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-            Self::of(asked | if crate::mek_groups::on("BOT_BUILDINGS") { STRUCTURES } else { 0 })
+            let choices = if rows_enabled() { ROWS } else { 0 };
+            Self::of(asked | choices | if crate::mek_groups::on("BOT_BUILDINGS") { STRUCTURES } else { 0 })
         })
     }
 

@@ -411,6 +411,10 @@ pub struct Hex {
     pub fire: u8,
     /// p.124: the mission's smoke, 1 light, 2 heavy.
     pub smoke: u8,
+    /// End phases remaining. 3 is fresh, 2 is heavy, 1 is light. Mission smoke stays separate.
+    pub smoke_iv: u8,
+    /// Expiry of fire on nonflammable ground (Core E27).
+    pub inferno_iv: u8,
     /// p.124: the smoke a unit sees: the mission's, one level more in a burning hex, at most 2; 0 under Wind (p.121).
     /// Kept by `fire_smoke`.
     pub haze: u8,
@@ -456,6 +460,8 @@ impl std::fmt::Debug for Hex {
         d.field("building_height", &self.building_height);
         d.field("fire", &self.fire);
         d.field("smoke", &self.smoke);
+        if self.smoke_iv != 0 { d.field("smoke_iv", &self.smoke_iv); }
+        if self.inferno_iv != 0 { d.field("inferno_iv", &self.inferno_iv); }
         d.field("haze", &self.haze);
         d.field("rubble", &self.rubble);
         d.field("swamp", &self.swamp);
@@ -567,17 +573,26 @@ pub struct Board {
     pub width: i16,
     pub height: i16,
     pub hexes: Hexes,
+    pub mines: crate::mines6::Fields,
+    /// Public C3 mounts on the separate vehicle and squad roster, when present.
+    pub c3: Option<std::sync::Arc<crate::c3net6::mixed::Network>>,
     /// The same for the whole game: see equipment_switches.rs.
     pub switches: crate::equipment_switches::EquipmentSwitches,
     /// Buildings, walls and bridges, by `has_bld()`, `bld()`, `site()` and `bld_mut()`: see x6.rs. `None` on a board without them.
     pub(crate) x6: Option<std::sync::Arc<crate::x6::BoardX6>>, // shared until a write, as the hexes
     /// Core p.56. Only queried, genuinely split anonymous sight lines.
     pub sight_round: u32,
+    /// Public firing phases left after the present round, if the lobby set a deadline.
+    pub arrow_after: Option<u32>,
     /// Only the acting side's view, never the opponent's private launch grids.
     pub incoming: Vec<crate::arrow6::Announcement>,
+    /// Successful friendly TAGs outside the Mek roster, with the public value of a lock.
+    pub arrow_locks: Vec<(u8, Coord, u32)>,
     pub(crate) hex_lines: Vec<(u8,Coord,u8)>,
     /// Core p.95, enabled by the players.
     pub floating_crits: bool,
+    /// Public bonuses for the next simulated roll, in the snapshot's side order.
+    pub initiative: crate::rows::Initiative,
     /// Immutable public sheets for this decision. Only the mixed client installs them.
     pub encounter: Option<std::sync::Arc<crate::other_targets::round::Encounter>>,
     /// The same sheets for the price of a blast alone. A firing request of a side with artillery has only these.
@@ -586,14 +601,19 @@ pub struct Board {
 /// Prints no switches while none is on.
 impl std::fmt::Debug for Board {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { width, height, hexes, switches, x6, floating_crits, .. } = self;
+        let Self { width, height, hexes, switches, mines, x6, floating_crits, .. } = self;
         let mut d = f.debug_struct("Board");
         d.field("width", width).field("height", height).field("hexes", hexes);
         if *switches != Default::default() {
             d.field("switches", switches);
         }
+        if let Some(c3) = &self.c3 { d.field("mixed_c3_v1", c3); }
+        if mines.active() { d.field("mines", mines); }
         if let Some(x6) = x6 {
             d.field("x6", x6);
+        }
+        if self.initiative != Default::default() {
+            d.field("initiative1", &self.initiative);
         }
         if *floating_crits {
             d.field("floating_crits", floating_crits);
@@ -608,12 +628,17 @@ impl Board {
             width,
             height,
             hexes: Hexes(vec![Hex::default(); (width as usize) * (height as usize)].into()),
+            mines: Default::default(),
+            c3: None,
             switches: crate::equipment_switches::EquipmentSwitches::of_program(),
             x6: None,
             sight_round: 1,
+            arrow_after: None,
             incoming: Vec::new(),
+            arrow_locks: Vec::new(),
             hex_lines: Vec::new(),
             floating_crits: false,
+            initiative: Default::default(),
             encounter: None,
             bystanders: None,
         }

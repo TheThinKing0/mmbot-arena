@@ -1,0 +1,25 @@
+TARGETS	2	10	FIRE	0	0
+PRICE1	0	5	5
+UNITS	1
+U1	10	ground	owner=0	team=0	design=4669787475726520484f564552	kg=45000	gun=4	pilot=5	x=5	y=5	face=0	elev=0	height=0	base=4	mp=4	jump=0	travel=MOVE_NONE	spent=0	delta=0	moved=0	drive=HOVER	turrets=2	loss=0	penalty=0	minor=0	moderate=0	heavy=0	stopping=0	stopped=0	hits=0	stun=0	driver=0	commander=0	casualties=0	killed=0	engine=0	sensors=0	hull=0	weapons=2	bins=0
+L1	10	0	oa=0	a=0	type=0	oi=0	i=0	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	10	1	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	10	2	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	10	3	oa=3	a=3	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	10	4	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	10	5	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0	face=0	lock=1	jam=1
+L1	10	6	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0	face=0	lock=0	jam=0
+W1	10	0	loc=5	design=4d656469756d204c61736572	mode=	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	10	1	loc=6	design=536d616c6c204c61736572	mode=	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+U1	11	ground	owner=1	team=1	design=4669787475726520545241434b4544	kg=45000	gun=4	pilot=5	x=5	y=7	face=3	elev=0	height=0	base=4	mp=4	jump=0	travel=MOVE_NONE	spent=0	delta=0	moved=0	drive=TRACKED	turrets=2	loss=0	penalty=0	minor=0	moderate=0	heavy=0	stopping=0	stopped=0	hits=0	stun=0	driver=0	commander=0	casualties=0	killed=0	engine=0	sensors=0	hull=0	weapons=2	bins=0
+L1	11	0	oa=0	a=0	type=0	oi=0	i=0	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	11	1	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	11	2	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	11	3	oa=3	a=3	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	11	4	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0
+L1	11	5	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0	face=3	lock=0	jam=0
+L1	11	6	oa=18	a=18	type=0	oi=5	i=5	breach=0	fire=0	dead=0	pending=0	stab=0	face=3	lock=0	jam=0
+W1	11	0	loc=5	design=4d656469756d204c61736572	mode=	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+W1	11	1	loc=6	design=536d616c6c204c61736572	mode=	mount=-	mask=0	bin=-	spent=0	fired=0	hits=0	jam=0	disabled=0	dead=0	pending=0
+J1	10
+END

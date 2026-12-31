@@ -138,6 +138,31 @@ fn a_rifle_loses_nothing_to_commercial_armour() {
     assert_eq!(damage(&m), 6);
 }
 
+#[test]
+fn a_structure_volley_turns_both_shoulders_before_it_is_committed() {
+    use crate::{alternating_turns as turns, bldcalc6, bldfire6, fire_smoke, phase_history};
+    let mut board = Board::new_flat(16, 17);
+    let hex = Coord::new(5, 12);
+    *board.bld_mut(hex) = crate::x6::Bld { class: crate::bld6::HARDENED, levels: 2, ..Default::default() };
+    let mut a = design("XTRs/Steiner/Stiletto STO-6X.mtf", 0);
+    (a.pos, a.facing, a.gunnery) = (Coord::new(7, 15), 2, 3);
+    let mut units = [a, design(PATRON, 1)];
+    turns::blind::enable();
+    turns::clear();
+    let shots: Vec<_> = (0..4).map(|w_idx| fire_smoke::HexAttack {
+        attacker: 0, w_idx, hex, secondary: false, twist: 0,
+        x6: crate::x6::HexAttackX6 { kind: bldfire6::AT_BUILDING, ..Default::default() },
+    }).collect();
+    bldcalc6::choose(0, shots.clone());
+    let d = phase_history::publish(&board, &mut units, WeaponDeclaration::hold(0), &[], crate::equipment_rules::BinPolicy::Drain);
+    assert_eq!(turns::hex_attacks(), shots);
+    crate::combat::resolve_declared_weapon_phase(&mut board, &mut units, &[d], &mut Rng::new(7));
+    assert_eq!(fire_smoke::last_attacks(), shots);
+    assert!((0..4).all(|w| crate::mek_turrets::in_current_arc(&units[0], w, 0, hex)));
+    turns::clear();
+    crate::game_rules::set_options(None);
+}
+
 /// Stiletto: both shoulders turn. The left guns fire ahead, the right ones behind, so both targets lie in a primary arc
 /// (ComputeArc.isInPrimaryArc): the one named first is the primary target, the other costs +1 (Core p.64).
 #[test]

@@ -1,0 +1,126 @@
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -1214,8 +1214,30 @@ public abstract class Mek extends Entity implements Fortifiable, RubbleClearer,
+         for (int loc = 0; loc < locations(); ++loc) {
+             setArmorDamagedThisTurn(loc, false);
+         }
++        captureC3Stealth();
+     } // End public void newRound()
+ 
++    // Core pp.199, 209. Keep the answer even if damage or a Blue Shield
++    // silences a signature system after the turn has begun. LPS is exempt.
++    private boolean c3StealthRecorded;
++    private boolean c3StealthAtStart;
++
++    public void captureC3Stealth() {
++        c3StealthAtStart = isStealthActive() || isNullSigActive() || isVoidSigActive();
++        c3StealthRecorded = true;
++    }
++
++    public boolean c3StealthCut() {
++        return c3StealthRecorded ? c3StealthAtStart
++              : isStealthActive() || isNullSigActive() || isVoidSigActive();
++    }
++
++    // Unlike getC3MasterId(), this is a read of the designation, even while
++    // a controller is shut down. A snapshot must not mutate the link.
++    public int designatedC3Master() {
++        return c3Master;
++    }
++
+     // --- Fieldworks / fortify: a Mek with a backhoe (or equivalent) may build a fortified hex like a vehicle
+     // (Vehicles and Fieldworks, TO:AUE p.153, Corrected Sixth Printing). The multi-turn stage machine lives in
+     // Fortifiable.
+@@ -6727,6 +6727,8 @@
+     @Override
+     public void clearGameState() {
+         super.clearGameState();
++        c3StealthRecorded = false;
++        c3StealthAtStart = false;
+         setCoolingFlawActive(false);
+         stalled = false;
+         stalledThisTurn = false;
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -8032,10 +8032,12 @@ public abstract class Entity extends TurnOrdered
+ 
+         // Active Mek Stealth prevents entity from participating in C3.
+         // Turn off the stealth, and your back in the network.
+-        if (((this instanceof Mek) || (this instanceof Tank)) && isStealthActive()) {
++        if (this instanceof Mek mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++              ? mek.c3StealthCut() : (this instanceof Mek || this instanceof Tank) && isStealthActive()) {
+             return false;
+         }
+-        if (((e instanceof Mek) || (e instanceof Tank)) && e.isStealthActive()) {
++        if (e instanceof Mek mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++              ? mek.c3StealthCut() : (e instanceof Mek || e instanceof Tank) && e.isStealthActive()) {
+             return false;
+         }
+ 
+--- a/megamek/src/megamek/common/compute/ComputeC3Spotter.java
++++ b/megamek/src/megamek/common/compute/ComputeC3Spotter.java
+@@ -44,6 +44,7 @@ import megamek.common.LosEffects;
+ import megamek.common.equipment.EquipmentActivation;
+ import megamek.common.game.Game;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ 
+ /**
+@@ -204,6 +205,11 @@ public class ComputeC3Spotter {
+      *
+      * @return False if the attacker cannot make use of C3 at this time
+      */
++    private static boolean cut(Entity unit) {
++        return unit instanceof Mek mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++              ? mek.c3StealthCut() : unit.isStealthActive();
++    }
++
+     private static boolean attackerCanUseC3(Entity attacker, Game game) {
+         if (attacker.isOffBoard() || attacker.isShutDown()
+               || (!attacker.hasC3()
+@@ -214,7 +220,7 @@ public class ComputeC3Spotter {
+             return false;
+         }
+ 
+-        if (attacker.isStealthActive()) {
++        if (cut(attacker)) {
+             return false;
+         }
+ 
+@@ -241,7 +247,7 @@ public class ComputeC3Spotter {
+     private static boolean isValidC3Spotter(Entity other, Entity attacker, Game game) {
+         return !attacker.equals(other)
+               && other.isDeployed()
+-              && !other.isStealthActive()
++              && !cut(other)
+               && !other.isShutDown()
+               && !EquipmentActivation.isC3SwitchedOff(other)
+               && !other.isOffBoard()
+--- a/megamek/unittests/megamek/common/compute/ComputeC3SpotterTest.java
++++ b/megamek/unittests/megamek/common/compute/ComputeC3SpotterTest.java
+@@ -79,6 +79,24 @@ class ComputeC3SpotterTest {
+     private PlanetaryConditions mockConditions;
+     private Board mockBoard;
+ 
++    @Test
++    void coreStealthCutLastsUntilTheNextTurn() {
++        Mek mek = mock(Mek.class, org.mockito.Mockito.CALLS_REAL_METHODS);
++        var stub = org.mockito.Mockito.doReturn(false);
++        stub.when(mek).isStealthActive();
++        org.mockito.Mockito.doReturn(true).when(mek).isNullSigActive();
++        org.mockito.Mockito.doReturn(false).when(mek).isVoidSigActive();
++        mek.captureC3Stealth();
++        org.mockito.Mockito.doReturn(false).when(mek).isNullSigActive();
++        org.junit.jupiter.api.Assertions.assertTrue(mek.c3StealthCut());
++        mek.captureC3Stealth();
++        org.junit.jupiter.api.Assertions.assertFalse(mek.c3StealthCut());
++        org.mockito.Mockito.doReturn(true).when(mek).isVoidSigActive();
++        org.junit.jupiter.api.Assertions.assertFalse(mek.c3StealthCut());
++        mek.captureC3Stealth();
++        org.junit.jupiter.api.Assertions.assertTrue(mek.c3StealthCut());
++    }
++
+     @BeforeAll
+     static void beforeAll() {
+         EquipmentType.initializeTypes();

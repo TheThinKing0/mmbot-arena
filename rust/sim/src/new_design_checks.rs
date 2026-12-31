@@ -1131,7 +1131,8 @@ mod computer {
     // The choice behind the switch works, and the shots land there.
     #[test]
     fn mobile_aims_wait_behind_a_switch() {
-        assert!(!aiming::at_mobile_targets());
+        let mobile = aiming::at_mobile_targets();
+        assert_eq!(mobile, std::env::var("BOT_AIM_MOBILE").as_deref() == Ok("1"));
         let mut a = read(&[], &[(LOC_LA, "ISTargetingComputer", 2)]).unwrap();
         for _ in 0..4 {
             a.add_weapon(ERMediumLaser, LOC_RT, false).unwrap();
@@ -1141,9 +1142,14 @@ mod computer {
         ms[1].armor[LOC_CT] = 0;
         ms[1].internal[LOC_CT] = 8;
         let d = crate::bot::choose_weapon_declaration(&b, &ms, 0);
-        assert!(d.weapon_mask != 0 && d.aim == NO_AIM, "{d:?}");
+        assert_ne!(d.weapon_mask, 0);
         let (_, q) = crate::queen_bot::salvo_declaration(&b, &ms, 0, 1, 13, None).unwrap();
-        assert!(q.weapon_mask != 0 && q.aim == NO_AIM, "{q:?}");
+        assert_ne!(q.weapon_mask, 0);
+        for shot in [&d, &q] {
+            assert_eq!(shot.aim != NO_AIM, mobile, "{shot:?}");
+        }
+        let mut d = d;
+        d.aim = NO_AIM;
         let mut aimed = d;
         aimed.aim = aiming::plan_aim(&b, &ms, 0, 1, d.torso_twist, false, d.weapon_mask, 0, 1.0).unwrap().aim;
         assert!((0..4).any(|w| aimed.aim[w] == LOC_CT as u8));
@@ -2522,10 +2528,10 @@ fn walk_on_zones_and_entry_cost() {
     assert!(m.walk_on == 1 && m.pos.y == 0 && m.facing == 3);
     let mut out = vec![];
     crate::movement::with_scratch(|sc| menu(&b, &ms, 0, sc, &mut out));
-    // Nobody enters through the friend's hex, where MegaMek would refuse to place the unit.
+    // Only Core passage may use the occupied origin. Neither path may stop there.
     assert!(out.iter().any(|c| c.mode == MoveMode::Jump) && out.iter().all(|c| {
         let (u, e) = at_origin_beside(&b, &m, c, &ms).unwrap();
-        u.walk_on == 0 && e.y == 0 && e != friend.pos && c.dest != friend.pos
+        u.walk_on == 0 && e.y == 0 && (crate::rows::enabled() || e != friend.pos) && c.dest != friend.pos
     }));
 }
 

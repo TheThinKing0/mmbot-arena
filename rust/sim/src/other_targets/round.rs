@@ -55,6 +55,27 @@ impl Encounter {
         }
         after
     }
+    /// A bridge has two places. Full sheets supply the occupied interval
+    /// of each vehicle, infantry platoon or flying unit, relative to the hex.
+    pub fn clear_on(&self, board: &Board, actor: &Mech, m: &MoveCandidate) -> bool {
+        if board.spans().is_empty() || !crate::bldbridge6::enabled() || actor.walk_on != 0 {
+            return self.clear(actor, m);
+        }
+        let free = |at: Coord, stand: u8, end: bool| {
+            let h = board.site(at);
+            if !crate::bldbridge6::is_bridge(h) {
+                return !self.blocked.iter().any(|&(c, enemy)| at == c && (end || enemy));
+            }
+            let low = if stand == crate::bld6::DECK { i16::from(h.bld.deck) } else { -i16::from(h.water) };
+            let high = low + if stand == crate::bld6::UNDER { 1 } else { i16::from(actor.height_levels()) - 1 };
+            !self.sheets.others.iter().any(|u| u.alive && !u.doomed && u.pose.hex == Some(at)
+                && (end || u.team != 0) && self.sheets.attachment(u.id).is_none()
+                && u.pose.elevation <= high && u.pose.elevation + i16::from(u.pose.height) >= low)
+        };
+        (m.dest == actor.pos && m.x6().stand == actor.x6().stand || free(m.dest, m.x6().stand, true))
+            && (m.mode == MoveMode::Jump || crate::bldmove6::stages(board, actor, m).iter().all(|s| free(s.hex, s.stand, false)))
+    }
+
     /// Nobody ends in another unit's hex or passes an enemy's on the ground.
     pub fn clear(&self, actor: &Mech, m: &MoveCandidate) -> bool {
         (m.dest == actor.pos || !self.blocked.iter().any(|b| b.0 == m.dest))
@@ -246,13 +267,15 @@ pub fn anti_mek_numbers(
 
 fn shot_value(
     board: &Board,
+    mechs: &[Mech],
     unit: &OtherUnit,
     battery: &Battery,
     victim: &Mech,
     occupied: impl Fn(Coord) -> bool,
 ) -> Option<(f32, Action)> {
-    let plan = forecast::choose(
+    let plan = forecast::choose_in(
         board,
+        mechs,
         unit,
         battery,
         crate::bld6::place(victim),
@@ -415,12 +438,26 @@ pub fn declare(board: &Board, mechs: &[Mech]) -> Orders {
         }
         let enemy = u.team == 1;
         let mut best: Option<Order> = None;
+        // A swarmer follows its host. A vehicle has a full sheet but no Mek
+        // slot. Keep its attack out of the Mek packet resolver.
+        if let Some(link) = state.attachment(u.id).filter(|l| l.connection == Connection::Swarm) {
+            if let Some(host) = state.others.iter().find(|t| t.id == link.host) {
+                if host.alive && !host.doomed && host.team != u.team && matches!(host.body, Body::Ground(..) | Body::Vtol(..)) {
+                    if let Some(at) = host.pose.hex.filter(|&at| board.in_bounds(at)) {
+                        let points = context.guns[i].swarm;
+                        orders.push(Order { unit: i, victim: usize::MAX, value: points as f32,
+                            action: Action::Swarm { points }, target_hex: at, elsewhere: true });
+                    }
+                }
+                continue;
+            }
+        }
         // Tanks, squads and platoons of either side draw fire too, or every Mek would face all of them alone.
         if state.attachment(u.id).is_none() {
             for t in state.others.iter().filter(|t| t.team != u.team && t.alive && !t.doomed && state.attachment(t.id).is_none()) {
                 let Some(at) = t.pose.hex else { continue };
                 let tmm = other_motion(t, t.mobility.hexes_moved, false, false);
-                let Some(plan) = forecast::choose(board, u, &context.guns[i], (at, los::pose_stand(board, at, t.pose.elevation)), false, tmm, |to| occupied.contains(&to)) else { continue };
+                let Some(plan) = forecast::choose_in(board, mechs, u, &context.guns[i], (at, los::pose_stand(board, at, t.pose.elevation)), false, tmm, |to| occupied.contains(&to)) else { continue };
                 if plan.expected > 0. && best.as_ref().is_none_or(|b| plan.expected > b.value) {
                     best = Some(Order { unit: i, victim: usize::MAX, value: plan.expected, action: Action::Shoot(plan), target_hex: at, elsewhere: true });
                 }
@@ -445,10 +482,10 @@ pub fn declare(board: &Board, mechs: &[Mech]) -> Orders {
                 )
             } else if !enemy {
                 // Our own others shoot as the same generic model does. Nobody plans a charge or a swarm for them.
-                let Some(plan) = forecast::choose(board, u, battery, crate::bld6::place(m), m.prone, m.tmm(), |to| occupied.contains(&to)) else { continue };
+                let Some(plan) = forecast::choose_in(board, mechs, u, battery, crate::bld6::place(m), m.prone, m.tmm(), |to| occupied.contains(&to)) else { continue };
                 (plan.expected, Action::Shoot(plan))
             } else {
-                let Some(pick) = shot_value(board, u, battery, m, |to| occupied.contains(&to))
+                let Some(pick) = shot_value(board, mechs, u, battery, m, |to| occupied.contains(&to))
                 else {
                     continue;
                 };
@@ -488,6 +525,19 @@ pub fn declare(board: &Board, mechs: &[Mech]) -> Orders {
             }
             orders.push(order);
         }
+    }
+    // A host may itself move in the forecast, even if it followed the
+    // squad in sheet order. Never use the rider's old location.
+    for i in 0..orders.len() {
+        let rider = &orders[i];
+        if !rider.elsewhere || !matches!(rider.action, Action::Swarm { .. }) { continue; }
+        let Some(link) = state.attachment(state.others[rider.unit].id) else { continue };
+        let next = orders.iter().find(|o| state.others[o.unit].id == link.host).and_then(|o| match &o.action {
+            Action::Shoot(p) => p.pose.hex,
+            Action::Charge { origin, .. } => Some(*origin),
+            _ => None,
+        });
+        if let Some(at) = next { orders[i].target_hex = at; }
     }
     Orders(orders)
 }
@@ -753,7 +803,7 @@ struct Aim {
 }
 
 /// The Mek's best direct volley at one other unit of side `foe`, where the orders put it, with the torso turned as it may.
-fn aim(board: &Board, actor: &Mech, enc: &Encounter, orders: &Orders, foe: u8) -> Option<Aim> {
+fn aim(board: &Board, mechs: &[Mech], actor: &Mech, enc: &Encounter, orders: &Orders, foe: u8) -> Option<Aim> {
     if !actor.alive || actor.shutdown || actor.pilot_unconscious {
         return None;
     }
@@ -786,6 +836,8 @@ fn aim(board: &Board, actor: &Mech, enc: &Encounter, orders: &Orders, foe: u8) -
             continue;
         }
         let d = actor.pos.distance(at);
+        let pair = crate::c3net6::mixed::pair(board, mechs, Some(&enc.sheets), EntityId(actor.id.into()),
+            crate::c3net6::mixed::mek_pose(board, actor), pose);
         let leaps = pose.hex != u.pose.hex && forecast::leaps(u);
         let base = i32::from(actor.gunnery)
             + actor.heat_fire_mod()
@@ -810,7 +862,7 @@ fn aim(board: &Board, actor: &Mech, enc: &Encounter, orders: &Orders, foe: u8) -
                 {
                     continue;
                 }
-                let Some(range) = w.wtype.range_modifier(d) else {
+                let Some(range) = crate::c3net6::range(w.wtype, d, false, false, pair) else {
                     continue;
                 };
                 let spec = w.wtype.spec();
@@ -852,20 +904,27 @@ pub fn other_fire(board: &Board, mechs: &[Mech], orders: &Orders, decls: &[crate
     let Some(enc) = &board.encounter else {
         return 0.;
     };
-    let mut sum = 0.;
+    // A continuing swarm is committed damage, not a competing gun volley.
+    let mut sum: f32 = orders.0.iter().filter(|o| o.elsewhere && matches!(o.action, Action::Swarm { .. }))
+        .map(|o| if enc.sheets.others[o.unit].team == 0 { o.value } else { -o.value }).sum();
     for (k, m) in mechs.iter().enumerate() {
         let ours = enc.ours(k, m);
         if !m.alive || !ours && !enc.both || m.charge.is_some() {
             continue;
         }
-        let Some(best) = aim(board, m, enc, orders, u8::from(ours)) else { continue };
+        let Some(best) = aim(board, mechs, m, enc, orders, u8::from(ours)) else { continue };
         let mut declared = 0.;
         for d in decls.iter().filter(|d| d.attacker_idx == k) {
             for mask in [d.weapon_mask, d.secondary_weapon_mask] {
                 for w in (0..m.num_weapons as usize).filter(|w| mask >> w & 1 != 0) {
                     let target = if d.weapon_mask >> w & 1 != 0 { Some(d.target_idx) } else { d.secondary_for(w) };
                     let Some(t) = target.and_then(|t| mechs.get(t)) else { continue };
-                    let Some((tn, _)) = crate::combat::weapon_to_hit(board, m, t, w, d.torso_twist, false) else { continue };
+                    let hit = if board.c3.is_some() && crate::c3net6::linked(m) {
+                        crate::combat::weapon_to_hit_full(board, mechs, k, target.unwrap(), w, d.torso_twist, false).map(|x| x.0)
+                    } else {
+                        crate::combat::weapon_to_hit(board, m, t, w, d.torso_twist, false).map(|x| x.0)
+                    };
+                    let Some(tn) = hit else { continue };
                     let gun = m.weapons[w].wtype;
                     declared += forecast::chance(tn) * gun.expected_damage_on_hit_with_mod(m.pos.distance(t.pos), 0)
                         - 0.12 * f32::from(gun.spec().heat);
@@ -881,12 +940,17 @@ pub fn other_fire(board: &Board, mechs: &[Mech], orders: &Orders, decls: &[crate
 /// Sample the Mek's best direct volley at a moved full sheet. No firing a
 /// second time in the ordinary Mek playout. This is used in the endpoint trials.
 pub fn return_volley(board: &Board, actor: &mut Mech, orders: &Orders, rng: &mut Rng) -> f32 {
+    return_volley_in(board, std::slice::from_mut(actor), 0, orders, rng)
+}
+
+pub fn return_volley_in(board: &Board, mechs: &mut [Mech], k: usize, orders: &Orders, rng: &mut Rng) -> f32 {
     let Some(enc) = &board.encounter else {
         return 0.;
     };
-    let Some(Aim { mut victim, at, distance: d, shots, .. }) = aim(board, actor, enc, orders, 1) else {
+    let Some(Aim { mut victim, at, distance: d, shots, .. }) = aim(board, mechs, &mechs[k], enc, orders, 1) else {
         return 0.;
     };
+    let actor = &mut mechs[k];
     let side = los::hit_arc(at, victim.pose.facing, actor.pos) as u8 + 1;
     let ground = weapons::ground(board, at, victim.pose.elevation, &victim);
     let mut dealt = 0.;

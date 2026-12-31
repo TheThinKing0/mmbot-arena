@@ -257,6 +257,19 @@ fn budget() -> &'static Budget {
 const MOST_MEKS: usize = 24;
 /// The simulations for a decision with `n` Meks: one costs about the square of their number, and MegaMek waits 60 seconds.
 fn playouts(n: usize) -> usize { (budget().playouts * 36 / (n * n).max(1)).min(budget().playouts) }
+// Deployment simulates whole rounds. On built maps a single move
+// enumerates alternative surfaces, including both sides of a bridge.
+// Bound the number of playouts before building the first comparison,
+// but only beyond two sheets or with several bridges. Ordinary cities
+// keep every playout.
+fn deployment_work(board: &Board, meks: usize) -> usize {
+    let full = playouts(meks);
+    let large = i32::from(board.width) * i32::from(board.height) > 2 * 16 * 34;
+    if !bot_sim::stability() || !board.has_bld() || !large && board.spans().len() < 2 { return full; }
+    let layers = 1 << board.spans().len().min(3);
+    full.min((48 / layers).max(16))
+}
+
 fn model() -> u8 {
     static C: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *C.get_or_init(|| env_u32("BOT_DEPLOY_MODEL", 1) as u8)
@@ -293,7 +306,7 @@ fn fill(t: &mut Table, sites: &[Vec<Coord>], rng: &mut Rng) {
 }
 
 /// One simulation: the rest of the deployment and a few rounds, then the score of the position for `side`.
-fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, rounds: u32) -> f64 {
+fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, rounds: u32) -> Option<f64> {
     let now = t;
     let mut t = now.clone();
     // Orders draw from their own stream, so that every candidate meets the same dice.
@@ -312,10 +325,11 @@ fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, r
         if result(&s) != "truncated" { break; }
         bot_sim::combat::begin_round(&mut s.mechs);
         s.focus = std::array::from_fn(|t| select_lance_focus_target_los(&s.board, &s.mechs, t as u8));
-        let (l, w) = roll_initiative(&mut dice);
+        let (l, w) = s.board.initiative.roll(&mut dice);
         s.order = compute_movement_order(&s.mechs, l, w);
         steps6::before_movement(round == 0, &s.board, &mut s.mechs, l, &mut steps6::Shared);
         while !s.order.is_empty() && result(&s) == "truncated" && !overlap(&s) {
+            if ponder::cancelled() { return None; }
             playout_activate(&mut s, side, own, own, cfg);
             let a = s.actor();
             let m = playout_move(&s, &mut orders, side, own, own, cfg);
@@ -335,8 +349,8 @@ fn playout(t: &Table, sites: &[Vec<Coord>], first: Place, side: u8, seed: u64, r
         resolve_physical_phase(&mut s.board, &mut s.mechs, &attacks, &mut dice);
         steps6::end_round(&mut s.board, &mut s.mechs, l, &mut steps6::Shared, &mut dice);
     }
-    let v = match result(&s) { "north" => 1.0, "south" => -1.0, "draw" => 0.0, _ => return position_score::score(&s, side) };
-    if side == 0 { v } else { -v }
+    let v = match result(&s) { "north" => 1.0, "south" => -1.0, "draw" => 0.0, _ => return Some(position_score::score(&s, side)) };
+    Some(if side == 0 { v } else { -v })
 }
 
 fn mean_of(v: &[f64]) -> f64 { v.iter().sum::<f64>() / v.len().max(1) as f64 }
@@ -356,17 +370,27 @@ pub fn choose(t: &Table, seed: u64) -> std::result::Result<Choice, &'static str>
     let mut places = candidates(t, &sites, seed);
     if places.is_empty() { return Err("no hex to place the unit in"); }
     let b = budget();
-    let mut left = playouts(meks);
+    let mut left = deployment_work(&t.board, meks);
     places.truncate((left / 8).max(3));
     let mut scores_of: Vec<Vec<f64>> = vec![vec![]; places.len()];
     let mut alive: Vec<usize> = (0..places.len()).collect();
     let mut stream = Rng::new(seed ^ 0x6157_DE91);
+    let until = ponder::safety_deadline();
+    let _clock = ponder::Deadline::set(until);
     let mut rounds_left = (places.len() as f64).log2().ceil().max(1.0) as usize;
     while alive.len() > 1 && rounds_left > 0 {
         let each = (left / rounds_left / alive.len()).max(2);
         let seeds: Vec<u64> = (0..each).map(|_| stream.next_u64()).collect();
         let jobs: Vec<(usize, u64)> = alive.iter().flat_map(|&k| seeds.iter().map(move |&q| (k, q))).collect();
-        let scores = parallel_map(jobs.len(), &t.board, |n| playout(t, &sites, places[jobs[n].0], side, jobs[n].1, b.rounds));
+        let scores = parallel_until(jobs.len(), &t.board, until, |n|
+            playout(t, &sites, places[jobs[n].0], side, jobs[n].1, b.rounds));
+        // Keep only complete comparisons on matched dice. Before the first
+        // one, candidate zero is the legal placement from the ordinary rule.
+        if scores.len() != jobs.len() || scores.iter().any(Option::is_none) {
+            ponder::stopped(if scores_of[0].is_empty() { "placement" } else { "deployment rung" });
+            break;
+        }
+        let scores: Vec<_> = scores.into_iter().flatten().collect();
         for (&(k, _), &v) in jobs.iter().zip(&scores) { scores_of[k].push(v); }
         left = left.saturating_sub(jobs.len());
         rounds_left -= 1;
@@ -402,6 +426,31 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_cities_keep_every_playout() {
+        if !bot_sim::stability() {
+            assert!(std::process::Command::new(env::current_exe().unwrap())
+                .env("BOT_STABILITY", "1").arg("ordinary_cities_keep_every_playout").status().unwrap().success());
+            return;
+        }
+        let city = |w, h, bridges: i16| {
+            let mut board = Board::new_flat(w, h);
+            board.bld_mut(Coord::new(5, 5)).class = bot_sim::bld6::HEAVY;
+            for x in 0..bridges {
+                board.spans_mut().push(bot_sim::x6::Span { original: vec![Coord::new(x, 0)], destroyed: vec![] });
+            }
+            assert!(board.has_bld());
+            board
+        };
+        for n in [4, 8] {
+            for (w, h, bridges) in [(16, 17, 0), (16, 17, 1), (32, 34, 1)] {
+                assert_eq!(deployment_work(&city(w, h, bridges), n), playouts(n));
+            }
+            assert_eq!(deployment_work(&city(48, 34, 0), n), 48);
+            assert_eq!(deployment_work(&city(16, 17, 2), n), 16);
+        }
+    }
+
+    #[test]
     fn the_rule_stands_near_the_edge_with_any_and_in_the_middle_of_other_zones() {
         let mut t = table(4, Zone::Any);
         let p = rule(&t).unwrap();
@@ -411,6 +460,15 @@ mod tests {
         assert!(q.unit == 1 && q.hex.distance(p.hex) >= 10 && (q.facing + 1) % 6 <= 2, "{q:?}");
         let p = rule(&table(2, Zone::Other)).unwrap();
         assert_eq!(p.hex, Coord::new(8, 8));
+    }
+
+    #[test]
+    fn an_expired_first_ballot_keeps_the_legal_deployment() {
+        let t = table(4, Zone::Any);
+        let _clock = ponder::Deadline::set(Some(std::time::Instant::now()));
+        let c = choose(&t, 7).unwrap();
+        assert_eq!(c.place, rule(&t).unwrap());
+        assert!(c.tried.iter().all(|(_, samples, _)| *samples == 0));
     }
 
     #[test]

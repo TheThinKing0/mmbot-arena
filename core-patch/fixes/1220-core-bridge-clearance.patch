@@ -1,0 +1,76 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -98,6 +98,12 @@
+             return null;
+         }
+         return game.getBoard(boardId).getBuildingAt(coords) instanceof BuildingTerrain structure ? structure : null;
++    }
++
++    /** Core pp.53, 241 and the bridge clearance rule. Height above the occupied level, for clearance only. */
++    public static int bridgeHeight(Game game, Entity entity) {
++        return entity instanceof Mek mek && mek.isSuperHeavy() && biped(entity)
++              && "1".equals(System.getenv("BOT_BRIDGES")) && active(game) ? 1 : entity.getHeight();
+     }
+ 
+     private static int bridgeClass(Game game, Coords coords, int boardId) {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -3321,7 +3321,7 @@
+                     // 0 bridge on dry ground (essentially, the bridge being a road)
+                     // but: don't forget that a height 0 bridge can be over water where this is relevant
+                     return assumedElevation >= bridgeElev
+-                           || assumedElevation + height() + 1 <= bridgeElev;  // Can't fit under bridge, floor is invalid
++                           || assumedElevation + megamek.common.CoreBipedBuildings.bridgeHeight(game, this) + 1 <= bridgeElev;  // Can't fit under bridge, floor is invalid
+                 }
+                 return true;
+             }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3172,7 +3172,7 @@
+             game.getBoard(boardId).getHex(curPos).containsTerrain(Terrains.BRIDGE) &&
+             !game.getBoard(boardId).getHex(curPos).containsTerrainExit(Terrains.BRIDGE, curPos.direction(lastPos)) &&
+             (getElevation() < game.getBoard(boardId).getHex(curPos).terrainLevel(Terrains.BRIDGE_ELEV)) &&
+-            (getElevation() + entity.getHeight() >=
++            (getElevation() + CoreBipedBuildings.bridgeHeight(game, entity) >=
+              game.getBoard(boardId).getHex(curPos).terrainLevel(Terrains.BRIDGE_ELEV))) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+@@ -3184,7 +3184,7 @@
+             (movementType != EntityMovementType.MOVE_JUMP) &&
+             game.getBoard(boardId).getHex(curPos).containsTerrain(Terrains.BRIDGE) &&
+             (getElevation() < game.getBoard(boardId).getHex(curPos).terrainLevel(Terrains.BRIDGE_ELEV)) &&
+-            (getElevation() + entity.getHeight() >=
++            (getElevation() + CoreBipedBuildings.bridgeHeight(game, entity) >=
+              game.getBoard(boardId).getHex(curPos).terrainLevel(Terrains.BRIDGE_ELEV))) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -630,7 +630,7 @@
+             // meks only occupy one level of a building
+             if (!Compute.isInBuilding(game, entering, coords)
+                   || CoreBipedBuildings.reachesThroughRoof(game, entering, coords, thisLowStackingLevel)) {
+-                thisHighStackingLevel += entering.height();
++                thisHighStackingLevel += bridgeOccupancy(game, board.getHex(coords), entering, thisLowStackingLevel);
+             }
+ 
+             // remember a single small/medium trailer that may be ignored, TW p.57; this is also true when it is a
+@@ -676,7 +676,7 @@
+                 // units only occupy one level of a building
+                 if (!Compute.isInBuilding(game, inHex)
+                       || CoreBipedBuildings.reachesThroughRoof(game, inHex, coords, lowStackingLevel)) {
+-                    highStackingLevel += inHex.height();
++                    highStackingLevel += bridgeOccupancy(game, board.getHex(coords), inHex, lowStackingLevel);
+                 }
+ 
+                 // a prone Mek has height 0, and a lander's levels are computed from the hex it leaves, so comparing
+@@ -8688,4 +8688,9 @@
+     }
+ 
+     private Compute() {}
++
++    private static int bridgeOccupancy(Game game, Hex hex, Entity entity, int level) {
++        return hex != null && hex.containsTerrain(Terrains.BRIDGE) && level < hex.terrainLevel(Terrains.BRIDGE_ELEV)
++              ? CoreBipedBuildings.bridgeHeight(game, entity) : entity.height();
++    }
+ }

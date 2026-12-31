@@ -41,17 +41,51 @@ pub(crate) fn rules() -> Rules {
 /// answer reads today (missiles in flight, the sheets of other units: only scores ask for them). The sheets are compared by their
 /// address: a copy of a board shares them.
 pub(crate) fn same_board(a: &Board, b: &Board) -> bool {
-    let Board { width, height, hexes, switches, x6, sight_round, incoming, hex_lines, floating_crits, encounter, bystanders } = a;
+    let Board { width, height, hexes, switches, x6, sight_round, arrow_after, incoming, arrow_locks, hex_lines, floating_crits, encounter, bystanders, mines, initiative, c3 } = a;
     let same = |x: &Option<Sheets>, y: &Option<Sheets>| match (x, y) {
         (None, None) => true,
         (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
         _ => false,
     };
     *width == b.width && *height == b.height && *switches == b.switches && *floating_crits == b.floating_crits && *sight_round == b.sight_round
-        && *hexes == b.hexes && *x6 == b.x6 && *incoming == b.incoming && *hex_lines == b.hex_lines
+        && *arrow_after == b.arrow_after && *initiative == b.initiative
+        && *hexes == b.hexes && *x6 == b.x6 && *incoming == b.incoming && *arrow_locks == b.arrow_locks && *hex_lines == b.hex_lines
+        && ((!mines.active() && !b.mines.active()) || mines.snapshot() == b.mines.snapshot())
+        && c3.as_ref().map(std::sync::Arc::as_ptr) == b.c3.as_ref().map(std::sync::Arc::as_ptr)
         && same(encounter, &b.encounter) && same(bystanders, &b.bystanders)
 }
 type Sheets = std::sync::Arc<crate::other_targets::round::Encounter>;
+
+#[test]
+fn joined_bridge_mine_smoke_and_tag_each_change_the_menu_key() {
+    use crate::equipment_switches::{EquipmentSwitches, MINES, MUNITIONS};
+    use crate::hex::Coord;
+    let mut board = Board::new_flat(8, 8);
+    board.switches = EquipmentSwitches::of(MINES | MUNITIONS);
+    let at = Coord::new(3, 4);
+    *board.bld_mut(at) = crate::x6::Bld {
+        kind: crate::bld6::BRIDGE, class: crate::bld6::MEDIUM, deck: 2, ..Default::default()
+    };
+    board.arrow_locks.push((0, at, 900));
+    board.get_mut(at).smoke_iv = 2;
+    crate::mines6::read_row(&board, &["MINE", "1", "1", "3", "4", "0", "0", "9", "1", "0"]).unwrap();
+    assert!(same_board(&board, &board.clone()));
+    let mut copy = board.clone();
+    copy.arrow_after = Some(0);
+    assert!(!same_board(&board, &copy));
+    let mut copy = board.clone();
+    copy.arrow_locks[0].2 += 1;
+    assert!(!same_board(&board, &copy));
+    let mut copy = board.clone();
+    copy.get_mut(at).smoke_iv -= 1;
+    assert!(!same_board(&board, &copy));
+    let mut copy = board.clone();
+    copy.bld_mut(at).deck += 1;
+    assert!(!same_board(&board, &copy));
+    let copy = board.clone();
+    crate::mines6::read_row(&copy, &["MINE", "1", "2", "3", "4", "0", "0", "9", "1", "0"]).unwrap();
+    assert!(!same_board(&board, &copy));
+}
 
 /// Fills `moves` and `charges` with a menu that was kept, or returns false. `reach` is the most MP the unit has in any mode;
 /// `taken` and `closed`: hexes where its move may not end, and those that it may not pass through.

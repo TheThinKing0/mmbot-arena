@@ -421,7 +421,12 @@ fn r4_heat_hex_roles_only_with_hex_shots() {
         let mut ms=[a,unit(1,1,16),unit(2,1,17)];
         let hs=[hex(11)];
         let role=roles(&b,&a,&ms,&d,&hs).unwrap();
-        assert_eq!((role.unit_secondary(false),role.unit_secondary(true)),(false,true));
+        // Only the hex is in front. With the extended menu the two
+        // rear units must both be secondary (Core p.64).
+        assert_eq!((role.unit_secondary(false),role.unit_secondary(true)),(bit != 0 && crate::multi_fire::enabled(),true));
+        ms[2].pos = Coord::new(6, 10);
+        let role=roles(&b,&a,&ms,&d,&hs).unwrap();
+        assert_eq!((role.unit_secondary(false),role.unit_secondary(true)),(true,false));
     }
 }
 

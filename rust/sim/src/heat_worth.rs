@@ -245,6 +245,12 @@ impl State {
     }
 }
 
+/// A fixed outside heat packet, using the same cap, armour and target forecast as flamers.
+pub(crate) fn fixed(board: &Board, t: &Mech, heat: usize) -> f32 {
+    let now = State::new(board, t);
+    now.chance.iter().enumerate().map(|(h, p)| p * (now.cost[(h + heat).min(MOST)] - now.cost[h])).sum()
+}
+
 impl<'a> Heats<'a> {
     pub fn on(board: &'a Board, unit: &'a Mech) -> Heats<'a> {
         Heats { board, unit, now: None }

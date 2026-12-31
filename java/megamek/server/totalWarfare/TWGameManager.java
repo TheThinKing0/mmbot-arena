@@ -579,6 +579,28 @@ public class TWGameManager extends AbstractGameManager {
         for (Player player : this.game.getPlayersList()) {
             player.setGame(this.game);
             player.setGhost(true);
+            // Older saves lack the public initiative snapshot. Never expose current-round awards.
+            if (!player.hasPublicSideVP() && this.game.getOptions() != null
+                  && OptionsConstants.RULES_CORE.equals(this.game.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
+                  && this.game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_OBJECTIVES)) {
+                var tracker = megamek.server.victory.VictoryPointTracker.findTracker(this.game.getVictoryContext());
+                if (tracker != null) {
+                    int points = 0;
+                    for (var award : tracker.getAwardLog()) {
+                        if (award.gameRound() >= this.game.getCurrentRound()) {
+                            continue;
+                        }
+                        boolean side = switch (award.recipient()) {
+                            case PLAYER -> player.getTeam() == Player.TEAM_NONE && player.getId() == award.recipientId();
+                            case TEAM -> player.getTeam() != Player.TEAM_NONE && player.getTeam() == award.recipientId();
+                        };
+                        if (side) {
+                            points += award.points();
+                        }
+                    }
+                    player.setPublicSideVP(points);
+                }
+            }
         }
 
         // might need to restore weapon type for some attacks that take multiple
@@ -1621,6 +1643,18 @@ public class TWGameManager extends AbstractGameManager {
             entityUpdate(entity.getId());
             game.removeEntity(entity.getId(), condition);
             send(createRemoveEntityPacket(entity.getId(), condition));
+        }
+    }
+
+    /** Core pp.120-125. Only STARTING_SCENARIO bypasses the normal board build. */
+    void prepareScenarioWeather() {
+        boolean changed = false;
+        for (var board : game.getBoards().values()) {
+            changed |= CoreWeather.setup(game.getPlanetaryConditions(), board);
+        }
+        if (changed) {
+            send(packetHelper.createPlanetaryConditionsPacket());
+            send(packetHelper.createBoardsPacket());
         }
     }
 
@@ -2684,7 +2718,9 @@ public class TWGameManager extends AbstractGameManager {
             case OFFBOARD:
             case PREEND_DECLARATIONS:
             case INFANTRY_VS_INFANTRY_COMBAT:
+                var enteringPhase = game.getPhase();
                 changeToNextTurn(-1);
+                if (game.getPhase() == enteringPhase) megamek.client.bot.princess.StepBack.phase(this);
                 if (game.getOptions().booleanOption(OptionsConstants.BASE_PARANOID_AUTOSAVE)) {
                     autoSave();
                 }
@@ -3237,6 +3273,19 @@ public class TWGameManager extends AbstractGameManager {
                   initiativeAptitude);
         }
 
+        if (Game.rulesManager instanceof CoreRulesManager
+              && game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_OBJECTIVES)) {
+            var tally = megamek.server.victory.VictoryPointTracker.findTracker(game.getVictoryContext());
+            for (Player player : game.getPlayersList()) {
+                int total = 0;
+                if (tally != null) {
+                    total = player.getTeam() == Player.TEAM_NONE
+                          ? tally.getPlayerVictoryPoints(player.getId())
+                          : tally.getTeamVictoryPoints(player.getTeam());
+                }
+                player.setPublicSideVP(total);
+            }
+        }
         transmitAllPlayerUpdates();
     }
 
@@ -7482,6 +7531,10 @@ public class TWGameManager extends AbstractGameManager {
         minefieldManager.deliverThunderMinefield(coords, playerId, damage, entityId);
     }
 
+    public void deliverThunderMinefield(Coords coords, int playerId, int damage, int entityId, int preferred) {
+        minefieldManager.deliverThunderMinefield(coords, playerId, damage, entityId, preferred);
+    }
+
     /**
      * Adds a Thunder Inferno minefield to the hex.
      *
@@ -8483,8 +8536,18 @@ public class TWGameManager extends AbstractGameManager {
         Mounted<?> minesweeper = getActiveMinesweeper(entity);
 
         Vector<Minefield> fieldsToRemove = new Vector<>();
+        // A fall in place is not a second entry (Core p.156).
+        int requested = target;
         // loop through mines in this hex
         for (Minefield mf : game.getMinefields(c)) {
+            // Core p.156. This exemption concerns conventional strikes only.
+            if (megamek.common.rules.core.CoreMines.enabled() && mf.getType() == Minefield.TYPE_CONVENTIONAL
+                  && (entity instanceof Infantry || entity instanceof VTOL
+                        || entity.getMovementMode() == EntityMovementMode.HOVER)) continue;
+            if (megamek.common.rules.core.CoreMines.enabled()
+                  && !megamek.common.rules.core.CoreMines.attackOnEntry(mf, requested)) continue;
+            // Each selection uses its own trigger, including an ordinary field after a Core one.
+            if (megamek.common.rules.core.CoreMines.enabled()) target = requested;
             // VibraBombs and EMP mines are handled differently (proximity-based detection)
             if ((mf.getType() == Minefield.TYPE_VIBRABOMB) || (mf.getType() == Minefield.TYPE_EMP) ||
                   (mf.getType() == Minefield.TYPE_TRIPWIRE) || (mf.getType() == Minefield.TYPE_PITFALL)) {
@@ -8569,6 +8632,7 @@ public class TWGameManager extends AbstractGameManager {
 
                         // Damage is dealt to the location of minesweeper
                         HitData hit = new HitData(minesweeper.getLocation());
+                        if (megamek.common.rules.core.CoreMines.applies(entity)) hit.makeMineDamage();
                         Vector<Report> damageReports = damageEntity(entity, hit, damage);
                         for (Report r1 : damageReports) {
                             r1.indent(1);
@@ -8596,7 +8660,14 @@ public class TWGameManager extends AbstractGameManager {
             }
 
             // set the target number
-            if (target == -1) {
+            boolean coreField = megamek.common.rules.core.CoreMines.enabled()
+                  && mf.getType() == Minefield.TYPE_CONVENTIONAL;
+            if (coreField) {
+                target = mf.coreTrigger();
+                mf.announceCore();
+                revealMinefield(mf);
+                sendChangedMines(c);
+            } else if (target == -1) {
                 target = mf.getTrigger();
 
                 if (entity instanceof Infantry) {
@@ -8679,7 +8750,9 @@ public class TWGameManager extends AbstractGameManager {
                         hit = new HitData(minesweeper.getLocation());
                     }
                     hit.makeMineDamage();
-                    vMineReport.addAll(damageEntity(entity, hit, cur_damage));
+                    vMineReport.addAll(coreField
+                          ? megamek.common.rules.core.CoreMines.damage(this, entity, hit, cur_damage)
+                          : damageEntity(entity, hit, cur_damage));
                 }
 
                 if (entity instanceof Tank) {
@@ -8693,8 +8766,17 @@ public class TWGameManager extends AbstractGameManager {
             }
 
             // check the direct reduction
-            mf.checkReduction(0, true);
-            revealMinefield(mf);
+            if (coreField) {
+                mf.spendCoreGroup();
+                if (mf.getDensity() == 0) {
+                    fieldsToRemove.add(mf);
+                } else {
+                    sendChangedMines(c);
+                }
+            } else {
+                mf.checkReduction(0, true);
+                revealMinefield(mf);
+            }
         }
 
         for (Minefield mf : fieldsToRemove) {
@@ -8720,6 +8802,10 @@ public class TWGameManager extends AbstractGameManager {
                     Enumeration<Minefield> otherMines = game.getMinefields(c).elements();
                     while (otherMines.hasMoreElements()) {
                         Minefield otherMine = otherMines.nextElement();
+                        // Resolve each Core selection independently (p.156).
+                        // A detonating ordinary field must not roll away a hidden strike.
+                        if (megamek.common.rules.core.CoreMines.enabled()
+                              && otherMine.getType() == Minefield.TYPE_CONVENTIONAL) continue;
                         if (otherMine.equals(minefield)) {
                             continue;
                         }
@@ -8928,6 +9014,7 @@ public class TWGameManager extends AbstractGameManager {
 
                         // Damage is dealt to the location of minesweeper
                         HitData hit = new HitData(minesweeper.getLocation());
+                        if (megamek.common.rules.core.CoreMines.applies(entity)) hit.makeMineDamage();
                         Vector<Report> damageReports = damageEntity(entity, hit, damage);
                         for (Report r1 : damageReports) {
                             r1.indent(1);
@@ -9129,7 +9216,14 @@ public class TWGameManager extends AbstractGameManager {
     private void removeMinefield(Player player, Minefield mf) {
         if (player.containsMinefield(mf)) {
             player.removeMinefield(mf);
-            send(player.getId(), new Packet(PacketCommand.REMOVE_MINEFIELD, mf));
+            // Older peers match by player, type and hex. A delta can remove the wrong selection.
+            if (megamek.common.rules.core.CoreMines.enabled() && player.getMinefields().stream()
+                  .anyMatch(other -> other.getPlayerId() == mf.getPlayerId() && other.getType() == mf.getType()
+                        && other.getCoords().equals(mf.getCoords()))) {
+                sendKnownMinefields(player);
+            } else {
+                send(player.getId(), new Packet(PacketCommand.REMOVE_MINEFIELD, mf));
+            }
         }
     }
 
@@ -9178,6 +9272,7 @@ public class TWGameManager extends AbstractGameManager {
      */
     void checkForRevealMinefield(Minefield mf, Entity layer) {
         if (Game.rulesManager.getRulesTerrain().isMinefieldLaidInPlaySeenByAll()) {
+            if (megamek.common.rules.core.CoreMines.enabled()) mf.announceCore();
             revealMinefield(mf); // Core p.156
             return;
         }
@@ -11272,9 +11367,39 @@ public class TWGameManager extends AbstractGameManager {
             return;
         }
         datasetLogger.append(game, true);
-        // looks like mostly everything's okay
+        if (megamek.common.rules.core.CoreMines.enabled()) {
+            var turn = game.getTurn();
+            if (turn == null || !turn.isValid(connectionId, game)) {
+                return;
+            }
+            if (!acceptCoreMinefields(minefields, connectionId)) {
+                // The sender has disabled its controls. Preserve the choice and reopen this turn.
+                send(connectionId, packetHelper.createTurnListPacket());
+                send(connectionId, packetHelper.createTurnIndexPacket(connectionId));
+                return;
+            }
+        }
         processDeployMinefields(minefields);
         endCurrentTurn(null);
+    }
+
+    private boolean acceptCoreMinefields(Vector<Minefield> minefields, int connectionId) {
+        var used = new java.util.HashMap<Coords, Integer>();
+        var ids = new java.util.HashSet<Long>();
+        for (Minefield field : minefields) {
+            if (field.getPlayerId() != connectionId || field.corePublic() || field.coreAugmented()) return false;
+            if (field.getType() != Minefield.TYPE_CONVENTIONAL) continue;
+            var at = field.getCoords();
+            if (at == null || !game.getBoard().contains(at)) return false;
+            int prior = used.computeIfAbsent(at, c -> game.getMinefields(c).stream()
+                  .filter(f -> f.getPlayerId() == connectionId && f.getType() == Minefield.TYPE_CONVENTIONAL)
+                  .mapToInt(Minefield::getDensity).sum());
+            field.identifyCore();
+            if (!ids.add(field.coreId()) || !megamek.common.rules.core.CoreMines.placement(prior,
+                  field.getDensity(), game.getBoard().getHex(at).containsTerrain(Terrains.WATER))) return false;
+            used.put(at, prior + field.getDensity());
+        }
+        return true;
     }
 
     /**
@@ -27239,6 +27364,7 @@ public class TWGameManager extends AbstractGameManager {
      */
     Vector<Report> doEntityFall(Entity entity, Coords fallPos, int fallHeight, int facing,
           PilotingRollData roll, boolean intoBasement, boolean fromCliff) {
+        boolean changedHex = !fallPos.equals(entity.getPosition());
         entity.setFallen(true);
 
         Vector<Report> vPhaseReport = new Vector<>();
@@ -27645,7 +27771,8 @@ public class TWGameManager extends AbstractGameManager {
         game.resetPSRs(entity);
 
         // if there is a minefield in this hex, then the mek may set it off
-        if (game.containsMinefield(fallPos) && enterMinefield(entity, fallPos, newElevation, true, vPhaseReport, 12)) {
+        if (game.containsMinefield(fallPos) && enterMinefield(entity, fallPos, newElevation, true, vPhaseReport,
+              changedHex && megamek.common.rules.core.CoreMines.applies(entity) ? -1 : 12)) {
             resetMines();
         }
         // if we have to, check if the building/bridge we fell on collapses -
@@ -31187,7 +31314,30 @@ public class TWGameManager extends AbstractGameManager {
      * Sends notification to clients that the specified hex has changed.
      */
     public void sendChangedMines(Coords coords) {
+        if (megamek.common.rules.core.CoreMines.enabled()) {
+            for (Player player : game.getPlayersList()) {
+                if (game.getMinefields(coords).stream().anyMatch(player::containsMinefield)) {
+                    sendKnownMinefields(player);
+                }
+            }
+            return;
+        }
         send(createMineChangePacket(coords));
+    }
+
+    // A legacy peer clears its local observation list on full sync, then ignores density deltas.
+    // Refresh only this seat's known fields, using authoritative instances for current densities.
+    private void sendKnownMinefields(Player player) {
+        var known = new Vector<Minefield>();
+        var mined = game.getMinedCoords();
+        while (mined.hasMoreElements()) {
+            for (Minefield field : game.getMinefields(mined.nextElement())) {
+                if (player.containsMinefield(field)) {
+                    known.add(field);
+                }
+            }
+        }
+        send(player.getId(), new Packet(PacketCommand.SENDING_MINEFIELDS, known));
     }
 
     public void sendVisibilityIndicator(Entity e) {

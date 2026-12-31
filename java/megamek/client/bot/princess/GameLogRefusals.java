@@ -19,7 +19,6 @@ import megamek.common.units.Entity;
  */
 final class GameLogRefusals {
     private static final String FILE = "not-recorded.txt";
-    private static final int KEEP = 5000;
     private static Set<String> refused;
     private static final Set<String> unsaved = new LinkedHashSet<>();
     /** Matches seen from the lobby on, with no part saved or sent yet. */
@@ -54,9 +53,8 @@ final class GameLogRefusals {
     }
 
     private static void save() throws IOException {
-        var ids = new ArrayList<>(refused);
         Files.createDirectories(file().getParent());
-        Files.write(file(), ids.subList(Math.max(0, ids.size() - KEEP), ids.size()), StandardCharsets.UTF_8);
+        Files.write(file(), refused, StandardCharsets.UTF_8);
         unsaved.clear();
     }
 

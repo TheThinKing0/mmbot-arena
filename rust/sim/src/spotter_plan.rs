@@ -102,7 +102,7 @@ pub(crate) fn spot_structures(p: &mut SpotPlan, hex: &[crate::fire_smoke::HexAtt
 pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
                      hex:&[crate::fire_smoke::HexAttack], orders:&[SpotOrder]) -> SpotPlan {
     let attacking: Vec<bool> = (0..mechs.len())
-        .map(|i| hex.iter().any(|a|a.attacker==i) || decls.iter().any(|d| d.attacker_idx == i && (weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0 || d.x6().launches != 0)))
+        .map(|i| hex.iter().any(|a|a.attacker==i) || decls.iter().any(|d| d.attacker_idx == i && (weapon_bits(d.weapon_mask | d.secondary_weapon_mask) != 0 || d.x6().launches != 0 || d.x6().outside_attack)))
         .collect();
     let mut p = SpotPlan { spots: vec![None; mechs.len()], pairs: Vec::new(), bindings: Vec::new() };
     for (s, m) in mechs.iter().enumerate() {
@@ -155,7 +155,7 @@ pub fn plan_with_hex(board:&Board, mechs:&[Mech], decls:&[WeaponDeclaration],
         if s == h.attacker || !m.alive || m.team != a.team || m.ally && !a.ally || m.shutdown
             || m.pilot_unconscious || m.charge.is_some() || crate::narc6::carries(m,crate::narc6::HAYWIRE)
             || !board.in_bounds(h.hex) || !board.in_bounds(m.pos) || h.w_idx >= a.num_weapons as usize
-            || !crate::area6::cannon(a.weapons[h.w_idx].wtype) { continue; }
+            || !(crate::area6::cannon(a.weapons[h.w_idx].wtype) || crate::mines6::order(a,h) && crate::fire6::may_fire_indirectly(a,h.w_idx)) { continue; }
         let target = h.target();
         // A successful unit TAG (p.200, E05) binds the Mek, not its hex.
         if p.spots[s].is_some_and(|other| other != target) { continue; }
@@ -314,7 +314,7 @@ impl<'a> Values<'a> {
                 if self.spots[s].is_some_and(|x| x != t) {
                     continue;
                 }
-                let attacks = self.base.iter().zip(now).any(|(x, c)| x.attacker_idx == s && weapon_bits(c.first | c.second) != 0);
+                let attacks = self.base.iter().zip(now).any(|(x, c)| x.attacker_idx == s && (weapon_bits(c.first | c.second) != 0 || x.x6().outside_attack));
                 self.spots[s] = Some(t);
                 mods[k][usize::from(second)] = Some(cost
                     + i32::from(attacks && m.tagged.is_none() && !crate::equipment_rules::console_active(m))); // Core p.203
@@ -818,6 +818,21 @@ mod spotter_tests {
                 assert_eq!(plan(&b, &ms, &ds).pairs.len(), 2);
             }
         }
+    }
+
+    #[test]
+    fn a_filtered_attack_still_costs_one_when_spotting() {
+        let (b, ms) = setup();
+        let mut ds = [WeaponDeclaration::hold(1), shot(0, 4)];
+        set_named(&mut ds[1], Some(1));
+        let quiet = plan(&b, &ms, &ds).indirect_mod(0, 4).unwrap();
+        ds[0].x6_mut().outside_attack = true;
+        assert_eq!(plan(&b, &ms, &ds).indirect_mod(0, 4), Some(quiet + 1));
+        ds[0] = shot(1, 4);
+        assert_eq!(plan(&b, &ms, &ds).indirect_mod(0, 4), Some(quiet + 1));
+        // A binding for one unit does not follow a later change of target.
+        let bound = [(1, Target::Unit(3))];
+        assert_eq!(plan_with_hex(&b, &ms, &ds, &[], &bound).indirect_mod(0, 4), None);
     }
 
     #[test]

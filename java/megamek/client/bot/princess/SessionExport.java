@@ -34,10 +34,8 @@ public final class SessionExport {
     private static final Set<String> PHASES = Set.of("MOVEMENT", "INITIATIVE_REPORT",
         "MOVEMENT_REPORT", "FIRING_REPORT", "PHYSICAL_REPORT", "END_REPORT");
     private static final Set<String> KINDS = Set.of("interesting", "bot_mistake", "disagree");
-    static final int MAX_UNITS = 24;
-    static final long MAX_RAW_BYTES = 5L * 1024 * 1024;
-    static final long MAX_ZIP_BYTES = 2L * 1024 * 1024;
-    private static final int MAX_LINE = 4 * 1024 * 1024;
+    // One row must fit in memory. The archive itself is streamed and can use ZIP64.
+    static final int MAX_LINE = 32 * 1024 * 1024;
 
     private record Unit(int id, boolean ownTeam) {}
     private record Sample(int index, Map<Integer, Integer> units) {}
@@ -49,6 +47,10 @@ public final class SessionExport {
 
     /** Called on the file worker before recording. The lock keeps crash recovery away. */
     static synchronized void optIn(Path session, boolean flags, boolean notes) throws IOException {
+        optIn(session, flags, notes, UUID.randomUUID());
+    }
+
+    static synchronized void optIn(Path session, boolean flags, boolean notes, UUID recordingId) throws IOException {
         Files.createDirectories(session);
         session = session.toRealPath();
         if (ACTIVE.containsKey(session)) {
@@ -65,7 +67,7 @@ public final class SessionExport {
             }
             Path temp = Files.createTempFile(session, ".export-choice-", ".tmp");
             try {
-                Files.writeString(temp, UUID.randomUUID() + "\n" + flags + "\n" + (flags && notes) + "\n");
+                Files.writeString(temp, recordingId + "\n" + flags + "\n" + (flags && notes) + "\n");
                 Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE);
             } finally {
                 Files.deleteIfExists(temp);
@@ -88,7 +90,7 @@ public final class SessionExport {
             if (channel == null) {
                 throw new IOException("Recording is already open");
             }
-            for (String name : new String[] {CONSENT, "session.json", "frames.jsonl", "events.jsonl", "turns.jsonl", "flags.jsonl"}) {
+            for (String name : new String[] {CONSENT, ".session-next", "session.json", "frames.jsonl", "events.jsonl", "turns.jsonl", "flags.jsonl"}) {
                 Files.deleteIfExists(session.resolve(name));
             }
         }
@@ -190,28 +192,15 @@ public final class SessionExport {
             includeFlags, includeNotes, false);
     }
 
-    /** With turns.jsonl if the ZIP can then still be sent, else without it. */
+    /** Keep every stream locally, independently of the upload budget. */
     private static Path saveTo(Path frames, Path flags, Path destination, boolean includeFlags,
             boolean includeNotes, boolean recovering) throws IOException {
-        if (Files.isRegularFile(frames.resolveSibling("turns.jsonl"), LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                return saveTo(frames, flags, destination, includeFlags, includeNotes, recovering, true);
-            } catch (IOException withoutTurns) {
-                // Too large, or a turn row that cannot be read: the rest of the game is worth more.
-            }
-        }
-        return saveTo(frames, flags, destination, includeFlags, includeNotes, recovering, false);
-    }
-
-    private static Path saveTo(Path frames, Path flags, Path destination, boolean includeFlags,
-            boolean includeNotes, boolean recovering, boolean turns) throws IOException {
         Path directory = destination.getParent();
         Files.createDirectories(directory);
         Path sessionFile = frames.resolveSibling("session.json");
         boolean hasSession = Files.isRegularFile(sessionFile, LinkOption.NOFOLLOW_LINKS);
         Path events = frames.resolveSibling("events.jsonl");
         String format = "gamelog-v1-compat";
-        long rawBytes = 0L;
 
         Path temporary = Files.createTempFile(directory, ".game-log-", ".tmp");
         var samples = new HashMap<String, Sample>();
@@ -223,25 +212,15 @@ public final class SessionExport {
                 archive.setLevel(Deflater.BEST_COMPRESSION);
 
                 if (hasSession) {
-                    long sessionSize = Files.size(sessionFile);
-                    if (sessionSize > MAX_RAW_BYTES) {
-                        throw new IOException("Game log exceeds the 5 MB raw size limit.");
-                    }
+                    require(Files.size(sessionFile) <= MAX_LINE);
                     JsonNode sessionNode;
-                    try {
-                        sessionNode = JSON.readTree(Files.readString(sessionFile, StandardCharsets.UTF_8));
-                    } catch (IOException invalid) {
-                        throw badInput();
+                    try (var input = Files.newInputStream(sessionFile)) {
+                        sessionNode = JSON.readTree(input);
                     }
                     require(sessionNode != null && sessionNode.isObject());
                     format = sessionNode.path("format").asText();
-                    byte[] sessionBytes = JSON.writeValueAsBytes(sessionNode);
-                    rawBytes += sessionBytes.length;
-                    if (rawBytes > MAX_RAW_BYTES) {
-                        throw new IOException("Game log exceeds the 5 MB raw size limit.");
-                    }
                     entry(archive, "session.json");
-                    archive.write(sessionBytes);
+                    archive.write(JSON.writeValueAsBytes(sessionNode));
                     archive.write('\n');
                     archive.closeEntry();
                 }
@@ -255,7 +234,9 @@ public final class SessionExport {
                     while ((row = next(input, recovering)) != null) {
                         int round = integer(row, "round", previousRound, Integer.MAX_VALUE);
                         String phase = string(row, "phase");
-                        require(PHASES.contains(phase));
+                        require(PHASES.contains(phase) || (hasSession && samples.isEmpty()
+                              && row.path("opening").asBoolean(false) && Set.of("FIRING", "PHYSICAL", "TARGETING",
+                                    "OFFBOARD", "TARGETING_REPORT", "OFFBOARD_REPORT").contains(phase)));
                         int width = integer(row, "width", 1, Integer.MAX_VALUE);
                         int height = integer(row, "height", 1, Integer.MAX_VALUE);
                         if (samples.isEmpty()) {
@@ -266,7 +247,7 @@ public final class SessionExport {
                         String frame = string(row, "frame");
                         require(!frame.isBlank() && frame.length() <= 128 && !samples.containsKey(frame));
                         var views = row.path("views");
-                        require(views.isArray() && !views.isEmpty() && views.size() <= MAX_UNITS);
+                        require(views.isArray() && (hasSession || !views.isEmpty()));
 
                         int index = samples.size() + 1;
                         var attachments = new HashMap<Integer, Integer>();
@@ -276,9 +257,17 @@ public final class SessionExport {
                             boolean ownTeam = bool(view, "you");
                             Unit unit = roster.computeIfAbsent(rawId,
                                 ignored -> new Unit(roster.size(), ownTeam));
-                            require(roster.size() <= MAX_UNITS && ownTeam == unit.ownTeam());
+                            require(hasSession || ownTeam == unit.ownTeam());
                             require(attachments.put(rawId, unit.id()) == null);
-                            units.put(unit.id(), position(view, unit, width, height));
+                            if (!hasSession) units.put(unit.id(), position(view, unit, width, height));
+                            else {
+                                require(view.has("x") == view.has("y"));
+                                if (view.has("x")) {
+                                    integer(view, "x", 0, width - 1);
+                                    integer(view, "y", 0, height - 1);
+                                }
+                                integer(view, "facing", 0, 5);
+                            }
                         }
 
                         byte[] lineBytes;
@@ -291,20 +280,16 @@ public final class SessionExport {
                             units.values().forEach(rows::add);
                             lineBytes = JSON.writeValueAsBytes(sample);
                         }
-                        rawBytes += lineBytes.length + 1L;
-                        if (rawBytes > MAX_RAW_BYTES) {
-                            throw new IOException("Game log exceeds the 5 MB raw size limit.");
-                        }
                         archive.write(lineBytes);
                         archive.write('\n');
-                        samples.put(frame, new Sample(index, includeFlags ? attachments : Map.of()));
+                        samples.put(frame, new Sample(index, includeFlags && flags != null && Files.exists(flags) ? attachments : Map.of()));
                         previousRound = round;
                     }
                 }
                 require(!samples.isEmpty());
                 archive.closeEntry();
 
-                for (Path rows : turns ? new Path[] {events, frames.resolveSibling("turns.jsonl")} : new Path[] {events}) {
+                for (Path rows : new Path[] {events, frames.resolveSibling("turns.jsonl")}) {
                     if (!hasSession || !Files.isRegularFile(rows, LinkOption.NOFOLLOW_LINKS)) {
                         continue;
                     }
@@ -313,10 +298,6 @@ public final class SessionExport {
                         JsonNode row;
                         while ((row = nextRow(input, recovering)) != null) {
                             byte[] line = JSON.writeValueAsBytes(row);
-                            rawBytes += line.length + 1L;
-                            if (rawBytes > MAX_RAW_BYTES) {
-                                throw new IOException("Game log exceeds the 5 MB raw size limit.");
-                            }
                             archive.write(line);
                             archive.write('\n');
                         }
@@ -327,9 +308,7 @@ public final class SessionExport {
                 if (includeFlags) {
                     entry(archive, "flags.jsonl");
                     if (flags != null) {
-                        var flagResult = writeFlags(archive, flags, samples, includeNotes, recovering, rawBytes);
-                        flagCount = (int) flagResult[0];
-                        rawBytes = flagResult[1];
+                        flagCount = writeFlags(archive, flags, samples, includeNotes, recovering);
                     }
                     archive.closeEntry();
                 }
@@ -341,18 +320,12 @@ public final class SessionExport {
                     + "Flags included: " + flagCount + "\n"
                     + "Notes enabled: " + (includeFlags && includeNotes ? "yes" : "no") + "\n\n"
                     + "Contains the map, game options, unit designs, pilot skills, armor, damage, weapons, ammo, "
-                    + "every unit's moves and declared attacks, the bots' reasons, the version of the bots, and a random ID.\n"
+                    + "moves and attacks you could see, the bots' reasons, the version of the bots, and a random ID. "
+                    + "A disconnect or a loaded game can leave gaps.\n"
                     + "Does not contain player names, pilot names or chat, unless typed in included notes.\n"
                     + "Unit names, map names and positions could identify a game.\n";
                 archive.write(review.getBytes(StandardCharsets.UTF_8));
                 archive.closeEntry();
-            }
-            long zipSize = Files.size(temporary);
-            if (turns && zipSize > GameLogUploader.MAX_UPLOAD_BYTES) {
-                throw new IOException("Too large to send with turns.jsonl.");
-            }
-            if (zipSize > MAX_ZIP_BYTES) {
-                throw new IOException("Compressed game log ZIP exceeds the 2 MB size limit (" + zipSize + " bytes).");
             }
             return Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
         } finally {
@@ -366,6 +339,9 @@ public final class SessionExport {
         for (JsonNode view : frame.path("views")) {
             JsonNode before = seen.put(view.path("id").asInt(), view);
             var changed = views.addObject().put("id", view.path("id").asInt());
+            if (before != null && before.has("x") && !view.has("x")) {
+                changed.putNull("x").putNull("y").putNull("elevation");
+            }
             for (var fields = view.fields(); fields.hasNext(); ) {
                 var field = fields.next();
                 if (before == null || !field.getValue().equals(before.get(field.getKey()))) {
@@ -373,9 +349,8 @@ public final class SessionExport {
                 }
             }
         }
-        ObjectNode result = frame.deepCopy();
-        result.set("views", views);
-        return result;
+        frame.set("views", views);
+        return frame;
     }
 
     private static ObjectNode position(JsonNode view, Unit unit, int width, int height) throws IOException {
@@ -396,16 +371,15 @@ public final class SessionExport {
         return result;
     }
 
-    private static long[] writeFlags(ZipOutputStream archive, Path flags, Map<String, Sample> samples,
-            boolean includeNotes, boolean recovering, long rawBytes) throws IOException {
+    private static int writeFlags(ZipOutputStream archive, Path flags, Map<String, Sample> samples,
+            boolean includeNotes, boolean recovering) throws IOException {
         Reader source;
         try {
             source = Files.newBufferedReader(flags, StandardCharsets.UTF_8);
         } catch (NoSuchFileException absent) {
-            return new long[]{0L, rawBytes};
+            return 0;
         }
-        long count = 0;
-        long total = rawBytes;
+        int count = 0;
         try (source) {
             JsonNode flag;
             while ((flag = next(source, recovering)) != null) {
@@ -426,16 +400,12 @@ public final class SessionExport {
                     }
                 }
                 byte[] line = JSON.writeValueAsBytes(row);
-                total += line.length + 1L;
-                if (total > MAX_RAW_BYTES) {
-                    throw new IOException("Game log exceeds the 5 MB raw size limit.");
-                }
                 archive.write(line);
                 archive.write('\n');
                 count++;
             }
         }
-        return new long[]{count, total};
+        return count;
     }
 
     private static JsonNode next(Reader input, boolean recovering) throws IOException {

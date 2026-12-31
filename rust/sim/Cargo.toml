@@ -9,6 +9,7 @@ name = "bot_sim"
 crate-type = ["rlib"]
 
 [features]
+hit_trace = []
 # A thread number is read in place from the thread's block on 64-bit Windows (see src/thread_number.rs). Off everywhere:
 # timed alone on CPU 12 it gained nothing over TlsGetValue (29.9 s against 30.0 s, three repeats, 25 December 2026).
 slot_in_place = []

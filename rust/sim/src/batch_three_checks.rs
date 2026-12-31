@@ -540,8 +540,11 @@ fn artemis_v() {
     assert_eq!((weapon_to_hit_full(&mut b, &hit, 0, 1, 0, 0, false).unwrap().0, cluster_mod_of(&mut b, &hit, 0)), (4, 0));
     let standard = carrier("Clan Ammo LRM-10").unwrap();
     assert!(!standard.weapons[0].artemis_v);
-    // Its missiles are ordinary ones for a launcher with Artemis IV or none.
-    let four = read(&[], &[(LOC_RT, "CLLRM10", 1), (LOC_RT, "CLArtemisIV", 1), (LOC_LT, "Clan Ammo LRM-10 (Clan) Artemis V-capable", 1)]).unwrap();
+    // E26 requires a mixed sheet for this Clan launcher on an Inner Sphere chassis.
+    // Artemis IV still cannot guide its Artemis V rounds.
+    let slots = [(LOC_RT, "CLLRM10", 1), (LOC_RT, "CLArtemisIV", 1), (LOC_LT, "Clan Ammo LRM-10 (Clan) Artemis V-capable", 1)];
+    assert!(read(&[], &slots).is_err());
+    let four = read(&[("techbase", "Mixed (IS Chassis)")], &slots).unwrap();
     assert!(!four.weapons[0].guided());
 }
 

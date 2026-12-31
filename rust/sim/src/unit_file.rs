@@ -479,7 +479,11 @@ fn build() -> Table {
     for (clan, w) in [(false, ArrowIV), (true, ClanArrowIV)] {
         let class = new(Item::ArrowIV);
         b.weapon(class, if clan { "+arrowiv" } else { "~arrowiv" }, w);
-        for (suffix, kind) in [("", Munition::Standard), ("homing", Munition::Homing)] {
+        for (suffix, kind) in [("", Munition::Standard), ("homing", Munition::Homing),
+                               ("fascam", Munition::ThunderIv), ("thunder", Munition::ThunderIv),
+                               ("thunderfascam", Munition::ThunderIv), // MegaMek writes Thunder (FASCAM)
+                               ("smoke", Munition::SmokeIv), ("infernoiv", Munition::InfernoIv)] {
+            if kind != Munition::ThunderIv && !crate::arrow6::load(kind) { continue; }
             b.bin(class, clan, &format!("arrowiv{suffix}"), w, 5, false, kind);
         }
     }
@@ -956,7 +960,9 @@ fn munition_bin(name: &str) -> Option<(Class, Part)> {
     for (suffix, munition) in [
         ("artemisvcapable", Munition::ArtemisV), ("artemiscapable", Munition::ArtemisIv), ("narccapable", Munition::NarcEquipped),
         ("armorpiercing", Munition::ArmorPiercing), ("precision", Munition::Precision), ("caseless", Munition::Caseless),
-        ("flak", Munition::Flak), ("inferno", Munition::Inferno), ("semiguided", Munition::SemiGuided), ("acid", Munition::Acid),
+        ("thunderaugmented", Munition::ThunderAugmented), ("thunderactive", Munition::ThunderActive),
+        ("thunderinferno", Munition::ThunderInferno), ("thundervibrabomb", Munition::ThunderVibrabomb),
+        ("flak", Munition::Flak), ("inferno", Munition::Inferno), ("semiguided", Munition::SemiGuided), ("thunder", Munition::Thunder), ("acid", Munition::Acid),
     ] {
         let base = name.strip_suffix(suffix).and_then(|n| table().get(n)).or_else(|| {
             if !matches!(munition, Munition::ArmorPiercing | Munition::Precision | Munition::Caseless | Munition::Flak) {
@@ -1014,6 +1020,8 @@ pub fn legal(wtype: WeaponType, clan: bool, torpedo: bool, munition: Munition) -
         Munition::NarcEcm | Munition::NarcHaywire | Munition::NarcNemesis => wtype == INarcBeacon,
         Munition::Inferno => srm,
         Munition::Acid => srm && !clan,
+        Munition::Thunder => crate::mines6::launcher(wtype).is_some(),
+        k if k.thunder() => lrm && !extended && !thunderbolt && crate::mines6::launcher(wtype).is_some(),
         Munition::SemiGuided => (lrm && !extended || thunderbolt) && !clan,
         Munition::ArtemisIv => guided,
         Munition::ArtemisV => guided && s.is_clan,
@@ -1747,8 +1755,7 @@ pub fn parse_admitting(content: &str, id: u8, team: u8, items: &[Item]) -> Resul
             faults.push(format!("{}: {held} slots of {}", s.name, s.crit_slots));
         }
     }
-    normalize_narc_bins(content, &mut m);
-    crate::guidance::link(&mut m, &mut faults);
+    crate::munition6::finish_import(content, &mut m, &mut faults);
     for loc in 0..8 {
         link(&mut m, loc);
     }
@@ -2049,7 +2056,11 @@ mod tests {
 
     /// The one bin of the design by each reader.
     fn bins(line: &str) -> [Option<(WeaponType, u16, Munition)>; 2] {
-        let text = design(&[], &[("Left Torso", &[line])]);
+        bins_on("Inner Sphere", line)
+    }
+
+    fn bins_on(base: &str, line: &str) -> [Option<(WeaponType, u16, Munition)>; 2] {
+        let text = design(&[("techbase", base)], &[("Left Torso", &[line])]);
         [crate::mtf::own_reading(&text), parse_admitting(&text, 0, 0, &[Item::SpecialMunition]).ok()]
             .map(|m| m.map(|m| (m.ammo[0].wtype, m.ammo[0].shots, m.ammo[0].munition)))
     }
@@ -2152,10 +2163,14 @@ mod tests {
             ("IS Ammo LRM-15 Narc-capable", (LRM15, 8, narc)), ("IS Ammo MML-9 LRM Narc-capable", (MML9, 13, narc)),
             ("Clan Ammo SRM-6 (Clan) Narc-capable (OMNIPOD)", (ClanSRM6, 15, narc)),
             ("IS Ammo LRM-15 Artemis-capable", (LRM15, 8, Munition::ArtemisIv)), ("IS Ammo LRM-15", (LRM15, 8, Munition::Standard)),
-            ("Clan Ammo LRM-20 (Clan) Artemis V-capable", (ClanLRM20, 6, Munition::ArtemisV)),
             ("IS LB 10-X Cluster Ammo", (LB10X, 10, Munition::Cluster)), ("IS Ammo AC/10", (AC10, 10, Munition::Standard)),
         ] {
             assert_eq!(bins(line), [Some(want); 2], "{line}");
+        }
+        let five = "Clan Ammo LRM-20 (Clan) Artemis V-capable";
+        assert_eq!(bins(five), [None; 2], "E26: pure Inner Sphere sheet");
+        for base in ["Clan", "Mixed (IS Chassis)", "Mixed (Clan Chassis)"] {
+            assert_eq!(bins_on(base, five), [Some((ClanLRM20, 6, Munition::ArtemisV)); 2], "{base}");
         }
     }
 
@@ -2182,6 +2197,7 @@ mod tests {
             ("IS Ammo LAC/5 Precision", (LightAC5, 12, Munition::Precision)), ("IS Ammo AC/20 Flak", (AC20, 5, Munition::Flak)),
             ("IS Ammo SRM-6 Inferno", (SRM6, 15, Munition::Inferno)), ("IS Ammo SRM-6 Acid", (SRM6, 15, Munition::Acid)),
             ("IS Ammo LRM-15 Semi-Guided", (LRM15, 8, Munition::SemiGuided)),
+            ("IS Ammo LRM-15 Thunder", (LRM15, 8, Munition::Thunder)),
         ] {
             assert_eq!(bins(line), [None, Some(want)], "{line}");
         }

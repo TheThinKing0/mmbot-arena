@@ -1,13 +1,13 @@
-MMBot Arena 0.2.1 for Windows
-=============================
+MMBot Arena 0.3 for Windows
+===========================
 
 This is an unofficial build. Report problems to nubattlevalue@gmail.com,
 not to the MegaMek team.
 
 MegaMek, with our patches applied to more closely implement Core Rulebook
 changes, and two new computer opponents:
-  Queen v0.2.1       decides faster than Council
-  Council v0.2.1     searches more and takes longer to decide
+  Queen v0.3       decides faster than Council
+  Council v0.3     searches more and takes longer to decide
 
 Queen and Council use up to 8 processor cores and leave 2 free. To limit them,
 set the environment variable MEGAMEK_BOT_THREADS to a number from 1 to 8.
@@ -28,26 +28,29 @@ They play Meks: 4,258 of MegaMek's 4,305 designs, tripods, superheavies and
 IndustrialMeks included. Before the game starts the lobby lists what does not
 fit:
 
-- Vehicles, VTOLs, infantry, battle armor, ProtoMeks and aircraft: Princess Fixed
-  plays those of a new bot's side. Queen and Council fight them on the map.
+- Queen and Council move and fire their own combat vehicles, VTOLs and battle
+  armor. Princess Fixed plays their conventional infantry and ProtoMeks and flies
+  their fighters. Queen and Council fight all of them on the map.
 - Land-Air Meks, QuadVees, a few designs with rare gear, and Meks with ammunition
   the new bots do not know: Princess Fixed plays those too.
 - Buildings: the new bots enter them, stand on roofs and shoot them down.
-- A board with terrain they do not know, such as bridges, fuel tanks, ultra woods
-  or fields: Princess Fixed plays the whole game for them. About 1,540 of
-  MegaMek's 2,440 boards suit them; the lobby names what it finds on yours.
-- Up to 48 Meks, including reserves and losses. Allies and observers can join.
-  With hidden units Princess Fixed plays the whole game for them.
-- Simultaneous fire needs two opposing players and team initiative.
+- The bots cross bridges and pass under them. On unusual terrain they can choose
+  from a shorter list of legal moves.
+- You can play with any number of units and on maps of any size. Allies and
+  observers can join. With hidden units Princess Fixed plays until the first
+  initiative with all the hidden units revealed and visible to the bot.
+- The bots can fire simultaneously with several players or individual initiative.
+  Princess Fixed plays simultaneous deployment and simultaneous physical attacks.
 - In storms the bots count rain, wind and cold but ignore lightning.
-  They ignore minefields, other atmospheres and most optional rules.
+  They allow for known minefields. They leave out most TacOps and RPG rules.
   Princess Fixed plays turns they cannot handle.
 
 The full list of what the bots can and cannot play is in BOT_SUPPORT.md.
 
-With Double Blind on, a game with a new bot does not start.
+With Double Blind on, Princess Fixed plays the whole game for Queen and Council.
+The host can save and reload the game. Other players cannot download a save.
 
-A line in the game's chat says when Princess Fixed plays for them, and why.
+The bots report problems with a turn in the game's chat.
 
 If a player leaves, type /skip or use /replacePlayer to go on.
 
@@ -64,7 +67,7 @@ Install
 -------
 Compare the download with SHA256SUMS.txt:
 
-  Get-FileHash .\MMBot-Arena-0.2.1-Windows.zip
+  Get-FileHash .\MMBot-Arena-0.3-Windows.zip
 
 Close the game before upgrading. Extract the ZIP, open PowerShell there and run:
 
@@ -100,12 +103,13 @@ The first time a board opens, MMBot Arena asks whether to record your games.
 Nothing is recorded or sent unless you say yes. Recording and sending are
 separate choices, and both start off. If you turn recording on, your games are
 recorded, including games with other people. They are told in chat. The log
-supports games under Core Rules with two sides and up to 24 units.
+supports Core Rules games with any number of units and sides. It stays off with
+Double Blind, hidden units or simultaneous movement.
 
-A log holds the map, game options, each Mek's design, pilot skills, position,
-armor, heat, weapons and damage, every unit's moves and declared attacks, the
-bots' decisions, the version of the bots, and flags you add. In games with other people that includes
-their units. Unit and map names are included. A custom Mek or map is sent with an
+A log holds the map, game options, unit designs, pilot skills, positions, armor,
+heat, weapons and damage, moves and attacks you could see, the bots' decisions,
+the version of the bots, and flags you add. A disconnect or a loaded game can
+leave gaps. In games with other people that includes their units. Unit and map names are included. A custom Mek or map is sent with an
 anonymous ID and technical data. Logs are anonymous: they carry a random ID, never
 player names, pilot names or chat. The ID stays the same until you choose a new
 one. Flags and notes you add go in exactly as typed.
@@ -113,13 +117,13 @@ one. Flags and notes you add go in exactly as typed.
 Logs are saved in the folder shown at the bottom of the Game Log window. Delete
 the files there to delete the logs on your computer.
 
-If you turn on "Submit logs to server", each log goes to logs.nubattlevalue.com
-when the game ends. Sent logs are kept indefinitely and used as labelled training data for
+If you turn on "Submit logs to server", the game sends logs that fit the size
+limits to logs.nubattlevalue.com when recording ends. Sent logs are kept indefinitely and used as labelled training data for
 bots. To have yours removed, write to nubattlevalue@gmail.com with your random
 ID (Game Log window, "Copy ID"; older IDs are in old-ids.txt in the log folder).
 The log collector does not store your IP
 address. A log that could not be sent stays on your computer and is not sent
-again automatically. Very long games can be too large to save as a ZIP or send.
+again automatically. Logs too large to send stay on your computer.
 
 To change your choice: View -> Game Log (Ctrl+Shift+L) while a board is open.
 To keep one match out, press "Do not record this match" in that window, which
@@ -131,6 +135,6 @@ To run without the Game Log: Play-MMBot-Arena.cmd -NoGameLog
 Licenses and source
 -------------------
 The licenses are in LICENSE-GPLv3.txt, THIRD-PARTY-NOTICES.txt, LIBRARIES.md and
-the licenses folder. The source code is in MMBot-Arena-0.2.1-Source.zip, offered
+the licenses folder. The source code is in MMBot-Arena-0.3-Source.zip, offered
 beside this download. It also holds the bots' results (RESULTS.md) and the single
 changes that make Princess Fixed (princess-fixes).

@@ -145,6 +145,7 @@ fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], 
             Bot::Release(role) => {
                 let role = *role;
                 let mut view = s.clone();
+                view.board.mines.restrict(team);
                 view.board.incoming = g.arrows.view(team);
                 revalue(g, &mut view);
                 view.focus = own_focus(s, held, team);
@@ -157,7 +158,8 @@ fn movement_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], 
             Bot::Own(p) => {
                 let units = phase_history::movement_view(&s.mechs)?;
                 let ready = if s.mechs[s.actor()].mid_move() { vec![s.actor()] } else { s.eligible() };
-                let turn = MoveTurn { board: &s.board, units: &units, side: team, round, ready: &ready, turns: &s.slots() };
+                let preview = bot_sim::mines6::forecast(&s.board, team);
+                let turn = MoveTurn { board: &preview, units: &units, side: team, round, ready: &ready, turns: &s.slots() };
                 let (i, mv) = p.movement(&turn);
                 if !ready.contains(&i) { Err("this unit has no movement turn now".into()) }
                 else if !turn.moves(i).contains(&mv) { Err(format!("not a legal move: {mv:?}")) }
@@ -241,6 +243,7 @@ fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], lose
     for team in alternating_turns::fire_turns(&s.mechs, loser, 1 - loser) {
         let prefix = phase_history::capture_prefix(&s.mechs, team).for_initiative(loser).with_flights(g.arrows.prefix(team,&s.board,&s.mechs,&launches)?);
         let mut auth = s.clone();
+        auth.board.mines.restrict(team);
         // TAG has a step of its own (`steps6::before_fire`), and it does no damage: no bot fires it here.
         for m in &mut auth.mechs {
             m.weapons.iter_mut().filter(|w| w.wtype.is_tag()).for_each(|w| w.destroyed = true);
@@ -257,7 +260,7 @@ fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], lose
             Bot::Own(p) => {
                 let units = phase_history::fire_view(&auth.mechs)?;
                 let ready = alternating_turns::fire_pool(&units, team, &alternating_turns::declared());
-                let turn = FireTurn { board: &s.board, units: &units, side: team, round, ready: &ready, declared: prefix.declared() };
+                let turn = FireTurn { board: &auth.board, units: &units, side: team, round, ready: &ready, declared: prefix.declared() };
                 let shot = p.firing(&turn);
                 for order in p.arrows(&turn, &shot, prefix.flights()) {
                     if order.shooter != shot.attacker_idx { return Err("Arrow IV from another activation".into()); }
@@ -316,10 +319,7 @@ fn fire_phase(g: &mut Game, s: &mut PublicState, held: &[Option<usize>; 2], lose
         phase_history::resolve(&mut s.board, &mut s.mechs, &alternating_turns::declared(), &mut g.dice);
     } else {
         let bots = &mut g.bots;
-        if launches.iter().any(|o| !s.mechs.get(o.shooter).and_then(|a| a.ammo.get(o.bin))
-            .is_some_and(|b| matches!(b.munition, bot_sim::mech::Munition::Standard | bot_sim::mech::Munition::Homing))) {
-            return Err("alternating host supports standard and homing Arrow IV only".into());
-        }
+        // State::committed checks the load and the minefield switch together.
         let targets = s.mechs.clone();
         let _field_events = g.arrows.committed(&mut s.board, &mut s.mechs, &launches, &mut g.dice,
             &mut |f, eligible| match &mut bots[f.team as usize] {
@@ -349,6 +349,7 @@ fn physical_phase(g: &mut Game, s: &mut PublicState, loser: u8) -> Turn<()> {
             Bot::Release(role) => {
                 let role = *role;
                 let mut auth = s.clone();
+                auth.board.mines.restrict(team);
                 auth.focus = [None; 2];
                 ask(&s.board, move || {
                     let (d, marked) = bot_turn::physical(&auth, &before, role)?;
@@ -359,7 +360,8 @@ fn physical_phase(g: &mut Game, s: &mut PublicState, loser: u8) -> Turn<()> {
             Bot::Own(p) => {
                 let units = phase_history::attack_view(&s.mechs)?;
                 let ready = before.pool(&s.board, &units);
-                let turn = PhysicalTurn { board: &s.board, units: &units, side: team, round, ready: &ready, before: &before, orders: &orders, twists: &twists };
+                let preview = bot_sim::mines6::forecast(&s.board, team);
+                let turn = PhysicalTurn { board: &preview, units: &units, side: team, round, ready: &ready, before: &before, orders: &orders, twists: &twists };
                 let d = p.physical(&turn);
                 turn.check(&d).map(|_| (d, phase_history::selected_twist(&units, &d))).map_err(String::from)
             }
@@ -409,7 +411,7 @@ fn rounds(g: &mut Game, s: &mut PublicState) -> Turn<bool> {
         combat::refresh_pods(&s.board, &mut s.mechs);
         bot_sim::los::set_model_board(Some(&s.board));
         let held = [0, 1].map(|t| select_lance_focus_target_los(&s.board, &s.mechs, t));
-        let (loser, winner) = roll_initiative(&mut g.dice);
+        let (loser, winner) = s.board.initiative.roll(&mut g.dice);
         s.order = compute_movement_order(&s.mechs, loser, winner);
         g.note(format!("Round {}: side {} wins initiative", g.round, winner + 1));
         let first = g.round == 1;
@@ -562,7 +564,7 @@ fn an_attack_on_a_structure_is_judged_as_in_the_live_program() {
     let mut b = Board::new_flat(17, 20);
     *b.bld_mut(Coord::new(8, 9)) = Bld { class: HARDENED, levels: 2, ..Default::default() };
     let units = vec![unit(101, 0, 10), unit(102, 1, 2)];
-    let s = Snap { limit: None, quiet: 0, kind: "PHYS".into(), policy: "queen".into(), round: 1, actor: 0, b, units, ids: vec![7, 8], meta: vec![], six: vec![], contacts: vec![], targets: None };
+    let s = Snap { victory_rows: vec![], limit: None, quiet: 0, kind: "PHYS".into(), policy: "queen".into(), round: 1, actor: 0, b, units, ids: vec![7, 8], meta: vec![], six: vec![], contacts: vec![], targets: None };
     let all = bldhit6::options(&s.b, &s.units[0], 0);
     for kind in [PhysicalKind::Kick, PhysicalKind::PunchBoth] {
         assert!(all.iter().any(|d| d.kind == kind), "{kind:?}: {all:?}");
@@ -660,4 +662,39 @@ fn fire_log_names_each_destination_and_the_idle_spotter() {
     let spot = phase_history::publish(&s.board, &mut s.mechs, Shot::hold(1), &[], equipment_rules::BinPolicy::Drain);
     assert!(fire_line(&s, &spot, false).ends_with(&format!(" spots {}", label(&s,2))));
     alternating_turns::clear();
+}
+
+#[test]
+fn host_resolves_thunder_iv_with_mines_enabled() {
+    use bot_sim::{arrow6, equipment_switches::{EquipmentSwitches, MINES, MUNITIONS}, mech::*};
+    struct Orders;
+    impl Player for Orders {
+        fn movement(&mut self, _: &MoveTurn) -> (usize, MoveCandidate) { unreachable!() }
+        fn physical(&mut self, _: &PhysicalTurn) -> PhysicalDeclaration { unreachable!() }
+        fn firing(&mut self, t: &FireTurn) -> WeaponDeclaration { WeaponDeclaration::hold(t.ready[0]) }
+        fn arrows(&mut self, t: &FireTurn, _: &WeaponDeclaration, _: &[arrow6::Announcement]) -> Vec<arrow6::Order> {
+            if t.side == 1 { return vec![]; }
+            vec![arrow6::Order { shooter: 0, mount: 0, bin: 0, aim: t.units[1].pos,
+                posture: 0, spotter: None, second: false }]
+        }
+    }
+    rules_on();
+    let mut board = Board::new_flat(10, 18);
+    board.switches = EquipmentSwitches::of(MINES | MUNITIONS);
+    let mut a = Mech::new_empty(1, 0, 0, "test", 80, 1000, false, EngineType::Standard,
+        false, 4, 0, 10, [20; 11], [true; 2], [true; 2]);
+    a.pos = Coord::new(4, 14);
+    a.gunnery = 0;
+    a.add_weapon(WeaponType::ArrowIV, LOC_RT, false).unwrap();
+    a.add_ammo(WeaponType::ArrowIV, LOC_LT, 1);
+    a.ammo[0].munition = Munition::ThunderIv;
+    let mut t = Mech::from_template(2, 1, 1);
+    t.pos = Coord::new(4, 5);
+    let mut s = PublicState { board, mechs: vec![a, t], order: vec![], focus: [None; 2] };
+    let setup = Setup { bots: ["test".into(), "test".into()], seed: 1, rounds: 1, log: false, loadouts: false };
+    let mut g = Game { setup, bots: [Bot::Own(Box::new(Orders)), Bot::Own(Box::new(Orders))], start: s.clone(),
+        designs: Default::default(), plan: 1, dice: Rng::new(123), log: vec![], digest: 0,
+        round: 1, arrows: Default::default(), quiet: Default::default() };
+    fire_phase(&mut g, &mut s, &[None; 2], 0).unwrap();
+    assert_eq!(s.board.mines.visible(0)[0].groups, 6);
 }

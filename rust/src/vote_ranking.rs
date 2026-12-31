@@ -1,10 +1,12 @@
 // The planner's two-ply ranking of its best k moves, best first. `base_cfg()` is the module's extra planner
 // configuration ("" for the plain vote).
 pub fn ranked(s:&PublicState,seed:u64,k:usize)->Vec<usize>{
-    let mut d=Decision::new(s,seed,false);
+    rank_decision(Decision::new(s,seed,false),k)
+}
+fn rank_decision(mut d:Decision<'_>,k:usize)->Vec<usize>{
     if d.legal.len()<=1{return vec![]}
     let mut cfg=fast::PlannerConfig::parse(&format!("{},roll={},top_k={}",base_cfg(),k.clamp(1,64),k.clamp(12,64))).unwrap();
-    cfg.memo.get_mut().enable(&s.mechs);
+    cfg.memo.get_mut().enable(&d.s.mechs);
     d.cfg=cfg;d.control(None);
     d.scratch.ids.clone()
 }

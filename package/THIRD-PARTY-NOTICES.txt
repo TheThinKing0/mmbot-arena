@@ -1,5 +1,5 @@
-THIRD-PARTY NOTICES - MMBot Arena 0.2.1
-=======================================
+THIRD-PARTY NOTICES - MMBot Arena 0.3
+=====================================
 
 This package contains modified MegaMek code, the bot programs Queen and Council,
 and unmodified Java libraries. MegaMek's code, the changes to it and the bot

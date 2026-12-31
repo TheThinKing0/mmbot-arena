@@ -1,6 +1,6 @@
 //! Under `HEX_SHOTS` any weapon may fire at an empty hex, to gain heat or spend ammunition (Core p.56).
 use crate::combat::{prob_2d6, rapid_fire_shots, WeaponDeclaration};
-use crate::fire_smoke::{hex_to_hit, ignitable, HexAttack};
+use crate::fire_smoke::{hex_to_hit_in, ignitable, HexAttack};
 use crate::hex::{Board, Coord};
 use crate::mech::{Mech, WeaponType, LOC_CT, LOC_LA, LOC_LL, LOC_RA, LOC_RL};
 use crate::rng::Rng;
@@ -137,6 +137,7 @@ fn ways(m: &Mech, k: usize, w: usize) -> Vec<Way> {
     let levels = if crate::special6::bombast(m, w) && m.mount(w).charge != 2 { 1..=3u8 } else { 0..=0 };
     let mut out = Vec::new();
     for bin in bins {
+        if crate::fire6::munition(m, w, bin.checked_sub(1).unwrap_or(crate::combat::BIN_AUTO)).thunder() { continue; }
         let rates: Vec<u8> = if crate::ac6::rotary(m, w) {
             (1..=HexShot::declared(m, w, bin, 0).shots).rev().collect()
         } else if rapid_fire_shots(m, w, false) > 1 && !crate::table6::is_array(x.wtype) {
@@ -209,6 +210,7 @@ fn dump_gain(m: &Mech, w: usize, bin: u8, shots: u8) -> f32 {
 /// The unit's shots at one empty hex, added to its volley `d`: empty unless the calculator finds a gain. `spotter`: an ally
 /// names this unit, whose first shot would then cost that ally +1 (Core p.70). No dice.
 pub fn choose(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, spotter: bool) -> Vec<HexAttack> {
+    if let Some(order) = crate::mines6::choose(board, mechs, d, spotter) { return vec![order]; }
     let mut all = Vec::new();
     loop {
         let more = choose_hex(board, mechs, d, spotter, &all);
@@ -264,7 +266,7 @@ fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, spotter: boo
             // Core p.70: a unit that spots shoots at +1.
             let limit = 12 - i32::from(spotter);
             let usable: Vec<usize> = (0..free.len())
-                .filter(|&k| hex_to_hit(board, m, free[k], c, d.posture(), mask != 0).is_some_and(|tn| tn <= limit))
+                .filter(|&k| hex_to_hit_in(board, mechs, m, free[k], c, d.posture(), mask != 0).is_some_and(|tn| tn <= limit))
                 .collect();
             let bits = usable.iter().fold(0u32, |b, &k| b | 1 << k);
             if bits == 0 || seen.contains(&bits) {
@@ -277,7 +279,7 @@ fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, spotter: boo
                 let (k, x6) = (all[n].k, all[n].x6);
                 let harder = crate::special6::level_mod(m, free[k], x6.level);
                 usable.contains(&k) && (harder == 0
-                    || hex_to_hit(board, m, free[k], c, attack(k).twist, mask != 0).is_some_and(|tn| tn + harder <= limit))
+                    || hex_to_hit_in(board, mechs, m, free[k], c, attack(k).twist, mask != 0).is_some_and(|tn| tn + harder <= limit))
             }).collect();
             let mut consider = |set: &[usize], value: f32| {
                 if value <= best.0 {
@@ -358,7 +360,7 @@ fn physical_loss(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, shots: &[
 
 /// Outside alternating play: every unit's choice at once, beside the flamers' hexes already in `out`.
 pub fn add(board: &Board, mechs: &[Mech], decls: &[WeaponDeclaration], out: &mut Vec<HexAttack>) {
-    if !board.switches.on(HEX_SHOTS) {
+    if !board.switches.on(HEX_SHOTS) && !board.switches.on(crate::equipment_switches::MINES) {
         return;
     }
     for d in decls {

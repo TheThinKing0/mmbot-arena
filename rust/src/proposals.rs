@@ -34,7 +34,7 @@ fn exchange(data: &[u8], n: usize) -> io::Result<Vec<usize>> {
     s.write_all(data)?;
     let mut header = [0; 8];
     s.read_exact(&mut header)?;
-    if header[..4] != MAGIC.to_le_bytes() || header[4..] != (n as u32).to_le_bytes() {
+    if header[..4] != data[..4] || header[4..] != (n as u32).to_le_bytes() {
         return Err(io::Error::other("bad muse reply header"));
     }
     let mut bytes = vec![0; 4 * n];
@@ -63,22 +63,7 @@ fn permutation(bytes: &[u8], n: usize) -> io::Result<Vec<usize>> {
 
 fn ask(v: &PublicState, loser: u8, menu: &[Entry]) -> Checked<Vec<usize>> {
     let rows = muse_input::encode(v, menu)?;
-    let n0 = v.mechs.iter().filter(|m| m.team == 0).count();
-    let header = [
-        MAGIC,
-        v.board.width as u32,
-        v.board.height as u32,
-        v.mechs.len() as u32,
-        n0 as u32,
-        v.team().into(),
-        loser.into(),
-        menu.len() as u32,
-        rows.len() as u32,
-    ];
-    let mut wire = Vec::with_capacity(36 + 4 * rows.len() + 19 * v.board.hexes.len());
-    wire.extend(header.into_iter().flat_map(u32::to_le_bytes));
-    wire.extend(rows.into_iter().flat_map(f32::to_le_bytes));
-    wire.extend(muse_input::hexes(&v.board));
+    let wire = muse_input::packet(v, loser, menu.len(), &rows);
     exchange(&wire, menu.len()).map_err(|e| {
         eprintln!("muse service failed: {e}");
         "muse service failed (BOT_MUSE), no move made"

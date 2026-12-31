@@ -395,7 +395,8 @@ public class Princess extends BotClient {
     @Override
     protected int pickTagTarget(GameCFREvent evt) {
         List<Integer> TAGTargets = evt.getTAGTargets();
-        if (this instanceof UnifiedNativeBot nativeBot && Wire6.on() && !TAGTargets.isEmpty()
+        if (this instanceof UnifiedNativeBot nativeBot && !nativeBot.concealed()
+              && Wire6.on() && !TAGTargets.isEmpty()
               && Wire6.arrowGame(getGame())) {
             // Feedback arrives outside the normal turn callback.
             try (var ignored = LeagueSeat.bind(nativeBot)) {
@@ -3857,7 +3858,7 @@ public class Princess extends BotClient {
                   entity.getDisplayName(),
                   getUnitBehaviorTracker().getBehaviorType(entity, this));
             final MovePath deployOnly = new MovePath(game, entity);
-            deployOnly.addStep(MoveStepType.DEPLOY);
+            PrincessFixed.walkOn(this, deployOnly);
             return deployOnly;
         }
 
@@ -3876,14 +3877,14 @@ public class Princess extends BotClient {
                   getName(),
                   entity.getDisplayName());
             final MovePath deployOnly = new MovePath(game, entity);
-            deployOnly.addStep(MoveStepType.DEPLOY);
+            PrincessFixed.walkOn(this, deployOnly);
             return deployOnly;
         }
         final RankedPath bestPath = pathRanker.getBestPath(rankedPaths);
         if (bestPath == null) {
             LOGGER.info("{}: {} has no best path, so will deploy only", getName(), entity.getDisplayName());
             final MovePath deployOnly = new MovePath(game, entity);
-            deployOnly.addStep(MoveStepType.DEPLOY);
+            PrincessFixed.walkOn(this, deployOnly);
             return deployOnly;
         }
         LOGGER.info("{}: {} chose to {} with a hexes moved of {} and MP used of {}. Deployment Step: {}",
@@ -5513,6 +5514,8 @@ public class Princess extends BotClient {
      * @return Altered move path
      */
     private MovePath embellishPath(MovePath path, double expectedDamage) {
+        // A hold outside the board has no hex for unloading or launching.
+        if (isPrincessFixed() && KitCapabilities.stability() && path.getFinalCoords() == null) return path;
         MovePath retVal = path;
         // Guard on expectedDamage > 0, not >= 0: expected damage is never negative, so >= 0 was always true. That
         // left evadeIfNotFiring (which only evades when NOT able to inflict damage) permanently dead, and turned

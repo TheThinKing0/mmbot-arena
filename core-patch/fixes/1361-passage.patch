@@ -1,0 +1,133 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -8693,6 +8693,26 @@
+ 
+     private Compute() {}
+ 
++    /** Match both units on the same board and at overlapping levels, including bridge clearance. */
++    public static boolean passageOverlap(Game game, int boardId, Coords coords, Entity mover,
++          int level, Entity resident) {
++        if (resident.getBoardId() != boardId || resident.isAirborne()) {
++            return false;
++        }
++        Hex at = game.getBoard(boardId).getHex(coords);
++        int other = resident.getElevation();
++        return level <= other + passageHeight(game, boardId, coords, at, resident, other)
++              && other <= level + passageHeight(game, boardId, coords, at, mover, level);
++    }
++
++    private static int passageHeight(Game game, int boardId, Coords coords, Hex at, Entity unit, int level) {
++        if (isInBuilding(game, level, coords, boardId)
++              && !CoreBipedBuildings.reachesThroughRoof(game, unit, coords, level)) {
++            return 0;
++        }
++        return bridgeOccupancy(game, at, unit, level);
++    }
++
+     private static int bridgeOccupancy(Game game, Hex hex, Entity entity, int level) {
+         return hex != null && hex.containsTerrain(Terrains.BRIDGE) && level < hex.terrainLevel(Terrains.BRIDGE_ELEV)
+               ? CoreBipedBuildings.bridgeHeight(game, entity) : entity.height();
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4516,7 +4516,7 @@
+             // can't move a mek into a hex with an enemy mek
+             if ((entity instanceof Mek) &&
+                 Compute.isEnemyIn(game, entity, dest, true, true, getElevation(), true)
+-                && blockedByMobileEnemy(game, entity, dest, true)
++                && blockedByMobileEnemy(game, entity, dest, true, boardId, getElevation())
+             ) {
+                 return false;
+             }
+@@ -4524,7 +4524,7 @@
+             // Can't move out of a hex with an enemy unit unless we started
+             // there, BUT we're allowed to turn, unload/Disconnect, or go prone.
+             if (Compute.isEnemyIn(game, entity, src, false, entity instanceof Mek, srcEl, true) &&
+-                blockedByMobileEnemy(game, entity, src, false) &&
++                blockedByMobileEnemy(game, entity, src, false, boardId, srcEl) &&
+                 !src.equals(entity.getPosition()) &&
+                 (type != MoveStepType.TURN_LEFT) &&
+                 (type != MoveStepType.TURN_RIGHT) &&
+@@ -4543,9 +4543,8 @@
+                     }
+ 
+                     if (!src.equals(entity.getPosition()) && !inHex.isMakingDfa()
+-                          && srcEl <= inHex.getElevation() + inHex.height()
+-                          && srcEl + entity.height() >= inHex.getElevation()
+-                          && Game.rulesManager.getRulesMovement().blockedBySuperheavy(entity, inHex)) {
++                          && Game.rulesManager.getRulesMovement().blockedBySuperheavy(entity, inHex)
++                          && Compute.passageOverlap(game, boardId, src, entity, srcEl, inHex)) {
+                         return false;
+                     }
+ 
+@@ -5408,13 +5407,15 @@
+      *
+      * @param onlyMeks consider enemy Meks only
+      */
+-    private static boolean blockedByMobileEnemy(Game game, Entity entity, Coords coords, boolean onlyMeks) {
++    private static boolean blockedByMobileEnemy(Game game, Entity entity, Coords coords, boolean onlyMeks,
++          int boardId, int level) {
+         if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().canMoveThroughImmobileEnemyMek()) {
+             return true;
+         }
+         for (Entity other : game.getEntitiesVector(coords)) {
+             if (other.isEnemyOf(entity) && !other.isHidden() && !other.isMakingDfa()
+                   && (!onlyMeks || (other instanceof Mek)) && !(other instanceof Infantry)
++                  && Compute.passageOverlap(game, boardId, coords, entity, level, other)
+                   && !((other instanceof Mek) && other.isImmobile()
+                         && !Game.rulesManager.getRulesMovement().blockedBySuperheavy(entity, other))) {
+                 return true;
+--- a/megamek/src/megamek/common/board/AllowedDeploymentHelper.java
++++ b/megamek/src/megamek/common/board/AllowedDeploymentHelper.java
+@@ -149,17 +149,20 @@
+     /** Do the units in the hex keep the entity out? */
+     private boolean isBlockedAt(int elevation) {
+         return (Compute.stackingViolation(game, entity, elevation, coords, board.getBoardId(), null, entity.climbMode(), true) != null)
+-              && !isWalkOnThroughHex();
++              && !isWalkOnThroughHex(elevation);
+     }
+ 
+     /**
+      * Core pp.48-50, 224: a Mek that walks onto the battlefield may begin in a hex that it only passes through: past friends
+      * and immobile enemy Meks. The rest of the path must lead out of it; the path is illegal while it ends there.
+      */
+-    private boolean isWalkOnThroughHex() {
++    private boolean isWalkOnThroughHex(int elevation) {
+         var rules = Game.rulesManager.getRulesMovement();
+         return game.getPhase().isMovement() && (entity instanceof Mek) && rules.isWalkOnEnteredFromOffTheBoard()
+-              && game.getEntitiesVector(coords, board.getBoardId()).stream().filter(other -> !other.equals(entity)).allMatch(other ->
++              && game.getEntitiesVector(coords, board.getBoardId()).stream().filter(other -> !other.equals(entity))
++                    .filter(other -> !other.isMakingDfa()
++                          && Compute.passageOverlap(game, board.getBoardId(), coords, entity, elevation, other))
++                    .allMatch(other ->
+               !rules.blockedBySuperheavy(entity, other)
+                     && (other.isEnemyOf(entity) ? (other instanceof Mek) && other.isImmobile() && rules.canMoveThroughImmobileEnemyMek()
+                           : !(other instanceof LargeSupportTank) && !(other instanceof Dropship)));
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -397,12 +397,15 @@
+      *
+      * @return {@code true} if the units in that hex do not stop the Mek from entering through it
+      */
+-    private boolean passesThroughEntryHex(Coords entryHex) {
++    private boolean passesThroughEntryHex(Coords entryHex, int boardId, int level) {
+         var rules = Game.rulesManager.getRulesMovement();
+         if (!(entity instanceof Mek) || !rules.isWalkOnEnteredFromOffTheBoard() || entryHex.equals(md.getFinalCoords())) {
+             return false;
+         }
+-        for (Entity other : getGame().getEntitiesVector(entryHex)) {
++        for (Entity other : getGame().getEntitiesVector(entryHex, boardId)) {
++            if (other.isMakingDfa() || !Compute.passageOverlap(getGame(), boardId, entryHex, entity, level, other)) {
++                continue;
++            }
+             boolean isEnemy = other.isEnemyOf(entity);
+             // a hidden enemy stops the Mek before it enters
+             if (other.isHidden() && isEnemy) {
+@@ -468,7 +471,7 @@
+             // Under double blind the client cannot see enemy units, so it may deploy onto one (issue 9488)
+             Entity blocker = deploymentProcess.findDeploymentStackingViolation(entity, position, boardId,
+                   entityElevation, assaultDrop);
+-            if ((blocker != null) && !passesThroughEntryHex(position)) {
++            if ((blocker != null) && !passesThroughEntryHex(position, boardId, entityElevation)) {
+                 deploymentRefused = true;
+                 deploymentProcess.refuseStackedDeployment(entity.getOwnerId(), entity, blocker, position,
+                       entity.getOwnerId());

@@ -149,6 +149,7 @@ impl<'a> Row<'a> {
                 self.vehicle()?,
                 Flight {
                     airborne: self.flag("air")?,
+                    crashed_this_turn: self.0.clone().next() == Some("crashed1=1") && self.flag("crashed1")?,
                     ..Flight::default()
                 },
             ),
@@ -222,10 +223,7 @@ pub fn read(raw: &str, mek_ids: &[EntityId]) -> Result<MixedState> {
                 .filter(|&i| u.body.location(i).is_some() && !matches!(u.body, Body::Infantry(_)))
                 .count();
             remaining = (sections, row.num("weapons")?, row.num("bins")?);
-            if remaining.1 > 1024
-                || remaining.2 > 1024
-                || state.others.len() >= crate::mech::MOST_UNITS
-            {
+            if remaining.1 > 1024 || remaining.2 > 1024 {
                 return Err("sheet limit");
             }
             state.others.push(u);
@@ -297,9 +295,22 @@ pub fn read(raw: &str, mek_ids: &[EntityId]) -> Result<MixedState> {
                     remaining.1 -= 1;
                 }
                 "B1" if remaining.0 == 0 && remaining.1 == 0 && remaining.2 > 0 => {
+                    let index: i16 = row.num("loc")?;
+                    let built_in = index == -1;
+                    let location = if built_in {
+                        if !row.flag("builtin")? {
+                            return Err("unmarked integral ammo");
+                        }
+                        u.mounts.iter().find(|m| m.bin == Some(EquipmentId(key)))
+                            .ok_or("unlinked integral ammo")?.location
+                    } else {
+                        u.body.location(u8::try_from(index).map_err(|_| "bin location")?)
+                            .ok_or("bin location")?
+                    };
                     u.bins.push(Bin {
                         id: EquipmentId(key),
-                        location: u.body.location(row.num("loc")?).ok_or("bin location")?,
+                        built_in,
+                        location,
                         design: row.text("design")?,
                         rounds: row.num("rounds")?,
                         state: row.equipment()?,

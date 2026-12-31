@@ -115,7 +115,7 @@ pub fn critical(
             Ammo if !u
                 .bins
                 .iter()
-                .any(|b| !b.state.destroyed && !b.state.pending_destruction) =>
+                .any(|b| !b.built_in && !b.state.destroyed && !b.state.pending_destruction) =>
             {
                 continue
             }
@@ -277,6 +277,10 @@ pub struct Outcome {
 /// Resolve one ordinary cluster after special ammunition, cover and armour adjustments.
 /// A new call and location are required for each group. Infantry uses losses() instead.
 pub fn group(u: &mut OtherUnit, g: &Group, rng: &mut Rng) -> Result<Outcome, &'static str> {
+    vehicle_group(u, g, rng, false)
+}
+
+pub(crate) fn vehicle_group(u: &mut OtherUnit, g: &Group, rng: &mut Rng, reroll_rotor: bool) -> Result<Outcome, &'static str> {
     let mut out = Outcome::default();
     if u.doomed || !u.alive || g.points == 0 {
         return Ok(out);
@@ -303,7 +307,12 @@ pub fn group(u: &mut OtherUnit, g: &Group, rng: &mut Rng) -> Result<Outcome, &'s
         return Err("need hull entry direction or normal side");
     }
     let turrets = v.turret.is_some() as u8 + v.turret2.is_some() as u8;
-    let roll = rng.roll_2d6();
+    let roll = loop {
+        let n = rng.roll_2d6();
+        if !reroll_rotor || vehicle_hit(true, turrets, g.side, n, 1, g.effective).index != 5 {
+            break n;
+        }
+    };
     let die = if turrets == 2 && roll >= 10 {
         rng.d6()
     } else {
@@ -317,6 +326,15 @@ pub fn group(u: &mut OtherUnit, g: &Group, rng: &mut Rng) -> Result<Outcome, &'s
         die,
         g.effective,
     );
+    apply_vehicle_hit(u, g, hit, rng)
+}
+
+/// Apply the host's location roll to the current sheet. Sideslip pricing
+/// integrates location rolls; ordinary combat draws them above.
+pub(crate) fn apply_vehicle_hit(u: &mut OtherUnit, g: &Group, hit: super::Impact, rng: &mut Rng)
+    -> Result<Outcome, &'static str>
+{
+    let mut out = Outcome::default();
     let loc = u.body.location(hit.index).ok_or("invalid face")?;
     let before = u.body.section(loc).ok_or("invalid sheet")?.internal;
     out.location = Some(loc);

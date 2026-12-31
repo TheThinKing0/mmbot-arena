@@ -66,6 +66,8 @@ pub struct Plan {
     pub ends: u32,
     /// Dice by purpose (`bot_sim::keyed_dice`), so that candidates meet the same luck even after one of them threw more dice.
     pub keyed: bool,
+    /// Generic replies. 1 compares an order in place on alternate samples, 2 samples the fitted distribution.
+    pub exposure: u8,
     pub moves: Option<Shape>,
     pub shots: Option<Shape>,
     /// By how much another volley must beat the planner's own in place of BOT_FIRE_MARGIN, which allows for the noise of 8 simulations.
@@ -95,6 +97,8 @@ pub struct Plan {
     pub draft: bool,
     pub trim: bool,
     pub settle: bool,
+    /// Fixed movement study only. Allocation number and percent of the ordinary work.
+    pub cut: Option<[u32; 2]>,
     /// Add one separated destination per Mek. Keep another actor in the final cut.
     pub spread: bool,
     pub relay: bool,
@@ -168,7 +172,8 @@ pub struct Plan {
     /// An approach is played out with the side's Meks that move later approaching too.
     pub group: bool,
     /// Read an explicitly declared game limit at the end of a simulated round.
-    pub limit: bool,
+    /// 0 blind, 1 original horizons, 2 declared-game recalibration.
+    pub limit: u8,
 }
 /// No move at all.
 pub const ADD_STAY: u32 = 1;
@@ -194,8 +199,8 @@ pub const ADD_SPATIAL: u32 = 1024;
 pub const ADD_REACH: u32 = 2048;
 pub const SHIPPED: Plan =
     Plan { vote: false, noroll: false, mirror: false, even: 0, expect: false, luck: 0, ends: 1, keyed: false, moves: None, shots: None, margin: None, deep: 0, quick: 0, extra: false, flank: false, arcguard: false, brawl: false, draft: false, trim: false, settle: false, spread: false, relay: false, heads: false, voice: false, guard: 0, add: 0, scout: 0, muse: 0, reserve: 0, each: 0, volleys: 0, extra_last: false, bare: false, nodrop: false, falls: 0, direct: 0, heat_next: 100,
-           duel: 0, small: 0, final_check: false, swap_hex: 0, redice: false, refine: false, kinds: false, scan: 0, hex: None, sweep: None, sweepmax: 0,
-           network: Network::Off, stage: false, pair: 0, shot: false, turn: false, hole: false, press: 0, out: false, quiet: 0, prone: false, group: false, limit: false };
+           exposure: 0, duel: 0, small: 0, final_check: false, swap_hex: 0, redice: false, refine: false, kinds: false, scan: 0, hex: None, sweep: None, sweepmax: 0, cut: None,
+           network: Network::Off, stage: false, pair: 0, shot: false, turn: false, hole: false, press: 0, out: false, quiet: 0, prone: false, group: false, limit: 0 };
 
 /// Council's own plan, unless BOT_COUNCIL_PLAN says otherwise. Set to nothing it gives `SHIPPED`, the search of 0.1.2.
 pub const OWN: &str = "dice=1;ends=4;falls=1";
@@ -216,6 +221,7 @@ pub fn parse(text: &str) -> Plan {
         };
         match name {
             "dice" => p.keyed = v[0] == 1,
+            "exposure" => p.exposure = u8::try_from(v[0]).expect("reply model"),
             "vote" => p.vote = v[0] == 1,
             "noroll" => p.noroll = v[0] == 1,
             "mirror" => p.mirror = v[0] == 1,
@@ -248,6 +254,11 @@ pub fn parse(text: &str) -> Plan {
             "draft" => p.draft = v[0] == 1,
             "trim" => p.trim = v[0] == 1,
             "settle" => p.settle = v[0] == 1,
+            "cut" => p.cut = match v.as_slice() {
+                [0] => None,
+                &[mode @ 1..=3, percent @ 60..=300] => Some([mode, percent]),
+                _ => panic!("cut=0 or cut=mode,percent"),
+            },
             "spread" => p.spread = v[0] == 1,
             "relay" => p.relay = v[0] == 1,
             "duel" => p.duel = v[0],
@@ -294,7 +305,7 @@ pub fn parse(text: &str) -> Plan {
             "quiet" => p.quiet = v[0],
             "prone" => p.prone = v[0] == 1,
             "group" => p.group = v[0] == 1,
-            "limit" => p.limit = v[0] == 1,
+            "limit" => { assert!(v[0] <= 2); p.limit = v[0] as u8; }
             "move" => p.moves = shape(),
             "fire" => p.shots = shape(),
             _ => panic!("unknown part {name} of a search plan"),
@@ -308,6 +319,16 @@ pub fn parse(text: &str) -> Plan {
     assert!(p.pair == 0 || p.muse == 0 && p.reserve == 0, "pair replaces the list that extra proposers fill");
     assert!(p.keyed || (!p.mirror && p.even == 0 && !p.expect && p.luck == 0 && p.ends == 1 && !p.heads), "matched luck needs dice=1");
     p
+}
+
+#[test]
+fn first_cut_and_limit_weight_are_independent() {
+    let default = parse("");
+    assert_eq!((default.cut, default.limit), (None, 0));
+    for text in ["cut=2,100;limit=2", "limit=2;cut=2,100"] {
+        let both = parse(text);
+        assert_eq!((both.cut, both.limit), (Some([2, 100]), 2));
+    }
 }
 impl Plan {
     /// The ordinary cut pins candidate zero. A relay keeps the strongest

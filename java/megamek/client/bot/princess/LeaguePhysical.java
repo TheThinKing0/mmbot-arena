@@ -222,7 +222,7 @@ final class LeaguePhysical {
             boolean down = unit.isProne() || unit.isShutDown() || unit.getCrew().isUnconscious();
             require(unit instanceof Mek && target instanceof Mek && unit.isEnemyOf(target)
                         && unit.isDone() && !unit.isDestroyed() && !unit.isDoomed()
-                        && (!down || game.getPhase().isPhysical())
+                        && (!down || game.getPhase().isPhysical() || wire.startsWith("BOT2\tGROUND\t"))
                         && !target.isDestroyed() && !target.isDoomed() && unit.mpUsed > 0
                         && Targetable.TYPE_ENTITY == action.getTargetType()
                         && action.getTargetPos() != null && (action.getTargetPos().equals(target.getPosition())

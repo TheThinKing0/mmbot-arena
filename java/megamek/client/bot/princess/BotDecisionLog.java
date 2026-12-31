@@ -14,15 +14,31 @@ public final class BotDecisionLog {
     private static final Object LOCK = new Object();
     private static final Entry[] BUFFER = new Entry[CAPACITY];
     private static final java.util.Map<UUID, Integer> recording = new java.util.HashMap<>();
+    // The diagnostic ring may wrap while a single phase is in progress. Active recorders have their
+    // own outstanding suffix, released once a frame is accepted or the final listener leaves.
+    private static final java.util.Map<UUID, java.util.ArrayDeque<Entry>> pending = new java.util.HashMap<>();
     private static final UUID[] matches = new UUID[CAPACITY];
 
     static void start(UUID id) {
-        synchronized (LOCK) { recording.merge(id, 1, Integer::sum); }
+        synchronized (LOCK) {
+            recording.merge(id, 1, Integer::sum);
+            pending.computeIfAbsent(id, ignored -> new java.util.ArrayDeque<>());
+        }
+    }
+
+    static void accepted(Game game, long cursor) {
+        UUID id = GameLogEvents.key(game);
+        synchronized (LOCK) {
+            var queue = pending.get(id);
+            if (queue == null || recording.getOrDefault(id, 0) != 1) return;
+            while (!queue.isEmpty() && queue.getFirst().seq() <= cursor) queue.removeFirst();
+        }
     }
 
     static void stop(UUID id) {
         synchronized (LOCK) {
             if (recording.computeIfPresent(id, (key, count) -> count == 1 ? null : count - 1) != null) return;
+            pending.remove(id);
             for (int i = 0; i < CAPACITY; i++) {
                 if (id.equals(matches[i])) { BUFFER[i] = null; matches[i] = null; }
             }
@@ -73,6 +89,7 @@ public final class BotDecisionLog {
     private static void record(Game game, int round, String phase, int entityId, String botType,
           boolean fallback, String reason, String summary, String decider, int turn) {
         try {
+            if (KitCapabilities.privateSeat(game)) return;
             UUID match = GameLogEvents.key(game);
             BlindFire.after(game, () -> store(match, round, phase, entityId, botType, fallback, reason, summary, decider, turn));
         } catch (Throwable ignored) { /* Recording must never disturb play. */ }
@@ -85,7 +102,9 @@ public final class BotDecisionLog {
                 if (!recording.containsKey(match) && !Boolean.getBoolean("megamek.bots.diagnostics")) return;
                 Entry stored = new Entry(nextSeq++, round, sanitize(phase, 40), entityId,
                         sanitize(botType, 40), fallback, sanitize(reason, MAX_REASON_LEN),
-                        sanitize(summary, MAX_SUMMARY_LEN), decider, turn);
+                        GroundVehicles.orderRow(summary) ? summary : sanitize(summary, MAX_SUMMARY_LEN), decider, turn);
+                var queue = pending.get(match);
+                if (queue != null) queue.addLast(stored);
                 int index = (head + size) % CAPACITY;
                 matches[index] = match;
                 if (size == CAPACITY) {
@@ -111,6 +130,14 @@ public final class BotDecisionLog {
             synchronized (LOCK) {
                 long cursor = lastSeq;
                 List<Entry> out = new ArrayList<>();
+                var queue = game == null ? null : pending.get(match);
+                if (queue != null) {
+                    for (var entry : queue) if (entry.seq() > cursor) {
+                        out.add(entry);
+                        cursor = entry.seq();
+                    }
+                    return new DrainResult(List.copyOf(out), cursor);
+                }
                 for (int i = 0; i < size; i++) {
                     Entry e = BUFFER[(head + i) % CAPACITY];
                     if (game != null && (match == null || !match.equals(matches[(head + i) % CAPACITY]))) continue;
@@ -140,6 +167,7 @@ public final class BotDecisionLog {
                 BUFFER[i] = null;
                 matches[i] = null;
             }
+            pending.values().forEach(java.util.ArrayDeque::clear);
             head = 0;
             size = 0;
             nextSeq = 1L;

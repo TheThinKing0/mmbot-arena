@@ -56,6 +56,20 @@ fn until(b: &Board, ms: &[Mech], d: TagShot, hit: bool) -> Vec<Mech> {
 }
 
 #[test]
+fn two_designators_share_a_target_and_hold_the_twist_without_artillery() {
+    let b = board();
+    let mut a = tagger(0, 0, 8, 20);
+    a.add_weapon(WeaponType::TAG, LOC_RT, false).unwrap();
+    let ms = [a, unit(1, 1, 8, 15)];
+    let d = TagShot { weapons: 5, ..shot(0, 1, 1) };
+    assert!(tag6::menu(&b, &ms, 0).contains(&d));
+    let after = until(&b, &ms, d, true);
+    assert_eq!(tag6::posture(&after[0]), 1);
+    assert!(after[0].x6().tag_posture);
+    assert!(!tag6::barred(b.switches, WeaponType::MediumLaser));
+}
+
+#[test]
 fn ranges_of_the_book() {
     let b = board();
     for (d, want) in [(1, Some(4)), (5, Some(4)), (6, Some(6)), (9, Some(6)), (10, Some(8)), (15, Some(8)), (16, None)] {

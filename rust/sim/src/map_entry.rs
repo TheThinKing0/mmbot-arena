@@ -50,11 +50,15 @@ pub fn entry_cost(board: &Board, m: &Mech, c: Coord) -> Option<u8> {
 }
 
 /// Every walking or running move through a hex of the unit's home edge, any facing in the entry hex. A unit with no
-/// entry gets one stationary move, which destroys it (p.37). MegaMek places the unit in the entry hex before it moves on,
-/// so that hex must be free, of friends too. Core pp.48-50 lets it pass there; Core patch 0206 does the same and is held.
+/// entry gets one stationary move, which destroys it (p.37). With Core 0206/0991 a friendly edge hex can start
+/// a path but never finish it. The minimum-movement exception is a stop.
 /// A 'Mech whose gyro was destroyed before the game has no entry: it "cannot stand up or leave its hex" (p.98), and a unit that
 /// cannot move onto the battlefield "is destroyed" (p.224; ruling of 23 Dec 2026).
 pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
+    menu_for(board, mechs, idx, scratch, out, crate::rows::enabled());
+}
+
+fn menu_for(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>, through: bool) {
     out.clear();
     let m = &mechs[idx];
     let walk = m.effective_walk_mp();
@@ -62,6 +66,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
     if enters && !m.is_immobile() && walk > 0 {
         prepare_occupancy(board, mechs, idx, scratch);
         let restricted = m.has_hip_or_leg_level_restriction();
+        let barred = if through { &scratch.occupied_enemy } else { &scratch.occupied_any };
         let edge = edge_hexes(board, m.walk_on - 1);
         let n_hexes = board.width as usize * board.height as usize;
         // After a failed booster the unit chooses again, a run and nothing else (Core pp.44, 204).
@@ -82,7 +87,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
                 .filter_map(|&e| {
                     let i = board.index(e);
                     let c = entry_cost(board, m, e)?;
-                    (!scratch.occupied_any[i] && c <= limit).then_some((i, c, board.get(e).water > 0))
+                    (!barred[i] && c <= limit).then_some((i, c, board.get(e).water > 0))
                 })
                 .collect();
             let seed = Seed {
@@ -118,7 +123,7 @@ pub fn menu(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch
     }
     if enters {
         minimum_entries(board, mechs, idx, scratch, out);
-        jump_entries(board, mechs, idx, scratch, out);
+        jump_entries(board, mechs, idx, scratch, out, through);
     }
     if out.is_empty() {
         out.push(MoveCandidate {
@@ -213,7 +218,7 @@ fn jump_on_hexes(d: u8) -> u8 {
 
 /// Jump-on moves (Core pp.37, 50-51). Per landing hex only distances not beaten on (movement modifier, heat). The
 /// entry hex is the first in `edge_hexes` order from which the jump is legal; `origin` relies on this.
-fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>) {
+fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScratch, out: &mut Vec<MoveCandidate>, through: bool) {
     let m = &mechs[idx];
     let mp = m.effective_jump_mp().min(RunPath::MAX_MP);
     if m.is_immobile() || mp == 0 || m.prone || chooses_again(board, m) {
@@ -223,7 +228,7 @@ fn jump_entries(board: &Board, mechs: &[Mech], idx: usize, scratch: &mut MoveScr
     let n = board.hexes.len();
     // reach[h]: bit d set when some edge hex reaches h at distance d
     let mut reach = vec![0u32; n];
-    for e in edge_hexes(board, m.walk_on - 1).into_iter().filter(|&e| !scratch.occupied_any[board.index(e)]) {
+    for e in edge_hexes(board, m.walk_on - 1).into_iter().filter(|&e| through || !scratch.occupied_any[board.index(e)]) {
         let here = jump_mp_from(board, m, e);
         if here == 0 {
             continue;
@@ -294,7 +299,7 @@ pub fn origin(board: &Board, m: &Mech, mv: &MoveCandidate) -> Option<(Coord, u8)
     origin_beside(board, m, mv, &[])
 }
 
-/// `origin` with the units on the board, `others`, whose hexes are no entry. Without them a jump-on may name another hex.
+/// `origin` with the units on the board, `others`, whose hexes block an unpatched jump-on. Without them a jump-on may name another hex.
 fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -> Option<(Coord, u8)> {
     if m.walk_on != 0 && mv.mode == MoveMode::Jump && mv.hexes_moved > 0 {
         if let Some((b, there)) = crate::bldmove6::jump_on_view(board, m, mv, others) {
@@ -302,7 +307,7 @@ fn origin_beside(board: &Board, m: &Mech, mv: &MoveCandidate, others: &[Mech]) -
         }
         let d = mv.hexes_moved - 1;
         return edge_hexes(board, m.walk_on - 1).into_iter().map(|e| (e, jump_mp_from(board, m, e)))
-            .find(|&(e, mp)| e.distance(mv.dest) == i32::from(d) && d < mp && !others.iter().any(|o| o.pos == e && crate::displace::occupies_ground(o)) && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
+            .find(|&(e, mp)| e.distance(mv.dest) == i32::from(d) && d < mp && (crate::rows::enabled() || !others.iter().any(|o| o.pos == e && crate::displace::occupies_ground(o))) && jump_reach(board, e, d, mp)[board.index(mv.dest)] == d)
             .map(|(e, _)| (e, mv.facing));
     }
     if m.walk_on == 0 || !matches!(mv.mode, MoveMode::Walk | MoveMode::Run) {
@@ -392,6 +397,11 @@ pub fn commit(board: &mut Board, mechs: &mut [Mech], idx: usize, mv: MoveCandida
         m.moved_this_turn = true;
     }
     let h = crate::bldmove6::set_down(board, &mut mechs[idx], e, &mv);
+    if crate::mines6::enter(board, &mut mechs[idx], e, true, rng) {
+        *paid = cost;
+        crate::move_window::end_move(board, mechs, idx, NO_DIR, rng);
+        return;
+    }
     let before = crate::quad6::legs_lost(&mechs[idx]);
     let fell = h.rubble && !crate::industrial::check(board, &mut mechs[idx], e, 0, rng)
         || mv.mode == MoveMode::Run && h.water > 0 && !crate::industrial::water_check(board, &mut mechs[idx], e, rng)
@@ -477,4 +487,42 @@ pub fn deploy(board: &Board, mechs: &mut [Mech], rng: &mut Rng) -> (u8, u8) {
 #[inline]
 pub fn waiting(m: &Mech) -> bool {
     m.walk_on != 0
+}
+
+
+#[test]
+fn friendly_edge_is_a_paid_step_never_a_stop() {
+    let mut board = Board::new_flat(3, 5);
+    let mut units = vec![Mech::from_template(0, 0, 1)];
+    units[0].walk_on = 1;
+    units[0].active_jump_jets = 0;
+    units[0].base_jump = 0;
+    units[0].pos = Coord::new(1, 0);
+    for x in 0..3 {
+        let mut resident = Mech::from_template(x + 1, 0, 1);
+        resident.pos = Coord::new(i16::from(x), 0);
+        units.push(resident);
+    }
+    let mut moves = Vec::new();
+    let mut scratch = MoveScratch::default();
+    menu_for(&board, &units, 0, &mut scratch, &mut moves, false);
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0].mode, MoveMode::Stationary);
+    menu_for(&board, &units, 0, &mut scratch, &mut moves, true);
+    assert!(moves.iter().all(|c| c.dest.y > 0));
+    let choice = *moves.iter().find(|c| c.mode == MoveMode::Walk && c.mp_spent == 2).unwrap();
+    let mut hostile = units.clone();
+    for m in &mut hostile[1..] { m.team = 1; }
+    menu_for(&board, &hostile, 0, &mut scratch, &mut moves, true);
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0].mode, MoveMode::Stationary);
+    hostile[0].active_jump_jets = 3;
+    hostile[0].base_jump = 3;
+    menu_for(&board, &hostile, 0, &mut scratch, &mut moves, true);
+    assert!(!moves.is_empty() && moves.iter().all(|c| c.mode == MoveMode::Jump && c.dest.y > 0));
+    let residents = units[1..].to_vec();
+    let mut paid = 0;
+    commit(&mut board, &mut units, 0, choice, &mut Rng::new(1), &mut paid);
+    assert_eq!((units[0].pos, paid, units[0].walk_on), (choice.dest, 2, 0));
+    assert_eq!(units[1..], residents);
 }

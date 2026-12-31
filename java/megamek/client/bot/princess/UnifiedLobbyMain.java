@@ -13,6 +13,11 @@ public final class UnifiedLobbyMain {
     private UnifiedLobbyMain() {}
 
     public static void main(String[] args) throws Exception {
+        KitCapabilities.verify();
+        if (args.length == 1 && "--kit-capabilities".equals(args[0])) {
+            System.out.println(KitCapabilities.verifyServer());
+            return;
+        }
         boolean checkOnly = (args.length == 1) && "--check-only".equals(args[0]);
         String dataProp = System.getProperty("megamek.data.dir",
                 System.getProperty("queen.live.data", "")).trim();

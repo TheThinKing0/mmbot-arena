@@ -34,6 +34,21 @@ final class MixedFire {
         }
     }
 
+    // Only check continued presence and allegiance. Aim and weapon state
+    // must still come from the detached view, even after an enemy echo.
+    static boolean present(Game game, Entity actor, List<? extends EntityAction> shots) {
+        if (!MixedUnits.live(actor)) return false;
+        for (var action : shots) {
+            if (action instanceof WeaponAttackAction shot
+                  && shot.getTargetType() == megamek.common.units.Targetable.TYPE_ENTITY) {
+                var victim = game.getEntity(shot.getTargetId());
+                if (victim == null || !victim.isTargetable() || victim.isHidden()
+                      || !MixedUnits.onMap(game, victim, actor) || !actor.isEnemyOf(victim)) return false;
+            }
+        }
+        return true;
+    }
+
     static Ticket ticket(Game game, List<Entity> pool) {
         int owner = pool.getFirst().getOwnerId();
         int slot = BlindFire.active(game) ? BlindFire.remaining(game, owner) : game.getTurnIndex();
@@ -52,7 +67,7 @@ final class MixedFire {
                 out.writeObject(new ArrayList<>(game.getEntitiesVector()));
                 out.writeObject(MixedUnits.ordinaryActions(game).stream().filter(action -> {
                     var unit = game.getEntity(action.getEntityId());
-                    return !BlindFire.active(game) || unit != null && unit.getOwnerId() == owner;
+                    return !BlindFire.privatePhase(game) || unit != null && unit.getOwnerId() == owner;
                 }).toList());
             }
             Game view = new Game();
@@ -65,6 +80,7 @@ final class MixedFire {
                 for (var player : (List<Player>) in.readObject()) view.addPlayer(player.getId(), player);
                 view.setupTeams();
                 view.setEntitiesVector((List<Entity>) in.readObject());
+                PrivatePackets.redact(view, owner);
                 for (var action : (List<EntityAction>) in.readObject()) view.addAction(action);
             }
             return view;
@@ -235,20 +251,32 @@ final class MixedFire {
     /** What a shell of an artillery cannon or an Arrow IV does where it lands: to every unit in reach, ours against it (AreaEffectHelper.artilleryDamageEntity).
      *  Men count twice and twice again in the open, every suit takes all of it. */
     static double blast(Game game, WeaponMounted gun, megamek.common.board.Coords center) {
+        return blast(game, gun, center, 0, false);
+    }
+
+    static double blast(Game game, WeaponMounted gun, megamek.common.board.Coords center, int elevation, boolean flak) {
         var shooter = gun.getEntity();
         var board = game.getBoard(shooter);
         boolean wide = gun.getType().getAmmoType() == AmmoType.AmmoTypeEnum.LONG_TOM_CANNON
               || gun.getType() instanceof megamek.common.weapons.artillery.ArrowIV;
         int full = gun.getType() instanceof megamek.common.weapons.artillery.ArrowIV ? 20 : switch (gun.getType().getAmmoType()) { case LONG_TOM_CANNON -> 20; case SNIPER_CANNON -> 10; default -> 5; };
-        int base = board.getHex(center).getLevel();
+        int base = board.getHex(center).getLevel() + elevation;
+        var shape = GroundVehicles.enabled() && GroundVehicles.piece(gun)
+              ? megamek.common.weapons.handlers.AreaEffectHelper.shapeBlast(gun.getLinkedAmmo().getType(),
+                    center, base, true, flak, false, game, false) : null;
         double sum = 0;
         for (var unit : game.getEntitiesVector()) {
             var at = unit.getPosition();
             if (at == null || unit.getBoardId() != shooter.getBoardId() || !board.contains(at) || unit.isTransported()) continue;
             int away = at.distance(center), points = away == 0 ? full : away == 1 && wide ? full / 2 : 0;
-            if (points == 0) continue;
             int foot = board.getHex(at).getLevel() + unit.getElevation();
-            if (unit instanceof Mek ? foot + unit.height() + 1 < base || foot > base + 1 : foot > base || foot + unit.height() < base) continue;
+            if (shape != null) {
+                // A unit spanning several levels takes one hit. Use the strongest intersecting level.
+                points = 0;
+                for (int z = foot; z <= foot + unit.height(); z++)
+                    points = Math.max(points, shape.getOrDefault(Map.entry(z, at), 0));
+            } else if (unit instanceof Mek ? foot + unit.height() + 1 < base || foot > base + 1 : foot > base || foot + unit.height() < base) continue;
+            if (points == 0) continue;
             double loss = points;
             if (unit instanceof megamek.common.battleArmor.BattleArmor squad) loss *= squad.getShootingStrength();
             else if (unit instanceof megamek.common.units.ConvInfantry men) {

@@ -8,12 +8,12 @@ use crate::combat::{is_rapid_fire, AIM_NONE, NO_AIM};
 use crate::combat::{
     apply_move, check_pilot_wakeup, compute_movement_order, find_indirect_spotter_mod,
     kick_to_hit, melee_to_hit, prob_2d6,
-    resolve_physical_phase, resolve_weapon_phase, roll_initiative, torso_hit_fracs,
+    resolve_physical_phase, resolve_weapon_phase, torso_hit_fracs,
     weapon_to_hit_precomputed, GameState, PhysicalDeclaration, WeaponDeclaration,
 };
 use crate::hex::{Board, Coord};
-use crate::loads::{at_distance, Reload};
-use crate::los::{hit_arc, Arc};
+use crate::loads::{at_range, Reload};
+use crate::los::{compute_los, hit_arc, Arc};
 use crate::mech::{
     EngineType, Mech, MoveMode, ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_LA, LOC_LT, LOC_RA,
     LOC_RT, MAX_WEAPONS,
@@ -205,7 +205,12 @@ pub fn select_lance_focus_target_los(board: &Board, mechs: &[Mech], team: u8) ->
 
         let eval_dist = min_ally_dist.clamp(1, 24);
         let mut alpha = 0.0f32;
-        let loaded = at_distance(e, eval_dist);
+        let pair = if crate::c3net6::linked(e) {
+            mechs.iter().find(|m| m.alive && m.team == team && !m.shutdown && !m.pilot_unconscious
+                && m.pos.distance(e.pos) == min_ally_dist).map_or(crate::ecm6::EcmFlags::NONE, |m|
+                    crate::ecm6::pair(board, mechs, e, m))
+        } else { crate::ecm6::EcmFlags::NONE };
+        let loaded = at_range(e, eval_dist, pair);
         let new = crate::bot::new_shooter(e);
         for w in 0..(e.num_weapons as usize) {
             if e.weapon_ready(w) {
@@ -583,6 +588,9 @@ pub fn eval_board_state_for_mech(
         if cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
             score -= 3.5;
         }
+    }
+    if crate::c3net6::linked(hyp) {
+        score += crate::c3net6::eye_value(board, mechs, mech_idx, hyp);
     }
     score -= 1.08 * crate::bldmove6::price(board, mechs, &mechs[mech_idx], hyp, cand);
     score -= (cand.heat as f32) * 0.14;
@@ -1084,7 +1092,7 @@ pub fn select_secondary_split_fire_ex(
             other |= switched;
             if let Some((tn, pc, is_indirect)) = shot {
                 let p = prob_2d6(tn);
-                if p <= 0.0 || new && crate::table6::keep(attacker, w_idx, tn, dist) {
+                if p <= 0.0 || new && crate::table6::keep_in(attacker, w_idx, tn, dist, is_indirect, ecm) {
                     continue;
                 }
                 let w = attacker.weapons[w_idx];
@@ -1512,7 +1520,7 @@ pub fn run_versus_turn(
     let mut t1_ns = 0u64;
     let mut t1_m = 0u32;
 
-    let (loser, winner) = roll_initiative(&mut state.rng);
+    let (loser, winner) = state.board.initiative.roll(&mut state.rng);
     let order = compute_movement_order(&state.mechs, loser, winner);
     crate::steps6::before_movement(state.turn == 1, &state.board, &mut state.mechs, loser, &mut crate::steps6::Shared);
     for idx in order {

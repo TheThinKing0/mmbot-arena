@@ -138,8 +138,15 @@ pub fn front(m: &Mech, d: &WeaponDeclaration, to: Coord) -> bool {
 /// preserves both targets. When they cannot share an arc keep the more
 /// valuable bundle of shots. A tie leaves the existing bearing alone.
 pub fn settle(ms: &[Mech], d: &mut WeaponDeclaration) {
+    settle_targets(ms, d, &[]);
+}
+
+/// Hex proposals arrive after the unit volley. A head or shoulder can
+/// point only one way. Never trade an existing shot for an incompatible
+/// extra shot, and never change a published declaration.
+pub(crate) fn settle_targets(ms: &[Mech], d: &mut WeaponDeclaration, hex: &[crate::fire_smoke::HexAttack]) -> bool {
     let m = &ms[d.attacker_idx];
-    if !independent(m) { return; }
+    if !independent(m) { return true; }
     let mut code = m.x6().turret_facing;
     let mut lost = 0;
     for i in 0..3 {
@@ -153,22 +160,25 @@ pub fn settle(ms: &[Mech], d: &mut WeaponDeclaration) {
             let mut missed = 0;
             for w in 0..m.num_weapons as usize {
                 if !mounted(m, w) || group(m, w) != i { continue; }
-                let target = if d.weapon_mask >> w & 1 != 0 { d.target_idx }
-                    else if d.secondary_weapon_mask >> w & 1 != 0 { d.secondary_target_idx.unwrap_or(d.target_idx) }
-                    else { continue };
-                let Some(t) = ms.get(target) else { continue };
-                if covers(m, d.posture(), f, t.pos) {
+                let target = if d.weapon_mask >> w & 1 != 0 { ms.get(d.target_idx).map(|t| t.pos) }
+                    else if d.secondary_weapon_mask >> w & 1 != 0 { d.secondary_for(w).and_then(|t| ms.get(t)).map(|t| t.pos) }
+                    else { hex.iter().find(|h| h.w_idx == w).map(|h| h.hex) };
+                let Some(to) = target else { continue };
+                if covers(m, d.posture(), f, to) {
                     let wt = m.weapons[w].wtype;
-                    score += wt.expected_damage_on_hit_with_mod(m.pos.distance(t.pos), 0).max(0.1);
+                    score += wt.expected_damage_on_hit_with_mod(m.pos.distance(to), 0).max(0.1);
                 } else { missed |= 1 << w; }
             }
+            if !hex.is_empty() && missed == 0 { best = (f, score, 0); break; }
             if score > best.1 { best = (f, score, missed); }
         }
         set(&mut code, i, best.0);
         lost |= best.2;
     }
+    if lost != 0 && !hex.is_empty() { return false; }
     if lost != 0 { *d = crate::spotter_plan::withdraw_weapons(*d, lost); }
-    d.x6_mut().turret = if d.weapon_mask | d.secondary_weapon_mask == 0 { 0 } else { ORDER + code };
+    d.x6_mut().turret = if d.weapon_mask | d.secondary_weapon_mask == 0 && hex.is_empty() { 0 } else { ORDER + code };
+    true
 }
 
 pub fn ordered(m: &Mech, d: &WeaponDeclaration, w: usize) -> u8 {

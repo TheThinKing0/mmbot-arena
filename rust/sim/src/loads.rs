@@ -173,6 +173,10 @@ impl Mech {
 
 /// `a` with the missiles in its ATMs and MMLs that do most at `dist` hexes, for estimates that choose no load.
 pub fn at_distance(a: &Mech, dist: i32) -> std::borrow::Cow<'_, Mech> {
+    at_range(a, dist, crate::ecm6::EcmFlags::NONE)
+}
+
+pub fn at_range(a: &Mech, dist: i32, pair: crate::ecm6::EcmFlags) -> std::borrow::Cow<'_, Mech> {
     let mut out = std::borrow::Cow::Borrowed(a);
     for w in 0..a.num_weapons as usize {
         let gun = a.weapons[w];
@@ -180,7 +184,7 @@ pub fn at_distance(a: &Mech, dist: i32) -> std::borrow::Cow<'_, Mech> {
         if gun.wtype.spec().cluster_rack == 0 || gun.wtype.spec().is_lbx || all.is_empty() || one_shot(a, w) {
             continue;
         }
-        let worth = |x: WeaponType| x.range_modifier(dist).filter(|_| a.ammo_for(x) > 0).map_or(0.0, |r|
+        let worth = |x: WeaponType| crate::c3net6::range(x, dist, false, false, pair).filter(|_| a.ammo_for(x) > 0).map_or(0.0, |r|
             crate::combat::prob_2d6(i32::from(a.gunnery) + 3 + r) * x.expected_damage_on_hit());
         let mut best = (worth(gun.wtype), gun.wtype);
         for &x in all {

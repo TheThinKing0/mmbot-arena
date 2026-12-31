@@ -163,14 +163,29 @@ public abstract class BotClient extends Client {
     private volatile boolean sentEmpty;
 
     private boolean privateFiring() {
-        return this instanceof megamek.client.bot.princess.PrincessFixed
+        return (this instanceof megamek.client.bot.princess.PrincessFixed
+                  || megamek.client.bot.princess.StepBack.restored(this))
               && megamek.client.bot.princess.BlindFire.privatePhase(game);
     }
 
     protected final int calculationIndex() {
-        return privateFiring() ? megamek.client.bot.princess.BlindFire.remaining(game, localPlayerNumber)
-              : game.getTurnIndex();
+        if (privateFiring()) return megamek.client.bot.princess.BlindFire.remaining(game, localPlayerNumber);
+        if (localSimultaneousTurn()) {
+            // Another player can advance the global index while we calculate. In
+            // deployment one completed unit can also insert another lance turn.
+            if (game.getPhase().isDeployment()) return (int) game.getEntitiesVector().stream()
+                  .filter(e -> e.getOwnerId() == localPlayerNumber && !e.isDeployed()).count();
+            return megamek.client.bot.princess.BlindFire.remaining(game, localPlayerNumber);
+        }
+        return game.getTurnIndex();
     }
+
+    private boolean localSimultaneousTurn() {
+        return this instanceof megamek.client.bot.princess.PrincessFixed
+              && megamek.client.bot.princess.KitCapabilities.optionsTail()
+              && !game.getPhase().isFiring() && game.getPhase().isSimultaneous(game);
+    }
+    private int submittedBeforeLoad = -1;
 
     protected boolean emptyReturned(int index, int previous) {
         return sentEmpty && index == lastCalculatedTurnIndex && index == lastActedTurnIndex
@@ -276,7 +291,7 @@ public abstract class BotClient extends Client {
     @Override
     public void deploy(int id, Coords coords, int boardId, int nFacing, int elevation, List<Entity> loadedUnits,
           boolean assaultDrop) {
-        refusedDeploymentTracker.recordSentDeployment(id, coords, boardId, game.getTurnIndex());
+        refusedDeploymentTracker.recordSentDeployment(id, coords, boardId, calculationIndex());
         super.deploy(id, coords, boardId, nFacing, elevation, loadedUnits, assaultDrop);
     }
 
@@ -342,7 +357,30 @@ public abstract class BotClient extends Client {
      */
     private ClientGUI clientGUI = null;
 
+    // A calculation may wait behind another calculation or sleep between attempts.
+    // Capture the seat's slot on dispatch, before acquiring the client monitor.
+    protected final class TurnStart {
+        final Object reports = game.getAllReports();
+        final GamePhase phase = game.getPhase();
+        final int round = game.getCurrentRound(), player = localPlayerNumber, slot = calculationIndex();
+        final int named = getMyTurn() instanceof SpecificEntityTurn one ? one.getEntityNum() : Entity.NONE;
+
+        // The clock and the order log follow this same slot, including across a retry.
+        public boolean sameSlot() {
+            return reports == game.getAllReports() && phase == game.getPhase() && round == game.getCurrentRound()
+                  && player == localPlayerNumber && slot == calculationIndex()
+                  && named == (getMyTurn() instanceof SpecificEntityTurn one ? one.getEntityNum() : Entity.NONE);
+        }
+
+        boolean current() { return isMyTurn() && sameSlot(); }
+    }
+
+    protected final TurnStart turnStart() {
+        return this instanceof megamek.client.bot.princess.PrincessFixed ? new TurnStart() : null;
+    }
+
     public class CalculateBotTurn implements Runnable {
+        private final TurnStart start = turnStart();
         @Override
         public void run() {
             // Lifecycle bracket plus a Throwable net: a calc thread that dies uncaught leaves the
@@ -351,7 +389,7 @@ public abstract class BotClient extends Client {
             if (!privateFiring()) LOGGER.info("{}: calc thread started for phase {}, turnIndex {}",
                   getName(), getGame().getPhase(), game.getTurnIndex());
             try {
-                calculateMyTurn();
+                calculateMyTurn(start);
                 flushConn();
                 if (!privateFiring()) LOGGER.info("{}: calc thread finished for phase {}, turnIndex {}",
                       getName(), getGame().getPhase(), game.getTurnIndex());
@@ -392,11 +430,19 @@ public abstract class BotClient extends Client {
                 // move and a deployment; it is tried on other hexes first and only left out once those run out
                 boolean isSimultaneous = getGame().getPhase().isSimultaneous(getGame());
                 int slot = calculationIndex();
+                int sent = submittedBeforeLoad;
+                submittedBeforeLoad = -1;
+                if (myTurn && sent >= 0 && sent == slot && BotClient.this instanceof megamek.client.bot.princess.PrincessFixed
+                      && getLocalPlayer().isBot()) {
+                    // Ask once, after the earlier packet. Only play if the server still wants this move.
+                    requestFreshTurn();
+                    return;
+                }
                 // With more than two players Princess Fixed fires for the bots. Another player's order is no new turn for it.
                 if (privateFiring() && slot == 0 && !megamek.client.bot.princess.BlindFire.active(game)) return;
                 if (myTurn && recoverTurn(slot, e.getPreviousPlayerId(), isSimultaneous)) return;
-                if (myTurn && isRefusedDeploymentRestart(game.getTurnIndex(), e.getPreviousPlayerId(),
-                      isSimultaneous)) {
+                if (myTurn && isRefusedDeploymentRestart(slot, e.getPreviousPlayerId(),
+                      isSimultaneous && !localSimultaneousTurn())) {
                     startRefusedDeploymentOver();
                 } else if (myTurn && isRefusedTurnRestart(slot, e.getPreviousPlayerId(),
                       isSimultaneous && !privateFiring())) {
@@ -440,6 +486,9 @@ public abstract class BotClient extends Client {
             public void gamePhaseChange(GamePhaseChangeEvent e) {
                 LOGGER.info("{}: phase change {} -> {}, resetting lastCalculatedTurnIndex (was {})",
                       getName(), e.getOldPhase(), e.getNewPhase(), lastCalculatedTurnIndex);
+                // A move sent before /load may still be ahead of the replayed turn on the connection.
+                submittedBeforeLoad = e.getOldPhase() == GamePhase.MOVEMENT && e.getNewPhase() == GamePhase.MOVEMENT
+                      ? lastActedTurnIndex : -1;
                 lastCalculatedTurnIndex = -1;
                 refusedEntityIds.clear();
                 lastActedEntityId = Entity.NONE;
@@ -475,10 +524,14 @@ public abstract class BotClient extends Client {
 
                 switch (evt.getCFRType()) {
                     case CFR_DOMINO_EFFECT:
-                        // This will always send a "no action" response.
-                        // In effect, it works the way it did before. However..
-                        // TODO: Bots should figure out how to step out of a domino effect
-                        sendDominoCFRResponse(null);
+                        MovePath dodge = null;
+                        try {
+                            dodge = chooseDominoStep(evt.getEntityId(), evt.getDirection());
+                        } catch (RuntimeException | LinkageError failure) {
+                            // The server waits for one answer. Declining is always legal.
+                            LOGGER.warn("Domino decision failed", failure);
+                        }
+                        sendDominoCFRResponse(dodge);
                         break;
                     case CFR_AMS_ASSIGN:
                         // Picks the WAA with the highest expected damage,
@@ -594,7 +647,7 @@ public abstract class BotClient extends Client {
     protected MovePath finalMove(MovePath path) { return path; }
 
     protected boolean recoverTurn(int index, int previous, boolean simultaneous) { return false; }
-    protected void retryDeployment() { calculateMyTurn(); flushConn(); }
+    protected void retryDeployment() { calculateMyTurn(turnStart()); flushConn(); }
     protected void requestFreshTurn() {}
     protected void restartAfterRefresh() {
         refusedEntityIds.clear();
@@ -1072,12 +1125,13 @@ public abstract class BotClient extends Client {
      * Calculate what to do on my turn. Has a retry mechanism for when the turn calculation fails due to concurrency
      * issues
      */
-    private synchronized void calculateMyTurn() {
+    private synchronized void calculateMyTurn(TurnStart start) {
         int retryCount = 0;
         boolean success = false;
 
         while ((retryCount < BOT_TURN_RETRY_COUNT) && !success) {
-            success = calculateMyTurnWorker(retryCount == (BOT_TURN_RETRY_COUNT - 1));
+            if (start != null && !start.current()) return;
+            success = calculateMyTurnWorker(retryCount == (BOT_TURN_RETRY_COUNT - 1), start);
 
             if (!success) {
                 // if we fail, take a nap for 500-1500 milliseconds, then try again
@@ -1098,13 +1152,14 @@ public abstract class BotClient extends Client {
      * Worker function for a single attempt to calculate the bot's turn.
      */
     private synchronized boolean calculateMyTurnWorker() {
-        return calculateMyTurnWorker(false);
+        return calculateMyTurnWorker(false, turnStart());
     }
 
     /**
      * @param lastAttempt whether this is the final retry, after which the bot would otherwise fall silent
      */
-    private synchronized boolean calculateMyTurnWorker(boolean lastAttempt) {
+    private synchronized boolean calculateMyTurnWorker(boolean lastAttempt, TurnStart start) {
+        if (this instanceof megamek.client.bot.princess.PrincessFixed fixed) fixed.requestDeadline();
         // clear out transient data
         currentTurnEnemyEntities = null;
         currentTurnFriendlyEntities = null;
@@ -1116,6 +1171,10 @@ public abstract class BotClient extends Client {
                 if (game.getTurn() instanceof SpecificEntityTurn turn) {
                     moverId = turn.getEntityNum();
                     Entity mustMove = game.getEntity(moverId);
+                    if (mustMove == null && this instanceof megamek.client.bot.princess.PrincessFixed) {
+                        if (isMyTurn()) requestFreshTurn();
+                        return true;
+                    }
                     mp = continueMovementFor(mustMove);
                 } else {
                     if (config.isForcedIndividual()) {
@@ -1126,6 +1185,7 @@ public abstract class BotClient extends Client {
                         mp = calculateMoveTurn();
                     }
                 }
+                if (start != null && !start.current()) return true;
                 if (mp != null) mp = finalMove(mp);
                 onMovePathChosen(mp);
                 if ((mp == null) && lastAttempt && (moverId == -1) && isMyTurn()) {
@@ -1134,6 +1194,7 @@ public abstract class BotClient extends Client {
                 }
                 // MP can be null due to various factors in pathing.  Avoid derailing the bot if so.
                 if (mp != null) {
+                    if (start != null && !start.current()) return true;
                     moveEntity(mp.getEntity().getId(), mp);
                 } else if (lastAttempt && (moverId != -1) && (game.getEntity(moverId) != null)) {
                     // Out of retries with a specific unit to move and still no path. The retries recompute
@@ -1148,6 +1209,7 @@ public abstract class BotClient extends Client {
                           + "so the turn is not lost", moverId, BOT_TURN_RETRY_COUNT);
                     mp = finalMove(new MovePath(game, game.getEntity(moverId)));
                     if (this instanceof megamek.client.bot.princess.PrincessFixed) onMovePathChosen(mp);
+                    if (start != null && !start.current()) return true;
                     moveEntity(moverId, mp);
                 } else {
                     if (lastAttempt && isMyTurn()) requestFreshTurn();
@@ -1290,6 +1352,14 @@ public abstract class BotClient extends Client {
     }
 
     private @Nullable Entity findDeploymentStackingViolation(Entity deployedUnit, Coords dest, boolean ignoreHidden) {
+        if (this instanceof megamek.client.bot.princess.PrincessFixed
+              && megamek.client.bot.princess.KitCapabilities.enabled("megamek.bots.stability")
+              && !deployedUnit.isAero()) {
+            var hex = game.getBoard(deployedUnit).getHex(dest);
+            int level = deployedUnit.elevationOccupied(hex) - hex.getLevel();
+            return Compute.stackingViolation(game, deployedUnit, null, level, dest, null,
+                  deployedUnit.climbMode(), ignoreHidden);
+        }
         return Compute.stackingViolation(game,
               deployedUnit,
               dest,
@@ -1423,7 +1493,13 @@ public abstract class BotClient extends Client {
 
         double highestFitness = -5000;
 
+
+        long scoreUntil = this instanceof megamek.client.bot.princess.PrincessFixed fixed
+              ? fixed.deploymentScoreUntil() : Long.MAX_VALUE;
+        int scored = 0;
         for (RankedCoords coord : validCoords) {
+            if (scoreUntil != Long.MAX_VALUE && (scored >= 256 || java.lang.System.nanoTime() - scoreUntil >= 0)) break;
+            scored++;
 
             // Calculate the fitness factor for each hex and save it to the array
             // -> Absolute difference between hex elevation and ideal elevation decreases
@@ -1601,14 +1677,15 @@ public abstract class BotClient extends Client {
         // even when considering terrain destruction
         // attempt to deploy in the biggest area this unit can access instead
         // (a unit that cannot move accesses no area, so the size of one says nothing about the hex)
-        if ((highestFitness < -10) && !cannotMove(deployed_ent)) {
+        if ((scoreUntil == Long.MAX_VALUE || scored == validCoords.size() && java.lang.System.nanoTime() - scoreUntil < 0)
+              && (highestFitness < -10) && !cannotMove(deployed_ent)) {
             for (RankedCoords rc : validCoords) {
                 rc.fitness += getClusterTracker().getBoardClusterSize(deployed_ent, rc.coords, false);
             }
         }
 
         // Now sort the valid array.
-        Collections.sort(validCoords);
+        validCoords.subList(0, scored).sort(null);
 
         List<Coords> result = new ArrayList<>(validCoords.size());
         for (RankedCoords rc : validCoords) {
@@ -1812,6 +1889,11 @@ public abstract class BotClient extends Client {
         this.clientGUI = clientGUI;
     }
 
+    /** Core p.114. A client may choose an offered step or accept displacement. */
+    protected MovePath chooseDominoStep(int entityId, int direction) {
+        return null;
+    }
+
     public void endOfTurnProcessing() {
         // Do nothing;
     }
@@ -1858,6 +1940,13 @@ public abstract class BotClient extends Client {
 	    			// but hardly fair when players may be bound by scenario restrictions
 	    			// while the bot is not
 	    			int density = Compute.randomIntInclusive(30) + 5;
+                    if (this instanceof megamek.client.bot.princess.PrincessFixed fixed
+                          && megamek.client.bot.princess.KitCapabilities.optionsTail()
+                          && minefieldType == Minefield.TYPE_CONVENTIONAL
+                          && megamek.common.rules.core.CoreMines.enabled()) {
+                        density = fixed.legalMineDensity(coords, density, deployedMinefields);
+                        if (density == 0) continue;
+                    }
 
                     Minefield minefield;
 

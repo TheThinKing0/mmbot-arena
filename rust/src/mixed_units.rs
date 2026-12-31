@@ -99,7 +99,7 @@ fn sheet_offers(s: &Snap, state: &mut PublicState, actors: &[usize]) -> R<()> {
             let mut own = state.clone();
             own.order = vec![i];
             let mut legal: Vec<_> = own.legal().into_iter()
-                .filter(|m| m.run_path.attack().is_none() && encounter.clear(&s.units[i], m))
+                .filter(|m| m.run_path.attack().is_none() && encounter.clear_on(&s.b, &s.units[i], m))
                 .map(|m| (target_policy::position(s, i, &m, None, sheets, &encounter.guns), m)).collect();
             legal.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
             let mut ends = Vec::new();
@@ -148,7 +148,15 @@ fn others_first(s: &Snap, state: &PublicState, row: &[String]) -> R<[PublicState
 
 fn contact_move(s: &Snap, state: &PublicState, original: Option<MoveCandidate>) -> R<MoveCandidate> {
     let actor = &s.units[s.actor];
+    let mut bridge = None;
+    if !s.b.spans().is_empty() && bot_sim::bldbridge6::enabled() {
+        bridge = s.b.encounter.as_deref().cloned();
+        if let Some(enc) = &mut bridge {
+            enc.blocked = s.contacts.iter().filter(|c| c.blocks).filter_map(|c| Some((c.position?, c.enemy))).collect();
+        }
+    }
     let clear = |m: &MoveCandidate| {
+        if let Some(enc) = &bridge { return enc.clear_on(&s.b, actor, m); }
         let endpoint = m.dest == actor.pos || !s.contacts.iter().any(|c| c.blocks && c.position == Some(m.dest));
         endpoint && (m.mode == MoveMode::Jump || m.run_path.entries(actor.pos, actor.facing, m.attempt_stand)
             .all(|(at, _)| !s.contacts.iter().any(|c| c.enemy && c.blocks && c.position == Some(at))))
@@ -257,6 +265,11 @@ fn mixed_menu() {
     assert_eq!(mixed_attack("MIXED\t1\tqueen\tFIRE\nACTOR\t1\t3\n1\t500\t5\t0\t-1\t0\t0\n2\t500\t5\t0\t-1\t0\t0\n").unwrap(), "PICK\t1\t1");
 }
 
+fn mixed_flip_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("BOT_MIXED_FLIP").as_deref() == Ok("1"))
+}
+
 // Version two keeps the legal identities in Java. Compare the marginal value of a
 // shot against saving its ammunition and keeping heat for the next turn. The two
 // support-arm choices for a prone Mek are evaluated separately.
@@ -291,6 +304,12 @@ fn mixed_volley(raw: &str) -> R<String> {
             continue;
         }
         let &(actor, budget) = actors.last().ok_or("missing shooter")?;
+        // The short menu has no torso turns. Keep flipped and ordinary
+        // shots in separate volleys even for the same actor and target.
+        let (fields, posture) = match fields.as_slice() {
+            [row @ .., "4"] if row.len() == 10 && mixed_flip_enabled() => (row, 4),
+            row => (row, 0),
+        };
         let parsed = (|| -> R<(i32, Shot)> {
             let [target, points, tn, heat, bin, used, stock, arm, hp, threat] = fields[..]
                 else { return Err("volley option".into()); };
@@ -309,13 +328,13 @@ fn mixed_volley(raw: &str) -> R<String> {
             Ok((target, shot))
         })();
         match parsed {
-            Ok((target, shot)) => groups.entry((actor, budget, target)).or_insert_with(Vec::new).push(shot),
+            Ok((target, shot)) => groups.entry((actor, budget, target, posture)).or_insert_with(Vec::new).push(shot),
             Err(reason) => eprintln!("skipped offer {index} for Mek {actor}: {reason}"),
         }
         index += 1;
     }
     let mut best = (0., actors.first().ok_or("empty shooters")?.0, Vec::new());
-    for ((actor, budget, _), shots) in groups {
+    for ((actor, budget, _, _), shots) in groups {
         for arm in [1, 2] {
             let mut left = budget;
             let mut remaining = shots[0].capacity;

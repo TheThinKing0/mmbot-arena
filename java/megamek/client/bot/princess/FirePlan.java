@@ -23,7 +23,7 @@ public final class FirePlan {
         return f.get(m);
     }
     static boolean ready(WeaponMounted w) {
-        return w.isReady() && !w.isInoperable() && !w.isUsedThisRound() && !w.isBreached();
+        return !RideOrders.blocked(w) && w.isReady() && !w.isInoperable() && !w.isUsedThisRound() && !w.isBreached();
     }
     public static String snapshot(Game g, Entity a, String policy) throws ReflectiveOperationException {
         require(g.getEntity(a.getId())==a && !a.isDoomed() && !a.isDestroyed() && !a.getCrew().isDead(),"actor");

@@ -1,0 +1,91 @@
+--- a/megamek/src/megamek/common/equipment/MiscType.java
++++ b/megamek/src/megamek/common/equipment/MiscType.java
+@@ -1087,6 +1087,11 @@
+ 
+     @Override
+     public int getNumCriticalSlots(Entity entity, double size) {
++        // Core p.250. Existing two-row records retain their explicit layout at import.
++        if (entity instanceof Mek && Sensor.BAP.equals(getInternalName())
++              && megamek.common.game.Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager) {
++            return 1;
++        }
+         if ((criticalSlots != CRITICAL_SLOTS_VARIABLE) || (entity == null)) {
+             return criticalSlots;
+         }
+--- a/megamek/src/megamek/common/equipment/Mounted.java
++++ b/megamek/src/megamek/common/equipment/Mounted.java
+@@ -749,6 +749,17 @@
+     }
+ 
+     public int getNumCriticalSlots() {
++        // A recorded probe retains its width even after changing rule sets or loading a save.
++        if (getEntity() instanceof Mek mek && getType() != null && Sensor.BAP.equals(getType().getInternalName())) {
++            if (getFoundCrits() > 0) {
++                return getFoundCrits();
++            }
++            // Older saves record the two slots on the Mek, without a per-mount import count.
++            if (!mek.isSuperHeavy() && megamek.common.game.Game.rulesManager
++                  instanceof megamek.common.rules.core.CoreRulesManager && mek.occupiedCriticalSlots(this) == 2) {
++                return 2;
++            }
++        }
+         return getType().getNumCriticalSlots(getEntity(), getSize());
+     }
+ 
+--- a/megamek/src/megamek/common/loaders/MtfFile.java
++++ b/megamek/src/megamek/common/loaders/MtfFile.java
+@@ -1115,6 +1115,18 @@
+ 
+                             m.setSize(size);
+                         }
++                    } else if (etype instanceof MiscType probeType && etype.is(Sensor.BAP) && etype2 == null
++                          && etype.getNumCriticalSlots(mek) == 1) {
++                        // Core p.250 prints one slot. Keep consecutive duplicate rows on existing
++                        // sheets as one legacy mount, so neither layout consumes the following item.
++                        var probe = new MiscMounted(mek, probeType);
++                        boolean paired = !mek.isSuperHeavy() && i + 1 < mek.getNumberOfCriticalSlots(loc)
++                              && critData[loc][i].equalsIgnoreCase(critData[loc][i + 1]);
++                        probe.setFoundCrits(paired ? 2 : 1);
++                        probe.setArmored(isArmored);
++                        probe.setMekTurretMounted(isTurreted);
++                        probe.setOmniPodMounted(isOmniPod);
++                        mek.addEquipment(probe, loc, rearMounted);
+                     } else if (etype instanceof MiscType && etype.hasFlag(MiscType.F_TARGETING_COMPUTER)) {
+                         // Targeting computers are special, they need to be loaded like spreadable
+                         // equipment, but they aren't spreadable
+--- /dev/null
++++ b/megamek/unittests/megamek/common/equipment/LegacyProbeWidthTest.java
+@@ -0,0 +1,33 @@
++package megamek.common.equipment;
++
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
++import org.junit.jupiter.api.Test;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++class LegacyProbeWidthTest {
++    @Test void existingSlotsSurviveTheSwitchToTheOneSlotDefinition() throws Exception {
++        var previous = Game.rulesManager;
++        try {
++            EquipmentType.initializeTypes();
++            var game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_TW);
++            var mek = new BipedMek();
++            var old = mek.addEquipment(EquipmentType.get(Sensor.BAP), Mek.LOC_RIGHT_TORSO);
++            old.setArmored(true);
++            assertEquals(0, old.getFoundCrits());
++            assertEquals(2, mek.occupiedCriticalSlots(old));
++            double armored = mek.getArmoredComponentBV();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            assertEquals(2, old.getNumCriticalSlots());
++            assertEquals(armored, mek.getArmoredComponentBV());
++            var fresh = mek.addEquipment(EquipmentType.get(Sensor.BAP), Mek.LOC_LEFT_TORSO);
++            assertEquals(1, fresh.getNumCriticalSlots());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
++}

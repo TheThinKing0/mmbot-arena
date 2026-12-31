@@ -476,7 +476,36 @@ pub fn commit_extras(board: &Board, mechs: &mut [Mech], d: &mut WeaponDeclaratio
     if mechs[i].shutdown || mechs[i].pilot_unconscious || !fire_turn_eligible(&mechs[i]) {
         return;
     }
-    // A turn has shots at structures or a missile, not both: a launch that pays goes first.
+    // Compare a structure volley with the chosen unit volley, including the marginal
+    // worth of launches at the posture and heat actually left by each.
+    if board.has_bld() && crate::arrow_payload::enabled()
+        && mechs[i].weapons[..mechs[i].num_weapons as usize].iter().any(|w|crate::arrow6::launcher(w.wtype)) {
+        let mut baseline = *d;
+        crate::artillery_plan::join(board, mechs, &mut baseline);
+        let mut best = (crate::artillery_plan::value(board,mechs,&baseline),baseline,vec![]);
+        for beside in [Some(&baseline), None] {
+            let mut found = 0;
+            for v in crate::bldcalc6::volleys(board,mechs,i,beside) {
+                if v.value <= 0.0 || v.attacks.is_empty() {continue}
+                let mut guns = beside.copied().unwrap_or_else(|| WeaponDeclaration::hold(i));
+                guns.set_posture(v.attacks[0].twist);
+                if !crate::bldcalc6::fit_volley(board,mechs,&mechs[i],&mut guns,&v.attacks,12-i32::from(spots)) {continue}
+                let mut hex = hex_attacks();
+                hex.extend_from_slice(&v.attacks);
+                let _scope = scoped(&made,&hex,&club_finders(),&spot_orders());
+                let total = crate::artillery_plan::value(board,mechs,&guns) + v.value;
+                if total > best.0 {best = (total,guns,v.attacks);}
+                found += 1;
+                if found == 4 {break}
+            }
+        }
+        if !best.2.is_empty() {
+            *d = best.1;
+            HEX.with(|c| c.borrow_mut().extend(best.2));
+            return;
+        }
+    }
+    // The legacy path gives a launch priority over a shot at a structure.
     let mut launch = *d;
     if board.has_bld() { crate::artillery_plan::join(board, mechs, &mut launch); }
     if board.has_bld() && launch.x6().launches == 0 && crate::artillery_plan::arrows(board, mechs, &launch).is_empty() {

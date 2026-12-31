@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs MMBot Arena 0.2.1, or with -CheckOnly checks that everything needed is present.
+    Installs MMBot Arena 0.3, or with -CheckOnly checks that everything needed is present.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 # Under -File, Windows PowerShell leaves $PSScriptRoot empty in parameter defaults.
 if (!$PackageDir) { $PackageDir = $PSScriptRoot }
 
-$ReleaseVersion = '0.2.1'
+$ReleaseVersion = '0.3'
 $RequiredBots = @('bots/queen.exe', 'bots/council.exe')
 
 function Get-Sha256Hex([string]$Path) {
@@ -36,11 +36,11 @@ function Get-Sha256Hex([string]$Path) {
 
 function Assert-Sha256([string]$Path, [string]$Expected, [string]$Label) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Missing ${Label}: $Path. Extract the complete 0.2.1 package again."
+        throw "Missing ${Label}: $Path. Extract the complete 0.3 package again."
     }
     $actual = Get-Sha256Hex $Path
     if ($actual -cne $Expected.ToLowerInvariant()) {
-        throw "Integrity check failed for $Label ($Path): expected $Expected, got $actual. Extract the complete 0.2.1 package again."
+        throw "Integrity check failed for $Label ($Path): expected $Expected, got $actual. Extract the complete 0.3 package again."
     }
 }
 
@@ -68,12 +68,12 @@ function Find-SystemJava21 {
 
 $manifestPath = Join-Path $PackageDir 'manifest.json'
 if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.2.1 folder."
+    throw "Missing manifest.json in $PackageDir. Run this installer from the extracted MMBot Arena 0.3 folder."
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $data = $manifest.game_data
 if ([string]$manifest.version -cne $ReleaseVersion) {
-    throw "Unexpected package version '$([string]$manifest.version)' (expected '$ReleaseVersion'). Extract the complete 0.2.1 package again."
+    throw "Unexpected package version '$([string]$manifest.version)' (expected '$ReleaseVersion'). Extract the complete 0.3 package again."
 }
 
 if (!$JavaHome) {
@@ -181,7 +181,7 @@ Assert-Sha256 $srcJar ([string]$manifest.jar_sha256) $jarName
 foreach ($botRel in $RequiredBots) {
     $prop = $manifest.bots.PSObject.Properties[$botRel]
     if (!$prop -or ![string]$prop.Value) {
-        throw "Manifest is missing integrity pin for $botRel. Extract the complete 0.2.1 package again."
+        throw "Manifest is missing integrity pin for $botRel. Extract the complete 0.3 package again."
     }
     Assert-Sha256 (Join-Path $PackageDir $botRel) ([string]$prop.Value) "bot executable $botRel"
 }
@@ -206,12 +206,21 @@ foreach ($dep in $manifest.dependencies) {
 $requiredLaunchers = @('Launch-Unified.ps1', 'Play-MMBot-Arena.cmd')
 foreach ($launcher in $requiredLaunchers) {
     $path = Join-Path $PackageDir $launcher
-    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path. Extract the complete 0.2.1 package again." }
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path. Extract the complete 0.3 package again." }
 }
 $settings = Join-Path $InstallDir 'mmconf'
 if (!(Test-Path -LiteralPath $settings)) { $settings = Join-Path $PackageDir 'Runtime/mmconf' }
+$repairs = @()
 foreach ($item in @('skins/defaultSkin.xml', 'milestoneReleases.yml')) {
     $path = Join-Path $settings $item
+    if (!(Test-Path -LiteralPath $path) -and (Test-Path -LiteralPath $settings -PathType Container) -and
+        !(Test-Link $settings) -and !(Test-Link (Split-Path -Parent $path))) {
+        $source = Join-Path (Join-Path $PackageDir 'Runtime/mmconf') $item
+        if (Test-Path -LiteralPath $source -PathType Leaf) {
+            $repairs += @{ source=$source; destination=$path }
+            continue
+        }
+    }
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing configuration asset: $path. Restore it from Runtime/mmconf in the extracted package." }
 }
 
@@ -377,6 +386,11 @@ $srcRuntime = Join-Path $PackageDir 'Runtime'
 $dstMmConf = Join-Path $InstallDir 'mmconf'
 if ((Test-Path -LiteralPath (Join-Path $srcRuntime 'mmconf') -PathType Container) -and !(Test-Path -LiteralPath $dstMmConf)) {
     Copy-Item -LiteralPath (Join-Path $srcRuntime 'mmconf') -Destination $dstMmConf -Recurse
+}
+# A previous copy of mmconf may have stopped part way through. Never replace an existing setting.
+foreach ($repair in $repairs) {
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $repair.destination))
+    [IO.File]::Copy($repair.source, $repair.destination, $false)
 }
 if ($replaceData -or (Test-Link $dstData) -or !(Test-Path -LiteralPath $dstData)) {
     Write-Host 'Copying the game data ...'
@@ -547,7 +561,7 @@ if ($shortcut) {
     $sc = $shell.CreateShortcut($shortcutPath)
     $sc.TargetPath = Join-Path $InstallDir 'Play-MMBot-Arena.cmd'
     $sc.WorkingDirectory = $InstallDir
-    $sc.Description = 'MMBot Arena 0.2.1 with two new bots'
+    $sc.Description = 'MMBot Arena 0.3 with two new bots'
     try {
         $iconPath = Join-Path $InstallDir 'MMBot-Arena.ico'
         New-ShortcutIcon $iconPath
@@ -559,7 +573,7 @@ if ($shortcut) {
 }
 
 Write-Output ''
-Write-Output "MMBot Arena 0.2.1 is installed in $InstallDir"
+Write-Output "MMBot Arena 0.3 is installed in $InstallDir"
 if ($shortcut) {
     Write-Output 'Start it with the "MMBot Arena" shortcut on your Desktop, or with Play-MMBot-Arena.cmd in that folder.'
 } else {

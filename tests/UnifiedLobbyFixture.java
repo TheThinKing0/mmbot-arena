@@ -86,6 +86,7 @@ public final class UnifiedLobbyFixture {
     private static final String DAISHI_C_REL = "mekfiles/meks/3050U/Daishi (Dire Wolf) C.mtf";
     private static final String SCORPION_1N_REL = "mekfiles/meks/3039u/Scorpion SCP-1N.mtf";
     private static final String ARES_ZEUS_REL = "mekfiles/meks/3145/Republic/Ares ARS-V1 Zeus.mtf";
+    private static final String INFANTRY_REL = "mekfiles/infantry/3085/Davion/Firefighter Twenty-fourth Hellfire Firefighting Battalion 84th Avalon LI 17th Avalon Hussars.blk";
     private static final String VEHICLE_REL = "mekfiles/vehicles/3039u/Vedette Medium Tank.blk";
 
     private static final long JOIN_LIMIT_MS = 60_000L;
@@ -137,14 +138,14 @@ public final class UnifiedLobbyFixture {
             require(row[3].equals(threads.invoke(null, row[0], row[1], row[2])), "bot threads for " + java.util.Arrays.toString(row));
         }
         require(AIType.OFFERED.equals(List.of(AIType.QUEEN, AIType.COUNCIL)), "Expected Queen and Council in the Add Bot window");
-        require("Queen v0.2.1".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
-        require("Queen v0.2.1".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
-        require("Queen v0.2.1".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
+        require("Queen v0.3".equals(AIType.QUEEN.displayName()), "QUEEN displayName mismatch");
+        require("Queen v0.3".equals(AIType.QUEEN.radioLabel()), "QUEEN radioLabel mismatch");
+        require("Queen v0.3".equals(AIType.QUEEN.defaultBotName()), "QUEEN defaultBotName mismatch");
         require(AIType.QUEEN.isNativeBot(), "QUEEN must be native");
 
-        require("Council v0.2.1".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
-        require("Council v0.2.1".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
-        require("Council v0.2.1".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
+        require("Council v0.3".equals(AIType.COUNCIL.displayName()), "COUNCIL displayName mismatch");
+        require("Council v0.3".equals(AIType.COUNCIL.radioLabel()), "COUNCIL radioLabel mismatch");
+        require("Council v0.3".equals(AIType.COUNCIL.defaultBotName()), "COUNCIL defaultBotName mismatch");
         require(AIType.COUNCIL.isNativeBot(), "COUNCIL must be native");
 
         require("Caspar".equals(AIType.CASPAR.displayName()), "CASPAR displayName mismatch");
@@ -635,18 +636,23 @@ public final class UnifiedLobbyFixture {
         vehGame.addEntity(tank);
         requireOnly(LobbyCompatibility.issues(vehGame, cleanMap));
         tank.setOwner(p2);
-        requireOnly(LobbyCompatibility.issues(vehGame, cleanMap), tank.getDisplayName()
-              + ": Princess Fixed plays this unit. Queen and Council command their Meks and fight all units.");
+        requireOnly(LobbyCompatibility.issues(vehGame, cleanMap));  // the bots play their own vehicles
+        Entity platoon = loadEntity(dataDir, INFANTRY_REL, 2, p1);
+        vehGame.addEntity(platoon);
+        requireOnly(LobbyCompatibility.issues(vehGame, cleanMap));
+        platoon.setOwner(p2);
+        requireOnly(LobbyCompatibility.issues(vehGame, cleanMap), platoon.getDisplayName() + ": Princess Fixed plays this unit.");
 
         // Unsupported options and map type
         Game optGame = newCoreGame();
         optGame.getOptions().getOption(OptionsConstants.ADVANCED_DOUBLE_BLIND).setValue(true);
         optGame.getOptions().getOption(OptionsConstants.RULES_SYSTEM).setValue("Total Warfare");
         List<String> optIssues = LobbyCompatibility.issues(optGame, cleanMap);
-        require(optIssues.stream().anyMatch(s -> s.contains("Core Rules")),
+        boolean privateSeat = megamek.client.bot.princess.KitCapabilities.optionsTail();
+        require(privateSeat ? optIssues.isEmpty() : optIssues.stream().anyMatch(s -> s.contains("Core Rules")),
               "Expected Core Rules issue, got: " + optIssues);
-        require(LobbyCompatibility.blocked(optGame) != null && LobbyCompatibility.blocked(cleanGame) == null,
-              "Expected Double Blind, and nothing else, to stop a game");
+        require((LobbyCompatibility.blocked(optGame) == null) == privateSeat && LobbyCompatibility.blocked(cleanGame) == null,
+              "Double Blind admission disagrees with the kit profile");
         assertSoftWording(optIssues);
 
         MapSettings spaceMap = MapSettings.getInstance();
@@ -656,13 +662,11 @@ public final class UnifiedLobbyFixture {
               "Expected non-ground map issue, got: " + spaceIssues);
         assertSoftWording(spaceIssues);
 
-        // Unsupported terrain
+        // Terrain that the programs do not know: the bots choose from a shorter list of orders, so there is nothing to say
         String unsupportedBoard = findBoardWithUnsupportedTerrain(dataDir);
         {
             List<String> terrainIssues = LobbyCompatibility.issues(cleanGame, groundMap(unsupportedBoard));
-            require(terrainIssues.stream().anyMatch(s -> s.contains(" has ") && s.contains("Princess Fixed plays the whole game")),
-                  "Expected unsupported terrain issue for board " + unsupportedBoard);
-            assertSoftWording(terrainIssues);
+            requireOnly(terrainIssues);
         }
 
         // A hidden unit's name must not appear
@@ -672,7 +676,7 @@ public final class UnifiedLobbyFixture {
         hiddenMek.setHidden(true);
         hiddenGame.addEntity(hiddenMek);
         List<String> hiddenIssues = LobbyCompatibility.issues(hiddenGame, cleanMap);
-        require(hiddenIssues.stream().anyMatch(s -> s.startsWith("Hidden units: Princess Fixed plays the whole game")),
+        require(hiddenIssues.stream().anyMatch(s -> s.startsWith("Princess Fixed plays until the first initiative with all the hidden units revealed")),
               "Expected anonymous hidden-units warning, got: " + hiddenIssues);
         require(hiddenIssues.stream().noneMatch(s -> s.contains("Phoenix Hawk") || s.contains("PHX-HK1")),
               "Hidden unit warning must not leak unit identity: " + hiddenIssues);
@@ -701,8 +705,7 @@ public final class UnifiedLobbyFixture {
         sized.setBoardsSelectedVector(Collections.nCopies(4, CLEAN_BOARD));
         requireOnly(LobbyCompatibility.issues(cleanGame, sized));
         sized.setBoardSize(64, 65);
-        requireOnly(LobbyCompatibility.issues(cleanGame, sized),
-              "This map has 16,640 hexes. The new bots play maps with up to 16,384. Princess Fixed plays the turns for the new bots.");
+        requireOnly(LobbyCompatibility.issues(cleanGame, sized));
 
         // Ammunition
         Entity hunchback = loadEntity(dataDir, HBK_4G_REL, 3, p1);

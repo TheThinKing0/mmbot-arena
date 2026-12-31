@@ -96,6 +96,14 @@ fn note_rolls(board: &Board, mechs: &[Mech], idx: usize, mv: &MoveCandidate, out
     }
 }
 
+/// The first failed check ends the selected route. A later check can
+/// contribute only after all earlier checks succeeded.
+pub fn first_failure(reach: &mut f32, fails: f32) -> f32 {
+    let probability = *reach * fails;
+    *reach *= 1.0 - fails;
+    probability
+}
+
 /// Expected loss from the rolls of `mv`, in points of damage.
 pub fn price(board: &Board, mechs: &[Mech], idx: usize, mv: &MoveCandidate) -> f32 {
     price_known(board, mechs, idx, mv, None)
@@ -112,7 +120,7 @@ fn price_known(board: &Board, mechs: &[Mech], idx: usize, mv: &MoveCandidate, kn
         let m = &mechs[idx];
         let worth = crate::displace::remaining_points(m);
         let mut there = 1.0;
-        r.iter().map(|x| { let p = there * x.fails; there *= 1.0 - x.fails; p * (x.damage + crate::boosters::fall_loss_from(m, worth, x.levels)) }).sum()
+        r.iter().map(|x| { let p = first_failure(&mut there, x.fails); p * (x.damage + crate::boosters::fall_loss_from(m, worth, x.levels)) }).sum()
     })
 }
 

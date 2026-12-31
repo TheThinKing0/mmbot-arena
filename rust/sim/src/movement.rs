@@ -423,7 +423,7 @@ pub fn step_mp_cost(from: Hex, to: Hex, max_elev: i8) -> Option<u8> {
     };
 
     // Core pp.48, 132. Ground steps only.
-    Some(cost as u8 + u8::from(to.building_class != 0))
+    Some(cost as u8 + u8::from(to.building_class != 0) + crate::ground::rapids_mp(from, to))
 }
 
 /// `step_mp_cost` from the hex `a` to its neighbour `b`, each at its ground level: with the exits of the roads (Core p.53), if the
@@ -476,7 +476,8 @@ pub(crate) fn plain_step(from: Hex, to: Hex, max_elev: i8, m: &Mech) -> Option<u
     }
     let cost=step_mp_cost(from, to, max_elev)?;
     if m.is_superheavy() && (to.water==0 || !crate::ground::along_road(from,to)) {
-        return Some(cost - u8::from(to.woods!=0) - to.rough_mp(from.road && to.road) as u8);
+        return Some(cost - u8::from(to.woods!=0) - to.rough_mp(from.road && to.road) as u8
+            - u8::from(crate::ground::rapids_mp(from, to) != 0));
     }
     Some(cost)
 }
@@ -691,7 +692,7 @@ pub(crate) fn list_moves(
         return;
     }
     // Core p.51: after a fall or failed stand the unit decides again how to spend its remaining MP.
-    if mech.mwin.is_some() && crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) {
+    if mech.mwin.is_some() && (board.mines.active() || crate::move_rules::on(crate::move_rules::CONTINUED_MOVE)) {
         crate::move_window::window_menu(board, mechs, mech_idx, scratch, out);
         return;
     }

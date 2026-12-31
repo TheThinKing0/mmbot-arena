@@ -27,7 +27,7 @@ pub fn floods_standing(m: &Mech, depth: u8) -> bool {
 /// `path_psrs` and the harm of magma and hazardous liquid on the way: what the menu weighs paths by.
 pub fn path_cost(board: &Board, mech: &Mech, mv: &MoveCandidate) -> u8 {
     let (rolls, hurts) = path_look(board, mech, mv);
-    rolls.saturating_add(if hurts { crate::ground::harm(board, mech, mv) } else { 0 }).min(HAZ_CAP)
+    rolls.saturating_add(if hurts { crate::ground::harm(board, mech, mv) } else { 0 }).saturating_add(crate::mines6::path_price(board, mech, mv)).min(HAZ_CAP)
 }
 
 /// Piloting rolls the path of `mv` requires, without the stand attempt; a certain fall counts `CERTAIN_FALL`. `mech`
@@ -303,7 +303,7 @@ fn search(board: &Board, mech: &Mech, occupied_enemy: &[bool], seed: &Seed, entr
                         haz = haz.saturating_add(CERTAIN_FALL);
                     }
                 }
-                haz = haz.saturating_add(crate::ground::step_rolls_on(board, here, next)).saturating_add(crate::ground::step_harm(to, false));
+                haz = haz.saturating_add(crate::ground::step_rolls_on(board, here, next)).saturating_add(crate::ground::step_harm(to, false)).saturating_add(crate::mines6::price(board, mech, next));
                 if upper && to.water >= 2 + u8::from(mech.is_superheavy()) {
                     haz = haz.saturating_add(CERTAIN_FALL);
                 }

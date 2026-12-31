@@ -15,12 +15,13 @@ pub const fn launcher(w: WeaponType) -> bool {
     matches!(w, WeaponType::ArrowIV | WeaponType::ClanArrowIV)
 }
 
-pub const fn load(m: Munition) -> bool {
+pub fn load(m: Munition) -> bool {
     matches!(m, Munition::Standard | Munition::Homing)
+        || crate::arrow_payload::enabled() && matches!(m, Munition::SmokeIv | Munition::InfernoIv)
 }
 
 /// An explicit declaration, kept separate from ordinary unit-target attacks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Order {
     pub shooter: usize,
     pub mount: usize,
@@ -36,6 +37,8 @@ pub struct Order {
 pub struct Flight {
     pub shooter: usize,
     pub team: u8,
+    /// Thunder IV keeps the firing player even if its launcher leaves the roster.
+    pub mine_controller: Option<i32>,
     pub mount: usize,
     pub kind: Munition,
     pub aim: Coord,
@@ -65,6 +68,7 @@ pub enum Announcement {
 pub enum FieldEvent {
     /// Let the minefield owner roll once per controller, 5+ clears all (p.156).
     Clear(Coord),
+    Heavy { team: u8, controller: i32, hex: Coord },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -135,11 +139,17 @@ impl State {
             locks.push((*f,selected));
         }
         let mut phase = Phase { launches, due: std::mem::take(&mut self.next), state: self,
-            fields: Vec::new(), locks };
+            fields: Vec::new(), effects: Vec::new(), locks };
         if committed {
             combat::resolve_committed(board, ms, ordinary, rng, Some(&mut phase));
         } else {
             combat::resolve_fire(board, ms, ordinary, rng, false, Some(&mut phase), None);
+        }
+        // All simultaneous lines of fire have been read, including late arrivals.
+        // Match TWGameManager. Fire contributes to the existing haze before a smoke strike.
+        phase.effects.sort_by_key(|(kind, _)| *kind == Munition::SmokeIv);
+        for (kind, center) in phase.effects {
+            crate::arrow_payload::place(board, kind, center);
         }
         Ok(phase.fields)
     }
@@ -151,6 +161,14 @@ impl State {
         let finders=if committed {crate::alternating_turns::club_finders()} else {vec![]};
         if ms.iter().any(|m|m.team>1) {return Err("Arrow requires two unmixed sides for pod attribution");}
         let plan=crate::spotter_plan::plan_with_hex(board,ms,ordinary,&hex,&standalone);
+        Self::solve(board, ms, ordinary, orders, &hex, &finders, &plan)
+    }
+
+    // A menu tests many individual orders beside the same declarations. The final
+    // combination still goes through solutions, including shared bins and spotters.
+    pub(crate) fn solve(board:&Board, ms:&[Mech], ordinary:&[WeaponDeclaration], orders:&[Order],
+        hex:&[crate::fire_smoke::HexAttack], finders:&[usize], plan:&combat::SpotPlan)
+        -> Result<Vec<(Order,Flight)>, &'static str> {
         let mut launches = Vec::new();
         for (k, &o) in orders.iter().enumerate() {
             let a = ms.get(o.shooter).ok_or("unknown shooter")?;
@@ -173,7 +191,8 @@ impl State {
             }
             let bin = a.ammo[o.bin];
             let launch = Launch::new(a, o.mount, o.posture);
-            if !load(bin.munition) || !launch.covers(o.aim)
+            let thunder = bin.munition == Munition::ThunderIv && board.switches.on(crate::equipment_switches::MINES);
+            if !(load(bin.munition) || thunder) || !launch.covers(o.aim)
                 || prior().filter(|p| p.bin == o.bin).count() >= usize::from(bin.shots) {
                 return Err("invalid Arrow IV load, arc or ammunition count");
             }
@@ -209,7 +228,8 @@ impl State {
                     }
                     let sight = los::anonymous(board, s, o.aim, 0);
                     if !sight.has_los {return Err("spotter cannot see the hex");}
-                    let firing = ordinary.iter().any(|d| d.attacker_idx == i && d.weapon_mask | d.secondary_weapon_mask != 0)
+                    let firing = ordinary.iter().any(|d| d.attacker_idx == i &&
+                        (d.weapon_mask | d.secondary_weapon_mask != 0 || d.x6().outside_attack || d.x6().launches != 0))
                         || hex.iter().any(|h|h.attacker==i) || orders.iter().any(|p| p.shooter == i);
                     tn += 1 + s.spotter_move_mod() + sight.modifier - i32::from(sight.target_woods) - i32::from(sight.partial_cover)
                         + i32::from(firing && s.tagged.is_none() && !crate::equipment_rules::console_active(s));
@@ -217,7 +237,8 @@ impl State {
                 tn + i32::from(o.second && !a.gunner()) + i32::from((plan.spots[o.shooter].is_some() || orders.iter().any(|p|p.spotter==Some(o.shooter)))
                     && a.tagged.is_none() && !crate::equipment_rules::console_active(a))
             };
-            launches.push((o, Flight { shooter: o.shooter, team: a.team, mount: o.mount,
+            let mine_controller = thunder.then(|| crate::mines6::controller(a));
+            launches.push((o, Flight { shooter: o.shooter, team: a.team, mine_controller, mount: o.mount,
                 aim: o.aim, launch, kind: bin.munition, tn }));
         }
         Ok(launches)
@@ -247,6 +268,7 @@ pub(crate) struct Phase<'a> {
     due: Vec<Flight>,
     state: &'a mut State,
     fields: Vec<FieldEvent>,
+    effects: Vec<(Munition, Coord)>,
     locks: Vec<(Flight,usize)>,
 }
 
@@ -310,13 +332,47 @@ impl Phase<'_> {
                 }
                 Blast { center: target.pos, damage: 5, ring: 0, roof: crate::area6::on_roof(board, target) }
                     .resolve(board, before, ms, f.shooter, from, hit.then_some(t), ledger, rng);
+                crate::mines6::clear(board,target.pos,rng);
                 self.fields.push(FieldEvent::Clear(target.pos));
                 continue;
             }
             let margin = f.tn - i32::from(rng.roll_2d6());
             let center = f.launch.impact(f.aim, margin, f.distant(), rng);
-            crate::artillery_log::impact(f.shooter,f.mount,"standard",f.aim,Some(center));
+            if f.kind == Munition::ThunderIv {
+                crate::artillery_log::impact(f.shooter,f.mount,"thunder",f.aim,Some(center));
+                if board.in_bounds(center) {
+                    // Live IV6 rows can precede the MINER rows. Old gone1 rows
+                    // have only a launcher ID. Keep those estimates separate
+                    // from all known players, whose IDs are nonnegative.
+                    let controller = f.mine_controller
+                        .or_else(|| before.get(f.shooter).map(crate::mines6::controller))
+                        .unwrap_or_else(|| -1 - (f.shooter - before.len()) as i32);
+                    crate::mines6::heavy(board, f.team, controller, center);
+                    self.fields.push(FieldEvent::Heavy { team: f.team, controller, hex: center });
+                }
+                continue;
+            }
+            let payload = match f.kind {
+                Munition::SmokeIv => "smoke-iv",
+                Munition::InfernoIv => "inferno-iv",
+                _ => "standard",
+            };
+            crate::artillery_log::impact(f.shooter,f.mount,payload,f.aim,Some(center));
+            if matches!(f.kind, Munition::SmokeIv | Munition::InfernoIv) {
+                if board.in_bounds(center) {
+                    self.effects.push((f.kind, center));
+                    if f.kind == Munition::InfernoIv {
+                        for (m, at) in ms.iter_mut().zip(before) {
+                            if at.alive && board.in_bounds(at.pos) && at.pos.distance(center) <= 1 && !crate::armour6::fireproof(at) {
+                                m.outside_heat = m.outside_heat.saturating_add(10);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if !board.in_bounds(center) { continue; }
+            crate::mines6::clear(board,center,rng);
             self.fields.push(FieldEvent::Clear(center));
             Blast { center, damage: 20, ring: 10, roof: false }.resolve(board, before, ms, f.shooter, from, None, ledger, rng);
         }

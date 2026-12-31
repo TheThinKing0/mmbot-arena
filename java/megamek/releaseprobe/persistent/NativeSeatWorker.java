@@ -45,6 +45,7 @@ public final class NativeSeatWorker implements AutoCloseable {
         Files.createFile(stderrJournal);
         var builder = new ProcessBuilder(exe.toString(), data.toString(), "--serve")
                 .directory(cwd.toFile()).redirectError(ProcessBuilder.Redirect.appendTo(stderrJournal.toFile()));
+        megamek.client.bot.princess.KitCapabilities.configure(builder);
         builder.environment().put("BOT_THREADS", Integer.toString(threads));
         return new NativeSeatWorker(builder.start(), timeout);
     }

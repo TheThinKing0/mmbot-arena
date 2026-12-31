@@ -134,8 +134,31 @@ import megamek.server.SmokeCloud;
  * instantiated on the local server.
  */
 public class Client extends AbstractClient {
+    private void privateSaveDeclined() {
+        // ClientGUI sets its waiting flag just after sendChat returns.
+        javax.swing.SwingUtilities.invokeLater(() -> {
+            setAwaitingSave(false);
+            fireSaveCompleted(null);
+        });
+    }
+
+    @Override
+    public void sendChat(String message) {
+        if (message != null && megamek.client.bot.princess.KitCapabilities.privateSeat(getGame())
+              && message.strip().split(" ", 2)[0].equalsIgnoreCase("/localsave")) {
+            privateSaveDeclined();
+            return;
+        }
+        super.sendChat(message);
+    }
+
     @Override
     protected boolean handleGameIndependentPacket(Packet packet) {
+        if (packet.command() == PacketCommand.SEND_SAVEGAME
+              && megamek.client.bot.princess.KitCapabilities.privateSeat(getGame())) {
+            privateSaveDeclined();
+            return true;
+        }
         if (packet.command() == PacketCommand.SENDING_GAME_SETTINGS && !Boolean.FALSE.equals(packet.getObject(1))) {
             megamek.client.bot.princess.GameLogEvents.beforeLoad(getGame());
         } else if (packet.command() == PacketCommand.PHASE_CHANGE) {
@@ -837,11 +860,21 @@ public class Client extends AbstractClient {
     }
 
     protected void receiveDeployMinefields(Packet packet) throws InvalidPacketDataException {
-        game.addMinefields(packet.getMinefieldVector(0));
+        var fields = packet.getMinefieldVector(0);
+        if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() != null) {
+            for (var f : fields) if (!getLocalPlayer().containsMinefield(f)) getLocalPlayer().addMinefield(f);
+        }
+        game.addMinefields(fields);
     }
 
     protected void receiveSendingMinefields(Packet packet) throws InvalidPacketDataException {
-        game.setMinefields(packet.getMinefieldVector(0));
+        var fields = packet.getMinefieldVector(0);
+        // setMinefields clears every player's knowledge, including our own.
+        megamek.client.bot.princess.GameLogEvents.mineNotice(game, getLocalPlayer(), null, false);
+        game.setMinefields(fields);
+        if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() != null) {
+            getLocalPlayer().addMinefields(fields);
+        }
     }
 
     protected void receiveIlluminatedHexes(Packet packet) throws InvalidPacketDataException {
@@ -857,6 +890,14 @@ public class Client extends AbstractClient {
         Minefield minefield = packet.getMinefield(0);
 
         if (minefield != null) {
+            if (megamek.common.rules.core.CoreMines.enabled()) {
+                var local = getLocalPlayer();
+                if (local != null && !local.containsMinefield(minefield)) {
+                    local.addMinefield(minefield);
+                }
+                if (game.getMinefields(minefield.getCoords()).contains(minefield)) return;
+            }
+            megamek.client.bot.princess.GameLogEvents.mineNotice(game, getLocalPlayer(), minefield, true);
             game.addMinefield(minefield);
         }
     }
@@ -865,15 +906,26 @@ public class Client extends AbstractClient {
         Minefield minefield = packet.getMinefield(0);
 
         if (minefield != null) {
+            if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() != null) {
+                getLocalPlayer().removeMinefield(minefield);
+            }
+            megamek.client.bot.princess.GameLogEvents.mineNotice(game, getLocalPlayer(), minefield, false);
             game.removeMinefield(minefield);
         }
     }
 
     protected void receiveUpdateMinefields(Packet packet) throws InvalidPacketDataException {
-        // only update information if you know about the minefield
+        // Only update known fields. A full sync can arrive before the local seat.
+        if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() == null) {
+            return;
+        }
         Vector<Minefield> newMines = new Vector<>();
         for (Minefield mf : packet.getMinefieldVector(0)) {
             if (getLocalPlayer().containsMinefield(mf)) {
+                if (megamek.common.rules.core.CoreMines.enabled()) {
+                    getLocalPlayer().removeMinefield(mf);
+                    getLocalPlayer().addMinefield(mf);
+                }
                 newMines.add(mf);
             }
         }

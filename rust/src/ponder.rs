@@ -25,6 +25,25 @@ impl Deadline {
 impl Drop for Deadline {
     fn drop(&mut self) { set_end(self.0); }
 }
+/// All survivors have met the same dice at the end of this rung.
+pub fn leader(alive: &[usize], scores: &[f64]) -> usize {
+    alive.iter().copied().reduce(|a, b| if scores[b] > scores[a] { b } else { a }).unwrap()
+}
+
+pub fn stopped(kept: &str) {
+    eprintln!("TURN-CLOCK {kept}");
+}
+
+pub fn deadline() -> Option<Instant> { END.with(Cell::get) }
+
+/// The safety clock bounds even a fixed search. Preserve a caller's shorter
+/// deadline and the normal plan, including its exact sample counts.
+pub fn safety_deadline() -> Option<Instant> {
+    deadline().or_else(|| bot_sim::stability().then(|| {
+        START.with(Cell::get).unwrap_or_else(Instant::now) + Duration::from_secs(40)
+    }))
+}
+
 pub fn expired(until: Option<Instant>) -> bool {
     until.is_some_and(|t| Instant::now() >= t)
 }
@@ -238,7 +257,22 @@ impl Answer for Decision {
 }
 
 pub fn run<T: Answer>(budget: Option<Duration>, mut decide: impl FnMut(Pass) -> Result<T, &'static str>) -> Result<T, &'static str> {
-    let Some(budget) = budget else { return decide(Pass::default()) };
+    let Some(budget) = budget else {
+        if !bot_sim::stability() { return decide(Pass::default()); }
+        let answer = {
+            let _clock = Deadline::set(safety_deadline());
+            decide(Pass::default())
+        };
+        // Only a clock cancellation can use the checked one-ply answer.
+        // A refusal or malformed position must still reach the caller.
+        return match answer {
+            Err("out of time") => {
+                stopped("one ply");
+                decide(Pass { fallback: true, ..Pass::default() })
+            }
+            other => other,
+        };
+    };
     let start = START.with(|v| v.get()).unwrap_or_else(Instant::now);
     let until = Some(start + budget - reserve(budget));
     let logging = std::env::var("BOT_MOVE_LOG").is_ok_and(|v| v == "1");
@@ -284,6 +318,27 @@ pub fn run<T: Answer>(budget: Option<Duration>, mut decide: impl FnMut(Pass) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn last_complete_comparison_ignores_eliminated_candidates() {
+        assert_eq!(leader(&[0, 2, 3], &[1., 9., 3., 2.]), 2);
+        assert_eq!(leader(&[0, 2], &[1., 9., 1.]), 0);
+    }
+
+    #[test]
+    fn safety_clock_leaves_time_for_a_slow_machine() {
+        if !bot_sim::stability() {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .env("BOT_STABILITY", "1").arg("safety_clock_leaves_time").status().unwrap().success());
+            return;
+        }
+        let start = Instant::now();
+        START.set(Some(start));
+        assert_eq!(safety_deadline(), Some(start + Duration::from_secs(40)));
+        let _prior = Deadline::set(Some(start));
+        assert_eq!(safety_deadline(), Some(start));
+        START.set(None);
+    }
+
     #[test]
     fn spend_on_close_or_noisy_comparisons() {
         assert!(ahead(&[0.1; 6], &[0.; 6]));

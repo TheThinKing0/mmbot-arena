@@ -85,7 +85,7 @@ fn leg_and_swarm_follow_the_mek() {
             MoveMode::Run
         };
         battery.swarm = 0;
-        let action = shot_value(&board, &attacker, &battery, &target, |_| false)
+        let action = shot_value(&board, &[target], &attacker, &battery, &target, |_| false)
             .unwrap()
             .1;
         assert!(
@@ -94,7 +94,7 @@ fn leg_and_swarm_follow_the_mek() {
         );
         // Make attachment the better choice even at the longest range of movement.
         battery.swarm = 50;
-        let action = shot_value(&board, &attacker, &battery, &target, |_| false)
+        let action = shot_value(&board, &[target], &attacker, &battery, &target, |_| false)
             .unwrap()
             .1;
         assert!(
@@ -143,7 +143,7 @@ fn vtol_motion_in_mek_volley() {
                 flight.airborne = height > 0;
                 t.mobility.mode = mode;
                 t.mobility.hexes_moved = distance;
-                let volley = aim(&board, &shooter, &enc, &Orders::default(), 1).unwrap();
+                let volley = aim(&board, &[shooter], &shooter, &enc, &Orders::default(), 1).unwrap();
                 let actual = volley.shots[0].tn - i32::from(shooter.gunnery);
                 if actual != base + bonus {
                     mismatches.push((height, mode, distance, actual, base + bonus));
@@ -218,5 +218,36 @@ fn other_units_allow_for_jumps_flight_and_fast_ground_moves() {
             forecast::chance(4 + modifier),
             "{mode:?} {distance}"
         );
+    }
+}
+
+#[test]
+fn attached_squad_follows_tank_without_a_mek_slot() {
+    let mut board = Board::new_flat(17, 17);
+    for reverse in [false, true] {
+        let mut state = MixedState::default();
+        let mut rider = squad();
+        rider.id = EntityId(103);
+        rider.pose.hex = Some(Coord::new(14, 15));
+        let mut host = unit(Body::Ground(Drive::Hover, Vehicle::default()));
+        host.id = EntityId(206);
+        host.team = 0;
+        host.owner = 1;
+        host.pose.hex = Some(Coord::new(11, 12));
+        state.links.push(Attachment { rider: rider.id, host: host.id, connection: Connection::Swarm,
+            since_round: 7, since_phase: "FIRING".into(), exposure: vec![], blocked: vec![] });
+        state.others = if reverse { vec![host, rider] } else { vec![rider, host] };
+        let load = |state: &MixedState| std::sync::Arc::new(Encounter::new(state, &[], &[
+            "RT1\t103\t-2\t0\t0\t9\t0".into()]).unwrap());
+        board.encounter = Some(load(&state));
+        let orders = declare(&board, &[]);
+        let attack = orders.0.iter().find(|o| matches!(o.action, Action::Swarm { points: 9 })).unwrap();
+        assert!(attack.elsewhere);
+        assert_eq!(attack.target_hex, Coord::new(11, 12));
+        assert_eq!(other_fire(&board, &[], &orders, &[]), -9.);
+        orders.fire(&board, &mut [], &mut Rng::new(1));
+        state.others[usize::from(!reverse)].doomed = true;
+        board.encounter = Some(load(&state));
+        assert!(declare(&board, &[]).0.is_empty());
     }
 }

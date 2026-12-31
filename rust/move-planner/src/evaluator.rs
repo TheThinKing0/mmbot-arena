@@ -114,9 +114,10 @@ fn output(board: &Board, mechs: &[Mech], i: usize) -> f64 {
         if !los.has_los && spot.is_none() {
             continue;
         }
-        let a = if los.has_los { bot_sim::loads::at_distance(a, dist) } else { std::borrow::Cow::Borrowed(a) };
+        let pair = bot_sim::c3net6::forecast(board, mechs, a, b, false);
+        let a = if los.has_los { bot_sim::loads::at_range(a, dist, pair) } else { std::borrow::Cow::Borrowed(a) };
         let a = &*a;
-        let ecm = bot_sim::guidance::ecm_counts(board, mechs, a, b);
+        let ecm = if bot_sim::c3net6::linked(a) { pair } else { bot_sim::guidance::ecm_counts(board, mechs, a, b).into() };
         let guided = los.has_los && !bot_sim::guidance::jammed(board, mechs, a, b);
         for twist in -1..=1 {
             let (mut heat, mut free, mut hot) = (0f64, 0f64, 0f64);
@@ -210,7 +211,7 @@ fn capability(board: &mut Board, units: &mut [Mech], i: usize, seed: u64, rep: u
     };
     let mut branch = units.to_vec();
     // Only this unit's branch: what its approach breaks still stands for the next one.
-    bot_sim::bld6::on_trial(board, |board| {
+    bot_sim::mines6::trial(board, unit.team, |board| {
         apply_move(board, &mut branch, i, next, &mut stream(seed, rep, 3 + i));
         now.max(output(board, &branch, i))
     })
@@ -250,7 +251,7 @@ pub fn score_orders(
     let mut sum = 0.;
     for rep in 0..n {
         units.copy_from_slice(mechs);
-        sum += bot_sim::bld6::on_trial(board, |board| {
+        sum += bot_sim::mines6::trial(board, team, |board| {
             resolve(board, &mut units, &sorted, seed, rep);
             balance(board, &mut units, team, seed, rep)
         });

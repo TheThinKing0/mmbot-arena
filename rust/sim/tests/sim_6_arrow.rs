@@ -24,6 +24,11 @@ fn launch(kind: Munition) -> (Board, Vec<Mech>, State) {
     let mut ms = units(kind);
     let mut state = State::default();
     let mut b = Board::new_flat(16,35);
+    if kind == Munition::ThunderIv {
+        use bot_sim::equipment_switches::{EquipmentSwitches, MINES, MUNITIONS};
+        b.switches = EquipmentSwitches::of(MINES | MUNITIONS);
+        ms[0].x6_mut().mine_player = 18; // player 17
+    }
     turns::clear();
     turns::declare(WeaponDeclaration::hold(0));
     turns::declare(WeaponDeclaration::hold(1));
@@ -33,6 +38,36 @@ fn launch(kind: Munition) -> (Board, Vec<Mech>, State) {
     assert_eq!((ms[0].ammo[0].shots, ms[0].weapon_heat_this_turn), (4,10));
     assert!(state.pending());
     (b, ms, state)
+}
+
+#[test]
+fn thunder_keeps_its_player_when_the_launcher_leaves() {
+    let (mut b, mut ms, state) = launch(Munition::ThunderIv);
+    let ids = [27, 39];
+    let saved = wire::save(&state, 2, &ids, &ms).unwrap();
+    let rows = frame(&wire::rows(&state, 2, &ids, &ms, Audience::Authority).unwrap());
+    ms.remove(0);
+    let mut resumed = saved.resume(2, &[39], &ms, &rows).unwrap();
+    resumed.ranged(&mut b, &mut ms, &[], &[], &mut Rng::new(12), &mut |_,_| None).unwrap();
+    let field = b.mines.visible(0).remove(0);
+    assert_eq!((field.controller, field.groups), (17, 6));
+}
+
+#[test]
+fn an_arrow_spotter_attacking_a_vehicle_counts_as_firing() {
+    let mut b = Board::new_flat(16, 35);
+    let mut ms = units(Munition::Standard);
+    let mut eye = Mech::from_template(2, 0, 1);
+    eye.pos = Coord::new(4, 11);
+    ms.push(eye);
+    b.get_mut(Coord::new(4, 20)).elevation = 9;
+    let o = Order { shooter: 0, mount: 0, bin: 0, aim: ms[1].pos, posture: 0, spotter: Some(2), second: false };
+    let tn = |firing| {
+        let mut d = WeaponDeclaration::hold(2);
+        d.x6_mut().outside_attack = firing;
+        State::solutions(&b, &ms, &[d], &[o], false).unwrap()[0].1.tn
+    };
+    assert_eq!(tn(true), tn(false) + 1);
 }
 
 #[test]

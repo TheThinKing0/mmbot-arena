@@ -66,6 +66,7 @@ final class WirePhase {
             }
         }
         var actions = BlindFire.actions(g, actor);
+        var missing = Wire6.missingPrimaries(g, actor, actions);
         var spotters = new HashSet<Integer>();
         for (var ea : actions) {
             if (MixedUnits.active(g) && (Guests.is(g.getEntity(ea.getEntityId())) || !MixedUnits.publicMek(g, g.getEntity(ea.getEntityId()), actor))) continue;
@@ -74,7 +75,7 @@ final class WirePhase {
             }
             if (!(ea instanceof WeaponAttackAction shot)) continue;
             Entity a = g.getEntity(shot.getEntityId());
-            if (!Wire6.privateBin(actor, a, shot)) continue;
+            if (missing.contains(shot.getEntityId()) || !Wire6.privateBin(actor, a, shot)) continue;
             // Shots of the own side only, by weapon and bin slot.
             if (MixedUnits.active(g) && shot.getTargetType() == megamek.common.units.Targetable.TYPE_ENTITY
                   && !MixedUnits.publicMek(g, g.getEntity(shot.getTargetId()), actor)) continue;
@@ -112,6 +113,14 @@ final class WirePhase {
     static int hexNumber(Game g, Entity a, WeaponAttackAction shot, List<EntityAction> prior) {
         int base = shot.toHit(g).getValue();
         if (base > 12 || base == megamek.common.rolls.TargetRoll.AUTOMATIC_SUCCESS) return base;
+        if (!"0".equals(System.getenv("BOT_CORE_MULTI"))) {
+            var extra = megamek.common.compute.Compute.getSecondaryTargetMod(g, a, shot.getTarget(g),
+                  Collections.enumeration(prior));
+            if (extra == null) return base;
+            int mod = extra.getValue();
+            return mod >= megamek.common.rolls.TargetRoll.AUTOMATIC_FAIL
+                  || mod == megamek.common.rolls.TargetRoll.CHECK_FALSE ? mod : Math.addExact(base, mod);
+        }
         Entity first = null;
         for (var action : prior) {
             if (action instanceof WeaponAttackAction w && w.getTargetType() == megamek.common.units.Targetable.TYPE_ENTITY) {

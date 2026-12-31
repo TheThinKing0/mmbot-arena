@@ -219,6 +219,7 @@ fn settle_crew(m: &mut Mech) {
     if (!p.active() && c.active()) || (p.hits >= 6 && c.hits < 6) {
         set_member(m, 0, c);
         m.crew2 = p;
+        crate::rows::exchange_skills(m);
         m.console_seat = !m.console_seat;
     }
 }
@@ -252,7 +253,10 @@ pub fn console_fall(m: &mut Mech, tn: i32, forced: bool, immediate: bool, rng: &
         if w.hits >= 6 {
             continue;
         }
-        if forced || w.unconscious || (rng.roll_2d6() as i32) < tn {
+        let adjustment = if role == 1 {
+            i32::from(crate::rows::other_skills(m)[1]) - i32::from(m.piloting)
+        } else { 0 };
+        if forced || w.unconscious || (rng.roll_2d6() as i32) < tn + adjustment {
             hit_member(m, role, 1, immediate, rng);
         }
     }
@@ -332,6 +336,7 @@ pub fn console_wakeup(m: &mut Mech, switches: crate::equipment_switches::Equipme
         let p = member(m, 0);
         set_member(m, 0, m.crew2);
         m.crew2 = p;
+        crate::rows::exchange_skills(m);
         m.console_seat = !m.console_seat;
         game_rules::count(game_rules::C_CONSOLE_SWAP);
     }
@@ -341,10 +346,12 @@ pub fn console_wakeup(m: &mut Mech, switches: crate::equipment_switches::Equipme
     true
 }
 
-/// Role swap in the End Phase (p.203): the more injured warrior takes the pilot's seat when both are active.
+/// Core p.203. Preserve the released forecast unless the new comparison is enabled.
 pub fn swap_roles(m: &Mech) -> bool {
     let (p, c) = (member(m, 0), m.crew2);
-    p.active() && c.active() && c.hits > p.hits
+    p.active() && c.active() && if crate::rows::enabled() {
+        crate::rows::prefer_secondary(m)
+    } else { c.hits > p.hits }
 }
 
 /// Club attack (Core pp.77, 79): Piloting -1, target in the forward arc, no arm weapon fired, both shoulders and

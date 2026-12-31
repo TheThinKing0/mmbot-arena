@@ -66,13 +66,13 @@ pub(super) struct Target {
     narc: bool,
     los: LosResult,
     spot: Option<i32>,
-    ecm: bool,
+    ecm: bot_sim::ecm6::EcmFlags,
     guided: bool,
     /// What heat does to it, if the shooter has a plasma weapon: it follows the target's heat, guns and armour.
     heat: u64,
 }
 impl Target {
-    pub(super) fn new(board: &Board, a: &Mech, b: &Mech, los: LosResult, spot: Option<i32>, ecm: bool, guided: bool) -> Self {
+    pub(super) fn new(board: &Board, a: &Mech, b: &Mech, los: LosResult, spot: Option<i32>, ecm: bot_sim::ecm6::EcmFlags, guided: bool) -> Self {
         Self {
             pos: b.pos,
             prone: b.prone,

@@ -427,7 +427,7 @@ pub fn apply_move_recorded(
         crate::map_entry::commit(board, mechs, mech_idx, mv, rng, paid); // Core p.37
     } else if mv.run_path.attack().is_some() && crate::attack_rules::on(crate::attack_rules::CHARGES | crate::attack_rules::DFA) {
         crate::charge_dfa::declare(board, mechs, mech_idx, mv, rng, paid); // Core pp.78-79
-    } else if !crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) {
+    } else if !board.mines.active() && !crate::move_rules::on(crate::move_rules::CONTINUED_MOVE) {
         apply_move_segment(board, mechs, mech_idx, mv, rng, paid);
     } else {
         crate::move_window::apply(board, mechs, mech_idx, mv, rng, paid);
@@ -442,6 +442,9 @@ pub fn apply_move_recorded(
     }
     crate::terrain6::none_waits(board, mechs, true, rng);
     refresh_pods(board, mechs);
+    if board.mines.active() && !mechs[mech_idx].mid_move() {
+        crate::mines6::reveal_in(board, mechs, &mechs[mech_idx]);
+    }
 }
 
 /// After the last move of the Movement Phase: one roll at +1 for a 'Mech that took 20 or more points in it and stands (Core pp.110,
@@ -570,6 +573,8 @@ fn run_move_segment(
     }
     let mech = &mut mechs[mech_idx];
 
+    let allowance = crate::move_window::mode_limit(mech);
+    let planned = mv.mp_spent.saturating_add(mech.mwin.map_or(0, |w| w.paid));
     // Core pp.46, 63, 115. Resolve each backward grade change at its
     // own step. A failed climb spends the MP but never enters the upper hex.
     if !walked && mv.mode == MoveMode::Walk && !mech.prone {
@@ -589,7 +594,14 @@ fn run_move_segment(
                 mech.pos = if finish > start { prior } else { next };
                 mech.facing = facing;
                 mech.hexes_moved = if finish > start { distance } else { traversed };
+                if finish <= start && crate::mines6::enter(board, mech, next, true, rng) { return; }
                 apply_fall(board, mech, 0, true, rng);
+                return;
+            }
+            if crate::mines6::step(board, mech, next, allowance, planned, rng) {
+                *paid = before + crate::movement::step_mp_on(board, prior, next, 2).expect("validated step");
+                mech.hexes_moved = traversed;
+                mech.facing = facing;
                 return;
             }
             // Core pp.46, 113, 122: rubble and sand roll at their own step.
@@ -638,7 +650,7 @@ fn run_move_segment(
 
     // Core pp.45, 51, 113, 122, 124. Each water, rubble or sand entry of a declared run rolls at its own step, each change of
     // facing in mud after it.
-    if !walked && !mech.prone && mv.mode == MoveMode::Run && (mv.entered_water || crate::ground::count(board, mech, &mv) > 0 || crate::ground::harm(board, mech, &mv) > 0) {
+    if !walked && !mech.prone && mv.mode == MoveMode::Run && (board.mines.active() || mv.entered_water || crate::ground::count(board, mech, &mv) > 0 || crate::ground::harm(board, mech, &mv) > 0) {
         let entries = mv.run_path.steps(mech.pos, mech.facing, mv.attempt_stand);
         let mut distance = seed_hexes;
         let mut previous = mech.pos;
@@ -656,6 +668,12 @@ fn run_move_segment(
             let from = previous;
             previous = pos;
             enter(board, mech, pos);
+            if crate::mines6::step(board, mech, pos, allowance, planned, rng) {
+                *paid = before + crate::movement::step_mp_on(board, from, pos, 2).expect("validated step");
+                mech.hexes_moved = distance;
+                mech.facing = facing;
+                return;
+            }
             let rolls = crate::ground::step_rolls_on(board, from, pos);
             if (0..rolls).any(|_| !crate::industrial::check(board, mech, pos, 0, rng))
                 || board.get(pos).water > 0 && !crate::industrial::water_check(board, mech, pos, rng) {
@@ -2201,6 +2219,32 @@ pub(crate) fn bears(board: &Board, attacker: &Mech, target: &Mech, w_idx: usize,
     true
 }
 
+#[cfg(feature = "hit_trace")]
+thread_local! {
+    static HIT_TERMS: std::cell::RefCell<Option<Vec<(&'static str, i32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Trace a single weapon_to_hit_full call with fresh pair facts.
+#[cfg(feature = "hit_trace")]
+pub fn hit_trace<T>(f: impl FnOnce() -> T) -> (T, Vec<(&'static str, i32)>) {
+    HIT_TERMS.with(|terms| {
+        let outer = terms.replace(Some(Vec::new()));
+        let result = f();
+        (result, terms.replace(outer).unwrap())
+    })
+}
+
+macro_rules! hit_term {
+    ($name:literal, $value:expr) => {{
+        let value: i32 = $value;
+        #[cfg(feature = "hit_trace")]
+        HIT_TERMS.with(|terms| {
+            if let Some(v) = terms.borrow_mut().as_mut() { v.push(($name, value)); }
+        });
+        value
+    }};
+}
+
 /// `weapon_to_hit_precomputed` for a weapon that is `fit_to_fire`.
 #[allow(clippy::too_many_arguments)]
 #[inline]
@@ -2227,6 +2271,7 @@ pub fn weapon_to_hit_fit(
         return None;
     }
     let shot = if once(&pair.unlike, || crate::fire6::may_alter(attacker)) { crate::fire6::altered(attacker, w_idx, BIN_AUTO) } else { None };
+    if shot.is_some_and(|s| s.munition.thunder()) { return None; }
     let spec = shot.map_or_else(|| w.wtype.spec(), |s| s.spec);
     let dist = attacker.pos.distance(target.pos);
     // `is_location_submerged` of the attacker, with the water under it asked once
@@ -2276,7 +2321,7 @@ pub fn weapon_to_hit_fit(
     if wet && !torpedo && dist > 1 && crate::los::leaves_the_water(board, attacker.pos, target.pos) {
         return None;
     }
-    let range_mod = w.wtype.range_modifier_env(if own_pod { 1 } else { dist }, wet)?;
+    let range_mod = crate::c3net6::range(w.wtype, if own_pod { 1 } else { dist }, wet, !los.has_los, ecm)?;
 
     let (terrain_mod, partial_cover, is_indirect) = if los.has_los && wet && (torpedo || target.water_cover(t_water)) {
         // `strikes_wet_legs`
@@ -2319,13 +2364,13 @@ pub fn weapon_to_hit_fit(
     };
 
     // Core pp.63, 66. Movement, immobility and prone modifiers are cumulative.
-    let target_mod = target.tmm() + if target.prone {
+    let target_mod = hit_term!("target_movement", target.tmm()) + hit_term!("target_prone", if target.prone {
         if dist==1 {-2} else {1}
-    } else {0};
+    } else {0});
 
     // Core pp.202, 209
-    let stealth_mod = crate::stealth6::own_mod(attacker)
-        + if target.x6_empty() { 0 } else { crate::stealth6::target_mod(target, crate::stealth6::band(w.wtype, dist, wet)) };
+    let stealth_mod = hit_term!("own_stealth", crate::stealth6::own_mod(attacker))
+        + hit_term!("target_stealth", if target.x6_empty() { 0 } else { crate::stealth6::target_mod(target, crate::stealth6::band(w.wtype, dist, wet)) });
 
     // Targeting Computer: -1 for direct-fire weapons
     let tc_mod = if attacker.has_targeting_computer && shot.map_or_else(|| w.wtype.uses_targeting_computer(), |s| s.computer) {
@@ -2334,32 +2379,34 @@ pub fn weapon_to_hit_fit(
         0
     };
 
-    let fixed = once(&pair.fixed, || (attacker.gunnery as i32)
-        - i32::from(target.is_superheavy()) + 2*i32::from(attacker.is_tripod() && !attacker.gunner())
-        + if attacker.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) { -1 } else { 0 }
-        + attacker.attacker_move_mod()
+    let fixed = once(&pair.fixed, || hit_term!("gunnery", attacker.gunnery as i32)
+        + hit_term!("superheavy", -i32::from(target.is_superheavy()))
+        + hit_term!("tripod_crew", 2*i32::from(attacker.is_tripod() && !attacker.gunner()))
+        + hit_term!("vr_pod", if attacker.vr_pod && crate::move_rules::on(crate::move_rules::VR_POD) { -1 } else { 0 })
+        + hit_term!("attacker_movement", attacker.attacker_move_mod())
         + target_mod
-        - 2 * i32::from(target.stuck && !crate::charge_dfa::airborne(target))
-        + crate::probe::low_visibility(attacker, dist)
-        + attacker.heat_fire_mod()
-        + crate::mek_c::fire_mod(attacker)
-        + attacker.sensor_fire_mod()); // Core p.203
+        + hit_term!("stuck", -2 * i32::from(target.stuck && !crate::charge_dfa::airborne(target)))
+        + hit_term!("visibility", crate::probe::low_visibility(attacker, dist))
+        + hit_term!("heat", attacker.heat_fire_mod())
+        + hit_term!("equipment_damage", crate::mek_c::fire_mod(attacker))
+        + hit_term!("sensors", attacker.sensor_fire_mod())); // Core p.203
     let tn = fixed
         // The shared pair facts also serve ordinary weapons (Core p.181).
-        + 4 * i32::from(crate::area6::cannon(w.wtype) && target.is_immobile())
-        + terrain_mod
-        + i32::from(attacker.weather.shots[w.wtype.wind_class()])
-        + attacker.arm_fire_mod(w.limb())
-        + (if is_secondary_non_front { 1 } else { 0 })
-        + i32::from(spec.to_hit_mod)
-        + shot.map_or(0, |s| s.to_hit_mod(target))
-        + tc_mod
+        + hit_term!("cannon_immobile", 4 * i32::from(crate::area6::cannon(w.wtype) && target.is_immobile()))
+        + hit_term!("terrain", terrain_mod)
+        + hit_term!("wind", i32::from(attacker.weather.shots[w.wtype.wind_class()]))
+        + hit_term!("arm", attacker.arm_fire_mod(w.limb()))
+        + hit_term!("secondary", (if is_secondary_non_front { 1 } else { 0 }))
+        + hit_term!("weapon", i32::from(spec.to_hit_mod))
+        + hit_term!("munition", shot.map_or(0, |s| s.to_hit_mod(target)))
+        + hit_term!("computer", tc_mod)
         + stealth_mod
-        - i32::from(w.artemis_v && shot.is_none() && crate::guidance::guides(attacker, w_idx) && !is_indirect && !ecm.any()) // Core p.197
+        + hit_term!("artemis_v", -i32::from(w.artemis_v && shot.is_none() && crate::guidance::guides(attacker, w_idx) && !is_indirect && !ecm.any())) // Core p.197
         + if attacker.x6_empty() && target.x6_empty() { 0 } else {
-            crate::narc6::to_hit_mod(attacker, target, shot.as_ref(), is_indirect, ecm) + crate::gear6::fire_mod(attacker, &w)
+            hit_term!("narc", crate::narc6::to_hit_mod(attacker, target, shot.as_ref(), is_indirect, ecm))
+                + hit_term!("gear", crate::gear6::fire_mod(attacker, &w))
         }
-        + range_mod;
+        + hit_term!("range", range_mod);
 
     if tn > 12 && !crate::attack_rules::no_cap() {
         None
@@ -2393,7 +2440,7 @@ pub struct PairSight {
 
 /// The target number of weapon `w` of `a` at `t` depends on ECM or on the friends' TAG.
 fn asks_roster(a: &Mech, w: usize, t: &Mech) -> bool {
-    a.weapons[w].artemis_v || !t.x6_empty() || !crate::fire6::plain(a, w)
+    crate::c3net6::linked(a) || a.weapons[w].artemis_v || !t.x6_empty() || !crate::fire6::plain(a, w)
 }
 
 /// `weapon_to_hit_full` for several weapons of the same attacker at the same target on the same board and units: `pair`
@@ -2555,6 +2602,11 @@ pub fn weapon_to_hit(
     torso_twist: i8,
     is_secondary_non_front: bool,
 ) -> Option<(i32, bool)> {
+    direct_in(board, &[], attacker, target, w_idx, torso_twist, is_secondary_non_front)
+}
+
+pub(crate) fn direct_in(board: &Board, units: &[Mech], attacker: &Mech, target: &Mech, w_idx: usize,
+    torso_twist: i8, is_secondary_non_front: bool) -> Option<(i32, bool)> {
     if !attacker.alive || !target.alive || attacker.shutdown || attacker.pilot_unconscious {
         return None;
     }
@@ -2574,7 +2626,7 @@ pub fn weapon_to_hit(
         is_secondary_non_front,
         los,
         None,
-        crate::ecm6::lone(board, attacker, target),
+        crate::c3net6::forecast(board, units, attacker, target, crate::ecm6::lone(board, attacker, target)),
     )
     .map(|(tn, pc, _)| (tn, pc))
 }
@@ -3161,8 +3213,14 @@ pub(crate) fn resolve_fire(
             // Core pp.72-74. Append before the next shooter, but pay for all
             // shots before the first damage roll. A hex shell has no unit target.
             for (shooter, mount, area) in shells.drain(..) {
-                pending.push(PendingHit { shooter, mount, target:shooter, blast:Some(area),
-                    saturation:false, defender:shooter,
+                // Bind only after the hit. The hex, not any particular occupant, was targeted.
+                let saturation = crate::area6::apollo(&snapshot[shooter], mount);
+                let target = if saturation {
+                    let Some(i) = snapshot.iter().position(|m| m.alive && m.pos == area.aim) else { continue };
+                    i
+                } else { shooter };
+                pending.push(PendingHit { shooter, mount, target, blast:(!saturation).then_some(area),
+                    saturation, defender:target,
                     partial_cover:false, is_indirect:false, shots:1, ecm:EcmFlags::NONE,
                     distance:0, arc:Arc::Front, aim:None, shot:None, extra:0 });
             }
@@ -4823,6 +4881,7 @@ pub(crate) fn cd_land(board: &mut Board, mechs: &mut [Mech], a: usize, hex: Coor
         crate::displace::domino(board, mechs, a, v, dir, false, rng);
     }
     crate::bldhit6::put(&mut mechs[a], (hex, stand));
+    crate::mines6::enter(board, &mut mechs[a], hex, false, rng);
     if crate::attack_rules::on(crate::attack_rules::AIRBORNE_IS_DRY) {
         if let Some(o) = mechs[a].charge.as_mut() {
             o.resolved = true;
@@ -5037,6 +5096,7 @@ impl GameState {
             (true, false) => Some(0),
             (false, true) => Some(1),
             (false, false) => Some(2),
+            (true, true) if crate::rows::enabled() && crate::rows::deadlock(&self.board, &self.mechs) => Some(2),
             (true, true) => None,
         }
     }
@@ -5096,6 +5156,7 @@ pub(crate) fn begin_ordinary_round(mechs:&mut[Mech]) {
     for m in mechs.iter_mut().filter(|m|m.alive) {
         clear_completed_round(m);
         crate::special6::begin_round(m);
+        crate::c3net6::begin(m);
         m.pilot_ko_this_round=false;
         if m.x6().woke { m.x6_mut().woke=false; }
     }

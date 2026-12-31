@@ -1,0 +1,315 @@
+--- a/megamek/src/megamek/common/rules/RulesGame.java
++++ b/megamek/src/megamek/common/rules/RulesGame.java
+@@ -57,6 +57,11 @@
+ 
+ public abstract class RulesGame {
+ 
++    /** Does the optional streak setting use the Initiative Die (Core p.39)? */
++    public boolean usesInitiativeDie() {
++        return false;
++    }
++
+     /** Does a knockout end pending Mek movement? If false, the unit keeps its turn. Core pp.41, 49, 117 */
+     public boolean losesMovementOnKnockout() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesGame.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesGame.java
+@@ -44,6 +44,12 @@
+ import megamek.logging.MMLogger;
+ 
+ public class CoreRulesGame extends RulesGame {
++
++    /** {@inheritDoc} Core p.39 */
++    @Override
++    public boolean usesInitiativeDie() {
++        return true;
++    }
+ 
+     /** {@inheritDoc} Core pp.41, 49, 117 */
+     @Override
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -2817,6 +2817,30 @@
+ 
+     public void handleInitiativeCompensation() {
+         if (getOptions().booleanOption(OptionsConstants.INIT_INITIATIVE_STREAK_COMPENSATION)) {
++            if (rulesManager.getRulesGame().usesInitiativeDie()) {
++                // Before the next roll. Round zero was deployment, not a turn of play.
++                if (getRoundCount() > 0) {
++                    Team first = null;
++                    Team last = null;
++                    for (Team team : teams) {
++                        if (team.isObserverTeam() || (team.getInitiative().size() == 0)) {
++                            continue;
++                        }
++                        if ((first == null) || (team.getInitiative().compareTo(first.getInitiative()) > 0)) {
++                            first = team;
++                        }
++                        if ((last == null) || (team.getInitiative().compareTo(last.getInitiative()) < 0)) {
++                            last = team;
++                        }
++                    }
++                    // Only the greatest loss earns a pip. Other losers keep their dice.
++                    if ((first != null) && (first != last)) {
++                        first.setInitCompensationBonus(0);
++                        last.setInitCompensationBonus(Math.min(6, last.getInitCompensationBonus() + 1));
++                    }
++                }
++                return;
++            }
+             TurnOrdered.resetInitiativeCompensation(teams,
+                                                     getOptions().booleanOption(OptionsConstants.INIT_INITIATIVE_STREAK_COMPENSATION));
+         }
+--- a/megamek/src/megamek/common/game/InitiativeBonusBreakdown.java
++++ b/megamek/src/megamek/common/game/InitiativeBonusBreakdown.java
+@@ -106,6 +106,9 @@
+      * @return The total initiative bonus with stacking rules applied
+      */
+     public int total() {
++        if (separateDie()) {
++            return withoutDie().total() + compensation;
++        }
+         int[] components = { hq, quirk, console, crewCommand, tcp, constant, compensation, crew, gamemaster };
+ 
+         int negativeSum = 0;
+@@ -141,6 +144,11 @@
+      * @return A formatted breakdown string, or "0" if no components have values
+      */
+     public String toBreakdownString() {
++        if (separateDie()) {
++            var base = withoutDie();
++            String die = formatComponent(compensation, Messages.getString("InitiativeBonusBreakdown.Comp"));
++            return base.equals(zero()) ? die : base.toBreakdownString() + ", " + die;
++        }
+         // Collect all non-zero components with their values and labels
+         List<int[]> components = new ArrayList<>();
+         List<String> labels = new ArrayList<>();
+@@ -220,6 +228,16 @@
+             result += " " + Messages.getString("InitiativeBonusBreakdown.HighestModifierOnly");
+         }
+         return result;
++    }
++
++    // Core p.39. The die is cumulative even on a tie-break roll. Keep it outside
++    // the list to which the report applies its highest-modifier annotation.
++    private boolean separateDie() {
++        return (compensation > 0) && Game.rulesManager.getRulesGame().usesInitiativeDie();
++    }
++
++    private InitiativeBonusBreakdown withoutDie() {
++        return new InitiativeBonusBreakdown(hq, quirk, quirkName, console, crewCommand, tcp, constant, 0, crew, gamemaster);
+     }
+ 
+     private String formatComponent(int value, String label) {
+--- /dev/null
++++ b/megamek/unittests/megamek/common/game/CoreInitiativeDieTest.java
+@@ -0,0 +1,92 @@
++package megamek.common.game;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.Player;
++import megamek.common.Team;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++
++class CoreInitiativeDieTest {
++    private final RulesManager previous = Game.rulesManager;
++
++    @AfterEach
++    void restore() {
++        Game.rulesManager = previous;
++    }
++
++    private Game sides(int n) {
++        Game game = new Game();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        for (int id = 1; id <= n; id++) {
++            Player p = new Player(id, "Side" + id);
++            p.setTeam(id);
++            game.addPlayer(id, p);
++        }
++        game.setupTeams();
++        game.getOptions().getOption(OptionsConstants.INIT_INITIATIVE_STREAK_COMPENSATION).setValue(true);
++        // Keep the ranking deterministic even on opposite extremes of 2D6.
++        int bonus = 0;
++        for (Team side : game.getTeams()) {
++            side.getInitiative().addRoll(bonus, "");
++            bonus += 20;
++        }
++        return game;
++    }
++
++    @Test
++    void firstLossCapAndReversal() {
++        Game game = sides(2);
++        var low = game.getTeams().getFirst();
++        var high = game.getTeams().getLast();
++        game.setRoundCount(0);
++        game.handleInitiativeCompensation();
++        assertEquals(0, low.getInitCompensationBonus());
++        for (int turn = 1; turn <= 8; turn++) {
++            game.setRoundCount(turn);
++            game.handleInitiativeCompensation();
++            assertEquals(Math.min(6, turn), low.getInitCompensationBonus());
++        }
++        low.getInitiative().clear();
++        low.getInitiative().addRoll(60, "");
++        game.handleInitiativeCompensation();
++        assertEquals(0, low.getInitCompensationBonus());
++        assertEquals(1, high.getInitCompensationBonus());
++    }
++
++    @Test
++    void onlyBiggestLossIncrementsAndOnlyWinnerResets() {
++        Game game = sides(3);
++        game.setRoundCount(2);
++        var teams = game.getTeams();
++        teams.forEach(t -> t.setInitCompensationBonus(2));
++        game.handleInitiativeCompensation();
++        assertEquals(3, teams.get(0).getInitCompensationBonus());
++        assertEquals(2, teams.get(1).getInitCompensationBonus());
++        assertEquals(0, teams.get(2).getInitCompensationBonus());
++    }
++
++    @Test
++    void disabledDoesNothing() {
++        Game game = sides(2);
++        game.setRoundCount(1);
++        game.getOptions().getOption(OptionsConstants.INIT_INITIATIVE_STREAK_COMPENSATION).setValue(false);
++        game.handleInitiativeCompensation();
++        assertEquals(0, game.getTeams().getFirst().getInitCompensationBonus());
++    }
++
++    @Test
++    void highestOtherBonusPlusDieOnEveryRoll() {
++        Game game = sides(2);
++        var bonus = new InitiativeBonusBreakdown(2, 0, null, 0, 0, 3, 0, 1, 0);
++        var roll = new InitiativeRoll();
++        roll.addRoll(bonus, "");
++        roll.addRoll(bonus, "");
++        assertEquals(4, roll.getBonus(0));
++        assertEquals(4, roll.getBonus(1));
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
++        assertEquals(3, bonus.total());
++    }
++}
+--- a/megamek/src/megamek/common/Team.java
++++ b/megamek/src/megamek/common/Team.java
+@@ -252,7 +252,10 @@
+         int crewCommandBonus = 0;
+         int tcpBonus = 0;
+ 
+-        for (Player player : players) {
++        // Observers do not roll and cannot contribute a modifier to the side.
++        List<Player> participants = Game.rulesManager.getRulesGame().usesInitiativeDie()
++              ? nonObserverPlayers() : players;
++        for (Player player : participants) {
+             // Track each source separately - these bonuses are always >= 0
+             hqBonus = Math.max(hqBonus, player.getHQInitBonus());
+ 
+@@ -269,7 +272,7 @@
+         }
+ 
+         // Constant bonus can be negative, so we need to take max across players properly
+-        int constantBonus = players.stream().mapToInt(Player::getConstantInitBonus).max().orElse(0);
++        int constantBonus = participants.stream().mapToInt(Player::getConstantInitBonus).max().orElse(0);
+ 
+         int compensationBonus = getInitCompensationBonus(bInitiativeCompensationBonus);
+ 
+@@ -294,7 +297,9 @@
+     public int getInitCompensationBonus(boolean bUseInitCompensation) {
+         int nInitCompBonus = 0;
+         if (bUseInitCompensation) {
+-            nInitCompBonus = players.stream().mapToInt(Player::getInitCompensationBonus).max().orElse(0);
++            nInitCompBonus = players.stream()
++                  .filter(p -> !Game.rulesManager.getRulesGame().usesInitiativeDie() || !p.isObserver())
++                  .mapToInt(Player::getInitCompensationBonus).max().orElse(0);
+         }
+         return Math.max(0, nInitCompBonus);
+     }
+--- a/megamek/unittests/megamek/common/TeamTest.java
++++ b/megamek/unittests/megamek/common/TeamTest.java
+@@ -38,5 +38,8 @@
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.Mockito.when;
+ 
++import megamek.common.game.Game;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.utils.MockGenerators;
+ import org.junit.jupiter.api.Test;
+@@ -394,8 +397,6 @@
+         testTeam.addPlayer(mockPlayer2);
+         testTeam.addPlayer(mockPlayer3);
+ 
+-        boolean useInitCompBonus = true;
+-
+         when(mockPlayer1.getConstantInitBonus()).thenReturn(1);
+         when(mockPlayer2.getConstantInitBonus()).thenReturn(2);
+         when(mockPlayer3.getConstantInitBonus()).thenReturn(3);
+@@ -407,9 +408,7 @@
+         when(mockPlayer2.getInitCompensationBonus()).thenReturn(2);
+         when(mockPlayer3.getInitCompensationBonus()).thenReturn(3);
+ 
+-        int initBonus = testTeam.getTotalInitBonus(useInitCompBonus);
+-        // Per Xotl ruling: only highest positive applies (across all types)
+-        assertEquals(3, initBonus);
++        assertCompensationRules(testTeam, 3);
+     }
+ 
+     @Test
+@@ -428,25 +427,36 @@
+         testTeam.addPlayer(mockPlayer3);
+         testTeam.addPlayer(mockPlayer4);
+ 
+-        boolean useInitCompBonus = true;
+-
+-        when(mockPlayer1.getConstantInitBonus()).thenReturn(1);
+-        when(mockPlayer2.getConstantInitBonus()).thenReturn(2);
+-        when(mockPlayer3.getConstantInitBonus()).thenReturn(3);
+-        when(mockPlayer4.getConstantInitBonus()).thenReturn(0);
+-        when(mockPlayer1.getCommandConsoleBonus()).thenReturn(1);
+-        when(mockPlayer2.getCommandConsoleBonus()).thenReturn(2);
+-        when(mockPlayer3.getCommandConsoleBonus()).thenReturn(3);
+-        when(mockPlayer4.getCommandConsoleBonus()).thenReturn(0);
++        when(mockPlayer1.getConstantInitBonus()).thenReturn(1);
++        when(mockPlayer2.getConstantInitBonus()).thenReturn(2);
++        when(mockPlayer3.getConstantInitBonus()).thenReturn(3);
++        when(mockPlayer4.getConstantInitBonus()).thenReturn(9);
++        when(mockPlayer1.getCommandConsoleBonus()).thenReturn(1);
++        when(mockPlayer2.getCommandConsoleBonus()).thenReturn(2);
++        when(mockPlayer3.getCommandConsoleBonus()).thenReturn(3);
++        when(mockPlayer4.getCommandConsoleBonus()).thenReturn(8);
+         // Note: quirk bonus is 0 by default (unmocked)
+         when(mockPlayer1.getInitCompensationBonus()).thenReturn(1);
+         when(mockPlayer2.getInitCompensationBonus()).thenReturn(2);
+         when(mockPlayer3.getInitCompensationBonus()).thenReturn(3);
+-        when(mockPlayer4.getInitCompensationBonus()).thenReturn(0);
+-
+-        int initBonus = testTeam.getTotalInitBonus(useInitCompBonus);
+-        // Per Xotl ruling: only highest positive applies (across all types)
+-        assertEquals(3, initBonus);
++        when(mockPlayer4.getInitCompensationBonus()).thenReturn(5);
++
++        assertCompensationRules(testTeam, 9);
++    }
++
++    private static void assertCompensationRules(Team team, int originalBonus) {
++        var previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            // Core p.39: only the optional Initiative Die adds to the highest ordinary bonus.
++            assertEquals(3, team.getTotalInitBonus(false));
++            assertEquals(6, team.getTotalInitBonus(true));
++            Game.rulesManager = new TWRulesManager();
++            assertEquals(originalBonus, team.getTotalInitBonus(false));
++            assertEquals(originalBonus, team.getTotalInitBonus(true));
++        } finally {
++            Game.rulesManager = previous;
++        }
+     }
+ 
+     @Test

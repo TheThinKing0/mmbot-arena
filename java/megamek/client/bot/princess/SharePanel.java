@@ -58,6 +58,8 @@ public final class SharePanel extends JPanel {
     /** Rows from before the first recorded position. Dropped if this game cannot be recorded. */
     private final List<ObjectNode> waiting = new ArrayList<>();
     long decisionCursor;
+    private long sequence;
+    private final Set<Integer> recordedBots = new HashSet<>();
     GameLogSettings settings = GameLogSettings.load();
     final JCheckBox prefSaveLogs = new JCheckBox("Record my games");
     final JCheckBox prefAutoUpload = new JCheckBox("Submit logs to server");
@@ -68,7 +70,9 @@ public final class SharePanel extends JPanel {
     /** Called when the player changes "Record my games". */
     Runnable recordChoice = () -> {};
     /** The random ID in this recording, also after the player chose a new one. */
-    volatile String logId;
+    volatile String logId; // Existing anonymous player ID used by the uploader.
+    final UUID recordingId = UUID.randomUUID();
+    private boolean hasEnd, hostedLog, openingHeld;
     // Consent belongs to this recording. This window can still withdraw it.
     private volatile boolean submit;
     Path dir;
@@ -76,6 +80,8 @@ public final class SharePanel extends JPanel {
     Runnable started = () -> {};
     Runnable highlight = () -> {};
     final JCheckBox mark = new JCheckBox("Highlight selected unit", false);
+    /** Who was ahead after each round of this recording, if the player asked for the page. */
+    final GameGraph graph = new GameGraph();
 
     SharePanel(Path root, Runnable hide) {
         super(new BorderLayout(0, 8));
@@ -91,12 +97,13 @@ public final class SharePanel extends JPanel {
         JPanel southBox = new JPanel();
         southBox.setLayout(new BoxLayout(southBox, BoxLayout.Y_AXIS));
         JPanel prefRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        prefAutoUpload.setToolTipText("Automatically submits logs to logs.nubattlevalue.com at game end.");
+        prefAutoUpload.setToolTipText("Sends logs to logs.nubattlevalue.com when recording ends. Logs too large to send stay on your computer.");
         resetAnonId.setToolTipText("<html>Generate a new ID for future games. Your old IDs are listed in " + GameLogSettings.OLD_IDS
             + " in the log folder<br>on this computer, you need those if you want all old game data deleted.</html>");
         prefRow.add(prefSaveLogs);
         prefRow.add(prefAutoUpload);
         southBox.add(prefRow);
+        southBox.add(GameGraph.controls());
         idField.setEditable(false);
         idField.setToolTipText("<html>Your logs will be identified with this ID. To have sent logs permanently deleted,<br>"
             + "write to nubattlevalue@gmail.com with this ID.</html>");
@@ -195,9 +202,10 @@ public final class SharePanel extends JPanel {
             dir = root.resolve("sessions").resolve(UUID.randomUUID().toString());
             shutdownHook = new Thread(this::drainOnShutdown, "Save local position log");
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-            write(() -> SessionExport.optIn(dir, true, true));
+            write(() -> SessionExport.optIn(dir, true, true, recordingId));
         }
         decisionCursor = BotDecisionLog.latestSeq();
+        graph.start();
         active = true;
         chooseFolder.setEnabled(false);
         status.setText("Recording locally");
@@ -254,6 +262,7 @@ public final class SharePanel extends JPanel {
         submit = false;
         try {
             finish("Write failed");
+            tell("Game log could not be saved.");
         } catch (Throwable ignored) {
             // A broken display must not throw again while closing the recording.
         }
@@ -268,6 +277,12 @@ public final class SharePanel extends JPanel {
     void end(String message, boolean revoked) {
         if (!active) return;
         synchronized (queueLock) {
+            if (!revoked && !failed && !hasEnd && !frames.isEmpty()) {
+                var last = frames.getLast();
+                event(GameLogCapture.JSON.createObjectNode().put("type", hostedLog ? "end" : "gap").put("finished", false).put("gapV1", "interrupted")
+                      .put("round", last.path("round").asInt()).put("phase", last.path("phase").asText())
+                      .put("turn", last.path("turn").asInt()));
+            }
             active = false;
             ended = true;
             discarded = told = revoked;
@@ -284,8 +299,12 @@ public final class SharePanel extends JPanel {
             actors.clear();
             flagged.clear();
             designs.clear();
+            displayed.clear();
+            counts.clear();
+            number.clear();
             declined.run();
         }
+        if (revoked) graph.discard();
         status.setText(message);
         if (!revoked) lastEnded = status;
         refresh();
@@ -315,6 +334,11 @@ public final class SharePanel extends JPanel {
                     if (revoked) SessionExport.discard(dir);
                     else if (!writeFailed) {
                         Path zip = SessionExport.finish(dir, root.resolve("exports"));
+                        if (zip == null) SwingUtilities.invokeLater(() -> {
+                            status.setText("This match is not recorded");
+                            tell("This match is not recorded");
+                        });
+                        else graph.finish(zip);
                         if (zip != null && submit && logId != null) {
                             uploadAsync(zip, logId);
                         } else if (zip != null) SwingUtilities.invokeLater(() -> {
@@ -477,9 +501,11 @@ public final class SharePanel extends JPanel {
             boolean large = false;
             String detail = "upload unavailable";
             try {
-                large = Files.size(zip) > GameLogUploader.MAX_UPLOAD_BYTES;
+                large = GameLogUploader.tooLarge(zip);
                 if (large) {
-                    detail = "over the " + GameLogUploader.MAX_UPLOAD_BYTES / 1024 + " KB limit";
+                    if (Files.size(zip) > GameLogUploader.MAX_UPLOAD_BYTES)
+                        detail = "over the " + GameLogUploader.MAX_UPLOAD_BYTES / 1024 + " KB limit";
+                    else detail = "Game log exceeds the 5 MB raw size limit.";
                 } else {
                     GameLogUploader.UploadResult result = GameLogUploader.upload(zip, anonId);
                     ok = result.ok();
@@ -518,14 +544,40 @@ public final class SharePanel extends JPanel {
         catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
         if (worker.isAlive()) worker.interrupt();
     }
+    void beginSession(Game game, int side, Map<String, ?> bots, int player, ObjectNode frame, boolean opening) {
+        if (!active || failed || sessionWritten) return;
+        var session = GameLogCapture.buildSession(game, side, bots, player, settings.anonPlayerId(), opening);
+        var origin = GameLogOrigin.of(game);
+        if (origin != null) {
+            session.put("logId", recordingId.toString());
+            hostedLog = true;
+            if (opening) origin.describe(game, session, frame);
+        }
+        if (opening && origin != null && origin.defer(game)) {
+            var seat = game.getPlayer(player);
+            var graphFrame = seat == null ? null : graph.prepare(game, seat, frame);
+            openingHeld = true;
+            BlindFire.after(game, () -> guarded(() -> {
+                openingHeld = false;
+                if (!active || failed || sessionWritten) return;
+                writeSession(session);
+                origin.recorded(game, this, frame);
+                accept(frame);
+                if (active) graph.accept(graphFrame);
+            }));
+            return;
+        }
+        writeSession(session);
+        if (origin != null) origin.recorded(game, this, frame);
+    }
+
     void writeSession(ObjectNode session) {
         if (!active || failed || sessionWritten) return;
         logId = session.path("anonPlayerId").asText(null);
+        session.path("bots").forEach(b -> recordedBots.add(b.path("player").asInt()));
         write(() -> {
             Files.createDirectories(dir);
-            Files.writeString(dir.resolve("session.json"), session.toString() + "\n",
-                    java.nio.charset.StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            GameLogCapture.append(dir.resolve("session.json"), session);
         });
         synchronized (queueLock) {
             sessionWritten = true;
@@ -533,25 +585,62 @@ public final class SharePanel extends JPanel {
             waiting.clear();
         }
     }
+    /** The initiative frame may precede the local bot's first player packet. Only the bot's own
+     * matching client can supply a missing build. No attendance events or private state are copied. */
+    void botBuilds(Game game, GameLogCapture.Seats seats, Map<String, ?> clients) {
+        if (!sessionWritten || !active || clients == null || clients.isEmpty() || BlindFire.privatePhase(game)) return;
+        for (var value : clients.values()) {
+            if (!(value instanceof megamek.client.bot.BotClient bot) || bot.getLocalPlayer() == null) continue;
+            int id = bot.getLocalPlayer().getId();
+            if (bot.getGame() == game || !seats.views().containsKey(id) || seats.views().get(id) != bot.getGame()
+                  || !recordedBots.add(id)) continue;
+            var build = GameLogCapture.botBuild(id, bot);
+            write(() -> {
+                var file = dir.resolve("session.json");
+                ObjectNode session;
+                try (var in = Files.newInputStream(file)) {
+                    session = (ObjectNode) GameLogCapture.JSON.readTree(in);
+                }
+                session.withArray("bots").add(build);
+                for (var u : session.path("roster")) if (u.path("player").asInt() == id
+                      && "Remote".equals(u.path("botType").asText()))
+                    ((ObjectNode) u).put("botType", build.path("botType").asText());
+                var staged = Files.createFile(dir.resolve(".session-next"));
+                try {
+                    GameLogCapture.append(staged, session);
+                    Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(staged);
+                }
+            });
+        }
+    }
+
     /** Called as the client handles a message, on the window thread. */
     void event(ObjectNode row) {
         synchronized (queueLock) {
             if (!active || failed) return;
+            row.put("indexV1", ++sequence);
+            if ("end".equals(row.path("type").asText())) hasEnd = true;
             if (sessionWritten) writeEvent(row);
-            else if (waiting.size() < 5000) waiting.add(row);
+            else waiting.add(row);
         }
     }
     private void writeEvent(ObjectNode row) {
         write(() -> GameLogCapture.append(dir.resolve(row.path("type").asText().equals("turn") ? "turns.jsonl" : "events.jsonl"), row));
     }
+    private static final List<String> DISPLAY = List.of("id", "you", "x", "y", "facing", "armor", "internal", "heat", "prone", "shutdown");
+    private final Map<Integer, JsonNode> displayed = new HashMap<>();
+
     void accept(ObjectNode sample) {
         if (!active || failed) return;
         for (var view : sample.path("views")) {
             int facing = view.path("facing").asInt(-1);
             if (facing < 0 || facing >= GameLogCapture.DIR.length) { recordingFailed(); return; }
         }
+        synchronized (queueLock) { sample.put("indexV1", ++sequence); }
         boolean follow = index == frames.size()-1 && note.getText().isBlank();
-        frames.add(sample);
+        preview(sample);
         write(() -> {
             Files.createDirectories(dir);
             GameLogCapture.append(dir.resolve("frames.jsonl"),sample);
@@ -561,6 +650,23 @@ public final class SharePanel extends JPanel {
         changing=false;
         if (follow || index < 0) select(frames.size()-1);
         else refresh();
+    }
+    void preview(ObjectNode sample) {
+        // The timeline only needs the displayed values. Share unchanged rows between positions.
+        var preview = GameLogCapture.JSON.createObjectNode();
+        for (String key : List.of("frame", "phase", "turn", "round", "model"))
+            if (sample.has(key)) preview.set(key, sample.get(key));
+        var visible = preview.putArray("views");
+        for (var view : sample.path("views")) {
+            int id = view.path("id").asInt();
+            var before = displayed.get(id);
+            if (before == null || DISPLAY.stream().anyMatch(k -> !Objects.equals(before.get(k), view.get(k)))) {
+                var changed = visible.addObject();
+                for (String key : DISPLAY) if (view.has(key)) changed.set(key, view.get(key));
+                displayed.put(id, changed);
+            } else visible.add(before);
+        }
+        frames.add(preview);
     }
     void select(int target) {
         if (target < 0 || target >= frames.size()) return;
@@ -572,25 +678,32 @@ public final class SharePanel extends JPanel {
             Character.toUpperCase(name.charAt(0)) + name.substring(1));
         changing=true;
         slider.setValue(index);
-        units.removeAllItems();
+        var list = new DefaultComboBoxModel<String>();
+        int selected = -1;
         for (var u:sample.path("views")) {
-            units.addItem((u.path("you").asBoolean() ? "Friendly   " : "Enemy   ") +
-                name(u.path("id").asInt())+"   •   "+GameLogCapture.loc(u.path("x").asInt(),u.path("y").asInt()));
-            if (u.path("id").asInt()==id) units.setSelectedIndex(units.getItemCount()-1);
+            String place = u.hasNonNull("x") ? "   •   " + GameLogCapture.loc(u.path("x").asInt(), u.path("y").asInt()) : "";
+            list.addElement((u.path("you").asBoolean() ? "Friendly   " : "Enemy   ") + name(u.path("id").asInt()) + place);
+            if (u.path("id").asInt() == id) selected = list.getSize() - 1;
         }
+        units.setModel(list);
+        if (selected >= 0) units.setSelectedIndex(selected);
         changing=false;
         describe(); refresh();
     }
     /** Unit id and design, as the game has them. */
     private final Map<Integer, String> designs = new LinkedHashMap<>();
+    private final Map<String, Integer> counts = new HashMap<>();
+    private final Map<Integer, Integer> number = new HashMap<>();
     void design(Entity unit) {
-        designs.putIfAbsent(unit.getId(), (unit.getChassis() + " " + unit.getModel()).trim());
+        design(unit.getId(), (unit.getChassis() + " " + unit.getModel()).trim());
+    }
+    void design(int id, String name) {
+        if (designs.putIfAbsent(id, name) == null) number.put(id, counts.merge(name, 1, Integer::sum));
     }
     /** The design, with a number if two units share it. */
     String name(int id) {
         String design = designs.getOrDefault(id, "Mek");
-        var same = designs.keySet().stream().filter(other -> design.equals(designs.get(other))).toList();
-        return same.size() < 2 ? design : design + " #" + (same.indexOf(id) + 1);
+        return counts.getOrDefault(design, 0) < 2 ? design : design + " #" + number.get(id);
     }
     JsonNode selected() {
         return index < 0 || units.getSelectedIndex()<0 ? null :
@@ -599,7 +712,7 @@ public final class SharePanel extends JPanel {
     int selectedId() {return selected()==null ? -1 : selected().path("id").asInt();}
     void describe() {
         var u=selected();
-        if (u==null) return;
+        if (u==null) { details.setText(" "); highlight.run(); return; }
         int facing = u.path("facing").asInt(-1);
         if (facing < 0 || facing >= GameLogCapture.DIR.length) { recordingFailed(); return; }
         details.setText("Armor " + u.path("armor").asInt() + "    Internal " + u.path("internal").asInt()
@@ -616,8 +729,8 @@ public final class SharePanel extends JPanel {
         next.setEnabled(latest.isEnabled());
         slider.setEnabled(frames.size()>1);
         units.setEnabled(ready);
-        mark.setEnabled(ready && active);
-        flag.setEnabled(ready && active);
+        mark.setEnabled(ready && active && selected() != null && selected().hasNonNull("x"));
+        flag.setEnabled(ready && active && selected() != null);
         note.setEnabled(ready && active);
         review.setText("Flags (" + flagged.size() + ")");
         review.setEnabled(!flagged.isEmpty());
@@ -708,6 +821,15 @@ public final class SharePanel extends JPanel {
         });
     }
 
+    /** Called on the EDT before reconnecting local bots, even when the normal sampling timer hasn't fired. */
+    static boolean openingReady(ClientGUI gui) {
+        if (!enabledForLocalOwner(gui) || !GameLogSettings.load().saveLogs()) return true;
+        if (!(gui.getFrame().getRootPane().getClientProperty(Live.class) instanceof Live live)) return false;
+        if (live.autoPending || live.log.active) live.tick();
+        else if (!live.log.ended && live.log.dir == null) live.autoStartIfEnabled();
+        return true;
+    }
+
     private static final class Live {
         final ClientGUI gui;
         final BoardView board;
@@ -757,7 +879,7 @@ public final class SharePanel extends JPanel {
             board.addOverlay((g,r) -> {
                 if (!window.isShowing() || !log.mark.isEnabled() || !log.mark.isSelected()) return;
                 JsonNode u=log.selected();
-                if (u==null || !log.active) return;
+                if (u==null || !u.hasNonNull("x") || !log.active) return;
                 var pos=new megamek.common.board.Coords(u.path("x").asInt(),u.path("y").asInt());
                 Point c = board.getCentreHexLocation(pos);
                 c.translate(megamek.client.ui.tileset.HexTileset.HEX_W,megamek.client.ui.tileset.HexTileset.HEX_H);
@@ -772,6 +894,7 @@ public final class SharePanel extends JPanel {
                     pen.setColor(new Color(255,205,76)); pen.setStroke(new BasicStroke(2)); pen.draw(shape);
                 } finally { pen.dispose(); }
             });
+            events.seats=this::seats;
             events.reportPhase=this::reportPhase;
             events.failed=() -> {
                 var target = log;
@@ -789,10 +912,18 @@ public final class SharePanel extends JPanel {
             }
         }
         private static final List<String> PHASES = List.of("INITIATIVE_REPORT", "MOVEMENT", "MOVEMENT_REPORT", "FIRING_REPORT", "PHYSICAL_REPORT", "END_REPORT");
+        GameLogCapture.Seats seats(Game game) {
+            var client = gui.getClient();
+            var local = client.getLocalPlayer();
+            if (game != client.getGame() || local == null) return GameLogCapture.Seats.NONE;
+            return GameLogCapture.Seats.local(game, local.getId(), gui.getLocalBots());
+        }
+
         /** The last row also has the bots' reasons that came after the last frame. */
         void event(ObjectNode row) {
             if (row.path("type").asText().equals("end") && log.active) {
-                log.decisionCursor = GameLogCapture.decisions(gui.getClient().getGame(), log.decisionCursor, row);
+                Game game = gui.getClient().getGame();
+                log.decisionCursor = GameLogCapture.decisions(game, log.decisionCursor, row, seats(game));
             }
             log.event(row);
         }
@@ -804,9 +935,12 @@ public final class SharePanel extends JPanel {
             try {
                 int round = events.round(game.getPhase().name(), game.getCurrentRound());
                 var roster = GameLogCapture.roster(game);
-                String key = GameLogCapture.key(game, round, roster);
-                var frame = GameLogCapture.captureWithDecisions(game, GameLogCapture.sideOf(seat), BotDecisionLog.latestSeq()).frame().put("round", round);
+                var views = seats(game);
+                target.botBuilds(game, views, gui.getLocalBots());
+                String key = GameLogCapture.key(game, round, roster) + views.snapshot(true);
+                var frame = GameLogCapture.captureWithDecisions(game, GameLogCapture.sideOf(seat), BotDecisionLog.latestSeq(), false, views).frame().put("round", round);
                 boolean end = game.getPhase() == megamek.common.enums.GamePhase.END_REPORT;
+                var graphFrame = target.graph.prepare(game, seat, frame);
                 SwingUtilities.invokeLater(() -> target.guarded(() -> {
                     if (log != target || !target.active || target.frames.isEmpty() || key.equals(previous)) return;
                     var last = target.frames.get(target.frames.size() - 1);
@@ -814,8 +948,10 @@ public final class SharePanel extends JPanel {
                     if (since < 0 || since == 0 && PHASES.indexOf(frame.path("phase").asText()) < PHASES.indexOf(last.path("phase").asText())) return;
                     previous = key;
                     if (end) ended = round;
-                    target.decisionCursor = GameLogCapture.decisions(game, target.decisionCursor, frame);
+                    target.decisionCursor = GameLogCapture.decisions(game, target.decisionCursor, frame, views);
                     target.accept(frame);
+                    BotDecisionLog.accepted(game, target.decisionCursor);
+                    if (target.active) target.graph.accept(graphFrame);
                 }));
             } catch (GameLogCapture.Unavailable unavailable) {
                 // The timer says so.
@@ -886,13 +1022,31 @@ public final class SharePanel extends JPanel {
             }
             var game = gui.getClient().getGame();
             var seat = gui.getClient().getLocalPlayer();
-            if (game == null || GameLogEvents.loading(game) || seat == null || seat.isObserver() || seat.isGameMaster()
+            if (game == null || GameLogEvents.loading(game) || seat == null
                     || game.getPhase().isUnknown() || game.getPhase().isLounge() || game.getPhase().isVictory()
                     || game.getEntitiesVector().isEmpty()) return;
+            if (seat.isObserver() || seat.isGameMaster()) {
+                if (!log.status.getText().equals("Waiting for a player seat")) {
+                    log.status.setText("Waiting for a player seat");
+                    showNotice("This match is not recorded");
+                }
+                return;
+            }
             boolean readable = GameLogRefusals.refresh();
             if (!readable || declinedHere()) {
                 autoPending = !readable;
+                if (!readable && !log.status.getText().equals("This match is not recorded"))
+                    showNotice("This match is not recorded");
                 log.status.setText("This match is not recorded");
+                return;
+            }
+            try {
+                GameLogCapture.checkPublic(game);
+            } catch (GameLogCapture.Unavailable unsupported) {
+                autoPending = false;
+                recordedId = GameLogEvents.key(game).toString();
+                log.status.setText("This match is not recorded");
+                showNotice(log.status.getText());
                 return;
             }
             autoPending = false;
@@ -918,8 +1072,8 @@ public final class SharePanel extends JPanel {
             JLabel summary = new JLabel("<html><body style='width:380px'>"
                 + "You may optionally record your games and automatically upload them to the MMBot Arena "
                 + "to help train the bots over time.<br><br>"
-                + "The logs carry the map, options, units and their state each turn (positions, damage, pilot skills and injuries), "
-                + "movements, decisions, and your optional annotations. "
+                + "The logs carry the map, options, units and their state (positions, damage, pilot skills and injuries), "
+                + "moves and attacks you could see, decisions, and your optional annotations. "
                 + "This will include games played in the MMBot Arena against other humans by default. "
                 + "Your player ID is random, and pilot names and chat logs are never sent.<br><br>"
                 + "Logs are saved locally at " + folder + " for your own records.<br><br>"
@@ -1029,6 +1183,7 @@ public final class SharePanel extends JPanel {
                     log.finish("Game changed"); return;
                 }
                 if (observed == null) {
+                    if (KitCapabilities.privateSeat(game)) GameLogCapture.checkPublic(game);
                     observed = game;
                     events.attach(game, this::beforeLoad);  // before the one that ends the recording
                     observed.addGameListener(listener);
@@ -1056,27 +1211,26 @@ public final class SharePanel extends JPanel {
                     else log.status.setText("Waiting for a player seat");
                     return;
                 }
-                var roster=GameLogCapture.roster(game);
+                var origin=GameLogOrigin.of(game);
+                if (log.openingHeld || (!log.sessionWritten && origin != null && (origin.preparingBots
+                      || GameLogEvents.loading(game) || origin.awaitingTurn(game)))) return;
+                boolean opening = !log.sessionWritten && origin != null && origin.canOpen(game);
+                var roster=GameLogCapture.roster(game,opening);
                 int round=events.round(game.getPhase().name(),game.getCurrentRound());
-                String key=GameLogCapture.key(game,round,roster);
+                var views=seats(game);
+                log.botBuilds(game, views, gui.getLocalBots());
+                String key=GameLogCapture.key(game,round,roster)+views.snapshot(true);
                 if (current && key.equals(previous)) return;
                 // Counted up already: the units are being made ready for the next round, and the End Phase has its frame.
                 if (round!=game.getCurrentRound() && round==ended) return;
                 int side=GameLogCapture.sideOf(seat);
-                var captured=GameLogCapture.captureWithDecisions(game,side,log.decisionCursor);
+                var captured=GameLogCapture.captureWithDecisions(game,side,log.decisionCursor,opening,views);
                 var rec=captured.frame().put("round",round);
-                for (var view:rec.get("views")) {
-                    Entity unit=roster.get(view.path("slot").asInt());
-                    if (unit.getId()!=view.path("id").asInt()) return;
-                    ((ObjectNode)view).put("armor",unit.getTotalArmor()).put("internal",unit.getTotalInternal())
-                        .put("heat",unit.getHeat()).put("prone",unit.isProne()).put("shutdown",unit.isShutDown());
-                }
-                if (!key.equals(GameLogCapture.key(game,events.round(game.getPhase().name(),game.getCurrentRound()),GameLogCapture.roster(game))) || game!=gui.getClient().getGame()
+                if (!key.equals(GameLogCapture.key(game,events.round(game.getPhase().name(),game.getCurrentRound()),GameLogCapture.roster(game,opening))+seats(game).snapshot(true)) || game!=gui.getClient().getGame()
                         || gui.getClient().getLocalPlayer()!=seat) return;
                 if (!log.sessionWritten) {
-                    var sessionNode=GameLogCapture.buildSession(game,side,gui.getLocalBots(),seat.getId(),
-                            log.settings.anonPlayerId());
-                    log.writeSession(sessionNode);
+                    log.beginSession(game,side,gui.getLocalBots(),seat.getId(),rec,opening);
+                    if (opening) events.turnAt(game);
                 }
                 log.decisionCursor=captured.decisionCursor();
                 recorded=game; recordedId=GameLogEvents.key(game).toString(); player=seat.getId(); lastRound=game.getCurrentRound();
@@ -1084,13 +1238,25 @@ public final class SharePanel extends JPanel {
                 current=true; previous=key;
                 log.status.setText("Recording locally"); log.status.setToolTipText(null);
                 roster.forEach(log::design);
-                log.accept(rec);
+                if (!log.openingHeld) {
+                    var graphFrame = log.graph.prepare(game, seat, rec);
+                    log.accept(rec);
+                    BotDecisionLog.accepted(game, log.decisionCursor);
+                    if (log.active) log.graph.accept(graphFrame);
+                }
                 if (log.active) tellOthers(game, seat);
             } catch(GameLogCapture.Unavailable unavailable) {
                 if (current) log.highlight.run();
                 current=false;
                 log.status.setText("Waiting for public view");
-                log.status.setToolTipText("Movement and report phases only. Core rules, two sides, up to 24 units.");
+                log.status.setToolTipText("Waiting for a movement or report phase under Core Rules.");
+                try {
+                    GameLogCapture.checkPublic(gui.getClient().getGame());
+                } catch (GameLogCapture.Unavailable unsupported) {
+                    log.submit = false;
+                    log.finish("This match is not recorded");
+                    log.tell("This match is not recorded");
+                }
             }
         }
     }

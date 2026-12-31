@@ -24,6 +24,12 @@ pub fn expected(
     gun: WeaponType,
     tn: i32,
 ) -> f32 {
+    expected_cached(board,ms,team,launch,aim,roof,gun,tn,&mut [])
+}
+
+// Only non-roof Arrow impacts share this table. Shells retain the original path.
+fn expected_cached(board:&Board, ms:&[Mech], team:u8, launch:Launch, aim:Coord, roof:bool,
+                   gun:WeaponType, tn:i32, cache:&mut [f32]) -> f32 {
     let arrow = arrow6::launcher(gun);
     let distant = arrow && launch.origin.distance(aim) >= 18;
     let impact = |center: Coord| {
@@ -59,6 +65,7 @@ pub fn expected(
             })
             .sum::<f32>()
     };
+    let mut impact = |c| cell_value(board,cache,c,&impact);
     let mut total = 0.;
     let direct = impact(aim);
     for roll in 2..=12i32 {
@@ -250,7 +257,9 @@ pub(crate) fn cannons(board: &Board, ms: &[Mech], d: &mut Shot) -> Vec<HexAttack
             (worth(&less), less)
         }).max_by(|x, y| x.0.total_cmp(&y.0));
         match less {
-            Some((value, less)) if value > now && mine.iter().all(|h| !h.secondary) | (less.weapon_mask != 0) => *d = less,
+            // A flank shot can survive the last forward gun. The forward
+            // hex would then have to lead, changing the price of both shots.
+            Some((value, less)) if value > now && phase_history::roles(board, a, ms, &less, &mine).is_ok() => *d = less,
             _ => break,
         }
     }
@@ -314,6 +323,19 @@ impl Mobility {
 
 /// `expected` for a missile that lands next turn, on Meks that move before it does. Our own side knows the hex and keeps out of it.
 fn expected_later(board: &Board, ms: &[Mech], moves: &[Mobility], team: u8, launch: Launch, aim: Coord, tn: i32) -> f32 {
+    expected_later_cached(board,ms,moves,team,launch,aim,tn,&mut [])
+}
+
+fn cell_value(board:&Board, cache:&mut [f32], c:Coord, value:impl Fn(Coord)->f32) -> f32 {
+    if cache.is_empty() {return value(c)}
+    if !board.in_bounds(c) {return 0.}
+    let slot = &mut cache[board.index(c)];
+    if slot.is_nan() { *slot = value(c); }
+    *slot
+}
+
+fn expected_later_cached(board:&Board, ms:&[Mech], moves:&[Mobility], team:u8, launch:Launch,
+                         aim:Coord, tn:i32, cache:&mut [f32]) -> f32 {
     // Another unit is out of the blast if it can move that far. Nobody tells ours of the hex: PrincessFixed moves them.
     let others: Vec<_> = board.bystanders.iter().flat_map(|e| {
         let side = e.beside(ms, team);
@@ -336,6 +358,7 @@ fn expected_later(board: &Board, ms: &[Mech], moves: &[Mobility], team: u8, laun
             (20.0 * go.at(center) + 10.0 * ring) * if m.team == team { -0.5 } else { 1.0 }
         }).sum::<f32>()
     };
+    let mut impact = |c| cell_value(board,cache,c,&impact);
     let direct = impact(aim);
     (2..=12i32).map(|roll| {
         (6 - (roll - 7).abs()) as f32 * if roll >= tn { direct } else {
@@ -345,12 +368,13 @@ fn expected_later(board: &Board, ms: &[Mech], moves: &[Mobility], team: u8, laun
 }
 
 /// One launch worth considering: its order without the role, its worth as the primary and as a secondary target.
-#[derive(Clone, Copy)]
+use crate::arrow_payload::Price;
+#[derive(Clone, Debug, PartialEq)]
 struct Launchable {
     order: Order,
     kind: Munition,
-    primary: f32,
-    secondary: f32,
+    primary: Price,
+    secondary: Price,
     /// The hex may be the primary target beside the guns' ones (Core p.64).
     may_lead: bool,
     /// The hex lies in the forward arc.
@@ -359,11 +383,80 @@ struct Launchable {
     must_lead: bool,
 }
 
-/// What each ready launcher can do in posture `d`, `d` being in `ordinary`.
-fn launchables(board: &Board, ms: &[Mech], d: &Shot, ordinary: &[Shot]) -> Vec<Vec<Launchable>> {
-    let i = d.attacker_idx;
-    let a = &ms[i];
+// A torso twist, a different set of guns, or another spotter changes the legal
+// orders. It does not change which firing lines a shell landing at c can obscure.
+struct Position {
+    board: Board,
+    rules: crate::menu_memo::Rules,
+    plain: bool,
+    units: Vec<Mech>,
+    actor: usize,
+    aims: Vec<Coord>,
+    forecast: Option<crate::arrow_payload::Forecast>,
+    close: Vec<f32>,
+    late: Vec<f32>,
+    prices: std::collections::HashMap<(usize,i8,Coord,u8,i32),Price>,
+    menus: Vec<Menu>,
+}
+
+#[derive(PartialEq)]
+struct Declaration {
+    shot: Shot,
+    ordinary: Vec<Shot>,
+    hex: Vec<HexAttack>,
+    clubs: Vec<usize>,
+    spots: Vec<crate::target6::SpotOrder>,
+    arrow_spots: Vec<crate::target6::SpotOrder>,
+}
+struct Menu {
+    key: Declaration,
+    ways: Vec<Vec<Launchable>>,
+}
+
+// The two sides' launchers alternate during a rollout. The same positions recur
+// with different dice. Keep only a few full positions on this search thread.
+thread_local! {
+    static RECENT: std::cell::RefCell<std::collections::VecDeque<Box<Position>>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+fn launchables(board:&Board, ms:&[Mech], d:&Shot, ordinary:&[Shot]) -> Vec<Vec<Launchable>> {
+    let i=d.attacker_idx;
+    let rules=crate::menu_memo::rules();
+    let key=Declaration {shot:*d, ordinary:ordinary.to_vec(), hex:turns::hex_attacks(), clubs:turns::club_finders(),
+        spots:turns::spot_orders(), arrow_spots:turns::arrow_spots()};
+    let mut pos=RECENT.with(|cell| {
+        let mut recent=cell.borrow_mut();
+        let k=recent.iter().rposition(|p| p.actor==i && p.plain==crate::bldcalc6::plain()
+            && p.rules==rules && p.units==ms && crate::menu_memo::same_board(&p.board,board))?;
+        recent.remove(k)
+    }).unwrap_or_else(||Box::new(position(board,ms,i,rules)));
+    let out=if let Some(hit)=pos.menus.iter().find(|m| m.key==key) {
+        hit.ways.clone()
+    } else {
+        let ways=options(board,ms,&key,&mut pos);
+        if pos.menus.len()<24 {pos.menus.push(Menu{key,ways:ways.clone()});}
+        ways
+    };
+    #[cfg(feature="check_hits")]
+    {
+        let mut fresh=position(board,ms,i,rules);
+        let key=Declaration {shot:*d, ordinary:ordinary.to_vec(), hex:turns::hex_attacks(), clubs:turns::club_finders(),
+            spots:turns::spot_orders(), arrow_spots:turns::arrow_spots()};
+        assert_eq!(out,options(board,ms,&key,&mut fresh),"stale launcher choices");
+    }
+    RECENT.with(|cell| {
+        let mut recent=cell.borrow_mut();
+        if recent.len()==6 {recent.pop_front();}
+        recent.push_back(pos);
+    });
+    out
+}
+
+fn position(board:&Board,ms:&[Mech],i:usize,rules:crate::menu_memo::Rules) -> Position {
+    let a=&ms[i];
     let mut aims = grids(board, ms, a.team, true);
+    aims.extend(board.arrow_locks.iter().filter(|(side,_,_)| *side == a.team).map(|&(_,at,_)|at));
     // A TAG inside minimum range can be acquired from a legal launch grid.
     for dir in 0..6 {
         let pos = (0..7).fold(a.pos, |p, _| p.neighbor(dir));
@@ -371,36 +464,80 @@ fn launchables(board: &Board, ms: &[Mech], d: &Shot, ordinary: &[Shot]) -> Vec<V
             aims.push(pos);
         }
     }
+    let special = |kind| a.ammo[..a.num_ammo as usize].iter().any(|b| b.munition == kind && b.shots > 0 && !b.destroyed);
+    let forecast = (crate::arrow_payload::enabled() && (special(Munition::SmokeIv) || special(Munition::InfernoIv)))
+        .then(|| crate::arrow_payload::Forecast::new(board, ms, a.team, true, &mut aims));
+    if forecast.is_some() {
+        aims.sort_unstable_by_key(|p| (p.x,p.y));
+        aims.dedup();
+    }
+    Position {board:board.clone(), plain:crate::bldcalc6::plain(),rules, units:ms.to_vec(), actor:i, aims, forecast,
+        close:vec![f32::NAN;board.hexes.len()],late:vec![f32::NAN;board.hexes.len()],
+        prices:Default::default(),menus:Vec::new()}
+}
+
+fn options(board:&Board,ms:&[Mech],key:&Declaration,pos:&mut Position) -> Vec<Vec<Launchable>> {
+    let d=&key.shot;
+    let ordinary=&key.ordinary;
+    let i=d.attacker_idx;
+    let a=&ms[i];
+    let mines = board.switches.on(crate::equipment_switches::MINES)
+        && a.ammo[..a.num_ammo as usize].iter().any(|b| b.munition == Munition::ThunderIv && b.shots > 0);
+    let known = if mines { board.mines.visible(a.team) } else { Vec::new() };
+    let mut mine_aims = Vec::new();
+    if mines {
+        for enemy in ms.iter().filter(|m| m.alive && m.team != a.team && board.in_bounds(m.pos)) {
+            for dir in 0..6 {
+                let at = enemy.pos.neighbor(dir);
+                if board.in_bounds(at) && board.get(at).water == 0 && !mine_aims.contains(&at) { mine_aims.push(at); }
+            }
+        }
+    }
+    let Position {aims,forecast,close,late,prices,..}=pos;
+    let plan=spotter_plan::plan_with_hex(board,ms,ordinary,&key.hex,&key.spots);
+    if ms.iter().any(|m|m.team>1) {return vec![]}
+    let structures: Vec<_> = key.hex.iter().filter(|h| h.attacker == i && h.x6().kind != crate::bldfire6::AT_GROUND).collect();
     let moves: Vec<_> = ms.iter().map(|m| Mobility::of(board, m)).collect();
     let mut out = vec![];
     for mount in (0..a.num_weapons as usize).filter(|&w| arrow6::launcher(a.weapons[w].wtype) && a.weapon_ready(w)) {
         let launch = Launch::new(a, mount, d.posture());
         let mut found: Vec<Launchable> = vec![];
-        for kind in [Munition::Standard, Munition::Homing] {
+        for kind in [Munition::Standard, Munition::Homing, Munition::ThunderIv, Munition::SmokeIv, Munition::InfernoIv].into_iter().filter(|&k| arrow6::load(k) || mines && k == Munition::ThunderIv) {
+            let aims = if kind == Munition::ThunderIv { &mine_aims } else { &aims };
             let Some(bin) = (0..a.num_ammo as usize).filter(|&b| a.ammo[b].munition == kind && crate::fire6::bin_feeds(a, mount, b))
                 .min_by_key(|&b| a.ammo[b].shots) else { continue };
-            for &aim in aims.iter().filter(|&&p| a.pos.distance(p) >= 7 && launch.covers(p)) {
+            for &aim in aims.iter().filter(|&&p| board.in_bounds(p) && a.pos.distance(p) >= 7 && launch.covers(p)) {
                 let seen = crate::los::anonymous(board, a, aim, 0).has_los;
                 let spotters = std::iter::once(None).filter(|_| seen || kind == Munition::Homing)
-                    .chain((0..ms.len()).filter(|&s| !seen && kind == Munition::Standard && s != i && ms[s].team == a.team).map(Some));
+                    .chain((0..ms.len()).filter(|&s| !seen && kind != Munition::Homing && s != i && ms[s].team == a.team).map(Some));
                 for spotter in spotters {
                     let order = Order { shooter: i, mount, bin, aim, posture: d.posture(), spotter, second: false };
-                    let Ok(solved) = arrow6::State::solutions(board, ms, ordinary, &[order], true) else { continue };
+                    let Ok(solved) = arrow6::State::solve(board, ms, ordinary, &[order], &key.hex,&key.clubs,&plan) else { continue };
                     let f = solved[0].1;
-                    let worth = |tn: i32| match kind {
-                        Munition::Homing => homing_value(f, ms) * if f.distant() { 0.55 } else { 1.0 },
-                        _ if f.distant() => expected_later(board, ms, &moves, a.team, f.launch, aim, tn),
-                        _ => expected(board, ms, a.team, f.launch, aim, false, a.weapons[mount].wtype, tn),
-                    };
+                    let mut worth = |tn: i32| prices.entry((mount,d.posture(),aim,kind as u8,tn)).or_insert_with(|| {
+                        if matches!(kind,Munition::SmokeIv | Munition::InfernoIv) {
+                            return forecast.as_mut().unwrap().price(kind,launch,aim,tn)
+                        }
+                        Price::plain(match kind {
+                        Munition::ThunderIv => crate::mines6::placement_value(&known,ms,a,aim,6) * crate::combat::prob_2d6(tn) * if f.distant() { 0.55 } else { 1.0 },
+                        Munition::Homing => homing_value(f, ms).max(board.arrow_locks.iter()
+                            .filter(|(side,at,_)| *side == f.team && at.distance(aim) <= 8)
+                            .map(|&(_,at,value)| value as f32 / 100. - 7.5 * ms.iter().filter(|m|m.alive && m.team == f.team && m.pos == at).count() as f32)
+                            .fold(0., f32::max)) * if f.distant() { 0.55 } else { 1.0 },
+                        _ if f.distant() => expected_later_cached(board, ms, &moves, a.team, f.launch, aim, tn,late),
+                        _ => expected_cached(board, ms, a.team, f.launch, aim, false, a.weapons[mount].wtype, tn,close),
+                    })}).clone();
                     let primary = worth(f.tn);
-                    if primary <= 0.0 { continue; }
-                    let secondary = if kind == Munition::Homing || a.gunner() { primary } else { worth(f.tn + 1) };
+                    if primary.value <= 0.0 { continue; }
+                    let secondary = if kind == Munition::Homing || a.gunner() { primary.clone() } else { worth(f.tn + 1) };
                     let front = |p| crate::mek_turrets::front(a, d, p);
                     let guns = [(d.weapon_mask != 0).then_some(d.target_idx), d.secondary_target_idx];
-                    let guns_front = guns.into_iter().flatten().any(|t| front(ms[t].pos));
+                    let guns_front = guns.into_iter().flatten().any(|t| front(ms[t].pos)) || structures.iter().any(|h| front(h.hex));
+                    // Preserve the declared primary gun target. A forward launch cannot follow a rear-only volley.
+                    if !structures.is_empty() && front(aim) && !guns_front { continue; }
                     let must_lead = front(aim) && !guns_front && guns.iter().any(|t| t.is_some());
                     // The number of a homing missile does not change: it leads only where it must.
-                    let may_lead = must_lead || kind == Munition::Standard && (front(aim) || !guns_front);
+                    let may_lead = structures.is_empty() && (must_lead || kind != Munition::Homing && (front(aim) || !guns_front));
                     found.push(Launchable { order, kind, primary, secondary, may_lead, front: front(aim), must_lead });
                 }
             }
@@ -417,7 +554,7 @@ fn guns(board: &Board, ms: &[Mech], d: &Shot, ordinary: &[Shot], led: bool) -> O
     let plan = spotter_plan::plan_with_hex(board, ms, ordinary, &turns::hex_attacks(), &turns::spot_orders());
     let mut sum = 0.0;
     for w in (0..ms[i].num_weapons as usize).filter(|&w| (d.weapon_mask | d.secondary_weapon_mask) >> w & 1 != 0) {
-        let t = if d.weapon_mask >> w & 1 != 0 { d.target_idx } else { d.secondary_target_idx.unwrap_or(d.target_idx) };
+        let t = if d.weapon_mask >> w & 1 != 0 { d.target_idx } else { d.secondary_for(w).unwrap_or(d.target_idx) };
         let units = crate::fire6::firing(ms, i, w, d.bin[w]);
         let second = led || crate::stealth6::is_secondary(ms, d, t);
         match crate::combat::weapon_to_hit_planned(board, &units, i, t, w, d.posture(), second, &plan) {
@@ -433,32 +570,41 @@ fn guns(board: &Board, ms: &[Mech], d: &Shot, ordinary: &[Shot], led: bool) -> O
 /// Core pp.56, 64: the shooter names the primary target; every other one takes +1. A homing missile's number does not change.
 fn volley(board: &Board, ms: &[Mech], d: &Shot, ordinary: &[Shot], ways: &[Vec<Launchable>], own: &crate::heat_worth::Own) -> (Vec<Order>, f32) {
     let a = &ms[d.attacker_idx];
-    let fires = d.weapon_mask | d.secondary_weapon_mask != 0;
-    let heat = crate::heat6::end_heat(board, a, d);
+    let structures = turns::hex_attacks().into_iter().filter(|h| h.attacker == d.attacker_idx && h.x6().kind != crate::bldfire6::AT_GROUND).collect::<Vec<_>>();
+    let fires = d.weapon_mask | d.secondary_weapon_mask != 0 || !structures.is_empty();
+    let heat = crate::heat6::end_heat(board, a, d) + structures.iter().filter_map(|h| {
+        let spec = crate::bldfire6::shot_row(a,h.w_idx,h.x6())?;
+        Some(i32::from(spec.heat)*i32::from(crate::bldfire6::rate(a,h.w_idx,h.x6())))
+    }).sum::<i32>();
     let idle = own.after(crate::heat6::end_heat(board, a, &Shot::hold(d.attacker_idx)));
     let mut best = (vec![], guns(board, ms, d, ordinary, false).unwrap_or(0.0) - own.after(heat) + idle);
     // The primary target: the guns' own, or one of the hexes.
     let mut leads: Vec<(Option<Coord>, bool)> = vec![(fires.then_some(Coord::new(-1, -1)), false)];
-    let mut aims: Vec<(Coord, bool)> = ways.iter().filter_map(|w| w.iter().filter(|x| x.may_lead).max_by(|a, b| a.primary.total_cmp(&b.primary)))
+    let mut aims: Vec<(Coord, bool)> = ways.iter().filter_map(|w| w.iter().filter(|x| x.may_lead).max_by(|a, b| a.primary.value.total_cmp(&b.primary.value)))
         .map(|x| (x.order.aim, x.front)).collect();
     aims.dedup();
     leads.extend(aims.into_iter().map(|(p, front)| (Some(p), front)));
     for (lead, front) in leads {
         let led = lead.is_some_and(|p| p.x >= 0);
-        if lead.is_none() && ways.iter().flatten().any(|x| x.kind == Munition::Standard) { continue; }
+        if lead.is_none() && ways.iter().flatten().any(|x| x.kind != Munition::Homing) { continue; }
         let mut spent = [0u16; crate::mech::MAX_AMMO_BINS];
         let (mut orders, mut now) = (vec![], heat);
         let Some(mut worth) = guns(board, ms, d, ordinary, led) else { continue };
+        let mut prior = Vec::new();
         for way in ways {
-            let value = |x: &Launchable| if lead == Some(x.order.aim) && x.may_lead { x.primary } else { x.secondary };
+            let first = |x: &Launchable| lead == Some(x.order.aim) && x.may_lead;
+            let value = |x: &Launchable| if first(x) { x.primary.beside(&prior) } else { x.secondary.beside(&prior) };
             let left = |b: usize| a.ammo[b].shots.saturating_sub(spent[b]);
             // A hex in the forward arc comes before any target outside it.
             let open = |x: &Launchable| lead == Some(x.order.aim) || if led { front || !x.front } else { !x.must_lead };
-            let Some(x) = way.iter().filter(|x| left(x.order.bin) > 0 && open(x)).max_by(|p, q| value(p).total_cmp(&value(q))) else { continue };
+            let Some((x, gain)) = way.iter().filter(|x| left(x.order.bin) > 0 && open(x))
+                .map(|x|(x,value(x))).max_by(|p,q|p.1.total_cmp(&q.1)) else {continue};
             // The last rounds are kept for a better shot.
             let round = 0.4 + 4.0 / f32::from(left(x.order.bin) + 1);
-            if value(x) <= round + own.after(now + 10) - own.after(now) { continue; }
-            worth += value(x) - round;
+            if gain <= round + own.after(now + 10) - own.after(now) { continue; }
+            worth += gain - round;
+            let price = if first(x) {&x.primary} else {&x.secondary};
+            if let Some(effect)=price.exposure.as_deref() {prior.push(effect);}
             now += 10;
             spent[x.order.bin] += 1;
             orders.push(Order { second: !(lead == Some(x.order.aim) && x.may_lead), ..x.order });
@@ -475,8 +621,22 @@ fn launches_now(ms: &[Mech], i: usize) -> bool {
     let a = &ms[i];
     a.weapons[..a.num_weapons as usize].iter().any(|w| arrow6::launcher(w.wtype))
         && !turns::club_finders().contains(&i) && !turns::spot_orders().iter().any(|p| p.0 == i)
-        // `commit_extras` has weighed it: shots of the other guns at a structure stand without a missile.
-        && !turns::hex_attacks().iter().any(|h| h.attacker == i && h.x6().kind != crate::bldfire6::AT_GROUND)
+        && (crate::arrow_payload::enabled() || !turns::hex_attacks().iter().any(|h| h.attacker == i && h.x6().kind != crate::bldfire6::AT_GROUND))
+}
+
+/// Value of the guns and launches beside a separately priced building attack.
+/// The building menu has already charged for the heat of its own weapons.
+pub(crate) fn value(board: &Board, ms: &[Mech], d: &Shot) -> f32 {
+    let mut ordinary = turns::declared();
+    ordinary.push(*d);
+    let a = &ms[d.attacker_idx];
+    let own = crate::heat_worth::Own::of(board,a);
+    let ways = launchables(board,ms,d,&ordinary);
+    let base = volley(board,ms,d,&ordinary,&[],&own).1;
+    let joined = volley(board,ms,d,&ordinary,&ways,&own).1;
+    let idle = crate::heat6::end_heat(board,a,&Shot::hold(d.attacker_idx));
+    guns(board,ms,d,&ordinary,false).unwrap_or_default() + own.after(idle)
+        - own.after(crate::heat6::end_heat(board,a,d)) + joined - base
 }
 
 /// The launches beside the declaration `d`. Never consults the other seat's secret solution: the caller supplies only its own
@@ -513,7 +673,7 @@ pub(crate) fn join(board: &Board, ms: &[Mech], d: &mut Shot) {
             let (ordinary, mask) = value(&turned);
             let plan = spotter_plan::plan_with_hex(board, ms, &ordinary, &turns::hex_attacks(), &turns::spot_orders());
             let lost = (0..a.num_weapons as usize).filter(|&w| mask >> w & 1 != 0).filter(|&w| {
-                let t = if turned.weapon_mask >> w & 1 != 0 { turned.target_idx } else { turned.secondary_target_idx.unwrap_or(turned.target_idx) };
+                let t = if turned.weapon_mask >> w & 1 != 0 { turned.target_idx } else { turned.secondary_for(w).unwrap_or(turned.target_idx) };
                 crate::combat::weapon_to_hit_planned(board, &crate::fire6::firing(ms, i, w, turned.bin[w]), i, t, w, twist,
                     crate::stealth6::is_secondary(ms, &turned, t), &plan).is_none()
             }).fold(0u32, |m, w| m | 1 << w);
@@ -758,6 +918,126 @@ mod tests {
         a.add_weapon(gun, LOC_RT, false);
         a.add_ammo(gun, LOC_LT, 1);
         (Board::new_flat(20, 28), vec![a, target])
+    }
+
+    #[test]
+    fn inferno_packets_share_the_outside_cap_including_an_incoming_missile() {
+        use crate::arrow_payload::Forecast;
+        let (mut b, mut ms)=scene(WeaponType::ArrowIV);
+        let aim=ms[1].pos;
+        ms[1].add_weapon(WeaponType::PPC,LOC_RT,false).unwrap();
+        ms[1].heat=18;
+        ms[1].active_heat_sinks=10;
+        ms[1].outside_heat=5;
+        b.arrow_after=Some(0);
+        let launch=Launch::new(&ms[0],0,0);
+        let mut m=Forecast::new(&b,&ms,0,true,&mut vec![]);
+        let shot=m.price(Munition::InfernoIv,launch,aim,2);
+        assert!(shot.value>0.);
+        let paid=shot.exposure.as_deref().unwrap();
+        assert!(shot.beside(&[paid]).abs()<0.001,"do not buy the same ten heat twice");
+        assert_eq!(m.worth(Munition::SmokeIv,launch,aim,2),0.);
+        let flight=Flight {shooter:0,team:0,mine_controller:None,mount:0,kind:Munition::InfernoIv,aim,launch,tn:2};
+        b.incoming=vec![arrow6::Announcement::Launching(flight)];
+        let mut known=Forecast::new(&b,&ms,0,true,&mut vec![]);
+        assert!(known.worth(Munition::InfernoIv,launch,aim,2).abs()<0.001);
+        b.incoming=vec![arrow6::Announcement::Incoming{shooter:1,mount:0,kind:Munition::InfernoIv}];
+        let mut hidden=Forecast::new(&b,&ms,0,true,&mut vec![]);
+        assert_eq!(hidden.worth(Munition::InfernoIv,launch,aim,2),shot.value);
+    }
+
+    #[test]
+    fn smoke_iv_split_sight_along_the_north_edge_stays_on_the_board() {
+        let (b,mut ms) = scene(WeaponType::ArrowIV);
+        ms[0].pos = Coord::new(0,0);
+        ms[1].pos = Coord::new(12,0);
+        let mut aims = vec![];
+        let _forecast = crate::arrow_payload::Forecast::new(&b,&ms,0,true,&mut aims);
+        assert!(aims.len() > 2);
+        assert!(aims.into_iter().all(|at| b.in_bounds(at)));
+    }
+
+    #[test]
+    fn smoke_iv_saves_a_disarmed_lance_and_spares_our_clear_shot() {
+        let (b,mut ms) = scene(WeaponType::ArrowIV);
+        // A damaged pair, one side without guns. The only useful fire is across this lane.
+        for m in &mut ms { m.base_walk = 1; m.gunnery = 2; }
+        ms[0].ammo[0].munition = Munition::SmokeIv;
+        ms[0].ammo[0].shots = 5;
+        ms[1].facing = 3;
+        for _ in 0..3 { ms[1].add_weapon(WeaponType::PPC, LOC_RT, false); }
+        let aim = ms[1].pos;
+        let mut aims = vec![];
+        let mut forecast = crate::arrow_payload::Forecast::new(&b,&ms,0,true,&mut aims);
+        let launch = Launch::new(&ms[0],0,0);
+        let saved = forecast.worth(Munition::SmokeIv,launch,aim,5);
+        assert!(saved > 1.0, "incoming fire prevented {saved}");
+        let mut last = b.clone();
+        last.arrow_after = Some(0);
+        let mut final_turn = crate::arrow_payload::Forecast::new(&last, &ms, 0, true, &mut vec![]);
+        assert_eq!(final_turn.worth(Munition::SmokeIv, launch, aim, 5), 0.);
+        crate::arrow_payload::test_payloads(|| {
+            assert!(!arrows(&b,&ms,&Shot::hold(0)).is_empty());
+            assert!(arrows(&last, &ms, &Shot::hold(0)).is_empty());
+        });
+        ms[1].num_weapons = 0;
+        for _ in 0..3 { ms[0].add_weapon(WeaponType::PPC, LOC_RT, false); }
+        let mut forecast = crate::arrow_payload::Forecast::new(&b,&ms,0,true,&mut aims);
+        let lost = forecast.worth(Munition::SmokeIv,launch,aim,5);
+        assert!(lost < 0., "own fire prevented {lost}");
+        crate::arrow_payload::test_payloads(|| {
+            assert!(arrows(&b,&ms,&Shot::hold(0)).is_empty());
+        });
+    }
+
+    #[test]
+    fn inferno_iv_lands_once_and_does_not_clear_mines_or_deal_standard_damage() {
+        crate::arrow_payload::test_payloads(|| {
+            let (mut b, mut ms) = scene(WeaponType::ArrowIV);
+            ms[0].ammo[0].munition = Munition::InfernoIv;
+            ms[0].gunnery = 0;
+            let aim = ms[1].pos;
+            let order = Order { shooter:0, mount:0, bin:0, aim, posture:0, spotter:None, second:false };
+            let mut state = arrow6::State::default();
+            let mut rng = (1..100).map(crate::rng::Rng::new).find(|r| {let mut copy = *r; copy.roll_2d6() >= 4}).unwrap();
+            let before = ms[1].armor;
+            let events = state.ranged(&mut b,&mut ms,&[],&[order],&mut rng,&mut |_,_| None).unwrap();
+            assert!(events.is_empty() && !state.pending());
+            assert_eq!(ms[1].armor,before);
+            assert_eq!(ms[1].outside_heat,10);
+            assert_eq!(ms[0].weapon_heat_this_turn,10);
+            assert_eq!(b.hexes.iter().filter(|h| h.inferno_iv == 3).count(),7);
+        });
+    }
+
+    #[test]
+    fn homing_iv_accepts_a_public_lock_only_from_our_side() {
+        let (mut b, mut ms) = scene(WeaponType::ArrowIV);
+        ms[0].ammo[0].munition = Munition::Homing;
+        b.arrow_locks.push((1,ms[1].pos,1875));
+        assert!(arrows(&b,&ms,&Shot::hold(0)).is_empty());
+        b.arrow_locks[0].0 = 0;
+        assert_eq!(arrows(&b,&ms,&Shot::hold(0)).len(),1);
+        fire_smoke::end_turn(&mut b);
+        assert!(b.arrow_locks.is_empty());
+    }
+
+    #[test]
+    fn trimming_guns_keeps_a_primary_for_the_forward_cannon_shot() {
+        let (b, mut ms) = scene(WeaponType::SniperCannon);
+        ms[0].add_weapon(WeaponType::MediumLaser, LOC_LT, false);
+        ms[0].add_weapon(WeaponType::LargeLaser, crate::mech::LOC_RA, false);
+        let mut flank = ms[1];
+        (flank.id, flank.pos) = (2, Coord::new(9, 18));
+        ms.push(flank);
+        ms[1].hexes_moved = 10;
+        let mut d = Shot::hold(0);
+        (d.target_idx, d.weapon_mask) = (1, 2);
+        (d.secondary_target_idx, d.secondary_weapon_mask) = (Some(2), 4);
+        let hex = cannons(&b, &ms, &mut d);
+        assert_eq!(hex.len(), 1);
+        assert!(hex[0].secondary && hex[0].hex == ms[1].pos);
+        phase_history::roles(&b, &ms[0], &ms, &d, &hex).unwrap();
     }
 
     #[test]

@@ -3,6 +3,9 @@ pub mod thread_number;
 pub mod bot;
 pub mod charge;
 pub mod combat;
+pub mod c3net6;
+mod design_name;
+pub mod rows;
 pub mod hex;
 pub mod core_weather;
 pub mod multi_fire;
@@ -31,7 +34,10 @@ mod meks_on_checks;
 pub mod unit;
 pub mod unit_rules;
 pub mod unit_wire;
+pub mod blk;
+pub mod vehicles;
 pub mod other_targets;
+pub mod battle_armor;
 pub mod movement;
 pub mod mtf;
 pub mod queen_bot;
@@ -50,6 +56,13 @@ pub mod fire_smoke;
 mod floating_crits;
 pub mod equipment_rules;
 pub mod ground;
+
+/// Release safeguards shared by the simulator and the native turn planners.
+pub fn stability() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BOT_STABILITY").as_deref() == Ok("1"))
+}
+pub mod mines6;
 pub mod map_entry;
 pub mod alternating_turns;
 pub mod boosters;
@@ -86,6 +99,7 @@ pub mod artillery_plan;
 pub mod artillery_log;
 pub mod target6;
 pub mod arrow6;
+pub mod arrow_payload;
 pub mod armour6;
 pub mod bld6;
 pub mod bldbridge6;

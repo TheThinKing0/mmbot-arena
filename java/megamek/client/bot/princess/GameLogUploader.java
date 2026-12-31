@@ -17,6 +17,22 @@ public final class GameLogUploader {
     public static final String DEFAULT_UPLOAD_URL = "https://logs.nubattlevalue.com/api/gamelog";
     public static final String UPLOAD_URL_PROPERTY = "megamek.gamelog.uploadUrl";
     public static final long MAX_UPLOAD_BYTES = 512L * 1024L;
+    static final long MAX_EXPANDED_BYTES = 5L * 1024 * 1024;
+
+    static boolean tooLarge(Path file) throws IOException {
+        if (Files.size(file) > MAX_UPLOAD_BYTES) return true;
+        try (var zip = new java.util.zip.ZipFile(file.toFile())) {
+            long left = MAX_EXPANDED_BYTES;
+            var entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                long size = entries.nextElement().getSize();
+                if (size < 0 || size > left) return true;
+                left -= size;
+            }
+            return false;
+        }
+    }
+
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
 
     public record UploadResult(boolean ok, int statusCode, String sha256, String message) {}
@@ -68,7 +84,7 @@ public final class GameLogUploader {
             throw new IOException("Game log ZIP file does not exist.");
         }
         long size = Files.size(zipFile);
-        if (size <= 0L || size > MAX_UPLOAD_BYTES) {
+        if (size <= 0L || tooLarge(zipFile)) {
             throw new IOException("Game log ZIP exceeds the 512 KB upload limit (" + size + " bytes).");
         }
         byte[] payload = Files.readAllBytes(zipFile);

@@ -272,6 +272,7 @@ impl Shot {
 
     /// Expected damage of a hit, or its worth in points of damage.
     pub fn on_hit(&self, target: &Mech, indirect: bool, ecm: EcmFlags) -> f32 {
+        if self.munition.thunder() { return 0.; }
         let s = &self.spec;
         let each = f32::from(s.damage);
         if s.cluster_rack == 0 {
@@ -461,14 +462,14 @@ pub fn settle(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration) {
         if mixed && d.bin[w] == BIN_AUTO {
             let kinds = munitions(m, w);
             if kinds.len() > 1 {
-                let bins = kinds.into_iter().filter_map(|k| bin_of(m, w, k));
+                let bins = kinds.into_iter().filter(|&k| !k.thunder()).filter_map(|k| bin_of(m, w, k));
                 if let Some(b) = bins.into_iter().find(|&b| volley.free(m, w, b) > 0) {
                     d.bin[w] = b;
                 }
             }
         }
         let free = volley.free(m, w, d.bin[w]);
-        if free == 0 {
+        if free == 0 || mixed && munition(m, w, d.bin[w]).thunder() {
             withdrawn |= 1 << w;
             continue;
         }
@@ -594,6 +595,9 @@ pub fn check_with(m: &Mech, d: &WeaponDeclaration, hex: &[HexShot]) -> Result<()
         }
         if all.bin[w] != BIN_AUTO && !bin_feeds(m, w, all.bin[w] as usize) {
             return Err("the bin does not feed the weapon");
+        }
+        if (d.weapon_mask | d.secondary_weapon_mask) >> w & 1 != 0 && munition(m, w, all.bin[w]).thunder() {
+            return Err("Thunder targets only a hex");
         }
         let spent = u16::from(crate::ac6::shots(m, w, &all));
         if volley.free(m, w, all.bin[w]) < spent {

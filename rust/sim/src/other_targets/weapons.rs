@@ -193,7 +193,17 @@ fn fire_on_vehicle(u: &OtherUnit) -> f32 {
 
 /// What a flight of infernos is worth against the unit, in points or men. A squad loses a suit to every three missiles.
 pub fn infernos(u: &OtherUnit, rack: u8) -> f32 {
+    inferno_effect(u, rack, false)
+}
+
+/// MegaMek delivers five hits directly, without a cluster roll.
+pub fn inferno_iv(u: &OtherUnit) -> f32 {
+    inferno_effect(u, 5, true)
+}
+
+fn inferno_effect(u: &OtherUnit, rack: u8, fixed: bool) -> f32 {
     let hits = |worth: &dyn Fn(u8) -> f32| {
+        if fixed {return worth(rack)}
         WAYS.iter().enumerate().map(|(i, w)| w / 36. * worth(cluster_hits(rack, i as i32 + 2))).sum::<f32>()
     };
     match &u.body {

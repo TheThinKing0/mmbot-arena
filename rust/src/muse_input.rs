@@ -4,6 +4,14 @@ use super::*;
 use bot_sim::{los, mech::{Mech, MoveMode}};
 use bot_sim::mek_b_records::{OLD_BINS, OLD_WEAPONS};
 use std::sync::Arc;
+use bot_sim::combat::WeaponDeclaration;
+include!("muse11/layout11.rs");
+include!("muse11/field11.rs");
+pub(crate) use field11::read as decode11;
+include!("muse11/history11.rs");
+
+pub fn enabled11() -> bool { std::env::var("BOT_MUSE_LAYOUT").as_deref() == Ok("11") }
+pub const MAGIC11: u32 = 0x4d313103;
 
 pub const BASE: usize = 130;
 pub const UNIT: usize = BASE + 84;
@@ -67,7 +75,7 @@ fn unit(r: &Roster, s: &PublicState, i: usize, v: &mut Vec<f32>) {
     // Explosive ammunition by location, negative with CASE or CASE II.
     let mut boom = [0f32; 8];
     for a in &m.ammo[..m.num_ammo as usize] {
-        if !a.destroyed { boom[a.loc as usize] += f32::from(a.shots) * a.wtype.ammo_explosion_dmg_per_shot() as f32; }
+        if !a.destroyed && (a.loc as usize) < boom.len() { boom[a.loc as usize] += f32::from(a.shots) * a.wtype.ammo_explosion_dmg_per_shot() as f32; }
     }
     v.extend((0..8).map(|l| if m.has_case[l] || m.has_case_ii[l] { -boom[l] } else { boom[l] }));
     // Share of the damage at 7 hexes from weapons with three or fewer rounds left.
@@ -147,10 +155,17 @@ pub fn hexes(b: &bot_sim::hex::Board) -> Vec<u8> {
 // data9 groups the two sides contiguously. Preserve the simulator's indices for
 // all combat calculations and translate only the rows and links on the wire.
 pub fn encode(v: &PublicState, menu: &[(usize, MoveCandidate)]) -> Result<Vec<f32>, &'static str> {
-    if v.mechs.iter().any(|m| m.num_weapons as usize > OLD_WEAPONS || m.num_ammo as usize > OLD_BINS) {
+    let r = ROSTER.with(|x| x.borrow().clone()).ok_or("muse needs BOT_MUSE and a public roster")?;
+    encode_with(&r, v, menu, enabled11())
+}
+
+pub fn encode_with(r: &Roster, v: &PublicState, menu: &[(usize, MoveCandidate)], wide: bool) -> Result<Vec<f32>, &'static str> {
+    if wide && (v.mechs.len() > 16 || (0..2).any(|t| v.mechs.iter().filter(|m| m.team==t).count()>8)) {
+        return Err("layout 11 supports eight Meks per side");
+    }
+    if !wide && v.mechs.iter().any(|m| m.num_weapons as usize > OLD_WEAPONS || m.num_ammo as usize > OLD_BINS) {
         return Err("wide Mek requires a wider movement model input");
     }
-    let r = ROSTER.with(|x| x.borrow().clone()).ok_or("muse needs BOT_MUSE and a public roster")?;
     let mut order: Vec<_> = (0..v.mechs.len()).collect();
     order.sort_by_key(|&i| v.mechs[i].team);
     let mut index = vec![0; order.len()];
@@ -160,7 +175,7 @@ pub fn encode(v: &PublicState, menu: &[(usize, MoveCandidate)]) -> Result<Vec<f3
         unit(&r, v, i, &mut rows);
     }
     pairs(v, &order, &mut rows);
-    let foes: Vec<_> = order.into_iter().filter(|&j| v.mechs[j].team != v.team()).collect();
+    let foes: Vec<_> = order.iter().copied().filter(|&j| v.mechs[j].team != v.team()).collect();
     let mut q = v.mechs.clone();
     for (j, m) in menu {
         let b = |x: bool| f32::from(u8::from(x));
@@ -172,6 +187,7 @@ pub fn encode(v: &PublicState, menu: &[(usize, MoveCandidate)]) -> Result<Vec<f3
         let u = &mut q[*j];
         (u.pos, u.facing, u.move_mode, u.hexes_moved, u.moved_this_turn) = (m.dest, m.facing, m.mode, m.hexes_moved, true);
         u.prone = m.end_prone || was.prone && !m.attempt_stand;
+        if wide { u.x6_mut().stand = m.x6().stand; }
         for &t in &foes {
             if !q[t].alive { rows.extend([0.0; 12]); continue; }
             let los = bot_sim::los::combat_los(&v.board, &q[*j], &q[t]);
@@ -182,5 +198,26 @@ pub fn encode(v: &PublicState, menu: &[(usize, MoveCandidate)]) -> Result<Vec<f3
         }
         q[*j] = was;
     }
+    if wide { ordered11(v, menu, &order, &mut rows); }
     Ok(rows)
+}
+
+pub fn packet(v: &PublicState, loser: u8, k: usize, rows: &[f32]) -> Vec<u8> {
+    let n0 = v.mechs.iter().filter(|m| m.team == 0).count();
+    let header = [
+        if enabled11() { MAGIC11 } else { 0x4d390001 },
+        v.board.width as u32,
+        v.board.height as u32,
+        v.mechs.len() as u32,
+        n0 as u32,
+        v.team().into(),
+        loser.into(),
+        k as u32,
+        rows.len() as u32,
+    ];
+    let mut wire = Vec::with_capacity(36 + 4 * rows.len() + 19 * v.board.hexes.len());
+    wire.extend(header.into_iter().flat_map(u32::to_le_bytes));
+    wire.extend(rows.iter().copied().flat_map(f32::to_le_bytes));
+    wire.extend(hexes(&v.board));
+    wire
 }

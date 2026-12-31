@@ -435,6 +435,16 @@ public class PathEnumerator {
 
     // PrincessFixed: recalculateMovesForWorker with the fixes.
     private boolean recalculateMovesForWorkerFixed(final Entity mover, final boolean includeDeploymentStep) {
+        if (RideOrders.enabled() && mover instanceof megamek.common.battleArmor.BattleArmor
+                && (mover.getTransportId() != Entity.NONE || mover.getPosition() == null && mover.isDeployed())) {
+            getUnitPaths().remove(mover.getId());
+            getLongRangePaths().remove(mover.getId());
+            pendingLongRangePaths.remove(mover.getId());
+            getUnitMovableAreas().remove(mover.getId());
+            getUnitPotentialLocations().remove(mover.getId());
+            getLastKnownLocations().remove(mover.getId());
+            return true;
+        }
         try {
             // Record it's current position.
             getLastKnownLocations().put(
@@ -689,7 +699,7 @@ public class PathEnumerator {
             path.addStep(MoveStepType.START_JUMP);
         }
         if (includeDeploymentStep) {
-            path.addStep(MoveStepType.DEPLOY);
+            PrincessFixed.walkOn(owner, path);
         }
         return path;
     }

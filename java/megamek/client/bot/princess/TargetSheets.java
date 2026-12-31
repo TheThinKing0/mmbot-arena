@@ -40,6 +40,10 @@ final class TargetSheets {
         out.append('\n');
     }
     static void append(StringBuilder out, Entity e, boolean enemy) {
+        append(out, e, enemy, !enemy);
+    }
+
+    static void append(StringBuilder out, Entity e, boolean enemy, boolean ownLinks) {
         String kind = switch (e) {
             case VTOL v -> "vtol";
             case Tank t -> "ground";
@@ -55,9 +59,9 @@ final class TargetSheets {
               "kg", Math.round(e.getWeight() * 1000), "gun", crew.getGunnery(), "pilot", crew.getPiloting(),
               "x", pos.getX(), "y", pos.getY(), "face", e.getFacing(), "elev", e.getElevation(),
               "height", e.height(), "base", e.getOriginalWalkMP(), "mp", e.getWalkMP(), "jump", e.getJumpMP(),
-              "travel", e.moved.name(), "spent", e.mpUsed, "delta", e.delta_distance, "moved", e.isDone());
+              "travel", e.moved.name(), "spent", e.mpUsed, "delta", Math.max(0, e.delta_distance), "moved", e.isDone());
         if (e instanceof Tank t) {
-            if (t.isSupportVehicle() || t.isSuperHeavy() || t instanceof megamek.common.equipment.GunEmplacement) throw new IllegalArgumentException("extended vehicle");
+            if (t.isSupportVehicle() || t.isSuperHeavy() && !GroundVehicles.ground(t) || t instanceof megamek.common.equipment.GunEmplacement) throw new IllegalArgumentException("extended vehicle");
             if (!(t instanceof VTOL)) fields(out, "drive", t.getMovementMode().name());
             fields(out, "turrets", t.getTurretCount(), "loss", t.getMotiveDamage(), "penalty", t.getMotivePenalty(),
                   "minor", t.hasMinorMovementDamage(), "moderate", t.hasModerateMovementDamage(),
@@ -65,7 +69,10 @@ final class TargetSheets {
                   "hits", crew.getHits(), "stun", t.getStunnedTurns(), "driver", t.isDriverHit(),
                   "commander", t.isCommanderHit(), "casualties", Math.max(0, crew.getSize() - crew.getCurrentSize()),
                   "killed", crew.isDead(), "engine", t.isEngineHit(), "sensors", t.getSensorHits(), "hull", t.isHullDown());
-            if (t instanceof VTOL) fields(out, "air", t.isAirborneVTOLorWIGE());
+            if (t instanceof VTOL) {
+                fields(out, "air", t.isAirborneVTOLorWIGE());
+                if (GroundVehicles.enabled() && t.hasCrashedThisTurn()) fields(out, "crashed1", true);
+            }
         } else if (e instanceof BattleArmor ba) {
             if (ba.getImprovedMagneticPulseDisabledTroopers() > 0) throw new IllegalArgumentException("disabled suits");
             fields(out, "suits", ba.locations() - 1, "strength", ba.getShootingStrength(),
@@ -99,6 +106,8 @@ final class TargetSheets {
         for (var w : e.getWeaponList()) {
             out.append("W1\t").append(id).append('\t').append(e.getEquipmentNum(w));
             var bin = w.getLinkedAmmo();
+            // Integral ammunition is part of the design. A selectable feed is a seat's private choice.
+            if (!ownLinks && bin != null && bin.getLocation() != Entity.LOC_NONE) bin = null;
             int mask = 0;
             if (e instanceof BattleArmor ba) for (int i = 1; i < ba.locations(); i++) {
                 if ((w.getLocation() == 0 || w.getLocation() == i) && !w.isMissingForTrooper(i)) mask |= 1 << (i - 1);
@@ -110,7 +119,12 @@ final class TargetSheets {
         }
         for (var bin : e.getAmmo()) {
             out.append("B1\t").append(id).append('\t').append(e.getEquipmentNum(bin));
-            fields(out, "loc", place(e, bin), "design", hex(bin.getType().getInternalName()), "rounds", bin.getBaseShotsLeft());
+            if (GroundVehicles.enabled() && e instanceof Tank && bin.getLocation() == Entity.LOC_NONE) {
+                fields(out, "loc", Entity.LOC_NONE, "builtin", true);
+            } else {
+                fields(out, "loc", place(e, bin));
+            }
+            fields(out, "design", hex(bin.getType().getInternalName()), "rounds", bin.getBaseShotsLeft());
             state(out, bin);
         }
         if (e.getSwarmTargetId() != Entity.NONE) {

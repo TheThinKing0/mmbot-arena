@@ -225,6 +225,15 @@ echo "Installing into $install_dir ..."
 mkdir -p "$install_dir/bots" "$install_dir/lib" "$install_dir/licenses" "$install_dir/home"
 cp "$kit"/licenses/* "$install_dir/licenses/"
 [ -d "$install_dir/mmconf" ] || cp -R "$kit/Runtime/mmconf" "$install_dir/mmconf"
+# Recover missing startup files after an interrupted copy. Keep local settings and links intact.
+for asset in skins/defaultSkin.xml milestoneReleases.yml; do
+    config=$install_dir/mmconf/$asset
+    if [ ! -e "$config" ] && [ ! -L "$config" ] && [ ! -L "$install_dir/mmconf" ] &&
+       [ ! -L "$(dirname "$config")" ] && [ -f "$kit/Runtime/mmconf/$asset" ]; then
+        mkdir -p "$(dirname "$config")"
+        cp -n "$kit/Runtime/mmconf/$asset" "$config"
+    fi
+done
 if [ "$game_data" != "$install_dir/data" ]; then
     if [ -e "$install_dir/data" ] && [ "$replace_data" = 0 ]; then
         echo "Keeping the game data already in $install_dir/data."

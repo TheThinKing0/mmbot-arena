@@ -169,7 +169,7 @@ pub fn struck_cover(board: &Board, a: &crate::mech::Mech, t: &crate::mech::Mech)
     if board.has_bld() {
         let air = air_of(board, t);
         sight_x::<true>(board, a.pos, a.prone, t.pos, t.prone && air.is_none(), stands(a, t), a.id < t.id, &mut None, air,
-            (a.is_superheavy(), t.is_superheavy() && air.is_none()), &mut struck, None, None);
+            (a.is_superheavy(), t.is_superheavy() && air.is_none()), &mut struck, None, None, None);
     }
     struck
 }
@@ -198,7 +198,15 @@ pub fn pose_stand(board: &Board, at: Coord, elevation: i16) -> u8 {
     use crate::bld6::{ground_stand, BRIDGE, GROUND, INSIDE, ROOF};
     if !board.has_bld() { return GROUND; }
     let h = board.site(at);
-    if h.bld.class == 0 || h.bld.kind == BRIDGE { return if h.bld.class == 0 { GROUND } else { ground_stand(h) }; }
+    if h.bld.class == 0 { return GROUND; }
+    if h.bld.kind == BRIDGE {
+        if !crate::bldbridge6::enabled() { return ground_stand(h); }
+        return match elevation.cmp(&i16::from(h.bld.deck)) {
+            std::cmp::Ordering::Less => crate::bld6::UNDER,
+            std::cmp::Ordering::Equal => crate::bld6::DECK,
+            std::cmp::Ordering::Greater => GROUND,
+        };
+    }
     match elevation.cmp(&i16::from(h.bld.levels)) {
         std::cmp::Ordering::Less => INSIDE,
         std::cmp::Ordering::Equal => ROOF,
@@ -218,10 +226,25 @@ pub fn target_los_from(board: &Board, (attacker, stand): crate::bld6::Place, pro
         let there = pose_stand(board, target, pose.elevation);
         let air = air.filter(|_| there == crate::bld6::GROUND);
         return sight_x::<true>(board, attacker, prone, target, pose.height == 0, (stand, there), true, &mut None, air, (big, false),
-            &mut Cover::default(), None, Some((base, top)));
+            &mut Cover::default(), None, Some((base, top)), None);
     }
     sight_x::<false>(board, attacker, prone, target, pose.height == 0, GROUNDS, true, &mut None, air, (big, false), &mut Cover::default(),
-        None, Some((base, top)))
+        None, Some((base, top)), None)
+}
+
+/// Full sheets can have both endpoints above ground. Use the same building and water rules as target_los_from.
+pub fn flight_los(board: &Board, from: crate::unit::Pose, to: crate::unit::Pose) -> LosResult {
+    let (Some(a), Some(b)) = (from.hex, to.hex) else { return LosResult::default() };
+    if !board.in_bounds(a) || !board.in_bounds(b) { return LosResult::default() }
+    let bounds = |at, pose| {
+        let s = crate::other_targets::sight(i32::from(board.get(at).elevation), pose);
+        Some((i8::try_from(s.base).ok()?, i8::try_from(s.top + 1).ok()?))
+    };
+    let (Some(start), Some(end)) = (bounds(a, from), bounds(b, to)) else { return LosResult::default() };
+    let stands = (pose_stand(board, a, from.elevation), pose_stand(board, b, to.elevation));
+    let air = (to.elevation > 0 && stands.1 == GROUND).then_some(end.0);
+    sight_x::<true>(board, a, from.height == 0, b, to.height == 0, stands, true, &mut None,
+        air, (false, false), &mut Cover::default(), None, Some(end), Some(start))
 }
 
 /// A hex between the two, on either side of a divided line, has no water of Depth 1.
@@ -401,9 +424,9 @@ fn sight(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_pro
 fn sight_at(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_prone:bool,
             stands:(u8,u8),prefer_left:bool,last_split:&mut Option<Coord>,air:Option<i8>,big:(bool,bool),anonymous:Option<bool>)->LosResult{
     if board.has_bld() {
-        return sight_x::<true>(board,attacker,attacker_prone,target,target_prone,stands,prefer_left,last_split,air,big,&mut Cover::default(),anonymous,None);
+        return sight_x::<true>(board,attacker,attacker_prone,target,target_prone,stands,prefer_left,last_split,air,big,&mut Cover::default(),anonymous,None, None);
     }
-    sight_x::<false>(board,attacker,attacker_prone,target,target_prone,GROUNDS,prefer_left,last_split,air,big,&mut Cover::default(),anonymous,None)
+    sight_x::<false>(board,attacker,attacker_prone,target,target_prone,GROUNDS,prefer_left,last_split,air,big,&mut Cover::default(),anonymous,None, None)
 }
 
 #[inline(always)]
@@ -421,7 +444,7 @@ fn site_on<const BUILT: bool>(board: &Board, c: Coord) -> Site {
 /// `anonymous`: the left side of a line to an uncontrolled hex, or not (Core p.56).
 #[allow(clippy::too_many_arguments)]
 fn sight_x<const BUILT: bool>(board:&Board,attacker:Coord,attacker_prone:bool,target:Coord,target_prone:bool,
-         stands:(u8,u8),prefer_left:bool,last_split:&mut Option<Coord>,air:Option<i8>,(a_big,t_big):(bool,bool),struck:&mut Cover,anonymous:Option<bool>,endpoint:Option<(i8,i8)>)->LosResult{
+         stands:(u8,u8),prefer_left:bool,last_split:&mut Option<Coord>,air:Option<i8>,(a_big,t_big):(bool,bool),struck:&mut Cover,anonymous:Option<bool>,endpoint:Option<(i8,i8)>,origin:Option<(i8,i8)>)->LosResult{
     // A unit in the air is neither on a roof nor inside.
     let stands = if BUILT && air.is_some() { (stands.0, GROUND) } else { stands };
     if BUILT && bldsight6::floor_between(board, (attacker, stands.0), (target, stands.1)) {
@@ -436,15 +459,16 @@ fn sight_x<const BUILT: bool>(board:&Board,attacker:Coord,attacker_prone:bool,ta
 
     let a_hex = site::<BUILT>(board, attacker);
     let t_hex = site::<BUILT>(board, target);
-    let a_floor = if BUILT { crate::bld6::hex_floor(a_hex, stands.0) } else { a_hex.floor_elevation() };
+    let a_floor = if let Some(start) = origin { start.0 } else if BUILT { crate::bld6::hex_floor(a_hex, stands.0) } else { a_hex.floor_elevation() };
     let t_floor = endpoint.map_or_else(|| air.unwrap_or(if BUILT { crate::bld6::hex_floor(t_hex, stands.1) } else { t_hex.floor_elevation() }), |end| end.0);
     let a_height: i8 = 2 + i8::from(a_big) - i8::from(attacker_prone);
     let t_height: i8 = 2 + i8::from(t_big) - i8::from(target_prone);
     // The end that is a structure reaches as high as its highest level.
-    let a_top = if BUILT && stands.0 == STRUCTURE { bldsight6::top(a_hex) } else { a_floor + a_height };
+    let a_top = if let Some(start) = origin { start.1 } else if BUILT && stands.0 == STRUCTURE { bldsight6::top(a_hex) } else { a_floor + a_height };
     let t_top = if let Some(end) = endpoint { end.1 } else if BUILT && stands.1 == STRUCTURE { bldsight6::top(t_hex) } else { t_floor + t_height };
 
     let (a_water, t_depth) = if BUILT { (bldsight6::depth(a_hex, stands.0), bldsight6::depth(t_hex, stands.1)) } else { (a_hex.water, t_hex.water) };
+    let a_water = if origin.is_some_and(|start| start.0 >= a_hex.elevation) { 0 } else { a_water };
     let a_submerged = a_water >= a_height as u8;
     let t_water = if air.is_some() || endpoint.is_some_and(|end| end.0 >= t_hex.elevation) { 0 } else { t_depth };
     let t_submerged = t_water >= t_height as u8;

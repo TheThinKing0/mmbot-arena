@@ -15,9 +15,6 @@ pub(super) fn movement_sheets(
     if raw.is_empty() {
         return Ok(None);
     }
-    if !contacts.is_empty() {
-        return Err("mixed contact formats".into());
-    }
     let state = wire::read(raw, &ids.iter().map(|&id| EntityId(id)).collect::<Vec<_>>())?;
     for u in &state.others {
         if !u.pose.hex.is_some_and(|p| board.in_bounds(p)) {
@@ -95,6 +92,10 @@ pub(super) fn position(
         // The torso may turn to one side. The legs' facing decides only what can shoot back at the rear.
         let twists: &[i8] = if m.end_prone || actor.is_quad() { &[0] } else { actor.physical_twists() };
         let ground = rules::weapons::ground(&s.b, at, u.pose.elevation, u);
+        let from = Pose { hex: Some(m.dest), height: u8::from(!m.end_prone) + u8::from(actor.is_superheavy()),
+            elevation: i16::from(bot_sim::bld6::floor_at(&s.b,m.dest,m.x6().stand)) - i16::from(s.b.get(m.dest).elevation),
+            facing: m.facing };
+        let pair = bot_sim::c3net6::mixed::pair(&s.b, &s.units, Some(state), EntityId(s.ids[k]), from, u.pose);
         let fire = twists.iter().map(|&twist| {
             let mut fire = 0;
             for (i, w) in actor.weapons[..actor.num_weapons as usize].iter().enumerate() {
@@ -104,7 +105,7 @@ pub(super) fn position(
                 {
                     continue;
                 }
-                let Some(penalty) = w.wtype.range_modifier(d) else { continue };
+                let Some(penalty) = bot_sim::c3net6::range(w.wtype, d, false, false, pair) else { continue };
                 let spec = w.wtype.spec();
                 let tn = (i32::from(actor.gunnery)
                     + m.attacker_fire_mod()
@@ -130,7 +131,7 @@ pub(super) fn position(
                     .any(|c| c.blocks && c.position == Some(at))
         };
         if let Some(order) =
-            rules::forecast::choose(&s.b, u, guns, (m.dest, m.x6().stand), m.end_prone, m.tmm(), occupied)
+            rules::forecast::choose_in(&s.b, &s.units, u, guns, (m.dest, m.x6().stand), m.end_prone, m.tmm(), occupied)
         {
             let incoming = order.pose.hex.unwrap_or(at);
             let angle = bot_sim::los::hit_arc(m.dest, m.facing, incoming);
@@ -155,7 +156,33 @@ pub(super) fn position(
         best =
             best.max(if fire == 0 { -7 * d - 10 * i32::from(turn.min(6 - turn)) } else { fire - d });
     }
-    value + best.max(-2000) - i32::from(m.heat) * 3 + 8 * m.tmm()
+    // Only the unsheeted contacts precede the generated blockers. Keep their
+    // public firing envelope in the estimate alongside the detailed batteries.
+    for c in s.contacts.iter().take(s.contacts.len().saturating_sub(state.others.len())).filter(|c| c.enemy) {
+        let Some(at) = c.position else { continue };
+        let d = m.dest.distance(at);
+        let los = bot_sim::los::compute_los(&s.b, m.dest, m.end_prone, at, false);
+        let diff = m.facing.abs_diff(m.dest.direction_to(at));
+        let arc = i32::from(diff.min(6 - diff));
+        let mut outgoing = 0;
+        if los.has_los {
+            for (i, gun) in actor.weapons[..actor.num_weapons as usize].iter().enumerate() {
+                if !actor.weapon_ready(i) { continue; }
+                if let Some(range) = gun.wtype.range_modifier(d) {
+                    let damage = gun.wtype.expected_damage_on_hit_with_mod(d, 0);
+                    outgoing += (damage * (9 - range - los.modifier - 2 * arc).max(0) as f32).round() as i32;
+                }
+            }
+            for &[damage, short, medium, long] in &c.guns {
+                if d <= long {
+                    let range = if d <= short { 0 } else if d <= medium { 2 } else { 4 };
+                    value = value.saturating_sub(damage * (8 - range - m.tmm() - los.modifier).max(0));
+                }
+            }
+        }
+        best = best.max(outgoing - 3 * d - 10 * arc);
+    }
+    value.saturating_add(best.max(-2000)).saturating_sub(i32::from(m.heat) * 3) + 8 * m.tmm()
 }
 
 /// Without enemy Meks the ordinary Mek search has no round. Use the same mixed
@@ -185,7 +212,7 @@ pub(super) fn simulated_choice(
                 let orders = rules::round::declare(&board, &mechs);
                 // Own fire is sampled against the moved sheets before their declarations resolve.
                 // Both sides still get the shots committed at the start of the phase.
-                let dealt = rules::round::return_volley(&board, &mut mechs[k], &orders, &mut rng);
+                let dealt = rules::round::return_volley_in(&board, &mut mechs, k, &orders, &mut rng);
                 score += (dealt * 2.).round() as i32;
                 let incoming = orders.fire(&board, &mut mechs, &mut rng);
                 bot_sim::combat::end_attack_phase(&mut mechs);
@@ -347,7 +374,7 @@ pub(super) fn attack(raw: &str) -> R<String> {
 
 fn actor_attack(raw: &str) -> R<(f64, String)> {
     let (head, rest) = raw.split_once('\n').ok_or("missing target menu")?;
-    let ["TARGETS", "1", actor, phase, budget, prone] = head.split('\t').collect::<Vec<_>>()[..]
+    let ["TARGETS", version @ ("1" | "2"), actor, phase, budget, prone] = head.split('\t').collect::<Vec<_>>()[..]
     else {
         return Err("target header".into());
     };
@@ -361,9 +388,11 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
     let prone = flag(prone)?;
     let single = physical || (prone && !rest.contains("\nPRICE1\t"));
     let mut meks = HashMap::new();
+    let mut rough = HashMap::new();
     let mut price: Option<(u16, usize, u16)> = None;
     let mut sheets = String::new();
     let mut rows = vec![];
+    let mut clear = false;
     let mut end = false;
     for line in rest.lines() {
         if end {
@@ -382,11 +411,21 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
             {
                 return Err("firing costs out of order".into());
             }
+        } else if let Some(m) = line.strip_prefix("R1\t") {
+            let (id, enemy) = m.split_once('\t').ok_or("rough id")?;
+            if !sheets.is_empty() || rough.insert(EntityId(number(id)?), flag(enemy)?).is_some() {
+                return Err("duplicate rough unit".into());
+            }
         } else if let Some(m) = line.strip_prefix("M1\t") {
             let (id, enemy) = m.split_once('\t').ok_or("Mek id")?;
             if !sheets.is_empty() || meks.insert(EntityId(number(id)?), flag(enemy)?).is_some() {
                 return Err("duplicate Mek".into());
             }
+        } else if let Some(id) = line.strip_prefix("J1\t") {
+            if clear || !rows.is_empty() || version != "2" || physical || number::<i32>(id)? != actor {
+                return Err("invalid turret action".into());
+            }
+            clear = true;
         } else if let Some(row) = line.strip_prefix("O1\t") {
             rows.push(row);
         } else if rows.is_empty() {
@@ -396,10 +435,12 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
             return Err("target row order".into());
         }
     }
-    if !end || meks.get(&EntityId(actor)) != Some(&false) {
+    let state = wire::read(&sheets, &meks.keys().chain(rough.keys()).copied().collect::<Vec<_>>())?;
+    let vehicle = !physical && state.others.iter().any(|u| u.id == EntityId(actor)
+        && u.team == 0 && u.alive && !u.doomed && u.body.vehicle().is_some());
+    if !end || (version == "2") != vehicle || !vehicle && meks.get(&EntityId(actor)) != Some(&false) {
         return Err("missing actor or END".into());
     }
-    let state = wire::read(&sheets, &meks.keys().copied().collect::<Vec<_>>())?;
     let (cool, pilot, fall) = price.unwrap_or((budget, 5, 5));
     // By target and by torso facing: one volley has one of each. The untwisted torso comes first and wins a tie.
     let mut plans = BTreeMap::<(i32, i32), Vec<Offer>>::new();
@@ -414,7 +455,8 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
         let [id, damage, tn, heat, key, side, dist, bin, rounds, spend] = fields[..] else {
             return Err("target offer".into());
         };
-        if special < -2 || !(-2..=3).contains(&twist) || physical && twist != 0 {
+        let reversed = twist == 4 && super::mixed_flip_enabled();
+        if special < -2 || !((-2..=3).contains(&twist) || reversed) || physical && twist != 0 {
             return Err("target twist".into());
         }
         let id = EntityId(number(id)?);
@@ -426,7 +468,7 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
         let rounds: u32 = number(rounds)?;
         let spend: u32 = number(spend)?;
         if !(2..=12).contains(&tn)
-            || !(1..=4).contains(&side)
+            || !(1..=4).contains(&side) && !(side == 0 && rough.get(&id) == Some(&true))
             || dist < 0
             || spend > rounds
             || bin < -1
@@ -436,14 +478,14 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
             || !key[1..].bytes().all(|b| b.is_ascii_digit())
             || !matches!(
                 (physical, key.as_bytes()[0]),
-                (false, b'W' | b'L' | b'R' | b'S') | (true, b'P' | b'B' | b'K')
+                (false, b'W' | b'L' | b'R' | b'S') | (true, b'P' | b'B' | b'K' | b'C' | b'U')
             )
         {
             return Err("invalid target offer".into());
         }
         let p = f64::from(WAYS[tn - 2..].iter().sum::<u32>()) / 36.;
         let brush = key.starts_with('B');
-        let gain = if meks.get(&id) == Some(&true) && !brush {
+        let gain = if (meks.get(&id) == Some(&true) || rough.get(&id) == Some(&true)) && !brush {
             points
         } else {
             let unit = state
@@ -515,6 +557,17 @@ fn actor_attack(raw: &str) -> R<(f64, String)> {
         }
     }
     let mut best = (0., vec![]);
+    if clear {
+        let v = state.others.iter().find(|u| u.id == EntityId(actor))
+            .and_then(|u| u.body.vehicle()).ok_or("no turret actor")?;
+        if !bot_sim::vehicles::rules::can_fire(v)
+            || ![&v.turret, &v.turret2].into_iter().flatten().any(|t| t.jammed) {
+            return Err("no jammed turret".into());
+        }
+        // Apply the same prior as ground_playout::rank(Action::Clear).
+        // Repair and firing are mutually exclusive.
+        best = (3.5, vec!["J1".to_owned()]);
+    }
     for (&(id, _), options) in &mut plans {
         let capacity = state
             .others
@@ -759,4 +812,18 @@ fn attached_squad_is_only_a_brush_target_for_its_host() {
     assert_eq!(pick(1, "PHYS", link, &both), "PICK\t1\t2");
     let bad = valid.replace("W5", "P1");
     assert_eq!(pick(2, "FIRE", link, &format!("{bad}{valid}")), "PICK\t2\t1");
+}
+
+#[test]
+fn detailed_and_rough_targets_share_a_large_menu() {
+    let mut s = "TARGETS\t1\t400\tFIRE\t10\t0\nM1\t400\t0\nR1\t700\t1\nUNITS\t1\n".to_string();
+    for i in 0..300 {
+        s.push_str(&format!("U1\t{i}\tinfantry\towner=4\tteam=1\tdesign=61\tkg=1000\tgun=4\tpilot=5\tx=0\ty=1\tface=0\telev=0\theight=0\tbase=1\tmp=1\tjump=0\ttravel=MOVE_NONE\tspent=0\tdelta=0\tmoved=0\tinitial=28\tmen=20\tstrength=20\tarmor=61\tnum=1\tden=1\tmech=0\tdug=0\tcover=0\tweapons=0\tbins=0\n"));
+    }
+    s.push_str("O1\t299\t700\t6\t1\tW3\t1\t3\t-1\t0\t0\nO1\t700\t100\t6\t1\tW3\t1\t3\t-1\t0\t0\nEND\n");
+    assert_eq!(attack(&s).unwrap(), "PICK\t400\t0");
+    assert_eq!(attack(&s.replace("\t100\t6", "\t9000\t6")).unwrap(), "PICK\t400\t1");
+    // A top or bottom aspect on a rough target needs no fictional armor table.
+    assert_eq!(attack(&s.replace("\t100\t6", "\t9000\t6").replace("W3\t1", "W3\t0")).unwrap(), "PICK\t400\t1");
+    assert!(attack(&s.replace("R1\t700", "R1\t299")).is_err());
 }

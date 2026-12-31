@@ -29,6 +29,7 @@ pub fn read(
         for h in board.hexes.iter_mut() {
             h.wind = true;
             h.smoke = 0;
+            h.smoke_iv = 0;
             h.haze = 0;
         }
     }

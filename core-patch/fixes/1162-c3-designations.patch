@@ -1,0 +1,409 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1742,7 +1742,7 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target in dead zone");
+         }
+ 
+-        boolean coreC3 = attackingEntity instanceof Mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        boolean coreC3 = attackingEntity instanceof Mek && Boolean.getBoolean("queen.c3") && Game.rulesManager.getRulesC3().c3AllowedWithECM()
+               && (attackingEntity.hasC3() || attackingEntity.hasC3i());
+         var eyes = coreC3 ? ComputeC3Spotter.coreEyes(game, (Mek) attackingEntity, target, isIndirect, allECMInfo) : null;
+         Entity c3spotter = coreC3 ? eyes.clear()
+--- a/megamek/src/megamek/common/compute/ComputeC3Spotter.java
++++ b/megamek/src/megamek/common/compute/ComputeC3Spotter.java
+@@ -206,7 +206,7 @@
+      * @return False if the attacker cannot make use of C3 at this time
+      */
+     private static boolean cut(Entity unit) {
+-        return unit instanceof Mek mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        return unit instanceof Mek mek && Boolean.getBoolean("queen.c3") && Game.rulesManager.getRulesC3().c3AllowedWithECM()
+               ? mek.c3StealthCut() : unit.isStealthActive();
+     }
+ 
+@@ -332,64 +332,74 @@
+     static CoreEyes coreEyes(Game game, Mek shooter, Targetable target, boolean indirect,
+           @Nullable List<ECMInfo> supplied) {
+         CoreEyes none = new CoreEyes(shooter, shooter);
+-        if (indirect || !attackerCanUseC3(shooter, game) || !connected(game, shooter)) {
+-            return none;
+-        }
++        if (indirect || !game.isOnGroundMap(shooter)) return none;
+         List<ECMInfo> fields = supplied == null ? ComputeECM.computeAllEntitiesECMInfo(game.getEntitiesVector()) : supplied;
+-        boolean jammed = degraded(game, shooter, fields);
++        Link from = link(game, shooter, fields);
++        if (from == null) return none;
+         int clear = Compute.effectiveDistance(game, shooter, target, false);
+         int degraded = clear;
+         Entity near = shooter;
+         Entity under = shooter;
+-        for (SpotterInfo info : collectSpotters(game, shooter, target)) {
+-            if (!(info.spotter() instanceof Mek eye) || !connected(game, eye)
+-                  || LosEffects.calculateLOS(game, eye, target).isBlocked()) {
+-                continue;
+-            }
+-            if (jammed || degraded(game, eye, fields)) {
+-                if (info.rangeToTarget() < degraded) {
+-                    degraded = info.rangeToTarget();
++        for (Entity member : game.getEntitiesVector()) {
++            if (!(member instanceof Mek eye) || eye == shooter || eye.isHidden() || shooter.isEnemyOf(eye)
++                  || !game.onTheSameBoard(shooter, eye)) continue;
++            Link to = link(game, eye, fields);
++            if (to == null || !from.network().equals(to.network()) || from.wet() != to.wet()
++                  || !LosEffects.calculateLOS(game, eye, target).canSee()) continue;
++            int d = Compute.effectiveDistance(game, eye, target, false);
++            if (from.jammed() || to.jammed()) {
++                if (d < degraded) {
++                    degraded = d;
+                     under = eye;
+                 }
+-            } else if (info.rangeToTarget() < clear) {
+-                clear = info.rangeToTarget();
++            } else if (d < clear) {
++                clear = d;
+                 near = eye;
+             }
+         }
+         return new CoreEyes(near, under);
+     }
+ 
+-    private static boolean connected(Game game, Mek node) {
+-        if (node.hasC3i()) {
+-            return true;
+-        }
++    private record Link(String network, boolean wet, boolean jammed) {}
++
++    private static Link link(Game game, Mek node, List<ECMInfo> fields) {
++        boolean wet = false;
++        boolean jammed = false;
++        int port = 0;
+         for (int depth = 0; depth <= 2; depth++) {
++            if (!node.isDeployed() || node.isOffBoard() || node.isTransported() || node.isHidden()
++                  || node.isDestroyed() || node.isShutDown() || node.c3StealthCut()
++                  || !game.hasBoardLocationOf(node)) return null;
++            var chip = node.designatedComputer(port);
++            if (chip == null || chip.isInoperable() || chip.isModeTurnedOff()) return null;
++            int kind = Mek.coreComputerKind(chip);
++            boolean master = kind == 2 || kind == 5;
++            if (depth > 0 && !master) return null;
++            boolean submerged = node.getLocationStatus(chip.getLocation())
++                  == megamek.common.interfaces.ILocationExposureStatus.WET;
++            if (depth == 0) wet = submerged;
++            if (wet != submerged) return null;
++            if (depth <= 1) jammed |= jammedAt(node, fields, kind == 4 || kind == 5);
++            if (kind == 3) return node.getC3NetId() == null ? null : new Link("i:" + node.getC3NetId(), wet, jammed);
++            if (port != 0) {
++                var bridge = node.designatedComputer(0);
++                if (bridge == null || bridge.isInoperable() || bridge.isModeTurnedOff()
++                      || wet != (node.getLocationStatus(bridge.getLocation())
++                            == megamek.common.interfaces.ILocationExposureStatus.WET)) return null;
++            }
+             int id = node.designatedC3Master();
+-            if (id == Entity.NONE || id == node.getId()) {
+-                return node.hasC3M() || node.hasC3MM();
+-            }
+-            if (!(game.getEntity(id) instanceof Mek parent) || !parent.isDeployed() || parent.isOffBoard()
+-                  || parent.isDestroyed() || parent.isShutDown() || parent.c3StealthCut()
+-                  || EquipmentActivation.isC3SwitchedOff(parent) || !(parent.hasC3M() || parent.hasC3MM())) {
+-                return false;
+-            }
++            if (id == Entity.NONE) return master ? new Link("m:" + node.getId(), wet, jammed) : null;
++            if (!(game.getEntity(id) instanceof Mek parent) || node.isEnemyOf(parent)
++                  || !game.onTheSameBoard(node, parent)) return null;
++            port = node.designatedC3Port();
+             node = parent;
+         }
+-        return false;
+-    }
+-
+-    private static boolean degraded(Game game, Mek node, List<ECMInfo> fields) {
+-        if (jammedAt(node, fields)) {
+-            return true;
+-        }
+-        int id = node.designatedC3Master();
+-        return !node.hasC3i() && id != Entity.NONE && id != node.getId()
+-              && game.getEntity(id) instanceof Mek parent && jammedAt(parent, fields);
+-    }
+-
+-    static boolean jammedAt(Mek node, List<ECMInfo> fields) {
++        return null;
++    }
++
++    static boolean jammedAt(Mek node, List<ECMInfo> fields, boolean boosted) {
+         ECMInfo field = ComputeECM.getECMEffects(node, node.getPosition(), node.getPosition(), true, fields);
+-        return field != null && (field.isAngelECM() || (!node.hasBoostedC3() && field.isECM()));
++        return field != null && (field.isAngelECM() || (!boosted && field.isECM()));
+     }
+ 
+     static boolean preferClear(int actual, int clear, int degraded) {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -8032,11 +8032,11 @@
+ 
+         // Active Mek Stealth prevents entity from participating in C3.
+         // Turn off the stealth, and your back in the network.
+-        if (this instanceof Mek mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        if (this instanceof Mek mek && Boolean.getBoolean("queen.c3") && Game.rulesManager.getRulesC3().c3AllowedWithECM()
+               ? mek.c3StealthCut() : (this instanceof Mek || this instanceof Tank) && isStealthActive()) {
+             return false;
+         }
+-        if (e instanceof Mek mek && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        if (e instanceof Mek mek && Boolean.getBoolean("queen.c3") && Game.rulesManager.getRulesC3().c3AllowedWithECM()
+               ? mek.c3StealthCut() : (e instanceof Mek || e instanceof Tank) && e.isStealthActive()) {
+             return false;
+         }
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -1224,7 +1224,10 @@
+         for (int loc = 0; loc < locations(); ++loc) {
+             setArmorDamagedThisTurn(loc, false);
+         }
+-        captureC3Stealth();
++        if (Boolean.getBoolean("queen.c3") && Game.rulesManager.getRulesC3().c3AllowedWithECM()) {
++            captureC3Stealth();
++            designateCoreC3();
++        }
+     } // End public void newRound()
+ 
+     // Core pp.199, 209. Keep the answer even if damage or a Blue Shield
+@@ -1245,7 +1248,78 @@
+     // Unlike getC3MasterId(), this is a read of the designation, even while
+     // a controller is shut down. A snapshot must not mutate the link.
+     public int designatedC3Master() {
+-        return c3Master;
++        return coreC3Assigned ? coreC3Parent : originalController();
++    }
++
++    // Core pp.198-199. The lobby pools the slave slots. Freeze each group
++    // before play so neither damage nor roster order changes its controller.
++    private boolean coreC3Assigned;
++    private int coreC3Parent;
++    private int coreC3Port;
++    private int[] coreC3Mounts;
++
++    private int originalController() {
++        int id = c3Master == NONE ? getC3MasterLostId() : c3Master;
++        return id == getId() ? NONE : id;
++    }
++
++    public static int coreComputerKind(Mounted<?> chip) {
++        if (chip instanceof WeaponMounted w) {
++            if (w.getType().hasFlag(WeaponType.F_C3MBS)) return 5;
++            if (w.getType().hasFlag(WeaponType.F_C3M)) return 2;
++        } else if (chip instanceof MiscMounted m) {
++            if (m.getType().hasFlag(MiscType.F_C3I)) return 3;
++            if (m.getType().hasFlag(MiscType.F_C3SBS)) return 4;
++            if (m.getType().hasFlag(MiscType.F_C3S)) return 1;
++        }
++        return 0;
++    }
++
++    private int[] initialChips() {
++        var indices = new java.util.ArrayList<Integer>();
++        boolean master = getEquipment().stream().anyMatch(c -> (coreComputerKind(c) == 2
++              || coreComputerKind(c) == 5) && !c.isModeTurnedOff());
++        boolean slave = getEquipment().stream().anyMatch(c -> coreComputerKind(c) == 1 || coreComputerKind(c) == 4);
++        for (var c : getEquipment()) {
++            int kind = coreComputerKind(c);
++            if (kind == 0 || (slave && (kind == 2 || kind == 5) != master)) continue;
++            indices.add(getEquipmentNum(c));
++        }
++        if (indices.size() > 1) java.util.Collections.swap(indices, 0, 1);
++        return indices.stream().mapToInt(Integer::intValue).toArray();
++    }
++
++    public void designateCoreC3() {
++        if (coreC3Assigned) return;
++        coreC3Mounts = initialChips();
++        coreC3Parent = originalController();
++        if (coreC3Mounts.length != 0 && coreC3Parent != NONE
++              && getGame().getEntity(coreC3Parent) instanceof Mek p && p.initialChips().length > 1) {
++            int kind = coreComputerKind(getEquipment(coreC3Mounts[0]));
++            if (kind == 1 || kind == 4) {
++                int earlier = 0;
++                for (Entity other : getGame().getEntitiesVector()) {
++                    if (other instanceof Mek m && m.getId() < getId() && m.designatedC3Master() == coreC3Parent) {
++                        int[] slots = m.coreC3Assigned ? m.coreC3Mounts : m.initialChips();
++                        if (slots.length == 0) continue;
++                        int k = coreComputerKind(m.getEquipment(slots[0]));
++                        if (k == 1 || k == 4) earlier++;
++                    }
++                }
++                coreC3Port = 1 + earlier / 3;
++            }
++        }
++        coreC3Assigned = true;
++    }
++
++    public int designatedC3Port() {
++        designateCoreC3();
++        return coreC3Port;
++    }
++
++    public Mounted<?> designatedComputer(int port) {
++        designateCoreC3();
++        return port < 0 || port >= coreC3Mounts.length ? null : getEquipment(coreC3Mounts[port]);
+     }
+ 
+     // --- Fieldworks / fortify: a Mek with a backhoe (or equivalent) may build a fortified hex like a vehicle
+@@ -6729,6 +6729,10 @@
+         super.clearGameState();
+         c3StealthRecorded = false;
+         c3StealthAtStart = false;
++        coreC3Assigned = false;
++        coreC3Parent = 0;
++        coreC3Port = 0;
++        coreC3Mounts = null;
+         setCoolingFlawActive(false);
+         stalled = false;
+         stalledThisTurn = false;
+--- a/megamek/unittests/megamek/common/compute/ComputeC3SpotterTest.java
++++ b/megamek/unittests/megamek/common/compute/ComputeC3SpotterTest.java
+@@ -118,11 +118,11 @@
+         List<ECMInfo> fields = List.of(field);
+         try (var ecm = mockStatic(ComputeECM.class)) {
+             ecm.when(() -> ComputeECM.getECMEffects(mek, pos, pos, true, fields)).thenReturn(field);
+-            org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.jammedAt(mek, fields));
++            org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.jammedAt(mek, fields, mek.hasBoostedC3()));
+             when(mek.hasBoostedC3()).thenReturn(true);
+-            org.junit.jupiter.api.Assertions.assertFalse(ComputeC3Spotter.jammedAt(mek, fields));
++            org.junit.jupiter.api.Assertions.assertFalse(ComputeC3Spotter.jammedAt(mek, fields, mek.hasBoostedC3()));
+             when(field.isAngelECM()).thenReturn(true);
+-            org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.jammedAt(mek, fields));
++            org.junit.jupiter.api.Assertions.assertTrue(ComputeC3Spotter.jammedAt(mek, fields, mek.hasBoostedC3()));
+         }
+     }
+ 
+@@ -261,4 +261,133 @@
+ 
+         assertSame(onDemandResult, cachedResult);
+     }
++
++    private Mek[] peers() throws LocationFullException {
++        Mek a = createC3iMek(1, new Coords(10, 24));
++        Mek eye = createC3iMek(2, new Coords(10, 10));
++        Mek t = createMek(3, new Coords(10, 8));
++        a.setC3NetIdSelf();
++        eye.setC3NetId(a);
++        when(mockLosEffects.canSee()).thenReturn(true);
++        return new Mek[]{a, eye, t};
++    }
++
++    private Entity clear(Mek[] u) {
++        return ComputeC3Spotter.coreEyes(mockGame, u[0], u[2], false, List.of()).clear();
++    }
++
++    @Test
++    void completedLosRejectsOpacityEvenWhenNotBlocked() throws LocationFullException {
++        Mek[] u = peers();
++        assertSame(u[1], clear(u));
++        when(mockLosEffects.canSee()).thenReturn(false);
++        assertSame(u[0], clear(u));
++    }
++
++    @Test
++    void hiddenEyeDoesNotTransmit() throws LocationFullException {
++        Mek[] u = peers();
++        u[1].setHidden(true);
++        assertSame(u[0], clear(u));
++    }
++
++    private Mek computer(int id, int y, String name) throws LocationFullException {
++        Mek m = createMek(id, new Coords(10, y));
++        when(mockGame.getEntity(id)).thenReturn(m);
++        m.addEquipment(EquipmentType.get(name), Mek.LOC_LEFT_TORSO);
++        return m;
++    }
++
++    private Mek[] lance() throws LocationFullException {
++        Mek controller = computer(4, 25, "ISC3MasterUnit");
++        Mek a = computer(1, 24, "ISC3SlaveUnit");
++        Mek eye = computer(2, 10, "ISC3SlaveUnit");
++        a.setC3Master(controller, false);
++        eye.setC3Master(controller, false);
++        when(mockLosEffects.canSee()).thenReturn(true);
++        return new Mek[]{a, eye, createMek(3, new Coords(10, 8)), controller};
++    }
++
++    @Test
++    void dryMembersCannotUseWetController() throws LocationFullException {
++        Mek[] u = lance();
++        assertSame(u[1], clear(u));
++        u[3].setLocationStatus(Mek.LOC_LEFT_TORSO, megamek.common.interfaces.ILocationExposureStatus.WET);
++        assertSame(u[0], clear(u));
++    }
++
++    @Test
++    void lostCompanyControllerDoesNotPromoteLance() throws LocationFullException {
++        Mek[] u = lance();
++        u[3].setC3MasterLostId(99);
++        assertSame(u[0], clear(u));
++    }
++
++    @Test
++    void spareCompanyMountCannotReplaceDestroyedLanceMount() throws LocationFullException {
++        Mek[] u = lance();
++        u[3].addEquipment(EquipmentType.get("ISC3MasterBoostedSystemUnit"), Mek.LOC_RIGHT_TORSO);
++        u[3].getWeaponList().getFirst().setDestroyed(true);
++        assertSame(u[0], clear(u));
++    }
++
++    @Test
++    void designatedPortSurvivesEarlierCasualty() throws LocationFullException {
++        Mek[] u = lance();
++        u[3].addEquipment(EquipmentType.get("ISC3MasterUnit"), Mek.LOC_RIGHT_TORSO);
++        u[3].addEquipment(EquipmentType.get("ISC3MasterUnit"), Mek.LOC_CENTER_TORSO);
++        Mek third = computer(5, 26, "ISC3SlaveUnit");
++        Mek fourth = computer(6, 9, "ISC3SlaveUnit");
++        third.setC3Master(u[3], false);
++        fourth.setC3Master(u[3], false);
++        u[3].getWeaponList().getFirst().setDestroyed(true);
++        assertSame(fourth, ComputeC3Spotter.coreEyes(mockGame, u[3], u[2], false, List.of()).clear());
++        org.junit.jupiter.api.Assertions.assertEquals(2, fourth.designatedC3Port());
++        gameEntities.remove(u[0]);
++        org.junit.jupiter.api.Assertions.assertEquals(2, fourth.designatedC3Port());
++        assertSame(fourth, ComputeC3Spotter.coreEyes(mockGame, u[3], u[2], false, List.of()).clear());
++    }
++
++    @Test
++    void realWoodsAndSmokeCutOnlyTheEye() throws LocationFullException {
++        when(mockConditions.getWind()).thenReturn(megamek.common.planetaryConditions.Wind.CALM);
++        Mek[] u = peers();
++        mockStaticLosEffects.close();
++        mockStaticLosEffects = null;
++        u[0].setPosition(new Coords(10, 24));
++        u[1].setPosition(new Coords(4, 8));
++        u[2].setPosition(new Coords(10, 8));
++        Hex[] hexes = new Hex[28 * 34];
++        for (int y = 0; y < 34; y++) {
++            for (int x = 0; x < 28; x++) {
++                hexes[y * 28 + x] = new Hex(0, "", "", new Coords(x, y));
++            }
++        }
++        Board board = new Board(28, 34, hexes);
++        when(mockGame.getHex(any(Coords.class), anyInt())).thenAnswer(inv -> board.getHex((Coords) inv.getArgument(0)));
++        when(mockGame.getBoard()).thenReturn(board);
++        when(mockGame.getBoard(anyInt())).thenReturn(board);
++        when(mockGame.getBoard(any(Targetable.class))).thenReturn(board);
++        assertSame(u[1], clear(u));
++        for (int type : new int[]{megamek.common.units.Terrains.WOODS, megamek.common.units.Terrains.SMOKE}) {
++            for (int x = 5; x <= 9; x++) {
++                for (int y = 7; y <= 9; y++) {
++                    Hex hex = board.getHex(x, y);
++                    hex.removeAllTerrains();
++                    if (x <= (type == megamek.common.units.Terrains.WOODS ? 7 : 6)) {
++                        if (type == megamek.common.units.Terrains.WOODS) {
++                            hex.addTerrain(new megamek.common.units.Terrain(megamek.common.units.Terrains.FOLIAGE_ELEV, 2));
++                        }
++                        hex.addTerrain(new megamek.common.units.Terrain(type,
++                              x == 5 && type == megamek.common.units.Terrains.SMOKE ? 2 : 1));
++                    }
++                }
++            }
++            org.junit.jupiter.api.Assertions.assertTrue(LosEffects.calculateLOS(mockGame, u[0], u[2]).canSee());
++            var sight = LosEffects.calculateLOS(mockGame, u[1], u[2]);
++            org.junit.jupiter.api.Assertions.assertFalse(sight.canSee(), type + " woods " + sight.getLightWoods()
++                  + " smoke " + sight.getLightSmoke() + "/" + sight.getHeavySmoke());
++            assertSame(u[0], clear(u));
++        }
++    }
+ }

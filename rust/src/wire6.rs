@@ -46,11 +46,11 @@ fn wire6_take(t: &[&str], meta: &mut Vec<Vec<String>>, six: &mut Vec<Vec<String>
     let row = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     match (t[0], t.len()) {
         // IVSPOT id [x y]: a unit of ours that spots a hex for an Arrow IV; without the hex, one that this client does not know.
-        ("IV6" | "IVNOW", _) | ("IVSPOT", 2 | 4) => six.push(row(t)),
+        ("IV6" | "IVNOW", _) | ("IVSPOT", 2 | 4) | ("IVHEX1", 6) | ("IVLOCK1", 4) => six.push(row(t)),
         ("WIRE6", 2) if t[1] == "2" => six.push(row(t)),
         ("WIRE6", _) => return Err("another version of the v6 rows".into()),
         // SIDE with four fields is v6's chosen sight line; main's SIDE, of a deployment, has two.
-        ("X6" | "DECL6" | "POSE" | "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "BSIGHT" | "STEP" | "TAGD" | "SIGHT" | "DISPLACE", _) | ("SIDE", 4) => six.push(row(t)),
+        ("INIT1" | "CONSOLE1" | "MINE" | "MINER" | "C3V1" | "C3E1" | "C3" | "X6" | "DECL6" | "POSE" | "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "BSIGHT" | "STEP" | "TAGD" | "SIGHT" | "DISPLACE", _) | ("SIDE", 4) => six.push(row(t)),
         // Core pp.78,194,196. Keep the legacy geometry in main's decoder. Bind
         // the weapon to this accepted action, regardless of which side proposed it.
         ("CDORDER", 9) => {
@@ -288,13 +288,75 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
         s.b.incoming = bot_sim::arrow6::wire::read(six, s.round.try_into().map_err(|_| "flight round")?,
             &s.ids, &s.units, &s.b, bot_sim::arrow6::wire::Audience::Side(0))?;
     }
+    for row in six.iter().filter(|r| matches!(r[0].as_str(),"IVHEX1"|"IVLOCK1")) {
+        let at = bot_sim::hex::Coord::new(number(&row[1])?, number(&row[2])?);
+        if !bot_sim::arrow_payload::enabled() || !s.b.in_bounds(at) { return Err("Arrow payload position".into()); }
+        if row[0] == "IVLOCK1" {
+            s.b.arrow_locks.push((0,at,number(&row[3])?));
+        } else {
+            let (smoke,fire,base): (u8,u8,u8) = (number(&row[3])?,number(&row[4])?,number(&row[5])?);
+            if smoke > 3 || fire > 3 || base > 2 {return Err("Arrow payload age".into())}
+            let h = s.b.get_mut(at);
+            (h.smoke_iv,h.inferno_iv,h.smoke) = (smoke,fire,base);
+            bot_sim::fire_smoke::set_haze(h);
+        }
+    }
     s.b.sight_round = s.round.max(1) as u32;
+    if bot_sim::arrow_payload::enabled() {
+        s.b.arrow_after = s.limit.map(|clock| clock.after);
+    }
     s.b.switches = s.b.switches.for_units(&s.units, !s.b.incoming.is_empty());
     let switches = s.b.switches;
     let mut seen = HashSet::new();
     let mut gained = Vec::new();
+    let mut consoles = HashSet::new();
+    let mut initiative = false;
     for r in six {
         match r[0].as_str() {
+            "MINER" => {
+                let [_, id, player] = r.as_slice() else { return Err("MINER fields".into()) };
+                if !switches.on(bot_sim::equipment_switches::MINES) { return Err("mines disabled".into()); }
+                let p: i32 = number(player)?;
+                let m = &mut s.units[actor_index(&s.ids, id)?];
+                if p < 0 || p == i32::MAX || m.x6().mine_player != 0 { return Err("invalid MINER".into()); }
+                m.x6_mut().mine_player = p as u32 + 1;
+            }
+            "MINE" => bot_sim::mines6::read_row(&s.b, &r.iter().map(String::as_str).collect::<Vec<_>>())?,
+            "INIT1" => {
+                let [_, a, b, d, e, loss] = r.as_slice() else { return Err("INIT1 fields".into()) };
+                if initiative { return Err("repeated INIT1".into()); }
+                initiative = true;
+                let die = match (number::<i8>(d)?, number::<i8>(e)?) {
+                    (-1, -1) => None,
+                    (a @ 0..=6, b @ 0..=6) => Some([a as u8, b as u8]),
+                    _ => return Err("INIT1 die".into()),
+                };
+                let mut next = bot_sim::rows::Initiative { base: [number(a)?, number(b)?], die };
+                match loss.as_str() {
+                    "-1" => (),
+                    "0" | "1" if die.is_some() => next.after(number(loss)?),
+                    _ => return Err("INIT1 loser".into()),
+                }
+                if bot_sim::rows::enabled() { s.b.initiative = next; }
+            }
+            "CONSOLE1" => {
+                let [_, id, seat, g, p, hits, down, ko] = r.as_slice() else { return Err("CONSOLE1 fields".into()) };
+                let i = actor_index(&s.ids, id)?;
+                let [seat, g, p, hits, down, ko]: [u8; 6] =
+                    [number(seat)?, number(g)?, number(p)?, number(hits)?, number(down)?, number(ko)?];
+                if !consoles.insert(i) || seat > 1 || g > 12 || p > 12 || hits > 6 || down > 1 || ko > 1 {
+                    return Err("CONSOLE1 invalid or repeated".into());
+                }
+                let m = &mut s.units[i];
+                if m.alive && bot_sim::rows::enabled() {
+                    if m.cockpit != bot_sim::mech::COCKPIT_CONSOLE { return Err("CONSOLE1 cockpit".into()); }
+                    m.console_seat = seat != 0;
+                    m.crew2 = bot_sim::equipment_rules::Warrior {
+                        hits, unconscious: down != 0, ko_this_round: ko != 0, pending_con: false,
+                    };
+                    m.x6_mut().console_skill = [g + 1, p + 1];
+                }
+            }
             // X6 id 2 name=n,n ...
             "X6" => {
                 if r.len() < 3 || r[2] != "2" {
@@ -317,7 +379,7 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
                 if movement.is_some_and(|v| v > total) { return Err("WARM movement exceeds total".into()); }
                 gained.push((i, total, movement));
             }
-            "ROUNDS" => wire6_bins(&s.units[actor_index(&s.ids, &r[1])?], &r[2])?,
+            "ROUNDS" => wire6_bins(&mut s.units[actor_index(&s.ids, &r[1])?], &r[2])?,
             "LOAD" => {
                 let m = &mut s.units[actor_index(&s.ids, &r[1])?];
                 for gun in r[2].split(',') {
@@ -390,7 +452,7 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
                     s.b.keep_hex_side(&s.units[k],at,number(&r[7])?)?;
                 } else if r[7]!="0" {return Err("spot line on direct shot".into());}
             }
-            "IV6" | "IVNOW" | "IVSPOT" | "WIRE6" | "XHEX" | "DECL6" | "PDECL" | "TAGD" | "STEP" | "SIGHT" | "DISPLACE" => {}
+            "IV6" | "IVNOW" | "IVSPOT" | "IVHEX1" | "IVLOCK1" | "WIRE6" | "C3V1" | "C3E1" | "C3" | "XHEX" | "DECL6" | "PDECL" | "TAGD" | "STEP" | "SIGHT" | "DISPLACE" => {}
             // Read with the board: `wire6_board`.
             "PAVED" | "JUNGLE" | "BLD" | "SPAN" | "BSIGHT" => {}
             // A chosen side of a sight line: the choice is not built (SIDE_CHOICE, WAVE2.md decision 4).
@@ -420,6 +482,48 @@ fn wire6_rows(s: &mut Snap, six: &[Vec<String>], needed: bool) -> R<()> {
     }
     if let Some(i) = (0..s.units.len()).find(|&i| s.units[i].alive && (needed || bot_sim::fire6::settles(&s.units[i])) && !seen.contains(&i)) {
         return Err(format!("no X6 row for unit {}", s.ids[i]));
+    }
+    // Resolve Java ids after UNIT/GONE and switches after X6. A knocked-out master
+    // may still be named by its children. Never silently accept live links on the old rules.
+    let network = bot_sim::c3net6::mixed::Network::read(&s.b, &s.ids, &s.units, six)?;
+    for r in six.iter().filter(|r| r[0] == "C3") {
+        if !switches.on(bot_sim::equipment_switches::C3) || !switches.on(bot_sim::equipment_switches::TAG_STEP) {
+            return Err("C3 needs C3 and TAG_STEP".into());
+        }
+        let [_, id, net, parent, port, kind, place, off, cut, local, rear] = r.as_slice() else { return Err("C3 fields".into()) };
+        let i = actor_index(&s.ids, id)?;
+        if !seen.contains(&i) { return Err("C3 without X6".into()); }
+        let parent = if parent == "-" { None } else {
+            Some(network.resolve(&s.ids, &s.units, number(parent)?, s.units[i].team)?)
+        };
+        let (loc, slot) = place.split_once(':').ok_or("C3 location:slot")?;
+        let chip = bot_sim::c3net6::Computer { kind: number(kind)?, loc: number(loc)?, slot: number(slot)?,
+            off: flag(off)?, rear: flag(rear)? };
+        let m = &mut s.units[i];
+        let local = flag(local)?;
+        let port: u8 = number(port)?;
+        if port > 3 || parent.is_none() && port != 0 { return Err("invalid C3 port".into()); }
+        let cut = flag(cut)?;
+        if local && m.x6().c3_cut != cut { return Err("inconsistent C3 stealth".into()); }
+        // Keep the original Mek API for scenario files. An external parent has
+        // its own key above the Mek ID space and never needs a fake critical.
+        let mek_parent = parent.and_then(|key| u8::try_from(key - 1).ok());
+        if parent.is_some() && (local || chip.kind == bot_sim::c3net6::IMPROVED || number::<u16>(net)? == 0) {
+            return Err("invalid C3 superior".into());
+        }
+        bot_sim::c3net6::install(m, number(net)?, mek_parent, chip, local)?;
+        if !local {
+            m.x6_mut().c3_parent = parent.unwrap_or(0);
+            m.x6_mut().c3_port = port;
+        }
+        m.x6_mut().c3_cut = cut;
+    }
+    if !switches.on(bot_sim::equipment_switches::MINES) && s.units.iter().any(|m|
+        m.ammo[..m.num_ammo as usize].iter().any(|b| b.munition.thunder() || b.munition == bot_sim::mech::Munition::ThunderIv)) {
+        return Err("Thunder requires minefields".into());
+    }
+    if switches.on(bot_sim::equipment_switches::C3) {
+        network.bind(&mut s.b, &s.units)?;
     }
     // Core pp.189, 207. The public action and the mount can describe
     // the same pending charge. Start a replay at the pre-declaration state.
@@ -646,6 +750,10 @@ fn wire6_unit(m: &mut Mech, switches: bot_sim::equipment_switches::EquipmentSwit
             }
             // A place in or on a structure: wave 2.
             "stand" => {}
+            "wind_mp" => {
+                let [loss @ 0..=2] = values[..] else { return Err(bad("wind movement loss")) };
+                m.weather.wind_mp = loss as u8;
+            }
             "wind_psr" => {
                 let [wind @ 0..=5] = values[..] else { return Err(bad("wind penalty")) };
                 if !switches.on(bot_sim::equipment_switches::STRUCTURES) { return Err(bad("wind without structures")); }
@@ -812,6 +920,7 @@ fn wire6_munition(n: u16) -> Option<bot_sim::mech::Munition> {
         22 => NarcEquipped,
         23 => InfernoIv,
         24 => SmokeIv,
+        25 => ThunderIv,
         26 => FluidCoolant,
         27 => MortarAirburst,
         28 => MortarPersonnel,
@@ -824,6 +933,18 @@ fn wire6_munition(n: u16) -> Option<bot_sim::mech::Munition> {
 
 fn wire6_load(load: &str, weapon: bot_sim::mech::WeaponType) -> R<(usize, bot_sim::mech::Munition)> {
     use bot_sim::mech::{Munition, WeaponType};
+    // Versioned special LRM loads sit above the four old 32-code forms.
+    let variant = match load {
+        "256" => Some(Munition::ThunderAugmented),
+        "257" => Some(Munition::ThunderInferno),
+        "258" => Some(Munition::ThunderActive),
+        "259" => Some(Munition::ThunderVibrabomb),
+        _ => None,
+    };
+    if let Some(kind) = variant {
+        if !bot_sim::unit_file::legal(weapon,weapon.spec().is_clan,false,kind) { return Err("invalid Thunder launcher".into()); }
+        return Ok((0,kind));
+    }
     let code = number::<u16>(load)?.checked_sub(128).filter(|&n| n < 128).ok_or("load number")?;
     // Core p.184. M_CLUSTER describes the only Silver Bullet round
     // (AmmoType.createISSBGaussRifleAmmo), not a selectable LB-X load.
@@ -874,7 +995,8 @@ fn wire6_integral(m: &mut Mech, w: usize, load: &str, changes: bool) -> R<()> {
     if !changes && (kind != Munition::Standard || rounds != gun) {
         return Err("a changed loadout needs SpecialMunition admission".into());
     }
-    bot_sim::munition6::load_integral(m, w, rounds, kind, rounds.spec().is_clan).map_err(Into::into)
+    let clan = if m.mixed_tech { rounds.spec().is_clan } else { m.is_clan };
+    bot_sim::munition6::load_integral(m, w, rounds, kind, clan).map_err(Into::into)
 }
 
 fn mml_form(w: bot_sim::mech::WeaponType) -> usize {
@@ -920,7 +1042,9 @@ fn wire6_loadout(m: &mut Mech, design: &str, bins: &[&str], allow_changes: bool)
     }
     if !changes.is_empty() {
         if !allow_changes { return Err("a changed loadout needs SpecialMunition admission".into()); }
-        munition6::load(EquipmentSwitches::of(MUNITIONS), m, design, &changes.join(","))?;
+        let mines = bot_sim::equipment_switches::MINES;
+        let extra = if EquipmentSwitches::of_program().on(mines) { mines } else { 0 };
+        munition6::load(EquipmentSwitches::of(MUNITIONS | extra), m, design, &changes.join(","))?;
         for row in bins { wire6_bins(m, row)?; }
     }
     Ok(())
@@ -943,6 +1067,14 @@ fn wire6_bins(m: &Mech, bins: &str) -> R<()> {
 
 /// DECL6 id k=loc:slot:rate,... l=loc:slot:level,... e=loc:slot,... q=facing, beside DECL: the rates of rotary guns, the levels
 /// of Bombast lasers, the weapons that charge and the turret, for the declared volleys and for the shots at hexes.
+// Kind 3 is Apollo saturation. Older mixed captures used 3 for Thunder
+// on a different launcher family. New writers use 5 for delivery and 4 for clearance.
+fn mine_hex(s: &Snap, row: &[String]) -> R<bool> {
+    if row[3] != "3" { return Ok(matches!(row[3].as_str(), "4" | "5")); }
+    let m = &s.units[actor_index(&s.ids, &row[1])?];
+    Ok(bot_sim::mines6::launcher(m.weapons[weapon_at(m, &row[2])?].wtype).is_some())
+}
+
 fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim::fire_smoke::HexAttack]) -> R<()> {
     if s.six.is_empty() {
         return Ok(());
@@ -976,7 +1108,22 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
                 }
             }
         }
-        if r[0] == "XHEX" && !matches!(r[3].as_str(),"0"|"2") {
+        if r[0] == "XHEX" && mine_hex(s, r)? {
+            let i = actor_index(&s.ids, &r[1])?;
+            let m = &s.units[i];
+            let w = weapon_at(m, &r[2])?;
+            let h = hex.iter_mut().find(|h| h.attacker == i && h.w_idx == w).ok_or("missing mine hex attack")?;
+            if !s.b.switches.on(bot_sim::equipment_switches::MINES) { return Err("mines disabled".into()); }
+            h.x6.clear_mines = r[3] == "4";
+            if let Some(eye) = r.get(4) { h.x6.spotter = actor_index(&s.ids, eye)? as u8 + 1; }
+            if !h.x6.clear_mines && h.x6.bin == 0 {
+                if let Some(k) = bot_sim::fire6::munitions(m,w).into_iter().find(|k| k.thunder()) {
+                    h.x6.bin = bot_sim::fire6::bin_of(m,w,k).ok_or("no Thunder bin")? + 1;
+                }
+            }
+            continue;
+        }
+        if r[0] == "XHEX" && !matches!(r[3].as_str(),"0"|"2"|"3") {
             let a = actor_index(&s.ids, &r[1])?;
             let w = weapon_at(&s.units[a], &r[2])?;
             let shot = hex.iter_mut().find(|h| r[3] == "1" && h.attacker == a && h.w_idx == w).ok_or("XHEX kind")?;
@@ -1043,6 +1190,18 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
         x.targets = d.x6().targets;
         *d.x6_mut() = x;
     }
+    // LOAD and XHEX are independent public rows. Validate only after both have arrived.
+    for r in s.six.iter().filter(|r| r[0] == "XHEX") {
+        if !mine_hex(s, r)? { continue; }
+        let i = actor_index(&s.ids, &r[1])?;
+        let m = &s.units[i];
+        let w = weapon_at(m, &r[2])?;
+        let h = hex.iter_mut().find(|h| h.attacker == i && h.w_idx == w).ok_or("no mine order")?;
+        if bot_sim::mines6::kind(m,h).thunder() != (r[3] != "4") {
+            return Err("mine order disagrees with LOAD".into());
+        }
+        h.x6.bin = bot_sim::fire6::announced_hex(m, h);
+    }
     for row in s.six.iter().filter(|r|r[0]=="IVNOW") {
         let i=actor_index(&s.ids,&row[2])?;
         let w=weapon_at(&s.units[i],&row[3])?;
@@ -1063,7 +1222,12 @@ fn wire6_declared(s: &Snap, shots: &mut [WeaponDeclaration], hex: &mut [bot_sim:
             return Err("repeated or non-cannon hex binding".into());
         }
         let h = hex.iter_mut().find(|h| h.attacker == i && h.w_idx == w).ok_or("unbound XHEX")?;
+        if mine_hex(s, r)? { continue; }
         h.x6_mut().ignite=r[3]=="2";
+        if r[3]=="3" {
+            if !bot_sim::area6::apollo(m,w) { return Err("saturation requires Apollo".into()); }
+            h.x6_mut().saturation = true;
+        }
         if r.len()==4 || r[3]=="1" { continue; } // a structure: read above
         if r.len()==8 {
             h.x6_mut().line=number(&r[6])?;
@@ -1163,7 +1327,7 @@ fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], re
         let slot = m.crits[loc].iter().position(|&c| c == CritSlot::Ammo(bin)).ok_or("unmapped ammo bin")?;
         Ok(format!("{loc}:{slot}"))
     };
-    let fired = d.weapon_mask | d.secondary_weapon_mask;
+    let mut fired = d.weapon_mask | d.secondary_weapon_mask;
     let announced = bot_sim::fire6::announced(m, d);
     let (mut bins, mut single, mut rates, mut levels) = (vec![], vec![], vec![], vec![]);
     for w in (0..m.num_weapons as usize).filter(|w| fired >> w & 1 == 1) {
@@ -1183,6 +1347,7 @@ fn wire6_fire(s: &Snap, i: usize, d: &WeaponDeclaration, map: &[Option<u32>], re
     }
     for a in bot_sim::alternating_turns::hex_attacks().iter().filter(|a| a.attacker == i) {
         let (w, x) = (a.w_idx, *a.x6());
+        fired |= 1 << w;
         if x.bin != 0 {
             bins.push(format!("{}:{}", eq(w)?, bin_at(x.bin - 1)?));
         }
@@ -1552,6 +1717,10 @@ fn wire6_step(s: &Snap) -> String {
             Question::Sinks => Some(format!("k={v}")),
             Question::Charge(w) => wire6_place(&s.units[i], w).map(|p| format!("c{p}={v}")),
             Question::Shield => Some(format!("r={v}")),
+            Question::Computer(port) => {
+                let p = bot_sim::c3net6::place(&s.units[i], port);
+                Some(format!("n{}.{}={v}", p / 12, p % 12))
+            }
             Question::Guidance(w) => wire6_place(&s.units[i], w).map(|p| format!("g{p}={v}")),
             Question::HeatOrder => Some(format!("o={v}")),
         };
@@ -1559,6 +1728,19 @@ fn wire6_step(s: &Snap) -> String {
         match said.iter_mut().find(|x| x.0 == i) {
             Some(x) => x.1.push(text),
             None => said.push((i, vec![text])),
+        }
+    }
+    // Queue an explicit keep or exchange before the host enters END. A later
+    // report may reverse a provisional order. Never answer for another seat.
+    if step == Step::Heat && bot_sim::rows::enabled() {
+        for &i in &owned {
+            let m = &s.units[i];
+            if m.x6().console_skill != [0, 0] && !m.pilot_unconscious && m.pilot_hits < 6
+                && bot_sim::equipment_rules::has_console(m) && !m.crew2.unconscious {
+                let order = format!("swap1={}", u8::from(bot_sim::equipment_rules::swap_roles(m)));
+                if let Some((_, list)) = said.iter_mut().find(|(k, _)| *k == i) { list.push(order); }
+                else { said.push((i, vec![order])); }
+            }
         }
     }
     // A later report can remove the last pod or damage the radical sinks.
@@ -1794,6 +1976,7 @@ mod wire6_checks {
         let both = |meta: &str, six: &str| (true, meta.to_string(), six.to_string());
         let mains = (false, String::new(), String::new());
         assert_eq!(take("WIRE6\t2"), both("", "WIRE6 2"));
+        assert_eq!(take("MINE\t2\t3\t1\t8\t3"), both("", "MINE 2 3 1 8 3"));
         assert_eq!(take("X6\t7\t2\tsys_on=1"), both("", "X6 7 2 sys_on=1"));
         assert_eq!(take("WARM\t7\t3\t0\t12"), both("WARM 7 3 0", "WARM 7 12"));
         assert_eq!(take("WARM\t7\t3\t0"), mains);
@@ -1818,7 +2001,7 @@ mod wire6_checks {
 
     fn snap(kind: &str, units: Vec<Mech>, meta: &[&str], six: &[&str]) -> Snap {
         let ids = (0..units.len() as i32).map(|i| 7 + i).collect();
-        Snap { contacts: vec![], targets: None, kind: kind.into(), policy: "queen".into(), round: 1, quiet: 0, limit: None, actor: 0, b: Board::new_flat(8, 8), units, ids,
+        Snap { victory_rows: vec![], contacts: vec![], targets: None, kind: kind.into(), policy: "queen".into(), round: 1, quiet: 0, limit: None, actor: 0, b: Board::new_flat(8, 8), units, ids,
             meta: meta.iter().map(|r| fields(r)).collect(), six: six.iter().map(|r| fields(r)).collect() }
     }
 
@@ -1872,6 +2055,137 @@ mod wire6_checks {
             assert_eq!((d.x6().launches, d.x6().public_action), (1, false));
             s.meta[4] = fields("DECL\t8\t1\t-1\t-\t-1\t-\t-\t-\t-1");
             assert!(capture(&s).is_err());
+        }
+    }
+
+    #[test]
+    fn integral_load_uses_design_base() {
+        for clan in [false,true] {
+            for mixed in [false,true] {
+                let mut m = unit(|x| x.mounts[0].flags = MOUNT_ONE_SHOT);
+                m.is_clan = clan;
+                m.mixed_tech = mixed;
+                m.weapons[0].wtype = bot_sim::mech::WeaponType::ClanLRM10;
+                assert_eq!(wire6_integral(&mut m, 0, "149", true).is_ok(), clan || mixed);
+                assert!(wire6_integral(&mut m, 0, "128", true).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn public_apollo_hex_survives_with_and_without_a_cannon() {
+        // Council caches these settings on first use. Give the test a fresh
+        // process with main()'s release values, never mutate parallel tests.
+        if std::env::var_os("APOLLO_ROLE_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","bridge::wire6_checks::public_apollo_hex_survives_with_and_without_a_cannon",
+                       "--test-threads=1"])
+                .env("APOLLO_ROLE_CHILD","1").env("BOT_THREADS","1")
+                .env("BOT_COUNCIL_FIRE_ROUNDS","1").env("BOT_COUNCIL_FIRE_LEAF","1")
+                .env("BOT_COUNCIL_MODEL","1").env("BOT_COUNCIL_FIRE_SEEDS","8")
+                .env("BOT_COUNCIL_CHEAP_OTHERS","1").env("BOT_FIRE_MARGIN","0.05")
+                .output().unwrap();
+            assert!(status.status.success(), "{} {}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
+            return;
+        }
+        use bot_sim::mech::{EngineType, LOC_CT, LOC_LT, LOC_RT, WeaponType::*};
+        use bot_sim::equipment_rules::BinPolicy;
+        use bot_sim::rng::Rng;
+        for cannon in [false,true] {
+            let mut a = Mech::new_empty(1,1,0,"Apollo",80,1000,false,EngineType::Standard,false,4,0,20,
+                [40;11],[true;2],[true;2]);
+            a.add_weapon(MRM30, LOC_RT, false);
+            a.weapons[0].has_apollo = true;
+            a.add_ammo(MRM30,LOC_LT,8);
+            a.gunnery = 0;
+            a.pos = Coord::new(6,13);
+            if cannon {
+                a.add_weapon(ThumperCannon,LOC_CT,false);
+                a.add_ammo(ThumperCannon,LOC_LT,2);
+            }
+            let mut t = Mech::from_template(0,0,0);
+            t.pos = Coord::new(6,10);
+            t.facing = 3;
+            let mut defender = t;
+            defender.id = 2;
+            defender.add_ams(LOC_CT,false);
+            defender.add_ammo(ISAMSAmmo,LOC_LT,1);
+            defender.count_ams_ammo();
+            let mut s = snap("FIRE",vec![t,a,defender],&["PHASE\t12\t1\t0\t1","TURNS\t1\t0\t0",
+                "USED\t0\t1","POOL\t7\t9","DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1"],&["WIRE6\t2"]);
+            s.b = Board::new_flat(16,20);
+            let row = ["XHEX","8","3:0","6","10","0","0","3","D","-1","0","0"];
+            assert!(wire6_take(&row[..if cannon {12} else {8}],&mut s.meta,&mut s.six).unwrap());
+            let earlier = capture(&s).unwrap();
+            let binding = phase_history::bind_public(&s.b,&s.units,earlier.public()).unwrap();
+            let now = capture(&s).unwrap();
+            let mut units = s.units.clone();
+            let p = phase_history::import_public(&s.b,&mut units,&binding,now.public()).unwrap().into_prefix();
+            let h = p.hex_attacks()[0];
+            assert!(h.x6().saturation);
+            let mut clear = h;
+            clear.x6_mut().saturation = false;
+            let tn = |order| bot_sim::fire_smoke::planned_hex(&s.b,&a,order,None).unwrap();
+            assert_eq!(tn(&h),tn(&clear)+4);
+            let mut dealt = false;
+            for seed in 1..20 {
+                let mut roster = units.clone();
+                phase_history::resolve_first(&s.b,&mut roster,&p,&[],[BinPolicy::Drain;2],&mut Rng::new(seed));
+                assert_eq!(roster[1].weapon_heat_this_turn,10);
+                assert_eq!(roster[2].ams_shots_this_turn,1);
+                assert_eq!(roster[0].damage_taken_this_phase,roster[2].damage_taken_this_phase);
+                dealt |= roster[0].damage_taken_this_phase>0;
+            }
+            assert!(dealt);
+            let state = PublicState {board:s.b.clone(),mechs:units,order:vec![],focus:[Some(1),None]};
+            for role in [12,17] {
+                let (_,next) = crate::bot_turn::proposal(&state,&p,0,role,415).unwrap();
+                assert!(matches!(next.attacker_idx,0|2));
+            }
+            s.units[1].weapons[0].has_apollo = false;
+            assert!(capture(&s).is_err());
+        }
+    }
+
+    #[test]
+    fn allied_cannon_has_a_public_load_but_no_private_bin() {
+        if std::env::var_os("BOT_STABILITY").is_none() {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .env("BOT_STABILITY", "1").arg("allied_cannon_has_a_public_load").status().unwrap().success());
+            return;
+        }
+        use bot_sim::mech::{WeaponType::SniperCannon, LOC_LT};
+        let mut units = pair(|_| {});
+        let mut target = units[1].clone();
+        target.id = 2;
+        target.pos = Coord::new(3, 0);
+        units.push(target);
+        let a = &mut units[1];
+        a.team = 0;
+        a.id = 1;
+        a.facing = 0;
+        a.gunnery = 4;
+        a.weapons[0].wtype = SniperCannon;
+        a.num_ammo = 0;
+        a.crit_counts[LOC_LT] = 0;
+        a.add_ammo(SniperCannon, LOC_LT, 2);
+        for hex in [true, false] {
+            let mut rows = vec!["PHASE\t1\t1\t0\t0","USED\t1\t0","POOL\t7"];
+            if hex {
+                rows.extend(["DECL\t8\t0\t-1\t-\t-1\t-\t-\t-\t-1","XHEX\t8\t4:0\t3\t0\t0\t0"]);
+            } else {
+                rows.push("DECL\t8\t0\t9\t4:0\t-1\t-\t-\t-\t-1");
+            }
+            for ally in [false,true] {
+                units[1].ally = ally;
+                let s = snap("FIRE", units.clone(), &rows, &[]);
+                let c = capture(&s).unwrap();
+                let mut roster = s.units.clone();
+                let binding = phase_history::bind_public(&s.b, &roster, c.public()).unwrap();
+                let imported = phase_history::import_public(&s.b, &mut roster, &binding, c.public()).unwrap();
+                let restored = phase_history::restore_own_bins(&imported,&roster,&c.own);
+                assert_eq!(restored.is_ok(), ally, "hex={hex}, ally={ally}, error={:?}", restored.err());
+            }
         }
     }
 
@@ -2106,6 +2420,65 @@ mod wire6_checks {
     }
 
     #[test]
+    fn observers_agree_after_tie_loss_cap_and_reversal() {
+        if !bot_sim::rows::enabled() { return; }
+        use bot_sim::rng::Rng;
+        let seed = (0..5000).find(|&seed| {
+            let mut r = Rng::new(seed);
+            r.roll_2d6() == r.roll_2d6() + 5 && r.roll_2d6() > r.roll_2d6() + 5
+        }).unwrap();
+        for (seat, row) in [(0,"INIT1\t0\t3\t0\t1\t1"),(1,"INIT1\t3\t0\t1\t0\t0")] {
+            let mut s = snap("MOVE", pair(|_| {}), &[&format!("MOVECTX\t{seat}\t1"), "SLOTS\t1"],
+                &["WIRE6\t2","X6\t7\t2","X6\t8\t2",row]);
+            wire6_read_snapshot(&mut s, true).unwrap();
+            let (state, _) = movement_state(&s).unwrap();
+            assert_eq!(state.mechs[0].team, seat);
+            let mut init = state.board.initiative;
+            assert_eq!((init.base,init.die),([0,3],Some([0,2])));
+            let mut dice = Rng::new(seed);
+            assert_eq!(init.roll(&mut dice),(1,0));
+            assert_eq!(init.die,Some([0,3]));
+            let mut expected = Rng::new(seed);
+            for _ in 0..4 { expected.roll_2d6(); }
+            assert_eq!(dice.next_u64(),expected.next_u64());
+            for _ in 0..5 { init.after(1); }
+            assert_eq!(init.die,Some([0,6]));
+            init.after(0);
+            assert_eq!(init.die,Some([1,0]));
+        }
+    }
+
+    #[test]
+    fn rows_keep_the_host_order_and_queue_only_our_console() {
+        let mut units = pair(|_| {});
+        for m in &mut units {
+            m.cockpit = bot_sim::mech::COCKPIT_CONSOLE;
+            m.gunnery = 5;
+            m.piloting = 6;
+        }
+        let mut s = snap("STEP", units, &[], &["WIRE6\t2", "X6\t7\t2", "X6\t8\t2", "STEP\tHeat",
+            "INIT1\t3\t0\t1\t0\t0", "CONSOLE1\t7\t1\t2\t3\t1\t0\t0", "CONSOLE1\t8\t0\t1\t2\t0\t0\t0"]);
+        wire6_read_snapshot(&mut s, true).unwrap();
+        if bot_sim::rows::enabled() {
+            assert_eq!(s.b.initiative.die, Some([2, 0]));
+            assert_eq!(s.b.initiative.base, [3, 0]);
+            assert_eq!(absolute_board(&s, 0).initiative, s.b.initiative);
+            let other = absolute_board(&s, 1).initiative;
+            assert_eq!(other.base, [0, 3]);
+            assert_eq!(other.die, Some([0, 2]));
+            assert!(s.units[0].console_seat);
+            assert_eq!(wire6_step(&s), "STEP\t7:swap1=1");
+            s.units[0].crew2.unconscious = true;
+            assert_eq!(wire6_step(&s), "STEP");
+        } else {
+            assert_eq!(s.b.initiative, Default::default());
+            assert_eq!(wire6_step(&s), "STEP");
+        }
+        s.six.push(fields("INIT1\t0\t0\t7\t0\t0"));
+        assert!(wire6_read_snapshot(&mut s, true).is_err());
+    }
+
+    #[test]
     fn equipment_requirements_belong_to_one_snapshot() {
         let mut plain = snap("FIRE", pair(|_| {}), &[], &[]);
         assert!(wire6_read_snapshot(&mut plain, wire6_items(&[Item::Quad])).is_err());
@@ -2127,6 +2500,201 @@ mod wire6_checks {
         m.ammo[0] = AmmoBin { loc: LOC_LA as u8, wtype: WeaponType::LRM15, shots: 8, destroyed: false, munition: Munition::Standard };
         wire6_loadout(&mut m, "", &["4:2:150"], true).unwrap();
         assert_eq!(m.ammo[0].munition, Munition::NarcEquipped);
+    }
+
+    #[test]
+    fn c3_ground_rows_use_full_ids_and_real_mounts() {
+        use bot_sim::{c3net6, ecm6, equipment_switches::{C3, TAG_STEP}, mech::WeaponType};
+        let rows = ["WIRE6\t2", "X6\t7\t2", "X6\t8\t2",
+            "C3\t7\t1\t90017\t1\t1\t3:0\t0\t0\t0\t0",
+            "C3V1\t90017\t0\t1\t-1\t0\t4\t6\t0\t0\t0\t0\t23:2:0\t22:5:0"];
+        let make = || {
+            let mut s = snap("FIRE",pair(|_|{}),&[],&rows);
+            s.b = Board::new_flat(24,24);
+            s.b.switches = EquipmentSwitches::of(C3 | TAG_STEP);
+            s.units[0].crits[3][0] = CritSlot::C3Slave;
+            s.units[0].pos = Coord::new(4,20);
+            s.units[1].pos = Coord::new(4,4);
+            s
+        };
+        let price = |s: &Snap| {
+            let flags = ecm6::pair(&s.b,&s.units,&s.units[0],&s.units[1]);
+            c3net6::range(WeaponType::PPC,16,false,false,flags).unwrap()
+        };
+        let mut s = make();
+        wire6_read(&mut s).unwrap();
+        assert_eq!(price(&s),0);
+        for m in &mut s.units { m.team ^= 1; }
+        assert_eq!(price(&s),0);
+        s.b.get_mut(Coord::new(4,5)).elevation = 5;
+        assert_eq!(price(&s),4);
+        for (col,value) in [(10,"1"),(11,"1"),(12,"23:2:4"),(13,"22:5:2"),(13,"22:5:1"),(13,"22:5:8")] {
+            let mut disabled = make();
+            disabled.six[4][col] = value.into();
+            wire6_read(&mut disabled).unwrap();
+            assert_eq!(price(&disabled),4);
+        }
+        for (col,value) in [(1,"7"),(2,"1"),(3,"0"),(4,"7"),(5,"5"),(12,"22:2:0"),(13,"22:1:0"),(13,"22:5:16")] {
+            let mut bad = make();
+            bad.six[4][col] = value.into();
+            assert!(wire6_read(&mut bad).is_err(),"{col} {value}");
+        }
+        let mut off = make();
+        off.b.switches = EquipmentSwitches::NONE;
+        assert!(wire6_read(&mut off).is_err());
+    }
+
+    // check_mixed.ps1 writes the host's public wire and WeaponAttackAction rolls.
+    #[test]
+    fn c3_drawn_host_attacks() {
+        use bot_sim::{c3net6, combat, equipment_switches::{C3,TAG_STEP}, mech::*, unit::{EntityId,Pose}};
+        let Some(path) = std::env::var_os("C3_HOST_DRAWS") else { return };
+        let file = std::fs::read_to_string(path).unwrap();
+        let mut counts = [0;9];
+        let mut shots = 0;
+        let mut failed = 0;
+        for case in file.split("CASE\t").skip(1) {
+            let mut lines = case.lines();
+            let header = fields(lines.next().unwrap());
+            let event = header[1].parse::<usize>().unwrap();
+            counts[event] += 1;
+            let mut s = snap("FIRE",vec![],&[],&["WIRE6\t2"]);
+            s.b = Board::new_flat(32,34);
+            s.b.switches = EquipmentSwitches::of(C3 | TAG_STEP);
+            if header[2] == "1" {
+                for y in 5..=12 { s.b.get_mut(Coord::new(15,y)).elevation = 3; }
+            }
+            let mut attacks = vec![];
+            for line in lines {
+                let f: Vec<_> = line.split('\t').collect();
+                match f[0] {
+                    "MEK" => {
+                        let id = number::<u8>(f[1]).unwrap();
+                        let mut m = Mech::new_empty(id,number(f[2]).unwrap(),0,"C3",50,1000,false,EngineType::Standard,
+                            false,5,0,10,[20;11],[true;2],[true;2]);
+                        m.pos = Coord::new(number(f[3]).unwrap(),number(f[4]).unwrap());
+                        m.shutdown = flag(f[5]).unwrap();
+                        m.facing = 0;
+                        m.gunnery = 4;
+                        if id == 21 { m.add_weapon(WeaponType::PPC,LOC_RA,false).unwrap(); }
+                        m.crits[LOC_RT][..6].fill(CritSlot::C3);
+                        m.crit_counts[LOC_RT] = 6;
+                        s.ids.push(id.into());
+                        s.units.push(m);
+                        s.six.push(fields(&format!("X6\t{id}\t2")));
+                    }
+                    "SHOT" => attacks.push(f),
+                    _ => assert!(wire6_take(&f,&mut vec![],&mut s.six).unwrap()),
+                }
+            }
+            wire6_read(&mut s).unwrap_or_else(|e| panic!("{case}: {e}"));
+            let target = actor_index(&s.ids,"90").unwrap();
+            assert_eq!(attacks.len(),2);
+            for shot in attacks {
+                let expected = number::<i32>(shot[3]).unwrap();
+                let actual = if shot[1] == "21" {
+                    let a = actor_index(&s.ids,"21").unwrap();
+                    combat::weapon_to_hit_full(&s.b,&s.units,a,target,0,0,false).unwrap().0
+                } else {
+                    let from = Pose { hex: Some(Coord::new(16,number(shot[2]).unwrap())), ..Pose::default() };
+                    let to = c3net6::mixed::mek_pose(&s.b,&s.units[target]);
+                    let pair = c3net6::mixed::pair(&s.b,&s.units,None,EntityId(812),from,to);
+                    4 + c3net6::range(WeaponType::PPC,from.hex.unwrap().distance(to.hex.unwrap()),false,false,pair).unwrap()
+                };
+                shots += 1;
+                if actual != expected {
+                    failed += 1;
+                    if failed <= 6 { eprintln!("case {case} shooter {} host {expected} native {actual}",shot[1]); }
+                }
+            }
+        }
+        assert_eq!(counts,[36;9]);
+        assert_eq!(shots,648);
+        eprintln!("288 mixed networks plus 36 recoveries, {shots} rolls, {failed} differences");
+        assert_eq!(failed,0);
+    }
+
+    #[test]
+    fn c3_wire_ids_switches_and_tag_mount_round_trip() {
+        use bot_sim::equipment_switches::{C3, TAG_STEP};
+        let rows = ["WIRE6\t2", "X6\t7\t2", "X6\t8\t2",
+            "C3\t7\t42\t-\t0\t2\t2:3\t0\t1\t0\t0", "C3\t8\t42\t7\t0\t1\t3:0\t1\t0\t0\t0"];
+        let make = || {
+            let mut s = snap("TAG", pair(|_| {}), &[], &rows);
+            s.units[0].crits[2][3..8].fill(CritSlot::C3);
+            s.units[1].crits[3][0] = CritSlot::C3Slave;
+            s.units[1].team = 0;
+            s.units[1].id = 1;
+            s.b.switches = EquipmentSwitches::of(C3 | TAG_STEP);
+            s
+        };
+        let mut s = make();
+        let mut six = vec![];
+        assert!(wire6_take(&rows[3].split('\t').collect::<Vec<_>>(), &mut vec![], &mut six).unwrap());
+        assert_eq!(six[0], s.six[3]);
+        wire6_read(&mut s).unwrap();
+        bot_sim::c3net6::validate(&s.units).unwrap();
+        let m = &s.units[0];
+        let w = weapon_at(m, "2:3").unwrap();
+        assert_eq!(wire6_place(m, w as u8).as_deref(), Some("2.3"));
+        assert!(m.weapons[w].wtype.is_tag() && m.x6().c3_cut);
+        assert_eq!((s.units[1].x6().c3_net, s.units[1].x6().c3_parent, s.units[1].x6().c3_off), (42, 1, true));
+        let mut mixed = make();
+        mixed.six[3][5] = "3".into();
+        assert!(wire6_read(&mut mixed).is_err(), "C3i cannot control a slave");
+        let mut disabled = make();
+        disabled.b.switches = EquipmentSwitches::NONE;
+        assert!(wire6_read(&mut disabled).is_err());
+        for (column, value) in [(3, "8"), (3, "9"), (4, "6"), (6, "3:12"), (7, "2")] {
+            let mut bad = make();
+            bad.six[4][column] = value.into();
+            assert!(wire6_read(&mut bad).is_err());
+        }
+    }
+
+    #[test]
+    fn two_launchers_keep_their_declared_munitions_in_either_row_order() {
+        use bot_sim::mech::{AmmoBin, Munition, WeaponType};
+        // Current Thunder deliveries are kind 5. Before Apollo orders, captures used 3.
+        for (reverse, delivery) in [(false, "3"), (true, "3"), (false, "5"), (true, "5")] {
+            let mut units = pair(|_| {});
+            let m = &mut units[0];
+            m.num_ammo = 2;
+            m.is_clan = false;
+            m.crit_counts[LOC_LA] = 4;
+            for k in 0..2 {
+                m.weapons[k].wtype = WeaponType::LRM15;
+                m.crits[LOC_LA][2+k] = CritSlot::Ammo(k as u8);
+                let kind = if (k == 0) == reverse { Munition::Thunder } else { Munition::Standard };
+                m.ammo[k] = AmmoBin { loc: LOC_LA as u8, wtype: WeaponType::LRM15, shots: 8, destroyed: false, munition: kind };
+            }
+            let laid = format!("XHEX\t7\t5:0\t{delivery}");
+            let mut rows = ["LOAD\t7\t4:0:128,5:0:137", "XHEX\t7\t4:0\t4", &laid];
+            if reverse { rows.reverse(); }
+            let mut s = snap("FIRE", units, &[], &rows);
+            s.b.switches = EquipmentSwitches::of(bot_sim::equipment_switches::MINES);
+            let mut hex = [0, 1].map(|w_idx| bot_sim::fire_smoke::HexAttack {
+                attacker: 0, w_idx, hex: Coord::new(2, 2), secondary: false, twist: 0, x6: Default::default()
+            });
+            wire6_declared(&s, &mut [], &mut hex).unwrap();
+            assert!(hex[0].x6.clear_mines && !hex[1].x6.clear_mines);
+            assert!(!hex[1].x6.saturation);
+            assert_eq!(bot_sim::mines6::kind(&s.units[0], &hex[0]), Munition::Standard);
+            assert_eq!(bot_sim::mines6::kind(&s.units[0], &hex[1]), Munition::Thunder);
+        }
+    }
+
+    #[test]
+    fn visible_fields_round_trip_without_merging() {
+        let rows = ["WIRE6\t2", "MINE\t1\t51\t2\t3\t17\t0\t8\t3\t0", "MINE\t1\t52\t2\t3\t22\t1\t9\t1\t1"];
+        let mut s = snap("MOVE", pair(|_| {}), &[], &rows);
+        assert!(wire6_read(&mut s).is_err());
+        s.b.switches = EquipmentSwitches::of(bot_sim::equipment_switches::MINES);
+        wire6_read(&mut s).unwrap();
+        assert_eq!(s.b.mines.visible(0).iter().map(|f| f.row()).collect::<Vec<_>>(), rows[1..]);
+        for bad in ["MINE", "MINE\t8\t1\t1\t8\t2", "MINE\t2\t1\t1\t9\t3"] {
+            assert!(wire6_read(&mut snap("MOVE", pair(|_| {}), &[], &[rows[0], bad])).is_err());
+        }
     }
 
     #[test]
@@ -2177,10 +2745,14 @@ mod wire6_checks {
         let mut m = unit(|_| {});
         m.crits[LOC_LA][2] = CritSlot::Ammo(0);
         m.num_ammo = m.num_ammo.max(1);
+        m.ammo[0].wtype = bot_sim::mech::WeaponType::LRM15;
+        assert!(wire6_bins(&m, "4:2:137").is_err());
+        m.ammo[0].munition = bot_sim::mech::Munition::Thunder;
+        wire6_bins(&m, "4:2:137").unwrap();
         m.ammo[0].munition = bot_sim::mech::Munition::ArtemisIv;
         // 128 + 20: Java's number of Artemis-capable missiles, not the simulator's.
-        assert!(wire6_bins(&m, "4:2:148").is_ok());
-        assert!(wire6_bins(&m, "4:2:135").is_err() && wire6_bins(&m, "4:2:244").is_err() && wire6_bins(&m, "4:0:148").is_err());
+        assert!(wire6_bins(&mut m, "4:2:148").is_ok());
+        assert!(wire6_bins(&mut m, "4:2:135").is_err() && wire6_bins(&mut m, "4:2:244").is_err() && wire6_bins(&mut m, "4:0:148").is_err());
         m.ammo[0].munition = bot_sim::mech::Munition::Standard;
         assert_eq!(wire6_bins(&m, "4:2:150").is_ok(), !bot_sim::unit_file::admitted(Item::Narc));
         assert!(wire6_bins(&m, "4:2:148").is_err());
@@ -2278,6 +2850,19 @@ mod wire6_checks {
         let data = encode(c, &d, &Extras::default()).unwrap();
         assert_eq!(decode(c, &data), Ok((d, Extras::default())));
         assert!(decode(c, &data[..data.len()-1]).is_err());
+    }
+
+    #[test]
+    fn tornado_mp_before_run_and_outside_the_piloting_penalty() {
+        let mut s = snap("MOVE", pair(|_| {}), &[], &["WIRE6\t2", "X6\t7\t2\twind_mp=2"]);
+        read_items(&mut s).unwrap();
+        wire6_read(&mut s).unwrap();
+        let m = &mut s.units[0];
+        m.base_walk = 2;
+        assert_eq!((m.effective_walk_mp(), m.effective_run_mp()), (0, 0));
+        m.base_walk = 5;
+        assert_eq!((m.effective_walk_mp(), m.effective_run_mp()), (3, 5));
+        assert_eq!(s.units[1].weather.wind_mp, 0);
     }
 
     /// Core p.121: the unit that the bots plan with has no wind inside a building, and has it on the roof.
@@ -2875,8 +3460,9 @@ mod wire6_checks {
                 let mut h = bot_sim::fire_smoke::HexAttack { attacker: 0, w_idx: 3, hex: at, secondary: true, twist: d.posture(), x6: Default::default() };
                 if on(5) { h.x6 = HexAttackX6 { bin: 2, shots: 0, level: 1, spotter: 3, ..Default::default() }; }
                 let mut e = Extras { hex: vec![h], tree: false, standalone: kind };
-                for lines in [false, true] {
-                    if lines { (e.hex[0].x6.line, e.hex[0].x6.ignite) = (2, true); }
+                for lines in [0, 1, 2] {
+                    if lines == 1 { (e.hex[0].x6.line, e.hex[0].x6.ignite) = (2, true); }
+                    if lines == 2 { e.hex[0].x6.ignite = false; e.hex[0].x6.saturation = true; }
                     let bytes = encode(c, &d, &e).unwrap();
                     assert_eq!(decode(c, &bytes), Ok((d, e.clone())), "{bits} {kind:?} {lines}");
                     if bytes.len() > 49 + 16 + usize::from(wide) + 2 * (last + 1) + 3 + 8 { assert!(decode(c, &bytes[..bytes.len() - 1]).is_err()); }

@@ -296,13 +296,13 @@ fn stationary(m: &Mech) -> MoveCandidate {
 // initial, unmodified ranking uses it. The board, rules and model board are fixed
 // during movement. Intern the complete two original units (including equipment)
 // by equality, not by a hash. The enemy posture is derived from its original,
-// and set_hyp changes exactly the six fields below. Other units affect this
+// and set_hyp changes the pose fields below, including the floor. Other units affect this
 // exchange only via focus, spotting and ECM. Keep share, direct, ally projections
 // and reply overrides on the full path. Movement risks and team sums stay outside.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PairKey {
-    actor: u16, enemy: u16, dest: Coord, facing: u8, mode: u8, hexes: u8, heat: u8, prone: bool,
-    focus: bool, spot_out: Option<i32>, spot_in: Option<i32>, ecm_out: u8, ecm_in: u8,
+    actor: u16, enemy: u16, dest: Coord, stand: u8, facing: u8, mode: u8, hexes: u8, heat: u8, prone: bool,
+    focus: bool, spot_out: Option<i32>, spot_in: Option<i32>, ecm_out: u32, ecm_in: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -603,7 +603,7 @@ fn evaluate_move(
         };
         let value = if let Some(table) = pairs.as_deref_mut() {
             table.score(PairKey {
-                actor: table.ids[mech_idx], enemy: table.ids[e_idx], dest: hyp.pos,
+                actor: table.ids[mech_idx], enemy: table.ids[e_idx], dest: hyp.pos, stand: hyp.x6().stand,
                 facing: hyp.facing, mode: hyp.move_mode as u8, hexes: hyp.hexes_moved,
                 heat: hyp.movement_heat, prone: hyp.prone, focus: is_focus && alive_enemies > 1,
                 spot_out, spot_in, ecm_out: e_under_ecm.0, ecm_in: att_under_ecm.0,
@@ -714,6 +714,9 @@ fn evaluate_move(
     }
     if fall_risk.is_none() && cand.mode == MoveMode::Jump && (hyp.gyro_hits > 0 || hyp.legs_forcing_landing_psr() > 0) {
         score -= w[W_RISKY];
+    }
+    if bot_sim::c3net6::linked(hyp) {
+        score += bot_sim::c3net6::eye_value(board, mechs, mech_idx, hyp);
     }
     let s_f = score;
     score -= (cand.heat as f32) * w[W_MHEAT];
@@ -2144,7 +2147,7 @@ impl Drop for Memo {
 }
 
 #[inline]
-fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResult,
+pub(super) fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResult,
         spot:Option<i32>,ecm:impl Into<bot_sim::ecm6::EcmFlags>)->Salvo{
     let ecm=ecm.into();
     let mut c=cfg.memo.borrow_mut();
@@ -2179,8 +2182,8 @@ fn memoized(cfg:&PlannerConfig,board:&Board,a:&Mech,t:&Mech,cap:i32,los:LosResul
         if !ecm.tagged() { q.woods = 0; }
     }
     let rest=(q.cap as u64&0xff)|(q.modifier as u64&0xff)<<8|(q.spot.map_or(255,|s|s as u64&0x7f))<<16
-        |(q.light as u64)<<24|(q.heavy as u64)<<28|(q.woods as u64)<<32|(q.direct as u64)<<36|(q.cover as u64)<<37|(q.ecm.0 as u64)<<38
-        |(q.snow as u64)<<46;
+        |(q.light as u64)<<24|(q.heavy as u64)<<28|(q.woods as u64)<<32|(q.direct as u64)<<36|(q.cover as u64)<<37|(q.ecm.0 as u64)<<38;
+    let rest = rest ^ (q.snow as u64) << 46;
     let bits=q.attack.hash()^q.target.hash().rotate_left(23)^rest.wrapping_mul(0xd6e8feb86659fd93);
     let key=(bits^(bits>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let key=(key^(key>>27)).wrapping_mul(0x94d049bb133111eb);
@@ -2225,7 +2228,7 @@ fn playout_facts_follow_the_board_and_equipment() {
     assert!(bytes * crate::MAX_THREADS < 50 << 20, "{bytes} bytes per worker");
     let before = table.ids.clone();
     let key = PairKey {
-        actor: before[0], enemy: before[1], dest: a.pos, facing: 0, mode: 0, hexes: 0,
+        actor: before[0], enemy: before[1], dest: a.pos, stand: a.x6().stand, facing: 0, mode: 0, hexes: 0,
         heat: 0, prone: false, focus: false, spot_out: None, spot_in: None, ecm_out: 0, ecm_in: 0,
     };
     table.score(key, Exchange::default);
@@ -2432,4 +2435,36 @@ fn r4_cannon_free_turret_posture_is_switched() {
         assert_eq!(shots[0].weapon_mask,1);
         assert_eq!((shots[0].torso_twist,shots[0].x6().turret),expected);
     }
+}
+
+#[test]
+fn deck_and_underpass_use_distinct_movement_scores() {
+    use bot_sim::{bld6::*, mech::{EngineType, WeaponType}, x6::{Bld, Span}};
+    let mut b = Board::new_flat(9, 9);
+    let at = Coord::new(4, 4);
+    *b.bld_mut(at) = Bld { class: HEAVY, kind: BRIDGE, deck: 2, exits: 9, ..Default::default() };
+    b.spans_mut().push(Span { original: vec![at], destroyed: vec![] });
+    let mut a = Mech::new_empty(0, 0, 0, "test", 50, 1000, false, EngineType::Standard,
+        false, 5, 0, 10, [20; 11], [true; 2], [true; 2]);
+    a.pos = at.neighbor(3);
+    a.add_weapon(WeaponType::MediumLaser, LOC_RT, false).unwrap();
+    let mut t = a;
+    (t.id, t.team, t.facing, t.pos, t.moved_this_turn) = (1, 1, 3, at.neighbor(0), true);
+    let units = [a, t];
+    let mut menu = vec![];
+    enumerate_moves(&b, &units, 0, &mut MoveScratch::new(b.hexes.len()), &mut menu);
+    let cfg = PlannerConfig::default();
+    let forecast = movement_forecast(&b, &units, 0);
+    let mut table = PairTable::default();
+    table.prepare(&b, &units, &cfg);
+    let score = |stand, pairs: Option<&mut PairTable>| {
+        let mv = menu.iter().find(|m| m.dest == at && m.x6().stand == stand && m.facing == 0
+            && m.mode == MoveMode::Walk && m.hexes_moved == 1 && !m.end_prone).unwrap();
+        let mut hyp = a;
+        set_hyp(&mut hyp, mv);
+        evaluate_move(&cfg, &b, &units, 0, &hyp, mv, None, &[],
+            &mut LosCache::new(b.hexes.len(), 2), &forecast, None, pairs)
+    };
+    score(UNDER, Some(&mut table));
+    assert_eq!(score(DECK, Some(&mut table)), score(DECK, None));
 }

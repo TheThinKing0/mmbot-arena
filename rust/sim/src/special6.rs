@@ -312,7 +312,7 @@ pub fn expected(m: &Mech, w: usize, dist: i32) -> Option<f32> {
 }
 
 /// Chance to hit the nearest enemy next turn from a guessed place: within reach, +3 for movement and cover. Untuned.
-fn next_shot(mechs: &[Mech], m: &Mech, w: usize) -> f32 {
+fn next_shot(board: Option<&Board>, mechs: &[Mech], m: &Mech, w: usize) -> f32 {
     let wt = m.weapons[w].wtype;
     let reach = i32::from(m.effective_walk_mp()) * 3 / 2;
     mechs
@@ -321,7 +321,8 @@ fn next_shot(mechs: &[Mech], m: &Mech, w: usize) -> f32 {
         .filter_map(|e| {
             let now = e.pos.distance(m.pos).max(1);
             let dist = (now - reach).max(wt.spec().min_range + 1).min(now);
-            wt.range_modifier(dist).map(|r| prob_2d6(i32::from(m.gunnery) + r + 3))
+            let pair = board.map_or(crate::ecm6::EcmFlags::NONE, |b| crate::c3net6::forecast(b, mechs, m, e, false));
+            crate::c3net6::range(wt, dist, false, false, pair).map(|r| prob_2d6(i32::from(m.gunnery) + r + 3))
         })
         .fold(0.0, f32::max)
 }
@@ -341,12 +342,12 @@ pub fn better_charged(m: &Mech, w: usize, tn: i32, dist: i32) -> bool {
 }
 
 /// Worth of having weapon `w` charged next turn, before the heat of getting there.
-fn charged_worth(mechs: &[Mech], m: &Mech, w: usize) -> f32 {
+fn charged_worth(board: Option<&Board>, mechs: &[Mech], m: &Mech, w: usize) -> f32 {
     let x = &m.weapons[w];
     let slots = f32::from(m.slot_width(x.wtype.spec().crit_slots)) + if capacitor(m, w) { 1.0 } else { 0.0 };
     // A charge saves the Bombast laser's +2 at 16 points: about a quarter of the hits.
     let gain = if capacitor(m, w) { f32::from(EXTRA) } else { 4.0 };
-    gain * next_shot(mechs, m, w) - CHARGE_HIT * 2.0 * slots
+    gain * next_shot(board, mechs, m, w) - CHARGE_HIT * 2.0 * slots
 }
 
 /// Heat `m` can expect to end next turn with: a run, its engine, and as much fire as its sinks carry.
@@ -364,13 +365,17 @@ pub fn charge_value(mechs: &[Mech], i: usize, w: usize, v: u8) -> f32 {
 
 /// The same where the ground cools `snow` points a turn.
 pub fn charge_value_in(mechs: &[Mech], i: usize, w: usize, v: u8, snow: i32) -> f32 {
+    charge_on_board(None, mechs, i, w, v, snow)
+}
+
+pub(crate) fn charge_on_board(board: Option<&Board>, mechs: &[Mech], i: usize, w: usize, v: u8, snow: i32) -> f32 {
     if v == 0 {
         return 0.0;
     }
     let m = &mechs[i];
     let heat = next_heat(m, snow);
     let price = if capacitor(m, w) { heat_cost(heat + f32::from(EXTRA)) - heat_cost(heat) } else { 0.0 };
-    charged_worth(mechs, m, w) - price
+    charged_worth(board, mechs, m, w) - price
 }
 
 /// End Phase and start: worth of the laser anti-missile system switched on, against the missiles that can reach the unit.
@@ -489,7 +494,7 @@ pub fn settle(board: &Board, mechs: &[Mech], d: &mut WeaponDeclaration) {
             } else {
                 0.0
             };
-            if charged_worth(mechs, m, w) > price {
+            if charged_worth(Some(board), mechs, m, w) > price {
                 d.x6_mut().charge_mask |= bit;
             }
         }

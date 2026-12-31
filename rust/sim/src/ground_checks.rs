@@ -758,6 +758,28 @@ fn wind_makes_every_piloting_roll_harder() {
 }
 
 #[test]
+fn rapids_cost_mp_on_ice_but_not_on_the_bottom_or_on_a_road() {
+    if !crate::stability() {
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .env("BOT_STABILITY", "1").arg("rapids_cost_mp_on_ice").status().unwrap().success());
+        return;
+    }
+    let from = Hex::default();
+    let mut to = Hex { rapids: 1, ice: Some(4), ..from };
+    assert_eq!(step_mp_cost(from, to, 2), Some(2));
+    to.rapids = 2;
+    assert_eq!(step_mp_cost(from, to, 2), Some(3));
+    let (_, mut ms) = field();
+    ms[0].tonnage = 120;
+    ms[0].x6_mut().big_version = 1;
+    assert_eq!(crate::movement::plain_step(from, to, 2, &ms[0]), Some(2));
+    assert_eq!(step_mp_cost(Hex { road: true, ..from }, Hex { road: true, ..to }, 2), Some(1));
+    to.ice = None;
+    to.water = 1;
+    assert_eq!(step_mp_cost(from, to, 2), Some(3));
+}
+
+#[test]
 fn rapids_unbalance_except_on_entry() {
     let (mut b, mut ms) = field();
     (b.get_mut(START).water, b.get_mut(START).rapids) = (1, 2);

@@ -27,7 +27,7 @@ pub const ARMOR_RTR: usize = 10;
 pub const NUM_TEMPLATES: usize = 12;
 pub const MAX_WEAPONS: usize = 28;
 pub const MAX_AMMO_BINS: usize = 16;
-/// The largest game the bots play, both sides together.
+/// Compact simulation slots. Large live games use the field menu instead.
 pub const MOST_UNITS: usize = 48;
 
 /// Location that receives transferred damage; `None` for HD and CT.
@@ -421,6 +421,8 @@ pub struct Weather {
     pub balance: i8,
     /// Wind part of the outdoor modifier, excluded indoors (Core p.121).
     pub wind_psr: u8,
+    /// Walk reduction from the host's planetary conditions, after heat and before Run.
+    pub wind_mp: u8,
     /// Heat that the cold takes off each turn; less than 0 is heat added.
     pub cooling: i8,
     /// Gravity in tenths of a G above Terran standard, less than 0 below it (Core p.121).
@@ -434,6 +436,7 @@ impl std::fmt::Debug for Weather {
         let mut d = f.debug_struct("Weather");
         d.field("shots", &self.shots).field("balance", &self.balance);
         if self.wind_psr != 0 { d.field("wind_psr", &self.wind_psr); }
+        if self.wind_mp != 0 { d.field("wind_mp", &self.wind_mp); }
         d.field("cooling", &self.cooling).field("gravity", &self.gravity);
         // This is a key of the public history: without the extension it stays as it was, byte for byte.
         if self.core_wind { d.field("core_wind", &true); }
@@ -1805,7 +1808,7 @@ pub enum CritSlot {
     TargetingComputer,
     Melee(u8), // 0=LA, 1=RA
     Claw(u8),
-    /// A C3 master, boosted C3 or C3i slot: can be hit, never networked.
+    /// A C3 master, boosted C3 or C3i slot: mapped by c3net6 when designated.
     C3,
     // Items of `unit_file::Item`.
     /// Can be hit, no rule.
@@ -1927,9 +1930,17 @@ pub enum Munition {
     MortarFlare,
     MortarGuided,
     MortarSmoke,
+    ThunderAugmented,
+    ThunderInferno,
+    ThunderActive,
+    ThunderVibrabomb,
 }
 
 impl Munition {
+    pub const fn thunder(self) -> bool {
+        matches!(self, Self::Thunder | Self::ThunderAugmented | Self::ThunderInferno | Self::ThunderActive | Self::ThunderVibrabomb)
+    }
+
     /// True if the simulator models this munition.
     pub fn modelled(self) -> bool {
         matches!(self, Munition::Standard | Munition::ArtemisIv | Munition::ArtemisV)
@@ -1950,11 +1961,14 @@ pub struct Mech {
     pub id: u8,
     pub team: u8,
     pub template_id: u8,
-    pub name_buf: [u8; 48],
+    // Design names are immutable. Copies in a rollout share their original bytes.
+    pub name_buf: &'static [u8; 48],
     pub name_len: u8,
     pub tonnage: u8,
     pub bv: u16,
     pub is_clan: bool,
+    /// Import metadata for E26, including later lobby changes to integral rounds.
+    pub mixed_tech: bool,
     pub engine_type: EngineType,
     pub double_heat_sinks: bool,
     /// Double heat sinks of Clan make, with two slots. A design of the other tech base can carry them.
@@ -2109,7 +2123,7 @@ pub struct Mech {
     pub(crate) x6: crate::x6::Kept<crate::x6::MechX6>,
 }
 crate::x6::debug_x6!(Mech {
-    id, team, template_id, name_buf, name_len, tonnage, bv, is_clan, engine_type, double_heat_sinks, clan_sinks,
+    id, team, template_id, name_buf, name_len, tonnage, bv, is_clan, mixed_tech, engine_type, double_heat_sinks, clan_sinks,
     base_walk, base_jump, gunnery, piloting, pilot_hits, pilot_unconscious, pilot_ko_this_round, pos, facing, torso_twist,
     twisted_in_weapon_phase, prone, shutdown, alive, moved_this_turn, move_mode, hexes_moved, movement_heat,
     used_minimum_movement, charge, mwin, run_only, boosters, armor, max_armor, internal, max_internal, crits, crit_hit,
@@ -2348,6 +2362,10 @@ impl Mech {
 
     /// Actuator damage leaves at least 1 MP; heat can then reduce it to 0.
     pub fn effective_walk_mp(&self) -> u8 {
+        self.walk_before_weather().saturating_sub(self.weather.wind_mp)
+    }
+
+    fn walk_before_weather(&self) -> u8 {
         if self.is_immobile() {
             return 0;
         }
@@ -2918,11 +2936,12 @@ impl Mech {
             id,
             team,
             template_id,
-            name_buf,
+            name_buf: crate::design_name::intern(name_buf),
             name_len: name_len as u8,
             tonnage,
             bv,
             is_clan,
+            mixed_tech: false,
             engine_type,
             double_heat_sinks,
             clan_sinks: is_clan,

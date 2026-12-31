@@ -13,6 +13,45 @@ fn slot(m: &Mech, w: usize) -> Option<(usize, usize)> {
 #[derive(Clone, Copy)]
 pub enum Audience { Authority, Side(u8) }
 
+#[test]
+fn a_departed_thunder_launcher_can_name_its_player() {
+    use crate::{equipment_switches::{EquipmentSwitches, MINES}, rng::Rng};
+    let mut b = Board::new_flat(8, 24);
+    b.switches = EquipmentSwitches::of(MINES);
+    for (slot, player) in [("gone1:own:3", -28), ("gone1:own:3:17", 17)] {
+        let row = format!("IV6 4 27 {slot} thunder 4 2 4 20 0 0 2 0 4");
+        let rows = [row.split_whitespace().map(String::from).collect()];
+        let flights = read(&rows, 4, &[], &[], &b, Audience::Side(0)).unwrap();
+        let mut branch = b.clone();
+        State::forecast(&flights).ranged(&mut branch, &mut [], &[], &[], &mut Rng::new(12), &mut |_,_| None).unwrap();
+        assert_eq!(branch.mines.visible(0)[0].controller, player);
+    }
+    let enemy = ["IV6 4 27 gone1:enemy:3:17 thunder".split_whitespace().map(String::from).collect()];
+    assert!(read(&enemy, 4, &[], &[], &b, Audience::Side(0)).is_err());
+}
+
+#[test]
+fn joined_arrow_loads_share_one_redacted_flight_list() {
+    use crate::equipment_switches::{EquipmentSwitches, MINES, MUNITIONS};
+    crate::arrow_payload::test_payloads(|| {
+        let mut board = Board::new_flat(8, 8);
+        board.switches = EquipmentSwitches::of(MINES | MUNITIONS);
+        let loads = [("homing", Munition::Homing), ("standard", Munition::Standard),
+            ("thunder", Munition::ThunderIv), ("smoke-iv", Munition::SmokeIv),
+            ("inferno-iv", Munition::InfernoIv)];
+        let mut rows: Vec<Vec<String>> = loads.iter().enumerate().map(|(i, (name, _))|
+            vec!["IV6".into(), "2".into(), (100+i).to_string(), "gone1:enemy:0".into(), name.to_string()]
+        ).collect();
+        let parsed = read(&rows, 2, &[], &[], &board, Audience::Side(0)).unwrap();
+        for (i, (_, kind)) in loads.into_iter().enumerate() {
+            assert_eq!(parsed[i], Announcement::Incoming { shooter: 100+i, mount: 0, kind });
+            rows[i].extend(["3".into(), "4".into()]);
+            assert!(read(&rows, 2, &[], &[], &board, Audience::Side(0)).is_err());
+            rows[i].truncate(5);
+        }
+    });
+}
+
 impl Audience {
     fn private(self, side: u8) -> bool {
         match self { Self::Authority => true, Self::Side(s) => s == side }
@@ -27,7 +66,10 @@ pub fn rows(state: &State, due: u32, ids: &[i32], ms: &[Mech], audience: Audienc
         let (l,k) = slot(a, f.mount).ok_or("missing launch mount")?;
         let kind = match f.kind {
             Munition::Standard => "standard",
+            Munition::InfernoIv => "inferno-iv",
+            Munition::SmokeIv => "smoke-iv",
             Munition::Homing => "homing",
+            Munition::ThunderIv => "thunder",
             _ => return Err("unsupported flight payload"),
         };
         let mut row = format!("IV6\t{due}\t{id}\t{l}:{k}\t{kind}");
@@ -56,11 +98,21 @@ pub fn read(rows: &[Vec<String>], due: u32, ids: &[i32], ms: &[Mech], board: &Bo
         let id = number::<i32>(&r[2])?;
         // A queued handler can outlive its actor. Only the explicit departed
         // form may lack a roster entry. Its slot cannot alias a live mount.
+        let mut mine_controller = None;
         let (shooter, mount, team, position) = if let Some(key) = r[3].strip_prefix("gone1:") {
             if current || id < 0 || ids.contains(&id) { return Err("invalid departed launcher"); }
             let Audience::Side(observer) = audience else { return Err("use a saved authority launch"); };
             let (relative, eq) = key.split_once(':').ok_or("missing departed slot")?;
             let side = match relative { "own" => observer, "enemy" => 1-observer, _ => return Err("departed side") };
+            // Only an own Thunder IV may name its player. Legacy rows end at the mount.
+            let eq = if let Some((mount, raw)) = eq.split_once(':') {
+                let player = number::<i32>(raw)?;
+                if relative != "own" || r[4] != "thunder" || !(0..i32::MAX).contains(&player) {
+                    return Err("invalid mine controller");
+                }
+                mine_controller = Some(player);
+                mount
+            } else { eq };
             (ms.len()+id as usize, usize::from(number::<u16>(eq)?), side, None)
         } else {
             let shooter = ids.iter().position(|&i| i == id).ok_or("unknown flight actor")?;
@@ -76,7 +128,10 @@ pub fn read(rows: &[Vec<String>], due: u32, ids: &[i32], ms: &[Mech], board: &Bo
         if !used.insert((current,shooter,mount)) { return Err("repeated launcher"); }
         let kind = match r[4].as_str() {
             "standard" => Munition::Standard,
+            "inferno-iv" if crate::arrow_payload::enabled() => Munition::InfernoIv,
+            "smoke-iv" if crate::arrow_payload::enabled() => Munition::SmokeIv,
             "homing" => Munition::Homing,
+            "thunder" if board.switches.on(crate::equipment_switches::MINES) => Munition::ThunderIv,
             _ => return Err("unknown flight load"),
         };
         if !audience.private(team) {
@@ -102,7 +157,7 @@ pub fn read(rows: &[Vec<String>], due: u32, ids: &[i32], ms: &[Mech], board: &Bo
         let origin = Coord::new(number(&r[7])?,number(&r[8])?);
         let launch = Launch { origin, facing:number(&r[9])?, twist:number(&r[10])?, loc:number(&r[11])?,
             rear: match r[12].as_str() { "0"=>false, "1"=>true, _=>return Err("invalid launch arc") } };
-        let f = Flight { shooter, team, mount, aim, kind, launch, tn:number(&r[13])? };
+        let f = Flight { shooter, team, mine_controller, mount, aim, kind, launch, tn:number(&r[13])? };
         if !board.in_bounds(aim) || !board.in_bounds(origin) || launch.facing >= 6 || launch.loc >= 8
             || !(-2..=3).contains(&launch.twist) || !current && !f.distant() || current && (Some(origin)!=position || origin.distance(aim)<7) || !launch.covers(aim)
             || !(-128..=512).contains(&f.tn) || kind == Munition::Homing && f.tn != 4 {

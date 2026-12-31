@@ -132,9 +132,9 @@ fn estimate(mut cache: Option<&mut volley::Volley>, board: &Board, mechs: &[Mech
         } else {
             find_indirect_spotter_mod(board, mechs, i, j)
         };
-        let a = if los.has_los { bot_sim::loads::at_distance(a, dist) } else { std::borrow::Cow::Borrowed(a) };
-        let a = &*a;
         let ecm = bot_sim::ecm6::pair(board, mechs, a, b);
+        let a = if los.has_los { bot_sim::loads::at_range(a, dist, ecm) } else { std::borrow::Cow::Borrowed(a) };
+        let a = &*a;
         if !los.has_los && spot.is_none() && !bot_sim::mek_mortars::ready(a) && !bot_sim::narc6::reaches_unseen(a, b, ecm) {
             continue;
         }
@@ -248,7 +248,7 @@ fn capability(cache: &mut Approaches, board: &mut Board, units: &mut [Mech], i: 
     let Some(next) = cache.pick(board, units, i, enemy) else { return now; };
     let mut branch = units.to_vec();
     // Only this unit's branch: what its approach breaks still stands for the next one.
-    bot_sim::bld6::on_trial(board, |board| {
+    bot_sim::mines6::trial(board, unit.team, |board| {
         apply_move(board, &mut branch, i, next, &mut stream(seed, rep, 3 + i));
         now.max(output(cache, true, board, &branch, i))
     })
@@ -289,10 +289,10 @@ pub fn score_orders(
     let mut cache = Approaches::default();
     for rep in 0..n {
         units.copy_from_slice(mechs);
-        if board.has_bld() {
+        if board.has_bld() || board.mines.active() {
             cache = Approaches::default(); // its keys do not name the structures, which each repetition breaks anew
         }
-        sum += bot_sim::bld6::on_trial(board, |board| {
+        sum += bot_sim::mines6::trial(board, team, |board| {
             resolve(board, &mut units, &sorted, seed, rep);
             balance(&mut cache, board, &mut units, team, seed, rep)
         });

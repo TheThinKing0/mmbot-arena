@@ -1,0 +1,48 @@
+--- a/megamek/src/megamek/common/Player.java
++++ b/megamek/src/megamek/common/Player.java
+@@ -131,8 +131,12 @@
+ 
+     // Public side total from the last initiative, never the server's objective or scan history.
+-    private int publicSideVP;
++    private Integer publicSideVP;
+ 
+     public int getPublicSideVP() {
+-        return publicSideVP;
++        return publicSideVP == null ? 0 : publicSideVP;
++    }
++
++    public boolean hasPublicSideVP() {
++        return publicSideVP != null;
+     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -579,6 +579,28 @@
+         for (Player player : this.game.getPlayersList()) {
+             player.setGame(this.game);
+             player.setGhost(true);
++            // Older saves lack the public initiative snapshot. Never expose current-round awards.
++            if (!player.hasPublicSideVP() && this.game.getOptions() != null
++                  && OptionsConstants.RULES_CORE.equals(this.game.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
++                  && this.game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_OBJECTIVES)) {
++                var tracker = megamek.server.victory.VictoryPointTracker.findTracker(this.game.getVictoryContext());
++                if (tracker != null) {
++                    int points = 0;
++                    for (var award : tracker.getAwardLog()) {
++                        if (award.gameRound() >= this.game.getCurrentRound()) {
++                            continue;
++                        }
++                        boolean side = switch (award.recipient()) {
++                            case PLAYER -> player.getTeam() == Player.TEAM_NONE && player.getId() == award.recipientId();
++                            case TEAM -> player.getTeam() != Player.TEAM_NONE && player.getTeam() == award.recipientId();
++                        };
++                        if (side) {
++                            points += award.points();
++                        }
++                    }
++                    player.setPublicSideVP(points);
++                }
++            }
+         }
+ 
+         // might need to restore weapon type for some attacks that take multiple

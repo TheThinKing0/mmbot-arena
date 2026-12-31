@@ -35,6 +35,7 @@ import megamek.common.actions.FlipArmsAction;
 import megamek.common.actions.TorsoTwistAction;
 import megamek.common.board.Board;
 import megamek.common.board.Coords;
+import megamek.common.battleArmor.BattleArmor;
 import megamek.common.event.board.BoardEvent;
 import megamek.common.event.board.BoardListener;
 import megamek.common.enums.GamePhase;
@@ -100,32 +101,6 @@ public class UnifiedNativeBot extends PrincessFixed {
     private final AtomicInteger workerAttempt = new AtomicInteger();
 
     private volatile boolean closed;
-    private final Object clockLock = new Object();
-    private Object turnReports;
-    private GamePhase turnPhase;
-    private int turnRound, turnIndex, turnPlayer;
-    private long expires;
-
-    // A handed-back turn and BotClient's calculation retries share the same allowance.
-    long requestDeadline() {
-        Game game = getGame();
-        long now = System.nanoTime();
-        if (game == null || game.getTurnIndex() < 0 || !isMyTurn()) return now + Duration.ofSeconds(60).toNanos();
-        int slot = BlindFire.active(game) ? BlindFire.remaining(game, localPlayerNumber) : game.getTurnIndex();
-        synchronized (clockLock) {
-            if (turnReports != game.getAllReports() || turnPhase != game.getPhase()
-                  || turnRound != game.getCurrentRound() || turnIndex != slot
-                  || turnPlayer != localPlayerNumber) {
-                turnReports = game.getAllReports();
-                turnPhase = game.getPhase();
-                turnRound = game.getCurrentRound();
-                turnIndex = slot;
-                turnPlayer = localPlayerNumber;
-                expires = now + Duration.ofSeconds(60).toNanos();
-            }
-            return expires;
-        }
-    }
     private boolean fixedMove;
     private volatile Runnable focus;
     private boolean restoredMovement;
@@ -181,10 +156,13 @@ public class UnifiedNativeBot extends PrincessFixed {
         }
         this.aiType = aiType;
         this.role = aiType.nativeRole();
+        WindowOrders.bind(getGame(), name);
         this.manualDeploy = manualDeploy;
         this.planningSeed = resolvePlanningSeed();
         // Failure is not fatal: Princess Fixed plays instead.
-        if (ensureExecutableVerified()) {
+        // Options arrive after joining, including on replacement and reload. Defer
+        // even the worker handshake until a public game actually needs the program.
+        if (ensureExecutableVerified() && !KitCapabilities.optionsTail()) {
             startWorkerEarly();
         }
     }
@@ -325,11 +303,19 @@ public class UnifiedNativeBot extends PrincessFixed {
     }
 
     private String askWorker(String exe, String state, String... extra) throws IOException {
+        if (concealed()) throw new IOException("A public position is required");
         if (closed) {
             throw new IOException(aiType.displayName() + " worker bot is closed.");
         }
-        if (LobbyCompatibility.unsupportedIds(getGame())) throw new LeagueSeat.Refusal("unrepresentable entity ID");
+        // A field ballot never serializes a compact Mek index. Keep the
+        // transport guard on *every* direct or nested compact snapshot.
+        if ((!FieldOrders.enabled() || state.startsWith("BOT2\t") || state.contains("\nBOT2\t") && !state.startsWith("VIEW2\t"))
+              && LobbyCompatibility.unsupportedIds(getGame())) throw new LeagueSeat.Refusal("unrepresentable entity ID");
         long deadline = requestDeadline();
+        if (KitCapabilities.stability() && (getGame().getPhase().isDeployment() || state.startsWith("VIEW2\t"))) {
+            // Leave time for the same seat to compare live orders.
+            deadline -= Duration.ofSeconds(5).toNanos();
+        }
         if (deadline - System.nanoTime() <= 0) throw new IOException("worker request reached its hard timeout");
         Path verified = verifiedExecutable();
         if (!Path.of(exe).toRealPath().equals(verified)) {
@@ -384,6 +370,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     private NativeSeatWorker ensureWorker(Path verified) throws IOException {
         synchronized (workerLock) {
+            if (concealed()) throw new IOException("A public position is required");
             if (closed) {
                 throw new IOException(aiType.displayName() + " worker bot is closed.");
             }
@@ -469,6 +456,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     }
 
     private void notifyFallback(String phaseKey, Throwable reason) {
+        if (KitCapabilities.privateSeat(getGame())) return;
         String detail = (reason != null && reason.getMessage() != null && !reason.getMessage().isBlank())
               ? reason.getMessage()
               : (reason != null ? reason.getClass().getSimpleName() : "unsupported state");
@@ -501,6 +489,10 @@ public class UnifiedNativeBot extends PrincessFixed {
     /** Whatever else MegaMek's bot code would say goes to the log file. Commands to the server still go out. */
     @Override
     public void sendChat(String message) {
+        if (KitCapabilities.privateSeat(getGame())) {
+            super.sendChat(message);
+            return;
+        }
         if (message != null && message.startsWith("/") && !message.startsWith("/" + RadioCommand.COMMAND_NAME)) {
             super.sendChat(message);
         } else {
@@ -572,13 +564,7 @@ public class UnifiedNativeBot extends PrincessFixed {
         return -1;
     }
 
-    private record MixedTurn(Game game, Object reports, GamePhase phase, int round, int index) {
-        static MixedTurn of(Game game, int owner) {
-            return new MixedTurn(game, game.getAllReports(), game.getPhase(), game.getCurrentRound(),
-                  BlindFire.active(game) ? BlindFire.remaining(game, owner) : game.getTurnIndex());
-        }
-    }
-    private MixedTurn orderTurn;
+    private TurnStart orderTurn;
     private int nativeActor = Entity.NONE;
     private String orderReason = "";
     private String nativeSummary = "";
@@ -597,9 +583,8 @@ public class UnifiedNativeBot extends PrincessFixed {
     }
 
     private void matchOrderTurn() {
-        var turn = MixedTurn.of(getGame(), localPlayerNumber);
-        if (orderTurn == null || turn.reports() != orderTurn.reports() || !turn.equals(orderTurn)) {
-            orderTurn = turn;
+        if (orderTurn == null || !orderTurn.sameSlot()) {
+            orderTurn = turnStart();
             nativeActor = Entity.NONE;
             orderReason = "";
             nativeSummary = "";
@@ -621,17 +606,32 @@ public class UnifiedNativeBot extends PrincessFixed {
         orderReason = reason;
     }
 
+    // Planned delegation makes no worker request, even in an all-Mek game.
+    private boolean delegatedPhase() {
+        return fixedPhase(getGame()) || KitCapabilities.stability() && concealed();
+    }
+
+    @Override
+    boolean logAtSend() {
+        return super.logAtSend() || delegatedPhase();
+    }
+
     @Override
     void logMixedOrder(int id, String summary) {
         matchOrderTurn();
         var unit = getGame().getEntity(id);
         var phase = getGame().getPhase();
         boolean nativeOrder = nativeActor == id;
-        boolean fallback = !nativeOrder && !manualOrder && MixedUnits.commanded(unit)
+        boolean delegated = delegatedPhase() && orderReason.isEmpty();
+        boolean fallback = !delegated && !nativeOrder && !manualOrder && (MixedUnits.commanded(unit)
+              || phase.isMovement() && GroundVehicles.commands(unit) || phase.isFiring() && GroundVehicles.fires(unit)
+              || SquadOrders.enabled() && unit instanceof BattleArmor a && !orderReason.isEmpty()
+                    && (phase.isMovement() || phase.isFiring()))
               && (phase.isDeployment() || phase.isMovement() || phase.isFiring() || phase.isPhysical());
         BotDecisionLog.order(getGame(), id, aiType.displayName(), nativeOrder ? "native" : manualOrder ? "manual" : "princess-fixed", fallback,
               fallback && orderReason.isEmpty() ? "a situation it does not support" : fallback ? orderReason : nativeOrder ? skippedOffer : "",
-              nativeOrder && !phase.isMovement() ? nativeSummary : summary);
+              nativeOrder && (!phase.isMovement() || GroundVehicles.orderRow(nativeSummary)
+                    || nativeSummary.startsWith("RIDE") || nativeSummary.startsWith("BA2")) ? nativeSummary : summary);
         nativeActor = Entity.NONE;
         manualOrder = false;
     }
@@ -639,7 +639,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     void fireAccepted() {}
 
     private void recordDecision(String phase, int entityId, String summary) {
-        if (MixedUnits.active(getGame())) {
+        if (logAtSend()) {
             matchOrderTurn();
             nativeActor = entityId;
             nativeSummary = summary;
@@ -660,7 +660,9 @@ public class UnifiedNativeBot extends PrincessFixed {
             String type = (path.getLastStepMovementType() != null)
                   ? path.getLastStepMovementType().name()
                   : "MOVE_NONE";
-            return "dest=" + pos + " f=" + path.getFinalFacing() + " mp=" + path.getMpUsed() + " " + type;
+            return "dest=" + pos + " f=" + path.getFinalFacing() + " mp=" + path.getMpUsed() + " " + type
+                  + (path.contains(megamek.common.enums.MoveStepType.LAY_MINE)
+                        ? " mine_v1=" + path.getLastStep().getMineToLay() : "");
         } catch (Throwable ignored) {
             return "move";
         }
@@ -672,6 +674,8 @@ public class UnifiedNativeBot extends PrincessFixed {
             int weapons = 0;
             if (actions != null) {
                 for (EntityAction action : actions) {
+                    if (action instanceof megamek.common.actions.UnjamTurretAction)
+                        return "J1\t" + action.getEntityId();
                     if (action instanceof AbstractAttackAction attack) {
                         // A hex id encodes the coordinates, even in the launch report of a delayed Arrow IV.
                         if (targetId < 0 && attack.getTargetType() == megamek.common.units.Targetable.TYPE_ENTITY
@@ -704,6 +708,35 @@ public class UnifiedNativeBot extends PrincessFixed {
         } catch (Throwable ignored) {
             return "physical";
         }
+    }
+
+    // A hidden enemy may disappear from the client altogether. An empty
+    // scan is not evidence of a reveal. Resume only at a fresh initiative
+    // after this client has positively seen every withheld ID on the board.
+    static final class HiddenStart {
+        private final java.util.Set<Integer> waiting = new java.util.HashSet<>();
+        private java.util.UUID match;
+
+        synchronized boolean pending(Game game, boolean initiative) {
+            var current = GameLogEvents.key(game);
+            if (!Objects.equals(current, match)) {
+                waiting.clear();
+                match = current;
+            }
+            for (Entity e : game.getEntitiesVector()) if (e.isHidden()) waiting.add(e.getId());
+            if (initiative) waiting.removeIf(id -> {
+                Entity e = game.getEntity(id);
+                return e != null && !e.isHidden() && e.isDeployed() && e.getPosition() != null;
+            });
+            return !waiting.isEmpty();
+        }
+    }
+
+    private final HiddenStart hiddenStart = new HiddenStart();
+
+    boolean concealed() {
+        return KitCapabilities.optionsTail() && getGame() != null
+              && (KitCapabilities.privateSeat(getGame()) || hiddenStart.pending(getGame(), false));
     }
 
     /** Why Princess Fixed plays this whole game, or null. The bot programs cannot play it: they would not see all of it. */
@@ -740,6 +773,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     }
 
     private String inspectCompatibility(Game game) {
+        if (KitCapabilities.privateSeat(game)) return "Double Blind is on";
         Board board = game.getBoard();
         if (board != checkedBoard) watchBoard(board);
         String terrain = null;
@@ -758,14 +792,25 @@ public class UnifiedNativeBot extends PrincessFixed {
         String whole = LobbyCompatibility.wholeGame(game);
         int meks = LobbyCompatibility.tooMany(game);
         if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)) return "Double Blind is on";
-        if (terrain != null) return "the board has " + terrain;
+        if (terrain != null) {
+            if (!FieldOrders.enabled() || !board.isGround()) return "the board has " + terrain;
+            FieldOrders.localTerrain(game);
+        }
         if (meks > 0) {
             return "it has " + meks + " Meks, and the new bots play games with up to " + LobbyCompatibility.MOST_MEKS;
         }
-        if (LobbyCompatibility.unsupportedIds(game) || LobbyCompatibility.ambiguousDesigns(game)) {
+        if (!FieldOrders.enabled() && LobbyCompatibility.unsupportedIds(game) || LobbyCompatibility.ambiguousDesigns(game)) {
             return "a unit or rule it does not support";
         }
         return whole == null ? null : whole.substring(0, 1).toLowerCase(Locale.ROOT) + whole.substring(1);
+    }
+
+    // The compact snapshot requires Core, and the physical planner requires
+    // a sequential attack history. Do not try either and wait for a refusal.
+    private static boolean fixedPhase(Game game) {
+        return KitCapabilities.optionsTail() && game != null
+              && (!OptionsConstants.RULES_CORE.equals(game.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
+                    || (game.getPhase().isPhysical() || game.getPhase().isDeployment()) && game.getPhase().isSimultaneous(game));
     }
 
     /** Whether the bot program is asked at all. Says so once per game if it is not. */
@@ -773,7 +818,18 @@ public class UnifiedNativeBot extends PrincessFixed {
         if (closed) {
             return false;
         }
-        if (MixedUnits.active(getGame()) && !MixedUnits.liveMek(getGame(), localPlayerNumber)) {
+        if (KitCapabilities.privateSeat(getGame())) {
+            if (!getGame().getPhase().isLounge() && !getGame().getPhase().isUnknown() && notices.add(getGameId())) {
+                try { announcePrivateSeat(); } catch (RuntimeException ignored) { /* Chat cannot hold a turn. */ }
+            }
+            return false;
+        }
+        if (fixedPhase(getGame()) || concealed()) return false;
+        if (MixedUnits.active(getGame()) && !MixedUnits.liveMek(getGame(), localPlayerNumber)
+              && !((getGame().getPhase().isMovement() || getGame().getPhase().isFiring())
+                    && GroundVehicles.owned(getGame(), localPlayerNumber))
+                && !SquadOrders.beside(getGame(), localPlayerNumber)
+                && !(FieldOrders.enabled() && getGame().getPhase().isMovement() && FieldOrders.entryActor(this) != null)) {
             return false;
         }
         String reason = wholeGameReason();
@@ -805,7 +861,14 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     /** No enemy unit is left. Never true under Double Blind, where this client is not told of enemies it does not see. */
     private boolean noEnemyLeft() {
-        return !closed && getGame() != null && wholeGameReason() == null && !hasLiveEnemy();
+        return !closed && getGame() != null && !concealed() && wholeGameReason() == null && !hasLiveEnemy();
+    }
+
+    // Losing the final non-Mek can change MixedUnits.active before the
+    // last player's hold is sent. The deciding seat still owns that order.
+    private static boolean ownsEmptyOrder(Game g, Entity e, boolean move) {
+        return (MixedUnits.active(g) || KitCapabilities.stability()) && (MixedUnits.commanded(e)
+              || (move ? GroundVehicles.commands(e) : GroundVehicles.fires(e)) || SquadOrders.ownsPass(e));
     }
 
     /** False for a bot whose units are gone while its allies fight on. */
@@ -839,7 +902,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     protected void initMovement() {
         focus = null;
         super.initMovement();
-        if (closed || wholeGameReason() != null || !hasLiveEnemy() || !hasUnit()
+        if (closed || concealed() || fixedPhase(getGame()) || wholeGameReason() != null || !hasLiveEnemy() || !hasUnit()
               || MixedUnits.active(getGame()) && !MixedUnits.liveMek(getGame(), localPlayerNumber)) {
             return;
         }
@@ -848,7 +911,7 @@ public class UnifiedNativeBot extends PrincessFixed {
             restoredMovement = false;
             // Freeze the phase-start position now, before any other client can move. Only the
             // calculation thread runs the exchange, before building its first request.
-            focus = BotWire.prepareFocus(this);
+            if (!FieldOrders.movementMenu(getGame())) focus = BotWire.prepareFocus(this);
         } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
             if (failure instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
@@ -874,6 +937,20 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     public void changePhase(GamePhase phase) {
+        if (KitCapabilities.privateSeat(getGame())) {
+            focus = null;
+            pendingNativePhysical = firstFirePacket = false;
+            closeWorker();
+            super.changePhase(phase); // Princess Fixed owns configuration and phase processing too.
+            if (phase.isInitiativeReport() || phase.usesTurns()) programPlays();
+            return;
+        }
+        if (KitCapabilities.optionsTail() && hiddenStart.pending(getGame(), phase.isInitiativeReport())) {
+            focus = null;
+            pendingNativePhysical = firstFirePacket = false;
+            super.changePhase(phase); // Do not construct a partial firing snapshot.
+            return;
+        }
         var old = getGame().getPhase();
         firstFirePacket = phase == GamePhase.FIRING && !joining && old != GamePhase.FIRING
               && (old.isMovement() || old.isOffboard() || old.isReport() || old.isPreFiring());
@@ -928,6 +1005,15 @@ public class UnifiedNativeBot extends PrincessFixed {
         }, null);
     }
 
+    // Virtual hook in Core 1300. Older hosts continue to decline.
+    protected megamek.common.moves.MovePath chooseDominoStep(int id, int direction) {
+        if (!CoreRows.enabled() || !programPlays()) return null;
+        var resident = getGame().getEntity(id);
+        if (resident == null || resident.getOwnerId() != getLocalPlayer().getId()
+              || !Wire6.mek(resident) || !MixedUnits.commanded(resident)) return null;
+        return CoreRows.dodge(getGame(), resident, direction);
+    }
+
     /** Core p.180. The native seat owns its switches through the entire End Phase. */
     @Override
     public void endOfTurnProcessing() {
@@ -950,8 +1036,12 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected void changeTurnIndex(int index, int prevPlayerId) {
+        if (KitCapabilities.privateSeat(getGame())) {
+            super.changeTurnIndex(index, prevPlayerId);
+            return;
+        }
         Game currentGame = getGame();
-        if (!closed && firstFirePacket && BlindFire.active(currentGame)) {
+        if (!closed && firstFirePacket && !concealed() && !fixedPhase(currentGame) && BlindFire.active(currentGame)) {
             firstFirePacket = false;
             try (var ignored = LeagueSeat.bind(this)) {
                 if (index == 0) Guests.prepare(currentGame);
@@ -985,6 +1075,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     @Override
     protected void receiveAttack(Packet packet) throws InvalidPacketDataException {
         super.receiveAttack(packet);
+        if (KitCapabilities.privateSeat(getGame())) return;
         Game currentGame = getGame();
         if (!closed && MixedUnits.active(currentGame) && currentGame.getPhase().isFiring() && !packet.getBooleanValue(1)) {
             MixedUnits.observe(currentGame, packet.getEntityActionList(0));
@@ -1023,6 +1114,10 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     public void sendAttackData(int entityId, Vector<EntityAction> attacks) {
+        if (KitCapabilities.privateSeat(getGame())) {
+            super.sendAttackData(entityId, attacks);
+            return;
+        }
         // The native program can reject a reduced pool. Even Princess Fixed's last-resort
         // first-entity lookup can then return the refused unit. Do not repeat that order.
         if (getGame() != null && (getGame().getPhase().isFiring() || getGame().getPhase().isPhysical())
@@ -1085,7 +1180,7 @@ public class UnifiedNativeBot extends PrincessFixed {
         if (turn == null) return;
         Entity actor = null;
         for (Entity unit : game.inGameTWEntities()) {
-            if (!turn.isValid(localPlayerNumber, unit, game)) continue;
+            if (!turn.isValid(localPlayerNumber, unit, game) || !MixedTurns.available(game, unit)) continue;
             if (actor == null) actor = unit;
             if (!isRefusedThisPhase(unit)) { actor = unit; break; }
         }
@@ -1095,7 +1190,28 @@ public class UnifiedNativeBot extends PrincessFixed {
     }
 
     @Override
+    protected void deployMinefields() {
+        if (KitCapabilities.privateSeat(getGame()) || !ConventionalMines.supported(getGame(), getLocalPlayer())) {
+            super.deployMinefields();
+            return;
+        }
+        var placements = ConventionalMines.choose(getGame(), getLocalPlayer());
+        // The server forwards deployment to allies, but does not echo it
+        // to the submitting client. Keep the same private selection IDs here.
+        getGame().addMinefields(placements);
+        getLocalPlayer().addMinefields(placements);
+        sendDeployMinefields(placements);
+        getLocalPlayer().setNbrMFConventional(0);
+        sendPlayerInfo();
+    }
+
+    @Override
     protected void calculateDeployment() {
+        if (KitCapabilities.privateSeat(getGame())) {
+            super.calculateDeployment();
+            return;
+        }
+        if (KitCapabilities.stability() && !manualDeploy) requestDeadline();
         if (manualDeploy) {
             if (tryManualDeploymentPrompt()) {
                 return;
@@ -1103,8 +1219,12 @@ public class UnifiedNativeBot extends PrincessFixed {
             super.calculateDeployment();
             return;
         }
+        Game currentGame = getGame();
+        if (fixedPhase(currentGame)) {
+            super.calculateDeployment();
+            return;
+        }
         try {
-            Game currentGame = getGame();
             GameTurn turn = currentGame.getTurnForPlayer(localPlayerNumber);
             Entity unit = getEntityToDeploy(turn);
             if (Wire6.mek(unit) && MixedUnits.commanded(unit) && programPlays()) {
@@ -1114,9 +1234,7 @@ public class UnifiedNativeBot extends PrincessFixed {
                 }
                 // The server hands a turn back if it refuses a place; Princess Fixed knows of refused hexes.
                 if (order != null && placed.add(getGameId() + ":" + currentGame.getCurrentRound() + ":" + order.actor())) {
-                    if (MixedUnits.active(currentGame)) {
-                        recordDecision("DEPLOYMENT", order.actor(), "dest=" + order.hex() + " f=" + order.facing());
-                    }
+                    recordDecision("DEPLOYMENT", order.actor(), "dest=" + order.hex() + " f=" + order.facing());
                     deploy(order.actor(), order.hex(), order.board(), order.facing(), order.elevation(),
                           List.of(), false);
                     return;
@@ -1133,10 +1251,7 @@ public class UnifiedNativeBot extends PrincessFixed {
         String reason;
         try (var ignored = LeagueSeat.bind(this)) {
             Guests.prepare(getGame());
-            NativeDeployment.Placement order = DeployWire.choose(this);
-            if (order != null && !MixedUnits.active(getGame())) {
-                recordDecision("DEPLOYMENT", order.actor(), "dest=" + order.hex() + " f=" + order.facing());
-            }
+            NativeDeployment.Placement order = FieldOrders.deploymentMenu(getGame()) ? FieldOrders.deploy(this) : DeployWire.choose(this);
             return order;
         } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
             if (failure instanceof InterruptedException) {
@@ -1196,7 +1311,7 @@ public class UnifiedNativeBot extends PrincessFixed {
             if (order == null || now.getBoardId() != order.board()
                   || !NativeDeployment.legal(currentGame, now, order.hex(), order.board())) super.calculateDeployment();
             else {
-                if (MixedUnits.active(currentGame)) {
+                if (logAtSend()) {
                     matchOrderTurn();
                     manualOrder = true;
                 }
@@ -1249,7 +1364,7 @@ public class UnifiedNativeBot extends PrincessFixed {
         passingMeks = true;
         try {
             var other = super.getEntityToMove();
-            return MixedUnits.commanded(other) ? null : other;
+            return MixedUnits.commanded(other) ? null : GroundVehicles.candidate(this, other);
         } finally {
             passingMeks = false;
         }
@@ -1262,7 +1377,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     Entity getEntityToMove() {
-        if (fixedMove) return super.getEntityToMove();
+        if (fixedMove || KitCapabilities.privateSeat(getGame())) return super.getEntityToMove();
         Game currentGame = getGame();
         if (currentGame != null && currentGame.getPhase().isMovement() && noEnemyLeft()) {
             Entity first = MixedTurns.first(currentGame, getMyTurn());
@@ -1271,12 +1386,22 @@ public class UnifiedNativeBot extends PrincessFixed {
         if (!closed && currentGame != null && currentGame.getPhase().isMovement() && programPlays()) {
             try (var ignored = LeagueSeat.bind(this)) {
                 Guests.prepare(currentGame);
+                if (FieldOrders.movementMenu(currentGame)) {
+                    Entity chosen = FieldOrders.actor(this);
+                    if (chosen != null) return chosen;
+                    return super.getEntityToMove();
+                }
                 if (MixedUnits.active(currentGame) && currentGame.getEntitiesVector().stream().noneMatch(e ->
                       MixedUnits.commanded(e) && e.getOwnerId() == localPlayerNumber && !e.isDone() && !e.isImmobile()
                       && !isRefusedThisPhase(e) && (BotWire.waiting(currentGame, e) || e.isDeployed() && !e.isOffBoard())
                       && getMyTurn().isValidEntity(e, currentGame) && MixedTurns.available(currentGame, e))) {
                     var forced = MixedUnits.actors(this, getMyTurn()).stream().filter(Entity::isImmobile).findFirst();
-                    return forced.isPresent() ? forced.get() : super.getEntityToMove();
+                    if (forced.isPresent()) return forced.get();
+                    if (FieldOrders.enabled()) {
+                        var entry = FieldOrders.entryActor(this);
+                        if (entry != null) return entry;
+                    }
+                    return GroundVehicles.candidate(this, super.getEntityToMove());
                 }
                 Entity selected;
                 try {
@@ -1318,6 +1443,7 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected MovePath calculateMoveTurn() {
+        if (KitCapabilities.privateSeat(getGame())) return super.calculateMoveTurn();
         try {
             askFocus();
             return chooseMove();
@@ -1326,15 +1452,65 @@ public class UnifiedNativeBot extends PrincessFixed {
         }
     }
 
+    private SquadOrders.Option squadOrder(Game game, BattleArmor actor) {
+        try {
+            var hold = SquadOrders.attachedHold(game, actor);
+            if (hold != null) return hold;
+            var menu = SquadOrders.menu(game, actor, role);
+            var answer = askNative(verifiedExecutable().toString(), menu.request());
+            if (getGame() != game || isRefusedThisPhase(actor)) throw new IOException("stale squad turn");
+            return menu.resolve(game, answer);
+        } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            notifyFallback(game.getPhase().name(), failure);
+            return null;
+        }
+    }
+
+    @Override
+    boolean unloadStranded(Entity unit) {
+        if (KitCapabilities.stability() && RideOrders.enabled() && unit instanceof BattleArmor squad
+              && programPlays() && hasLiveEnemy()) {
+            try {
+                var game = getGame();
+                var menu = RideOrders.stranded(game, squad, role);
+                if (menu != null) {
+                    var reply = askNative(verifiedExecutable().toString(), menu.request());
+                    if (game != getGame()) throw new IOException("stale passenger turn");
+                    var choice = menu.resolve(game, reply);
+                    BotDecisionLog.order(game, unit.getId(), aiType.displayName(), "native", false, "",
+                          "RIDE1 stranded " + choice.action());
+                    return choice.action().equals("UNLOAD");
+                }
+            } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                notifyFallback("movement", failure);
+            }
+        }
+        return super.unloadStranded(unit);
+    }
+
     private MovePath chooseMove() {
         Game currentGame = getGame();
+        if (RideOrders.enabled() && !FieldOrders.movementMenu(currentGame) && MixedUnits.active(currentGame) && hasLiveEnemy() && programPlays()) {
+            try {
+                var ride = RideOrders.order(this, currentGame, getMyTurn());
+                if (ride != null) {
+                    recordDecision("MOVEMENT", ride.pair().host().getId(), ride.summary());
+                    return ride.choice().path();
+                }
+            } catch (Exception | LeagueSeat.Refusal | LinkageError failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                notifyFallback("movement", failure);
+                fixedMove = true;
+                return super.calculateMoveTurn();
+            }
+        }
         if (noEnemyLeft()) {
             Entity entity = getEntityToMove();
             if (entity == null) return null;
             MovePath hold = new MovePath(currentGame, entity);
-            if (MixedUnits.active(currentGame) && MixedUnits.commanded(entity)) {
-                recordDecision("MOVEMENT", entity.getId(), moveSummary(hold));
-            }
+            if (ownsEmptyOrder(currentGame, entity, true)) recordDecision("MOVEMENT", entity.getId(), moveSummary(hold));
             return hold;
         }
         if (programPlays()) {
@@ -1344,11 +1520,16 @@ public class UnifiedNativeBot extends PrincessFixed {
                 if (entity == null) {
                     return null;
                 }
+                if (FieldOrders.moving(currentGame, entity)) return fieldMove(entity);
                 if (MixedUnits.active(currentGame) && MixedUnits.commanded(entity) && entity.isImmobile()) {
                     MovePath hold = new MovePath(currentGame, entity);
                     recordDecision("MOVEMENT", entity.getId(), moveSummary(hold));
                     return hold;
                 }
+                if (MixedUnits.active(currentGame) && GroundVehicles.commands(entity)) return vehicleMove(entity);
+                // Keep the shared ACT/WAITS decision. Only replace the selected squad's path.
+                if (entity instanceof BattleArmor squad && canMoveSquad(currentGame, squad))
+                    return squadMove(currentGame, squad);
                 MovePath path = MixedUnits.active(currentGame) && !MixedUnits.commanded(entity)
                       ? super.continueMovementFor(entity) : chooseNative(currentGame, entity);
                 if (path != null) {
@@ -1372,18 +1553,42 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected MovePath continueMovementFor(final Entity entity) {
-        if (fixedMove) return super.continueMovementFor(entity);
+        if (fixedMove || KitCapabilities.privateSeat(getGame())) return super.continueMovementFor(entity);
         askFocus();
         return continueMove(entity);
     }
 
     private MovePath chooseNative(Game game, Entity entity) {
         try {
-            return BotWire.choose(this, entity);
+            return ConventionalMines.dispense(game, entity, BotWire.choose(this, entity));
         } catch (RuntimeException | LeagueSeat.Refusal failure) {
             if (!withoutGuests(game, failure)) throw failure;
-            return BotWire.choose(this, entity);
+            return ConventionalMines.dispense(game, entity, BotWire.choose(this, entity));
         }
+    }
+
+    private MovePath fieldMove(Entity entity) throws Exception {
+        var path = FieldOrders.move(this, entity);
+        recordDecision("MOVEMENT", entity.getId(), moveSummary(path));
+        return path;
+    }
+
+    private MovePath vehicleMove(Entity entity) throws Exception {
+        var order = GroundVehicles.choose(this, entity);
+        recordDecision("MOVEMENT", entity.getId(), order.row());
+        return order.path();
+    }
+
+    private boolean canMoveSquad(Game game, BattleArmor squad) {
+        return SquadOrders.enabled() && MixedUnits.active(game) && SquadOrders.supported(squad)
+              && MixedTurns.available(game, squad) && !isRefusedThisPhase(squad);
+    }
+
+    private MovePath squadMove(Game game, BattleArmor squad) {
+        var order = squadOrder(game, squad);
+        if (order == null) return super.continueMovementFor(squad);
+        recordDecision("MOVEMENT", squad.getId(), order.summary());
+        return order.path();
     }
 
     private MovePath continueMove(final Entity entity) {
@@ -1391,9 +1596,7 @@ public class UnifiedNativeBot extends PrincessFixed {
         Game currentGame = getGame();
         if (noEnemyLeft()) {
             MovePath hold = new MovePath(currentGame, entity);
-            if (MixedUnits.active(currentGame) && MixedUnits.commanded(entity)) {
-                recordDecision("MOVEMENT", entity.getId(), moveSummary(hold));
-            }
+            if (ownsEmptyOrder(currentGame, entity, true)) recordDecision("MOVEMENT", entity.getId(), moveSummary(hold));
             return hold;
         }
         if (MixedUnits.active(currentGame) && MixedUnits.commanded(entity) && entity.isImmobile()) {
@@ -1401,13 +1604,18 @@ public class UnifiedNativeBot extends PrincessFixed {
             recordDecision("MOVEMENT", entity.getId(), moveSummary(hold));
             return hold;
         }
+        // Individual initiative names the unit even on its first move.
+        if (KitCapabilities.stability() && entity instanceof BattleArmor squad && entity.mpUsed == 0
+              && canMoveSquad(currentGame, squad) && programPlays()) return squadMove(currentGame, squad);
         boolean nativeEligible = !closed && currentGame != null && currentGame.getPhase().isMovement()
-              && (!MixedUnits.active(currentGame) || MixedUnits.commanded(entity))
-              && (entity.isDeployed() && entity.getPosition() != null || MixedUnits.active(currentGame) && BotWire.waiting(currentGame, entity))
+              && (!MixedUnits.active(currentGame) || MixedUnits.commanded(entity) || GroundVehicles.commands(entity) || FieldOrders.moving(currentGame, entity))
+              && (entity.isDeployed() && entity.getPosition() != null || (MixedUnits.active(currentGame) || FieldOrders.enabled()) && BotWire.waiting(currentGame, entity) || FieldOrders.entering(currentGame, entity))
               && (entity.mpUsed > 0 || currentGame.getTurn() instanceof SpecificEntityTurn || MixedUnits.active(currentGame));
         if (nativeEligible && programPlays()) {
             try (var ignored = LeagueSeat.bind(this)) {
                 Guests.prepare(currentGame);
+                if (FieldOrders.moving(currentGame, entity)) return fieldMove(entity);
+                if (MixedUnits.active(currentGame) && GroundVehicles.commands(entity)) return vehicleMove(entity);
                 MovePath path = chooseNative(currentGame, entity);
                 if (path != null) {
                     recordDecision("MOVEMENT", path.getEntity().getId(), moveSummary(path));
@@ -1427,6 +1635,10 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected void calculateFiringTurn() {
+        if (KitCapabilities.privateSeat(getGame())) {
+            super.calculateFiringTurn();
+            return;
+        }
         if (!noEnemyLeft() && TargetMenu.selected(getGame()) && TargetMenu.excluded(getGame())) {
             mixedFailure("simultaneous fire of more than two players");
             super.calculateFiringTurn();
@@ -1434,16 +1646,30 @@ public class UnifiedNativeBot extends PrincessFixed {
         }
         askFocus();
         Game currentGame = getGame();
+        BattleArmor squad = SquadOrders.candidate(this, currentGame, getMyTurn());
+        if (squad != null && programPlays()) {
+            var order = squadOrder(currentGame, squad);
+            if (order == null) {
+                if (BlindFire.active(currentGame) && !isMyTurn()) return;
+                super.calculateFiringTurn();
+                return;
+            }
+            var actions = new Vector<EntityAction>(order.shots());
+            recordDecision("FIRING", squad.getId(), order.summary());
+            sendAttackData(squad.getId(), actions);
+            fireAccepted();
+            return;
+        }
         if (noEnemyLeft()) {
             Entity emptyActor = getEntityToFire(getFireControlState());
             if (emptyActor == null) {
-                emptyActor = currentGame.getFirstEntity(getMyTurn());
+                emptyActor = MixedTurns.first(currentGame, getMyTurn());
             }
             if (emptyActor != null) {
                 if (isRefusedThisPhase(emptyActor)) passForEligible(currentGame, getMyTurn());
                 else {
                     var pass = new Vector<EntityAction>();
-                    if (MixedUnits.active(currentGame) && MixedUnits.commanded(emptyActor)) {
+                    if (ownsEmptyOrder(currentGame, emptyActor, false)) {
                         recordDecision("FIRING", emptyActor.getId(), fireSummary(getGame(), pass));
                     }
                     sendAttackData(emptyActor.getId(), pass);
@@ -1456,10 +1682,42 @@ public class UnifiedNativeBot extends PrincessFixed {
             try (var ignored = LeagueSeat.bind(this)) {
                 Wire6.recall(currentGame);
                 Guests.prepare(currentGame);
-                List<Entity> pool = BotWire.firePool(this, currentGame);
+                List<Entity> pool = GroundVehicles.firingPool(this, BotWire.firePool(this, currentGame));
+                if (pool.isEmpty()) {
+                    Entity empty = WindowOrders.emptyShooter(this);
+                    if (empty != null && BlindFire.eligible(currentGame,empty) && isMyTurn()) {
+                        fireMixed(currentGame, new MixedUnits.Order(empty, new Vector<>()));
+                        return;
+                    }
+                }
+                if (X6.mines(currentGame)) {
+                    for (Entity layer : pool) if (layer.isLayingMines()) {
+                        var pass = new Vector<EntityAction>();
+                        if (BlindFire.active(currentGame) && (slot != calculationIndex() || !BlindFire.eligible(currentGame, layer)))
+                            throw new BlindFire.Stale();
+                        // Empty attacks have no server action. Preserve this
+                        // turn for the next shooter on the same side.
+                        if (MixedUnits.commanded(layer)) BotWire.noteTurn(currentGame, layer);
+                        boolean mixedPass = MixedUnits.active(currentGame);
+                        if (mixedPass) recordDecision("FIRING", layer.getId(), fireSummary(getGame(), pass));
+                        sendAttackData(layer.getId(), pass);
+                        fireAccepted();
+                        if (!mixedPass) recordDecision("FIRING", layer.getId(), fireSummary(getGame(), pass));
+                        return;
+                    }
+                }
                 if (!pool.isEmpty()) {
+                    if (FieldOrders.firingMenu(currentGame)) {
+                        fireMixed(currentGame, MixedUnits.choose(this, FieldOrders.ballot(currentGame, pool), false, true));
+                        return;
+                    }
                     boolean mixed = MixedUnits.active(currentGame);
-                    var weighed = mixed ? MixedUnits.choose(this, pool, false) : null;
+                    boolean vehicles = pool.stream().anyMatch(GroundVehicles::fires);
+                    var weighed = mixed ? MixedUnits.choose(this, pool, false, vehicles) : null;
+                    if (weighed != null && GroundVehicles.fires(weighed.actor())) {
+                        fireMixed(currentGame, weighed);
+                        return;
+                    }
                     // The offered menu compares targets of every kind. A Mek, or nothing, as its answer goes to the
                     // full planner of volleys at Meks, which knows twists and combinations.
                     boolean full = weighed != null && !weighed.atOther(currentGame)
@@ -1537,7 +1795,7 @@ public class UnifiedNativeBot extends PrincessFixed {
     private void fireMixed(Game currentGame, MixedUnits.Order order) {
         if (order == null) throw new IllegalArgumentException("no mixed volley");
         MixedUnits.load(this, order);
-        BotWire.noteTurn(currentGame, order.actor());
+        if (MixedUnits.commanded(order.actor())) BotWire.noteTurn(currentGame, order.actor());
         recordDecision("FIRING", order.actor().getId(), fireSummary(getGame(), order.actions()));
         sendAttackData(order.actor().getId(), order.actions());
         fireAccepted();
@@ -1545,10 +1803,11 @@ public class UnifiedNativeBot extends PrincessFixed {
 
     @Override
     protected PhysicalOption calculatePhysicalTurn() {
+        if (KitCapabilities.privateSeat(getGame()) || fixedPhase(getGame())) return super.calculatePhysicalTurn();
         askFocus();
         Game currentGame = getGame();
         if (noEnemyLeft()) {
-            if (MixedUnits.active(currentGame)) {
+            if (MixedUnits.active(currentGame) || KitCapabilities.stability()) {
                 var pool = MixedUnits.actors(this, getMyTurn());
                 if (!pool.isEmpty()) {
                     Entity actor = pool.getFirst();
@@ -1566,7 +1825,15 @@ public class UnifiedNativeBot extends PrincessFixed {
                 if (currentGame.getCurrentRound() != physicalRound) {
                     resetPhysicalForRound(currentGame.getCurrentRound());
                 }
-                Entity hint = currentGame.getFirstEntity(getMyTurn());
+                Entity hint = MixedTurns.first(currentGame, getMyTurn());
+                if (FieldOrders.attackMenu(currentGame)) {
+                    var actors = MixedUnits.actors(this, getMyTurn());
+                    if (actors.isEmpty()) return super.calculatePhysicalTurn();
+                    var order = MixedUnits.choose(this, FieldOrders.ballot(currentGame, actors), true, true);
+                    var option = order.physical();
+                    recordDecision("PHYSICAL", order.actor().getId(), physicalSummary(option));
+                    return option;
+                }
                 if (MixedUnits.active(currentGame)) {
                     var pool = MixedUnits.actors(this, getMyTurn());
                     if (pool.isEmpty()) return super.calculatePhysicalTurn();

@@ -4,7 +4,7 @@ use crate::combat::{
     check_pilot_wakeup, compute_movement_order, find_indirect_spotter_mod,
     kick_to_hit, melee_to_hit_on, prob_2d6,
     punch_to_hit_with_twist, resolve_physical_phase, resolve_weapon_phase,
-    roll_initiative, GameState, PhysicalDeclaration, PhysicalKind,
+    GameState, PhysicalDeclaration, PhysicalKind,
     WeaponDeclaration,
 };
 use crate::combat::{aimed_shot, is_rapid_fire, torso_hit_fracs, weapon_to_hit_full, AimedShot, PhysTable, NO_AIM};
@@ -17,6 +17,8 @@ use crate::movement::{enumerate_moves, MoveCandidate, MoveScratch};
 
 /// Cache of lines of sight between a candidate `(dest, end_prone)` and fixed units, for one Movement Phase.
 pub struct LosCache {
+    // Large boards use a direct-mapped table with full tags. Collisions cost a trace only.
+    tags: Vec<[usize; 2]>,
     out_stamps: Vec<u32>,
     out_vals: Vec<LosResult>,
     in_stamps: Vec<u32>,
@@ -28,14 +30,16 @@ pub struct LosCache {
 /// Empty: `reset`, which comes before every use, gives it the size of the board.
 impl Default for LosCache {
     fn default() -> Self {
-        Self { out_stamps: vec![], out_vals: vec![], in_stamps: vec![], in_vals: vec![], cur_stamp: 1, n_units: 0 }
+        Self { tags: vec![], out_stamps: vec![], out_vals: vec![], in_stamps: vec![], in_vals: vec![], cur_stamp: 1, n_units: 0 }
     }
 }
 
 impl LosCache {
     pub fn new(num_hexes: usize, max_units: usize) -> Self {
-        let cap = num_hexes * 2 * max_units.max(1);
+        let count = num_hexes.saturating_mul(2).saturating_mul(max_units.max(1));
+        let cap = Self::capacity(count, max_units);
         Self {
+            tags: if count > cap { vec![[0; 2]; cap] } else { vec![] },
             out_stamps: vec![0; cap],
             out_vals: vec![LosResult::default(); cap],
             in_stamps: vec![0; cap],
@@ -45,10 +49,26 @@ impl LosCache {
         }
     }
 
+    // At most 3 MiB per cache on 64-bit builds, including keys, both directions and stamps.
+    const SLOTS: usize = 1 << 16;
+
+    fn capacity(count: usize, units: usize) -> usize {
+        static BOUNDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // Outside the compact roster there is no historical dense layout to
+        // preserve. Inside it the default profile keeps the old allocation.
+        if count > Self::SLOTS && (units > crate::mech::MOST_UNITS ||
+            *BOUNDED.get_or_init(|| std::env::var_os("BOT_NO_LIMITS").is_some_and(|v| v == "1"))) {
+            Self::SLOTS
+        } else { count }
+    }
+
     pub fn reset(&mut self, board: &Board, n_units: usize) {
         let n_hexes = (board.width as usize) * (board.height as usize);
         let nu = n_units.max(1);
-        let needed = n_hexes * 2 * nu * if board.has_bld() { 2 } else { 1 };
+        let count = n_hexes.saturating_mul(if board.has_bld() { 4 } else { 2 }).saturating_mul(nu);
+        let needed = Self::capacity(count, nu);
+        if count > needed && self.tags.is_empty() { self.tags.resize(needed, [0; 2]); }
+        if needed > Self::SLOTS && !self.tags.is_empty() { self.tags = vec![]; }
         self.n_units = nu;
         if self.out_stamps.len() < needed {
             // The old entries are void after the next line but one: none is copied.
@@ -98,15 +118,23 @@ impl LosCache {
         let layer = if upper { board.hexes.len() } else { 0 };
         let key = ((board.index(cand.0) + layer) * 2 + (cand_prone as usize)) * self.n_units + u_idx;
         let (stamps, vals) = if out { (&mut self.out_stamps, &mut self.out_vals) } else { (&mut self.in_stamps, &mut self.in_vals) };
-        if u_idx >= self.n_units || key >= stamps.len() {
-            return trace();
-        }
-        if stamps[key] == self.cur_stamp {
-            return vals[key];
+        if u_idx >= self.n_units { return trace(); }
+        let (slot, hit) = if self.tags.is_empty() {
+            if key >= stamps.len() { return trace(); }
+            (key, true)
+        } else {
+            let slot = key & (Self::SLOTS - 1);
+            let tag = &mut self.tags[slot][out as usize];
+            let same = *tag == key;
+            *tag = key;
+            (slot, same)
+        };
+        if hit && stamps[slot] == self.cur_stamp {
+            return vals[slot];
         }
         let res = trace();
-        stamps[key] = self.cur_stamp;
-        vals[key] = res;
+        stamps[slot] = self.cur_stamp;
+        vals[slot] = res;
         res
     }
 
@@ -404,7 +432,7 @@ fn search_salvo(
             other |= switched;
             if let Some((tn, pc, is_indirect)) = shot {
                 let p = prob_2d6(tn);
-                if p <= 0.0 || new && crate::table6::keep(attacker, w_idx, tn, dist) {
+                if p <= 0.0 || new && crate::table6::keep_in(attacker, w_idx, tn, dist, is_indirect, ecm) {
                     continue;
                 }
                 let w = attacker.weapons[w_idx];
@@ -605,7 +633,7 @@ pub fn plan_aim(
 ) -> Option<AimPlan> {
     use crate::mech::{ARMOR_CTR, ARMOR_LTR, ARMOR_RTR, LOC_CT, LOC_HD, LOC_LT, LOC_RT};
     let (a, t) = (&mechs[a_idx], &mechs[t_idx]);
-    if a.has_targeting_computer && crate::aiming::at_mobile_targets() {
+    if !t.is_immobile() && a.has_targeting_computer && crate::aiming::at_mobile_targets() {
         return crate::aiming::plan_aim(board, mechs, a_idx, t_idx, twist, secondary, mask, single_mask, k);
     }
     if crate::aim_plan::on() {
@@ -885,7 +913,7 @@ pub fn choose_weapon_declaration(
         let loaded = crate::loads::switched(mechs, mech_idx, salvo.other_load);
         let plan = plan_aim(board, &loaded, mech_idx, t_idx, twist, false, mask, salvo.single_mask, focus_mult);
         if let Some(p) = &plan {
-            edmg += crate::aiming::score_delta(attacker, p);
+            edmg += if target.is_immobile() { p.edmg_delta } else { crate::aiming::score_delta(attacker, p) };
         }
         let score = edmg * focus_mult;
         if score > best_score {
@@ -1243,6 +1271,22 @@ pub fn score_move_candidate_with_ctx(
     los_cache: &mut LosCache,
     out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
 ) -> f32 {
+    score_with_salvos(board, mechs, mech_idx, cand, hyp, los_cache, out_spotters,
+        &|a, t, los, spot, ecm| best_salvo_vs_target_precomputed(board, a, t, 13, los, spot, ecm).0)
+}
+
+/// Same score with a caller's exact salvo calculator. Both directions use
+/// the same board and heat cap of 13 for the whole menu.
+pub fn score_with_salvos(
+    board: &Board,
+    mechs: &[Mech],
+    mech_idx: usize,
+    cand: &MoveCandidate,
+    hyp: &mut Mech,
+    los_cache: &mut LosCache,
+    out_spotters: &[Option<i32>; crate::mech::MOST_UNITS],
+    salvo: &impl Fn(&Mech, &Mech, LosResult, Option<i32>, EcmFlags) -> f32,
+) -> f32 {
     let orig = &mechs[mech_idx];
     crate::bldhit6::put(hyp, (cand.dest, cand.x6().stand));
     hyp.facing = cand.facing;
@@ -1281,15 +1325,7 @@ pub fn score_move_candidate_with_ctx(
         };
         let e_under_ecm = fields(hyp, &enemy);
 
-        let (edmg, _mask, _heat, _twist) = best_salvo_vs_target_precomputed(
-            board,
-            &hyp,
-            &enemy,
-            13,
-            los_out,
-            spot_out,
-            e_under_ecm,
-        );
+        let edmg = salvo(hyp, &enemy, los_out, spot_out, e_under_ecm);
         let focus = 1.0 + (1.0 - enemy.health_frac()) * 0.35;
         if edmg * focus > out_dmg {
             out_dmg = edmg * focus;
@@ -1317,15 +1353,7 @@ pub fn score_move_candidate_with_ctx(
             None
         };
         let att_under_ecm = fields(&enemy, hyp);
-        let (idmg, _, _, _) = best_salvo_vs_target_precomputed(
-            board,
-            &enemy,
-            &hyp,
-            13,
-            los_in,
-            spot_in,
-            att_under_ecm,
-        );
+        let idmg = salvo(&enemy, hyp, los_in, spot_in, att_under_ecm);
         let our_arc = hit_arc(cand.dest, cand.facing, enemy.pos);
         let arc_mult = match our_arc {
             Arc::Rear => {
@@ -1391,6 +1419,9 @@ pub fn score_move_candidate_with_ctx(
             score -= 3.0;
         }
     }
+    if crate::c3net6::linked(hyp) {
+        score += crate::c3net6::eye_value(board, mechs, mech_idx, hyp);
+    }
     score -= (cand.heat as f32) * 0.15;
     if cand.x6().unjam {
         score += crate::ac6::unjam_value(orig, cand);
@@ -1417,6 +1448,18 @@ pub fn choose_move(
 ) -> MoveCandidate {
     enumerate_moves(board, mechs, mech_idx, scratch, cand_buf);
     crate::bldmove6::settle_failures(board, mechs, mech_idx, cand_buf);
+    choose_listed(board, mechs, mech_idx, cand_buf,
+        &|a, t, los, spot, ecm| best_salvo_vs_target_precomputed(board, a, t, 13, los, spot, ecm).0)
+}
+
+/// Select from an already enumerated menu, after settling building failure variants.
+pub fn choose_listed(
+    board: &Board,
+    mechs: &[Mech],
+    mech_idx: usize,
+    cand_buf: &[MoveCandidate],
+    salvo: &impl Fn(&Mech, &Mech, LosResult, Option<i32>, EcmFlags) -> f32,
+) -> MoveCandidate {
     if cand_buf.is_empty() {
         let m = &mechs[mech_idx];
         return MoveCandidate {
@@ -1456,7 +1499,7 @@ pub fn choose_move(
         if cand.run_path.attack().is_some() {
             continue;
         }
-        let s = score_move_candidate_with_ctx(
+        let s = score_with_salvos(
             board,
             mechs,
             mech_idx,
@@ -1464,6 +1507,7 @@ pub fn choose_move(
             &mut hyp,
             &mut los_cache,
             &out_spotters,
+            salvo,
         );
         scored.push((s, i));
     }
@@ -1509,7 +1553,7 @@ pub fn run_bot_turn_report(
     }
     state.turn += 1;
 
-    let (loser, winner) = roll_initiative(&mut state.rng);
+    let (loser, winner) = state.board.initiative.roll(&mut state.rng);
     let order = compute_movement_order(&state.mechs, loser, winner);
     crate::steps6::before_movement(state.turn == 1, &state.board, &mut state.mechs, loser, &mut crate::steps6::Shared);
     for idx in order {
@@ -1599,4 +1643,27 @@ pub fn run_bot_game(
     let h1: f32 = state.mechs.iter().filter(|m| m.team == 1).map(|m| m.health_frac()).sum();
     let w = if h0 > h1 { 0 } else if h1 > h0 { 1 } else { 2 };
     (w, state.turn)
+}
+
+#[test]
+fn large_sight_tables_bound_storage_and_do_not_alias() {
+    use crate::bld6::GROUND;
+    let mut cache = LosCache::new(100_000, 200);
+    for (w,h) in [(128,128),(200,200),(400,250),(5,20000),(20000,5)] {
+        let mut b = Board::new_flat(w,h);
+        b.get_mut(Coord::new(0,0)).woods = 2;
+        cache.reset(&b, 256);
+        assert_eq!(cache.out_vals.len(), LosCache::SLOTS);
+        let point = |n: i32| (Coord::new((n % i32::from(w)) as i16, (n / i32::from(w)) as i16), GROUND);
+        let at = point(1);
+        // A displacement of 128 hexes is one complete table with 256 units.
+        for n in [0,128,0] {
+            let p = point(n);
+            for out in [true,false] {
+                let expected = if out { crate::los::place_los(&b,p,false,at,false) }
+                    else { crate::los::place_los(&b,at,false,p,false) };
+                assert_eq!(cache.line(&b,out,p,false,255,at,false),expected);
+            }
+        }
+    }
 }

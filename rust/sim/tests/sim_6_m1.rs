@@ -67,7 +67,7 @@ fn legal_pairs() {
         (EnhancedLRM10, false, false, SemiGuided, true), (Thunderbolt10, false, false, SemiGuided, true),
         (Thunderbolt10, false, false, NarcEquipped, true), (ExtendedLRM10, false, false, NarcEquipped, false),
         (ClanLRM15, true, false, ArtemisV, true), (LRM15, false, false, ArtemisV, false), (MRM20, false, false, Inferno, false),
-        (LRM15, false, false, Thunder, false), (LRM5, false, true, ArtemisIv, true), (LRM5, false, true, SemiGuided, false),
+        (LRM15, false, false, Thunder, true), (LRM5, false, true, ArtemisIv, true), (LRM5, false, true, SemiGuided, false),
     ] {
         assert_eq!(legal(w, clan, torpedo, munition), want, "{w:?} {munition:?}");
     }
@@ -131,6 +131,16 @@ fn mixed_tech_uses_the_weapons_own_base() {
     assert!(load(&mixed, "LT.0=acid").is_err());
     assert!(load(&mixed, "RA.2=ap").is_ok());
     assert!(load(&clan, "RA.2=ap").is_err());
+}
+
+#[test]
+fn artemis_v_loadout_cannot_bypass_the_sheet() {
+    let items: &[(usize, &[&str])] = &[(LOC_RT, &["CLLRM10"]), (LOC_LT, &["Clan Ammo LRM-10"])];
+    for base in ["Inner Sphere", "Clan", "Mixed (IS Chassis)", "Mixed (Clan Chassis)"] {
+        let text = design(base, items);
+        assert!(load(&text, "").is_ok(), "{base}");
+        assert_eq!(load(&text, "LT.0=artemis-v").is_ok(), base != "Inner Sphere", "{base}");
+    }
 }
 
 #[test]

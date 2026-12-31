@@ -1219,7 +1219,7 @@ pub fn raise_ev(step: Step, board: &Board, mechs: &[Mech], i: usize, k: u8) -> f
                 if mask & (1 << w) == 0 {
                     continue;
                 }
-                let Some((tn, _)) = crate::combat::weapon_to_hit(board, enemy, &me, w, twist, false) else { continue };
+                let Some((tn, _)) = crate::combat::direct_in(board, mechs, enemy, &me, w, twist, false) else { continue };
                 let kind = enemy.weapons[w].wtype;
                 let spec = kind.spec();
                 let range = enemy.pos.distance(me.pos);

@@ -112,6 +112,10 @@ pub fn to_hit(board: &Board, att: &Mech, w: usize, hex: Coord, twist: i8, second
 /// pp.56, 64, 135: the structure is an immobile target without terrain of its own; from an adjacent hex every attack hits. The
 /// level of a Bombast laser is counted.
 pub fn to_hit_shot(board: &Board, att: &Mech, w: usize, hex: Coord, twist: i8, secondary: bool, x: &HexAttackX6) -> Option<i32> {
+    shot_in(&[], board, att, w, hex, twist, secondary, x)
+}
+
+pub(crate) fn shot_in(units: &[Mech], board: &Board, att: &Mech, w: usize, hex: Coord, twist: i8, secondary: bool, x: &HexAttackX6) -> Option<i32> {
     target_kind(board, hex)?;
     let wt = att.weapons[w].wtype;
     if (hex == att.pos && wt != WeaponType::MPod) || !may_attack(wt) { return None; }
@@ -131,8 +135,14 @@ pub fn to_hit_shot(board: &Board, att: &Mech, w: usize, hex: Coord, twist: i8, s
     }
     let mut t = crate::fire_smoke::stand_in(att, hex);
     t.x6_mut().stand = STRUCTURE; // its highest level is what is shot at
+    let mut pair = crate::ecm6::own(att);
+    if spot.is_none() && board.switches.on(crate::equipment_switches::C3) && crate::c3net6::linked(att) {
+        let mut target = t;
+        target.id = u8::MAX;
+        pair.0 |= crate::c3net6::sightings(board, units, att, &target);
+    }
     let shoot = || {
-        let tn = crate::combat::weapon_to_hit_precomputed(board, &firer, &t, w, twist, secondary, los, spot, crate::ecm6::own(att))?.0;
+        let tn = crate::combat::weapon_to_hit_precomputed(board, &firer, &t, w, twist, secondary, los, spot, pair)?.0;
         Some(tn + crate::special6::level_mod(att, w, x.level)).filter(|&tn| tn <= 12 || crate::attack_rules::no_cap())
     };
     if att.pos.distance(hex) == 1 { crate::attack_rules::uncapped(shoot).map(|_| AUTOMATIC) } else { shoot() }
@@ -168,15 +178,19 @@ pub fn note_spotters(board: &Board, mechs: &[Mech], attacks: &mut [HexAttack], a
 
 /// The target number of any attack on a hex. That of a structure has the level of a Bombast laser in it, that of a hex has not.
 pub fn attack_to_hit(board: &Board, att: &Mech, a: &HexAttack) -> Option<i32> {
+    attack_in(&[], board, att, a)
+}
+
+pub(crate) fn attack_in(units: &[Mech], board: &Board, att: &Mech, a: &HexAttack) -> Option<i32> {
     let kind = a.x6().kind;
     if kind == AT_GROUND && !(board.has_bld() && crate::bldburn6::owns_hex(board, a.hex)) {
-        return crate::fire_smoke::hex_to_hit(board, att, a.w_idx, a.hex, a.twist, a.secondary);
+        return crate::fire_smoke::hex_to_hit_in(board, units, att, a.w_idx, a.hex, a.twist, a.secondary);
     }
     // p.136: where a structure stands, the attack is one on it.
     if kind == AT_GROUND || target_kind(board, a.hex) != Some(kind) {
         return None;
     }
-    to_hit_shot(board, att, a.w_idx, a.hex, a.twist, a.secondary, a.x6())
+    shot_in(units, board, att, a.w_idx, a.hex, a.twist, a.secondary, a.x6())
 }
 
 /// pp.73, 135: a cluster or rapid-fire attack that hits a structure scores the largest result.

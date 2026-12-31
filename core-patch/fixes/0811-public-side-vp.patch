@@ -1,0 +1,50 @@
+--- a/megamek/src/megamek/common/Player.java
++++ b/megamek/src/megamek/common/Player.java
+@@ -128,6 +128,17 @@
+ 
+     // victory points this player's side starts the game with, from a scenario's faction definition
+     private int startingVictoryPoints = 0;
++
++    // Public side total from the last initiative, never the server's objective or scan history.
++    private int publicSideVP;
++
++    public int getPublicSideVP() {
++        return publicSideVP;
++    }
++
++    public void setPublicSideVP(int points) {
++        publicSideVP = points;
++    }
+     private int streakCompensationBonus = 0;
+ 
+     private Camouflage camouflage = new Camouflage(Camouflage.COLOUR_CAMOUFLAGE, PlayerColour.BLUE.name());
+@@ -1160,6 +1171,7 @@
+ 
+         copy.constantInitBonus = constantInitBonus;
+         copy.startingVictoryPoints = startingVictoryPoints;
++        copy.publicSideVP = publicSideVP;
+         copy.streakCompensationBonus = streakCompensationBonus;
+ 
+         copy.camouflage = camouflage;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -3229,6 +3229,19 @@
+                   initiativeAptitude);
+         }
+ 
++        if (Game.rulesManager instanceof CoreRulesManager
++              && game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_OBJECTIVES)) {
++            var tally = megamek.server.victory.VictoryPointTracker.findTracker(game.getVictoryContext());
++            for (Player player : game.getPlayersList()) {
++                int total = 0;
++                if (tally != null) {
++                    total = player.getTeam() == Player.TEAM_NONE
++                          ? tally.getPlayerVictoryPoints(player.getId())
++                          : tally.getTeamVictoryPoints(player.getTeam());
++                }
++                player.setPublicSideVP(total);
++            }
++        }
+         transmitAllPlayerUpdates();
+     }
+ 

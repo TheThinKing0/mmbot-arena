@@ -1,0 +1,18 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3965,6 +3965,15 @@
+             int elevationCostReduction = Game.rulesManager.getRulesTerrain()
+                                                           .getRoadElevationCostDifference(srcHex, destHex,
+                                                                                                    deltaElevation, entity);
++            // Core p.53: a paved bridge deck is a road. The road (if any)
++            // below it is independent. Both approaches can change level.
++            if (isMek && elevationCostReduction == 0 && deltaElevation > 0
++                  && (srcHex.containsTerrain(Terrains.BRIDGE) || destHex.containsTerrain(Terrains.BRIDGE))
++                  && "1".equals(java.lang.System.getenv("BOT_BRIDGES")) && CoreBipedBuildings.active(game)
++                  && (isOnBridgeDeck(srcHex, prevEl) || srcHex.containsAnyTerrainOf(Terrains.ROAD, Terrains.PAVEMENT))
++                  && (isOnBridgeDeck(destHex, elevation) || destHex.containsAnyTerrainOf(Terrains.ROAD, Terrains.PAVEMENT))) {
++                elevationCostReduction = 1;
++            }
+             if (entity.hasAbility(OptionsConstants.PILOT_TM_MOUNTAINEER)) {
+                 mp += Math.max(0, deltaElevation - 1 - elevationCostReduction);
+             } else {

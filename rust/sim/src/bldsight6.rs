@@ -66,7 +66,7 @@ fn smoke(h: Site) -> (u8, u8) {
     } else if h.haze == 0 {
         (0, 0)
     } else {
-        (h.smoke, 1)
+        (h.smoke.max(h.smoke_iv.min(2)), 1)
     }
 }
 
