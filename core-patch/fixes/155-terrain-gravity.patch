@@ -1,0 +1,287 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -621,6 +621,7 @@
+             for (PilotingRollData landingRoll : entity.checkLandingWithDamage(overallMoveType)) {
+                 checkNag(landingRoll, nagReport, psrList);
+             }
++            checkNag(entity.checkJumpInUnusualGravity(overallMoveType), nagReport, psrList);
+             // check for landing with prototype JJs
+             rollTarget = entity.checkLandingWithPrototypeJJ(overallMoveType);
+             checkNag(rollTarget, nagReport, psrList);
+--- a/megamek/src/megamek/common/actions/compute/ComputeEnvironmentalToHitMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeEnvironmentalToHitMods.java
+@@ -134,7 +134,7 @@
+         }
+ 
+         // gravity mods (not in space)
+-        if (!attacker.isSpaceborne()) {
++        if (!attacker.isSpaceborne() && !Game.rulesManager.getRulesEnvironment().usesMekGravity(attacker)) {
+             int mod = (int) Math.floor(Math.abs((conditions.getGravity() - 1.0f) / 0.2f));
+             if ((mod != 0) && (isDirectFireBallistic || isMissile)) {
+                 toHit.addModifier(mod, Messages.getString("WeaponAttackAction.Gravity"));
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -43,6 +43,14 @@
+     }
+ 
+     /**
++     * @param unit the unit moving, firing or falling
++     * @return whether gravity affects only jumps and falls for this unit
++     */
++    public boolean usesMekGravity(Entity unit) {
++        return false;
++    }
++
++    /**
+      * @return whether rain, snow, wind and temperature use the Core weather rules
+      */
+     public boolean usesCoreWeather() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -36,6 +36,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.RulesEnvironment;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ 
+ public class CoreRulesEnvironment extends RulesEnvironment {
+ 
+@@ -45,6 +46,12 @@
+         return unit.isConventionalInfantry() && (unit.getGame() != null)
+               && unit.getGame().getPlanetaryConditions().getLight().isFullMoonOrMoonlessOrPitchBack()
+               && !unit.hasAbility(OptionsConstants.MD_CYBER_IMP_VISUAL);
++    }
++
++    /** {@inheritDoc} Core p.121 */
++    @Override
++    public boolean usesMekGravity(Entity unit) {
++        return Mek.isInMekMode(unit);
+     }
+ 
+     /** {@inheritDoc} Core pp.120–125. */
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -11861,9 +11861,41 @@
+                hasDetectedEntity(spotter);
+     }
+ 
++    /** The gravity in tenths of a G, 10 being Terran standard. Core p.121 */
++    private int getGravityInTenths() {
++        return (game == null) ? 10 : Math.round(game.getPlanetaryConditions().getGravity() * 10);
++    }
++
++    /**
++     * @param damage the damage of a fall in Terran gravity
++     *
++     * @return its damage in the gravity of this game; Core rounds up
++     */
++    public int getFallDamageInGravity(int damage) {
++        if (Game.rulesManager.getRulesEnvironment().usesMekGravity(this)) {
++            return ((damage * getGravityInTenths()) + 9) / 10;
++        }
++        return Math.round(damage * game.getPlanetaryConditions().getGravity());
++    }
++
++    /**
++     * @return the roll that Core p.121 asks for each jump where gravity is not Terran standard, or
++     *       {@link TargetRoll#CHECK_FALSE}
++     */
++    public PilotingRollData checkJumpInUnusualGravity(EntityMovementType overallMoveType) {
++        PilotingRollData roll = getBasePilotingRoll(overallMoveType);
++        if (Game.rulesManager.getRulesEnvironment().usesMekGravity(this) && (getGravityInTenths() != 10)) {
++            roll.append(new PilotingRollData(getId(), -1, "jumping in unusual gravity"));
++            addPilotingModifierForTerrain(roll);
++        } else {
++            roll.addModifier(TargetRoll.CHECK_FALSE, "Check false: no roll for a jump in this gravity");
++        }
++        return roll;
++    }
++
+     protected int applyGravityEffectsOnMP(int MP) {
+         int result = MP;
+-        if (game != null) {
++        if ((game != null) && !Game.rulesManager.getRulesEnvironment().usesMekGravity(this)) {
+             float fMP = MP / game.getPlanetaryConditions().getGravity();
+             // the rule requires rounding down on .5
+             fMP = (Math.abs((Math.round(fMP) - fMP)) == 0.5) ? (float) Math.floor(fMP) : Math.round(fMP);
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1674,6 +1674,11 @@
+                 if (!gameManager.doSkillCheckInPlace(entity, landingRoll)) {
+                     break;
+                 }
++            }
++
++            rollTarget = entity.checkJumpInUnusualGravity(overallMoveType);
++            if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++                gameManager.doSkillCheckInPlace(entity, rollTarget);
+             }
+ 
+             // check for prototype JJs
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9855,10 +9855,18 @@
+      * Track the attacker across nested displacements so a unit pushed aside still uses forced movement.
+      */
+     private Vector<Report> doAttackerOwnMove(Entity attacker, Coords src, Coords dest, PilotingRollData roll) {
++        return doAttackerOwnMove(attacker, src, dest, roll, 0);
++    }
++
++    private Vector<Report> doAttackerOwnMove(Entity attacker, Coords src, Coords dest, PilotingRollData roll,
++          int gravityLandingModifier) {
+         Entity outer = attackerOnItsOwnMove;
+         attackerOnItsOwnMove = attacker;
+         try {
+-            return doEntityDisplacement(attacker, src, dest, roll);
++            if (gravityLandingModifier == 0) {
++                return doEntityDisplacement(attacker, src, dest, roll);
++            }
++            return doEntityDisplacement(attacker, src, dest, roll, gravityLandingModifier);
+         } finally {
+             attackerOnItsOwnMove = outer;
+         }
+@@ -9911,6 +9919,25 @@
+             } finally {
+                 attacker.setDisplacementAttack(attack);
+             }
++        }
++    }
++
++    /** A death from above is a jump: its attacker makes the roll for the gravity when it lands. Core pp.79, 121 */
++    private void rollForJumpInUnusualGravity(Entity attacker, Vector<Report> report, int landingModifier) {
++        PilotingRollData roll = attacker.checkJumpInUnusualGravity(EntityMovementType.MOVE_JUMP);
++        if (attacker.isProne() || (roll.getValue() == TargetRoll.CHECK_FALSE)) {
++            return;
++        }
++        if (landingModifier != 0) {
++            roll.addModifier(landingModifier, "jumping in unusual gravity after successful death from above");
++        }
++        // A roll of the landing, not one held for the attack
++        DisplacementAttackAction attack = attacker.getDisplacementAttack();
++        attacker.setDisplacementAttack(null);
++        try {
++            doSkillCheckInPlace(attacker, roll, report);
++        } finally {
++            attacker.setDisplacementAttack(attack);
+         }
+     }
+ 
+@@ -10116,6 +10143,11 @@
+      * added to the piloting roll list.
+      */
+     Vector<Report> doEntityDisplacement(Entity entity, Coords src, Coords dest, PilotingRollData roll) {
++        return doEntityDisplacement(entity, src, dest, roll, 0);
++    }
++
++    private Vector<Report> doEntityDisplacement(Entity entity, Coords src, Coords dest, PilotingRollData roll,
++          int gravityLandingModifier) {
+         Vector<Report> displacementReport = new Vector<>();
+         Report r;
+ 
+@@ -10315,6 +10347,9 @@
+             boolean isLevelChanged = !entity.isMakingDfa()
+                   && ((srcHex.getLevel() + oldElev) != (destHex.getLevel() + entity.getElevation()));
+             rollForGroundEntered(entity, srcHex, destHex, isLevelChanged, displacementReport);
++        }
++        if ((entity == attackerOnItsOwnMove) && entity.isMakingDfa()) {
++            rollForJumpInUnusualGravity(entity, displacementReport, gravityLandingModifier);
+         }
+ 
+         // Update the entity's position on the client.
+@@ -25960,8 +25995,8 @@
+         }
+ 
+         // adjust damage for gravity
+-        damage = Math.round(damage * game.getPlanetaryConditions().getGravity());
+-        waterDamage = Math.round(waterDamage * game.getPlanetaryConditions().getGravity());
++        damage = entity.getFallDamageInGravity(damage);
++        waterDamage = entity.getFallDamageInGravity(waterDamage);
+ 
+         // report falling
+         if (waterDamage == 0) {
+--- a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
++++ b/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
+@@ -65,7 +65,10 @@
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+ import megamek.common.pathfinder.BoardClusterTracker;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.common.units.BipedMek;
++import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.Test;
+ 
+ /**
+@@ -73,6 +76,12 @@
+  * a location regardless of which of the six hex facings its potential location uses (issue #8439).
+  */
+ class PathEnumeratorTest {
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restoreRules() {
++        Game.rulesManager = previousRules;
++    }
+ 
+     @Test
+     void getEntitiesWithLocationDetectsEveryFacing() {
+@@ -179,6 +188,8 @@
+      */
+     @Test
+     void lowGravityDoesNotBlowUpThePathSearch() {
++        // Under Core gravity does not change MP. Core p.121
++        Game.rulesManager = new TWRulesManager();
+         Hex[] hexes = new Hex[12 * 12];
+         for (int index = 0; index < hexes.length; index++) {
+             hexes[index] = new Hex();
+--- a/megamek/unittests/megamek/common/units/MekJumpMPTest.java
++++ b/megamek/unittests/megamek/common/units/MekJumpMPTest.java
+@@ -47,10 +47,21 @@
+ import megamek.common.equipment.EquipmentTypeLookup;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.game.Game;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
++import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.Test;
+ 
+ class MekJumpMPTest {
++    private final RulesManager previousRules = Game.rulesManager;
++
++    @AfterEach
++    void restoreRules() {
++        Game.rulesManager = previousRules;
++    }
++
+     @BeforeAll
+     static void beforeAll() {
+         EquipmentType.initializeTypes();
+@@ -120,6 +131,8 @@
+ 
+     @Test
+     void frankenMekJumpHeatCountsTheJetsALowGravityJumpFires() throws Exception {
++        // Under Core gravity does not change MP. Core p.121
++        Game.rulesManager = new TWRulesManager();
+         // At 0.5 G six half-ton jets carry a 60-ton FrankenMek six hexes (TO:AR p. 53), one jet each (CO p. 213)
+         Mek mek = createFrankenMek(60, 240);
+         mek.setFrankenMekStructureTonnage(Mek.LOC_RIGHT_TORSO, 25);
+@@ -269,4 +282,17 @@
+         mek.setFrankenMekStructureTonnage(Mek.LOC_CENTER_TORSO, weight);
+         return mek;
+     }
++
++    @Test
++    void lowGravityDoesNotDoubleMekMovementUnderCoreRules() {
++        Game game = new Game();
++        game.getPlanetaryConditions().setGravity(0.5f);
++        Mek mek = new BipedMek();
++        mek.setGame(game);
++
++        Game.rulesManager = new CoreRulesManager();
++        assertEquals(4, mek.applyGravityEffectsOnMP(4));
++        Game.rulesManager = new TWRulesManager();
++        assertEquals(8, mek.applyGravityEffectsOnMP(4));
++    }
+ }

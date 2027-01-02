@@ -534,6 +534,7 @@ public final class LobbyCompatibility {
             "Black Hawk (Nova) J\t160",
             "Black Hawk (Nova) K\t160",
             "Black Hawk (Nova) L\t160",
+            "Black Hawk (Nova) Phelan\t160",
             "Black Hawk (Nova) Prime\t160",
             "Black Hawk (Nova) R\t160",
             "Black Hawk (Nova) S\t160",

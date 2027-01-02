@@ -1,0 +1,167 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -78,6 +78,7 @@
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.BombLoadout;
+ import megamek.common.equipment.INarcPod;
++import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
+@@ -93,6 +94,7 @@
+ import megamek.common.net.enums.PacketCommand;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.turns.TriggerAPPodTurn;
+ import megamek.common.turns.TriggerBPodTurn;
+ import megamek.common.units.*;
+@@ -1575,6 +1577,34 @@
+                 EnumSet<AmmoType.Munitions> ammoMunitionType = ammoType.getMunitionType();
+                 waa.setAmmoMunitionType(ammoMunitionType);
+                 waa.setAmmoCarrier(ammoMount.getEntity().getId());
++                if (CoreMines.enabled()
++                      && (ammoMunitionType.contains(AmmoType.Munitions.M_THUNDER)
++                      || ammoType.getAmmoType() == AmmoType.AmmoTypeEnum.ARROW_IV
++                      && ammoMunitionType.contains(AmmoType.Munitions.M_FASCAM))) {
++                    List<Minefield> own = new ArrayList<>();
++                    int density = 0;
++                    for (Minefield field : game.getMinefields(t.getPosition())) {
++                        if (field.getPlayerId() == weaponEntity.getOwnerId()
++                              && field.getType() == Minefield.TYPE_CONVENTIONAL
++                              && !field.coreAugmented()) {
++                            own.add(field);
++                            density += field.getDensity();
++                        }
++                    }
++                    if (own.size() > 1 && density < 30) {
++                        List<String> labels = new ArrayList<>();
++                        for (Minefield field : own) {
++                            labels.add((labels.size() + 1) + "   " + field.coreTrigger() + "+   "
++                                  + field.getDensity() / 5 + " × 5");
++                        }
++                        Object selected = JOptionPane.showInputDialog(clientgui.getFrame(), t.getDisplayName(),
++                              ammoType.getName(), JOptionPane.QUESTION_MESSAGE, null, labels.toArray(), labels.getFirst());
++                        if (selected == null) {
++                            return;
++                        }
++                        waa.setOtherAttackInfo(CoreMines.choice(own.get(labels.indexOf(selected))));
++                    }
++                }
+                 if (((ammoMunitionType.contains(AmmoType.Munitions.M_THUNDER_VIBRABOMB)) &&
+                       ((ammoType.getAmmoType() == AmmoType.AmmoTypeEnum.LRM)
+                             || (ammoType.getAmmoType() == AmmoType.AmmoTypeEnum.LRM_IMP)
+--- a/megamek/src/megamek/common/rules/core/CoreMines.java
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -63,6 +63,21 @@
+ 
+     public static boolean applies(Entity unit) {
+         return enabled() && unit instanceof Mek;
++    }
++
++    // A shot can carry an opaque reference to one own selection. Do not
++    // transmit a list of fields, their locations or the player's reserve.
++    public static int choice(Minefield field) {
++        return Long.hashCode(field.coreId()) | Integer.MIN_VALUE;
++    }
++
++    public static Minefield recipient(List<Minefield> own, int preferred) {
++        for (Minefield field : own) {
++            if (preferred != 0 && choice(field) == preferred) {
++                return field;
++            }
++        }
++        return own.getFirst();
+     }
+ 
+     public static boolean detects(int distance, int range) {
+--- a/megamek/src/megamek/common/weapons/handlers/ThunderboltScatterableHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/ThunderboltScatterableHandler.java
+@@ -140,7 +140,7 @@
+             gameManager.deliverThunderMinefield(coords,
+                   attackingEntity.getOwner().getId(),
+                   density,
+-                  attackingEntity.getId());
++                  attackingEntity.getId(), weaponAttackAction.getOtherAttackInfo());
+         } else if (ammoType.getMunitionType().contains(AmmoType.Munitions.M_THUNDER_INFERNO)) {
+             gameManager.deliverThunderInfernoMinefield(coords,
+                   attackingEntity.getOwner().getId(),
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMScatterableHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMScatterableHandler.java
+@@ -147,7 +147,7 @@
+             gameManager.deliverThunderMinefield(coords,
+                   attackingEntity.getOwner().getId(),
+                   density,
+-                  attackingEntity.getId());
++                  attackingEntity.getId(), weaponAttackAction.getOtherAttackInfo());
+         } else if (ammoType.getMunitionType().contains(AmmoType.Munitions.M_THUNDER_INFERNO)) {
+             gameManager.deliverThunderInfernoMinefield(coords,
+                   attackingEntity.getOwner().getId(),
+--- a/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
++++ b/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
+@@ -132,6 +132,10 @@
+      * @param entityId an entity that might spot the minefield
+      */
+     public void deliverThunderMinefield(Coords coords, int playerId, int damage, int entityId) {
++        deliverThunderMinefield(coords, playerId, damage, entityId, 0);
++    }
++
++    void deliverThunderMinefield(Coords coords, int playerId, int damage, int entityId, int preferred) {
+         Game game = getGame();
+         if (CoreMines.enabled()) {
+             List<Minefield> own = friendlyFields(game.getMinefields(coords), playerId);
+@@ -143,7 +147,7 @@
+             if (own.isEmpty()) {
+                 field = Minefield.createMinefield(coords, playerId, Minefield.TYPE_CONVENTIONAL, Math.min(30, damage));
+             } else {
+-                field = own.get(0);
++                field = CoreMines.recipient(own, preferred);
+                 int before = field.getDensity();
+                 field.reinforceCore(damage, room);
+                 if (field.getDensity() == before) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -7492,6 +7492,10 @@
+         minefieldManager.deliverThunderMinefield(coords, playerId, damage, entityId);
+     }
+ 
++    public void deliverThunderMinefield(Coords coords, int playerId, int damage, int entityId, int preferred) {
++        minefieldManager.deliverThunderMinefield(coords, playerId, damage, entityId, preferred);
++    }
++
+     /**
+      * Adds a Thunder Inferno minefield to the hex.
+      *
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -432,6 +432,30 @@
+     }
+ 
+     @Test
++    void thunderReinforcesTheSelectedField() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Coords at = new Coords(0, 0);
++        Mek shooter = new BipedMek();
++        shooter.setOwner(game.getPlayer(0));
++        shooter.setPosition(new Coords(0, 1));
++        game.addEntity(shooter);
++        try (MockedStatic<CoreMines> mines = mockStatic(
++              CoreMines.class, CALLS_REAL_METHODS)) {
++            mines.when(CoreMines::enabled).thenReturn(true);
++            Minefield first = Minefield.createMinefield(
++                  at, 0, Minefield.TYPE_CONVENTIONAL, 10);
++            Minefield second = Minefield.createMinefield(
++                  at, 0, Minefield.TYPE_CONVENTIONAL, 10);
++            game.addMinefield(first);
++            game.addMinefield(second);
++            gameManager.deliverThunderMinefield(at, 0, 10, shooter.getId(),
++                  CoreMines.choice(second));
++            assertEquals(10, first.getDensity());
++            assertEquals(20, second.getDensity());
++        }
++    }
++
++    @Test
+     @DisplayName("#9654: a squadron fighter's avionics critical keeps its +1 (SO:AAR p.30)")
+     void testAddControlWithAdvAtmosphericKeepsTheTriggerModifier() {
+         AeroSpaceFighter aero = new AeroSpaceFighter();

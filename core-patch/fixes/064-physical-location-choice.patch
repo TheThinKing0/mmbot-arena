@@ -1,0 +1,84 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
+@@ -1256,6 +1256,9 @@
+      *       (assuming S7 vibroswords count as swords and maces count as hatchets)
+      */
+     private boolean isAimablePhysicalWeapon(MiscMounted club) {
++        if (Game.rulesManager.getRulesPhysical().limitsHitTableChoice()) {
++            return ClubAttackAction.hasHitTableChoice(club.getType());
++        }
+         return club.getType().hasAnyFlag(MiscTypeFlag.S_SWORD,
+               MiscTypeFlag.S_HATCHET,
+               MiscTypeFlag.S_VIBRO_SMALL,
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -464,6 +464,11 @@
+             }
+         }
+ 
++        if ((aimTable != ToHitData.HIT_NORMAL) && !hasHitTableChoice(clubType)
++              && Game.rulesManager.getRulesPhysical().limitsHitTableChoice()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapon cannot choose a hit location table");
++        }
++
+         if ((bothArms || armMounted) && ae.getArmsFlipped()
+               && Game.rulesManager.getRulesPhysical().blocksClubWithFlippedArms()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Arms are flipped to the rear");
+@@ -654,6 +659,12 @@
+         return toHit;
+     }
+ 
++    /** Core p.81, the weapons marked "Option" */
++    public static boolean hasHitTableChoice(MiscType weapon) {
++        return weapon.isVibroblade() || weapon.hasAnyFlag(MiscTypeFlag.S_HATCHET, MiscTypeFlag.S_MACE,
++              MiscTypeFlag.S_RETRACTABLE_BLADE, MiscTypeFlag.S_SWORD);
++    }
++
+     private static boolean isHandLacking(Mek attacker, int arm, boolean bothArms, boolean checkEachArm) {
+         if (attacker.hasWorkingSystem(Mek.ACTUATOR_HAND, arm)) {
+             return false;
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -332,6 +332,11 @@
+         return false;
+     }
+ 
++    /** Whether only some physical weapons may choose the Punch or Kick Location Table (Core pp.81, 194). */
++    public boolean limitsHitTableChoice() {
++        return false;
++    }
++
+     /**
+      * @return whether a built-in weapon leaves room to pick up a club
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -445,6 +445,12 @@
+         return true;
+     }
+ 
++    /** Core pp.81, 194 */
++    @Override
++    public boolean limitsHitTableChoice() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Core p.77 keeps the attack's location table against a prone Mek one level up.
+      */
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -360,4 +360,13 @@
+         ToHitData hit = ClubAttackAction.toHit(game, 1, defender, hatchet, ToHitData.HIT_NORMAL, false);
+         assertEquals(TargetRoll.IMPOSSIBLE, hit.getValue());
+     }
++
++    @Test
++    void lanceCannotChooseThePunchTable() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        MiscMounted lance = armWeapon("IS Lance", Mek.LOC_RIGHT_ARM);
++
++        ToHitData hit = ClubAttackAction.toHit(game, 1, defender, lance, ToHitData.HIT_PUNCH, false);
++        assertEquals(TargetRoll.IMPOSSIBLE, hit.getValue());
++    }
+ }

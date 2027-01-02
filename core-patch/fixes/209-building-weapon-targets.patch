@@ -1,0 +1,171 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -41,6 +41,7 @@
+ import jakarta.annotation.Nullable;
+ import megamek.MMConstants;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+ import megamek.common.HexTarget;
+@@ -1872,7 +1873,7 @@
+             // NARC and iNARC
+             if ((weaponType.getAmmoType() == NARC) || (weaponType.getAmmoType() == INARC)) {
+                 // Cannot be used against targets inside buildings
+-                if (targetInBuilding) {
++                if (targetInBuilding && !CoreBipedBuildings.inside(game, attacker, entityTarget)) {
+                     return Messages.getString("WeaponAttackAction.NoNarcInBuilding");
+                 }
+                 // and can't be fired at infantry
+--- a/megamek/src/megamek/common/weapons/handlers/ATMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/ATMHandler.java
+@@ -284,7 +284,9 @@
+             nMissilesModifier -= (int) Math.floor(getAeroSanityAMSHitsMod());
+         }
+ 
+-        if (allShotsHit()) {
++        if (scoresMaximumCluster()) {
++            missilesHit = fullRack(weaponType.getRackSize());
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+--- a/megamek/src/megamek/common/weapons/handlers/CLIATMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/CLIATMHandler.java
+@@ -316,7 +316,9 @@
+             }
+         }
+ 
+-        if (allShotsHit()) {
++        if (scoresMaximumCluster()) {
++            missilesHit = fullRack(weaponType.getRackSize());
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+@@ -527,7 +529,7 @@
+             sSalvoType = " IIW missile(s) ";
+             Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+                   : null;
+-            final boolean targetInBuilding = Compute.isInBuilding(game,
++            final boolean targetInBuilding = !isCoreOccupant(entityTarget) && Compute.isInBuilding(game,
+                   entityTarget);
+             final boolean bldgDamagedOnMiss = targetInBuilding
+                   && !(target instanceof Infantry)
+@@ -644,7 +646,7 @@
+             }
+             Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+                   : null;
+-            final boolean targetInBuilding = Compute.isInBuilding(game,
++            final boolean targetInBuilding = !isCoreOccupant(entityTarget) && Compute.isInBuilding(game,
+                   entityTarget);
+             final boolean bldgDamagedOnMiss = targetInBuilding
+                   && !(target instanceof Infantry)
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -2058,6 +2058,17 @@
+     }
+ 
+     /**
++     * A building takes no damage from a miss against a Mek inside it (Core p.136).
++     *
++     * @param entityTarget target unit, or null for a non-unit target
++     *
++     * @return whether the Core occupant rules apply to this weapon attack
++     */
++    protected final boolean isCoreOccupant(@Nullable Entity entityTarget) {
++        return CoreBipedBuildings.inside(game, attackingEntity, entityTarget) && (weapon != null);
++    }
++
++    /**
+      * @param rackSize number of missiles in one rack
+      *
+      * @return the missile count for all firing troopers, counting a squad support weapon only once
+@@ -2070,7 +2081,8 @@
+     protected boolean allShotsHit() {
+         if ((((target.getTargetType() == Targetable.TYPE_BLDG_IGNITE) || (target
+               .getTargetType() == Targetable.TYPE_BUILDING)) && (nRange <= 1))
+-              || (target.getTargetType() == Targetable.TYPE_HEX_CLEAR)) {
++              || (target.getTargetType() == Targetable.TYPE_HEX_CLEAR)
++              || scoresMaximumCluster()) {
+             return true;
+         }
+ 
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMAntiTSMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMAntiTSMHandler.java
+@@ -95,7 +95,9 @@
+             }
+         }
+ 
+-        if (allShotsHit()) {
++        if (scoresMaximumCluster()) {
++            missilesHit = fullRack(weaponType.getRackSize());
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMSwarmHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMSwarmHandler.java
+@@ -80,7 +80,7 @@
+         }
+         Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+               : null;
+-        final boolean targetInBuilding = Compute.isInBuilding(game,
++        final boolean targetInBuilding = !isCoreOccupant(entityTarget) && Compute.isInBuilding(game,
+               entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+               && !(target instanceof Infantry)
+--- a/megamek/src/megamek/common/weapons/handlers/mekMortar/MekMortarAntiPersonnelHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/mekMortar/MekMortarAntiPersonnelHandler.java
+@@ -78,7 +78,7 @@
+         int missilesHit;
+         int nMissilesModifier = getClusterModifiers(true);
+ 
+-        if (targetHex) {
++        if (targetHex || scoresMaximumCluster()) {
+             missilesHit = weaponType.getRackSize();
+         } else {
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+--- a/megamek/src/megamek/common/weapons/handlers/mekMortar/MekMortarHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/mekMortar/MekMortarHandler.java
+@@ -83,7 +83,7 @@
+         int missilesHit;
+         int nMissilesModifier = getClusterModifiers(true);
+ 
+-        if (targetHex) {
++        if (targetHex || scoresMaximumCluster()) {
+             missilesHit = weaponType.getRackSize();
+         } else {
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+--- a/megamek/src/megamek/common/weapons/handlers/srm/SRMAntiTSMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/srm/SRMAntiTSMHandler.java
+@@ -88,7 +88,9 @@
+             }
+         }
+ 
+-        if (allShotsHit()) {
++        if (scoresMaximumCluster()) {
++            missilesHit = fullRack(weaponType.getRackSize());
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -408,4 +408,16 @@
+         path.addStep(MoveStepType.DFA, target, SITE);
+         assertEquals(TargetRoll.IMPOSSIBLE, DfaAttackAction.toHit(game, attacker.getId(), target, path).getValue());
+     }
++
++    @Test
++    void aBeaconCanTargetAnOccupant() throws Exception {
++        board("", "", "building:3:0;bldg_cf:90;bldg_elev:3", "", "", "");
++        Entity attacker = mek("Atlas AS7-D", 0, new Coords(0, 5));
++        Entity target = mek("Atlas AS7-D", 1, SOUTH);
++        WeaponMounted gun = (WeaponMounted) attacker.addEquipment(EquipmentType.get("ISNarcBeacon"), Mek.LOC_LEFT_ARM);
++        gun.setLinked(attacker.addEquipment(EquipmentType.get("ISNarc Pods"), Mek.LOC_LEFT_TORSO));
++        game.setPhase(GamePhase.FIRING);
++        WeaponAttackAction shot = new WeaponAttackAction(attacker.getId(), target.getId(), attacker.getEquipmentNum(gun));
++        assertTrue(shot.toHit(game).getValue() <= 12);
++    }
+ }

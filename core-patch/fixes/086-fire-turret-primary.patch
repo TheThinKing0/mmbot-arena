@@ -1,0 +1,243 @@
+--- a/megamek/src/megamek/client/commands/FireCommand.java
++++ b/megamek/src/megamek/client/commands/FireCommand.java
+@@ -335,9 +335,7 @@
+                 Entity weaponEntity = waa.getEntity(getClient().getGame());
+                 Entity attacker = weaponEntity.getAttackingEntity();
+                 Targetable target = waa.getTarget(getClient().getGame());
+-                boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-                      attacker.getSecondaryFacing(), target,
+-                      attacker.getForwardArc());
++                boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target);
+                 if (curInFrontArc) {
+                     WeaponAttackAction waa2 = new WeaponAttackAction(waa.getEntityId(),
+                           waa.getTargetType(), waa.getTargetId(), waa.getWeaponId());
+@@ -356,9 +354,7 @@
+                 Entity weaponEntity = waa.getEntity(getClient().getGame());
+                 Entity attacker = weaponEntity.getAttackingEntity();
+                 Targetable target = waa.getTarget(getClient().getGame());
+-                boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-                      attacker.getSecondaryFacing(), target,
+-                      attacker.getForwardArc());
++                boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target);
+                 if (!curInFrontArc) {
+                     WeaponAttackAction waa2 = new WeaponAttackAction(waa
+                           .getEntityId(), waa.getTargetType(), waa
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -1127,9 +1127,7 @@
+                 Entity weaponEntity = weaponAttackAction.getEntity(game);
+                 Entity attacker = weaponEntity.getAttackingEntity();
+                 Targetable target1 = weaponAttackAction.getTarget(game);
+-                boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-                      attacker.getSecondaryFacing(), target1,
+-                      attacker.getForwardArc());
++                boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target1);
+                 if (curInFrontArc) {
+                     WeaponAttackAction waa2 = new WeaponAttackAction(
+                           weaponAttackAction.getEntityId(), weaponAttackAction.getTargetType(),
+@@ -1155,9 +1153,7 @@
+                 Entity weaponEntity = weaponAttackAction.getEntity(game);
+                 Entity attacker = weaponEntity.getAttackingEntity();
+                 Targetable target1 = weaponAttackAction.getTarget(game);
+-                boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-                      attacker.getSecondaryFacing(), target1,
+-                      attacker.getForwardArc());
++                boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target1);
+ 
+                 if (!curInFrontArc) {
+                     WeaponAttackAction waa2 = new WeaponAttackAction(
+@@ -1481,10 +1477,8 @@
+             if (lastAction instanceof WeaponAttackAction oldWaa) {
+                 Targetable oldTarget = oldWaa.getTarget(game);
+                 if (!oldTarget.equals(target)) {
+-                    boolean oldInFront = ComputeArc.isInArc(currentEntity().getPosition(),
+-                          currentEntity().getSecondaryFacing(), oldTarget, currentEntity().getForwardArc());
+-                    boolean curInFront = ComputeArc.isInArc(currentEntity().getPosition(),
+-                          currentEntity().getSecondaryFacing(), target, currentEntity().getForwardArc());
++                    boolean oldInFront = ComputeArc.isInPrimaryArc(currentEntity(), oldTarget);
++                    boolean curInFront = ComputeArc.isInPrimaryArc(currentEntity(), target);
+                     if (!oldInFront && curInFront) {
+                         String title = Messages.getString("FiringDisplay.SecondaryTargetToHitChange.title");
+                         String body = Messages.getString("FiringDisplay.SecondaryTargetToHitChange.message");
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PointblankShotDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PointblankShotDisplay.java
+@@ -497,9 +497,7 @@
+                     Entity attacker = weaponEntity.getAttackingEntity();
+                     Targetable target1 = waa.getTarget(clientgui.getClient()
+                           .getGame());
+-                    boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-                          attacker.getSecondaryFacing(), target1,
+-                          attacker.getForwardArc());
++                    boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target1);
+                     if (curInFrontArc) {
+                         WeaponAttackAction waa2 = new WeaponAttackAction(
+                               waa.getEntityId(), waa.getTargetType(),
+@@ -526,9 +524,7 @@
+                     Entity weaponEntity = waa.getEntity(game);
+                     Entity attacker = weaponEntity.getAttackingEntity();
+                     Targetable target1 = waa.getTarget(clientgui.getClient().getGame());
+-                    boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-                          attacker.getSecondaryFacing(), target1,
+-                          attacker.getForwardArc());
++                    boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target1);
+                     if (!curInFrontArc) {
+                         WeaponAttackAction waa2 = new WeaponAttackAction(
+                               waa.getEntityId(), waa.getTargetType(),
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -2791,10 +2791,7 @@
+             return null;
+         }
+ 
+-        boolean curInFrontArc = ComputeArc.isInArc(attacker.getPosition(),
+-              attacker.getSecondaryFacing(),
+-              target,
+-              attacker.getForwardArc());
++        boolean curInFrontArc = ComputeArc.isInPrimaryArc(attacker, target);
+         boolean curInRearArc = ComputeArc.isInArc(attacker.getPosition(),
+               attacker.getSecondaryFacing(),
+               target,
+@@ -2831,10 +2828,7 @@
+ 
+                     // Determine primary target
+                     if ((primaryTarget == Entity.NONE || !primaryInFrontArc)
+-                          && ComputeArc.isInArc(attacker.getPosition(),
+-                          attacker.getSecondaryFacing(),
+-                          pte,
+-                          attacker.getForwardArc())) {
++                          && ComputeArc.isInPrimaryArc(attacker, pte)) {
+                         primaryTarget = prevAttack.getTargetId();
+                         primaryInFrontArc = true;
+                     } else if ((primaryTarget == Entity.NONE) && !curInFrontArc) {
+--- a/megamek/src/megamek/common/compute/ComputeArc.java
++++ b/megamek/src/megamek/common/compute/ComputeArc.java
+@@ -179,6 +179,31 @@
+         return facingArc.isInsideArc(UnitPosition.of(src, facing), UnitPosition.of(destV));
+     }
+ 
++    /**
++     * Checks the torso arc first, then the arcs of turret weapons that have not been destroyed.
++     *
++     * @param attacker the firing unit
++     * @param target   the prospective primary target
++     *
++     * @return true if the target counts as being in the forward arc
++     */
++    public static boolean isInPrimaryArc(Entity attacker, Targetable target) {
++        if (isInArc(attacker.getPosition(), attacker.getSecondaryFacing(), target, attacker.getForwardArc())) {
++            return true;
++        }
++        if (Game.rulesManager.getRulesTarget().usesMekTurrets(attacker)) {
++            for (megamek.common.equipment.WeaponMounted weapon : attacker.getWeaponList()) {
++                if (weapon.isMekTurretMounted() && !weapon.isDestroyed()) {
++                    int facing = getFacing(attacker.getEquipmentNum(weapon), attacker) % 6;
++                    if (isInArc(attacker.getPosition(), facing, target, Compute.ARC_FORWARD)) {
++                        return true;
++                    }
++                }
++            }
++        }
++        return false;
++    }
++
+     private static int getFacing(int weaponId, Entity attacker) {
+         // Delegates to the shared helper so the to-hit arc, the field-of-fire overlay and the rotation UI all
+         // compute a weapon's effective facing (twist / turret / directional mount) identically.
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -44,6 +44,15 @@
+ import megamek.common.units.Targetable;
+ 
+ public abstract class RulesTarget {
++    /**
++     * @param unit the firing unit
++     *
++     * @return true if turret arcs and facing changes follow the Core Mek rules
++     */
++    public boolean usesMekTurrets(Entity unit) {
++        return false;
++    }
++
+     /**
+      * Check if the target is large and if there is a modifier.
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -57,6 +57,15 @@
+ public class CoreRulesTarget extends RulesTarget {
+     /**
+      * {@inheritDoc}
++     * Core pp.61, 64, 205.
++     */
++    @Override
++    public boolean usesMekTurrets(Entity unit) {
++        return unit instanceof Mek;
++    }
++
++    /**
++     * {@inheritDoc}
+      * Large targets get a -1 modifier to hit them. Superheavy meks are large targets Core rules page 64, 240
+      */
+     @Override
+--- a/megamek/unittests/megamek/common/ComputeArcTest.java
++++ b/megamek/unittests/megamek/common/ComputeArcTest.java
+@@ -39,9 +39,21 @@
+ import java.util.ArrayList;
+ import java.util.List;
+ 
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
+ import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
+ import megamek.common.enums.FacingArc;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.UnitPosition;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.function.Executable;
+ 
+@@ -102,4 +114,37 @@
+         return arcDataList;
+     }
+ 
++    @Test
++    void rearTurretCanSelectThePrimaryTarget() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setBoard(Board.createEmptyBoard(1, 7));
++            for (int id = 1; id <= 3; id++) {
++                Player owner = new Player(id, "Player " + id);
++                owner.setTeam(id);
++                game.addPlayer(id, owner);
++                Entity unit = MMTestUtilities.getEntityForUnitTesting(id == 1 ? "Great Turtle GTR-1" : "Archer ARC-2R", false);
++                unit.setId(id);
++                unit.setOwner(owner);
++                game.addEntity(unit);
++                unit.setPosition(new Coords(0, id == 1 ? 3 : id == 2 ? 0 : 6));
++                unit.setDeployed(true);
++            }
++            game.setupTeams();
++            game.setPhase(GamePhase.FIRING);
++            Entity quad = game.getEntity(1);
++            Mounted<?> laser = quad.addEquipment(EquipmentType.get("ISMediumLaser"), Entity.LOC_NONE);
++            laser.setLocation(Mek.LOC_LEFT_TORSO);
++            laser.setMekTurretMounted(true);
++            laser.setFacing(3);
++            game.addAction(new WeaponAttackAction(1, 3, quad.getEquipmentNum(laser)));
++            game.addAction(new WeaponAttackAction(1, 2, quad.getEquipmentNum(laser)));
++            ToHitData modifier = Compute.getSecondaryTargetMod(game, quad, game.getEntity(2));
++            assertEquals(1, modifier == null ? 0 : modifier.getValue());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

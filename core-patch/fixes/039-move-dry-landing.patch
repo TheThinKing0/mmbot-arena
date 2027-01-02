@@ -1,0 +1,49 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -25146,6 +25146,12 @@
+         if (entity instanceof Mek) {
+             Game.rulesManager.getRulesPSR().facingChangeAfterFall(entity, facing);
+         }
++        // Core p.127
++        if ((entity instanceof Mek) && (waterDepth == 0)
++              && !(fallHex.containsTerrain(Terrains.WATER) && (newElevation < 0))
++              && (Game.rulesManager instanceof CoreRulesManager)) {
++            vPhaseReport.addAll(doSetLocationsExposure(entity, fallHex, false, newElevation));
++        }
+ 
+         // if falling into a bog-down hex, the entity automatically gets stuck (except
+         // when on a bridge or building)
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -77,6 +77,7 @@
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
+ import megamek.common.game.GameTurn;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+ import megamek.common.net.enums.PacketCommand;
+@@ -437,6 +438,23 @@
+         mek.setElevation(-1);
+ 
+         assertTrue(Compute.isValidDisplacement(game, mek.getId(), shallow, deep));
++    }
++
++    @Test
++    void fallingOntoDryGroundCannotBreachTheHull() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Mek mek = placeWolverine(0);
++        game.getBoard().setHex(mek.getPosition(), new Hex(3, "water:2", null, mek.getPosition()));
++        mek.setElevation(-2);
++        mek.setLocationStatus(Mek.LOC_CENTER_TORSO, ILocationExposureStatus.WET);
++        Compute.setRNG(mock(MMRandom.class, CALLS_REAL_METHODS));
++        try {
++            gameManager.doEntityFall(mek, new Coords(0, 1), 1, 0,
++                  new PilotingRollData(mek.getId(), 5, BASE_ROLL), false, false);
++            assertEquals(ILocationExposureStatus.NORMAL, mek.getLocationStatus(Mek.LOC_CENTER_TORSO));
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
++        }
+     }
+ 
+     @Test

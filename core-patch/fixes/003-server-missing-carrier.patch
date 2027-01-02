@@ -1,0 +1,113 @@
+--- a/megamek/src/megamek/server/ServerReportsHelper.java
++++ b/megamek/src/megamek/server/ServerReportsHelper.java
+@@ -33,8 +33,7 @@
+ 
+ package megamek.server;
+ 
+-import java.util.Objects;
+-
++import jakarta.annotation.Nullable;
+ import megamek.common.Player;
+ import megamek.common.game.Game;
+ import megamek.common.units.EjectedCrew;
+@@ -89,24 +88,30 @@
+                           ((entity instanceof EjectedCrew) && !(entity instanceof MekWarrior)))).count());
+     }
+ 
++    /**
++     * Finds the unit carrying an ejected pilot.
++     *
++     * @param entity the unit being counted
++     * @param game   the current game
++     *
++     * @return the carrier, or {@code null} if there is no carrier left in the game
++     */
++    private static @Nullable Entity carrierOf(Entity entity, Game game) {
++        return (entity instanceof MekWarrior mekWarrior) ? game.getEntity(mekWarrior.getPickedUpById()) : null;
++    }
++
+     public static int getEjectedCrewPickedUpByTeamCount(Player player, Game game) {
+         return Math.toIntExact(game.getPlayerEntities(player, false).stream()
+               .filter(entity -> !entity.isDestroyed() && !entity.isTrapped() &&
+-                    ((entity instanceof MekWarrior) && ((MekWarrior) entity).getPickedUpById() != Entity.NONE
+-                          && Objects.requireNonNull(game.getEntity(((MekWarrior) entity).getPickedUpById()))
+-                          .getOwner()
+-                          .getTeam()
+-                          == player.getTeam())).count());
++                    (carrierOf(entity, game) instanceof Entity carrier)
++                    && (carrier.getOwner().getTeam() == player.getTeam())).count());
+     }
+ 
+     public static int getEjectedCrewPickedUpByEnemyTeamCount(Player player, Game game) {
+         return Math.toIntExact(game.getPlayerEntities(player, false).stream()
+               .filter(entity -> !entity.isDestroyed() && !entity.isTrapped() &&
+-                    ((entity instanceof MekWarrior) && ((MekWarrior) entity).getPickedUpById() != Entity.NONE
+-                          && Objects.requireNonNull(game.getEntity(((MekWarrior) entity).getPickedUpById()))
+-                          .getOwner()
+-                          .getTeam()
+-                          != player.getTeam())).count());
++                    (carrierOf(entity, game) instanceof Entity carrier)
++                    && (carrier.getOwner().getTeam() != player.getTeam())).count());
+     }
+ 
+     public static int getEjectedCrewKilledCount(Player player, Game game) {
+--- /dev/null
++++ b/megamek/unittests/megamek/server/ServerReportsHelperTest.java
+@@ -0,0 +1,57 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.Player;
++import megamek.common.game.Game;
++import megamek.common.units.MekWarrior;
++import org.junit.jupiter.api.Test;
++
++class ServerReportsHelperTest {
++
++    @Test
++    void missingCarrierCountsForNeitherSide() {
++        Game game = new Game();
++        Player player = new Player(1, "Seat");
++        game.addPlayer(1, player);
++        MekWarrior pilot = new MekWarrior();
++        pilot.setOwner(player);
++        pilot.setPickedUpById(42);
++        game.addEntity(pilot);
++
++        assertEquals(0, ServerReportsHelper.getEjectedCrewPickedUpByTeamCount(player, game));
++        assertEquals(0, ServerReportsHelper.getEjectedCrewPickedUpByEnemyTeamCount(player, game));
++    }
++}

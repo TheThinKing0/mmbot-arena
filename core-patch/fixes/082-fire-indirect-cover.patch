@@ -1,0 +1,125 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -456,6 +456,10 @@
+ 
+             // do not count attacker partial cover in indirect fire
+             los.setAttackerCover(LosEffects.COVER_NONE);
++            // Water and building cover are applied separately.
++            if ((ae instanceof Mek) && Game.rulesManager.getRulesTarget().indirectFireIgnoresPartialCover()) {
++                los.setTargetCover(LosEffects.COVER_NONE);
++            }
+ 
+             if (!narcSpotter && spotter.hasActiveEiCockpit()) {
+                 if (los.getLightWoods() > 0) {
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -94,6 +94,12 @@
+     public abstract int getSecondaryArcModifier();
+ 
+     /**
++     * @return true if indirect fire ignores the spotter's terrain cover modifier and hit table.
++     *         Water and building cover are resolved separately.
++     */
++    public abstract boolean indirectFireIgnoresPartialCover();
++
++    /**
+      * Can you shoot with one arm while prone.
+      *
+      * @param toProneFire true if checking prone fire capability
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -98,6 +98,15 @@
+ 
+     /**
+      * {@inheritDoc}
++     * Core p.66.
++     */
++    @Override
++    public boolean indirectFireIgnoresPartialCover() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc}
+      * Can shoot with one arm while prone. Core p.67
+      */
+     @Override
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesTarget.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesTarget.java
+@@ -94,6 +94,15 @@
+         return 2;
+     }
+ 
++    /**
++     * {@inheritDoc}
++     * The spotter's line of sight determines partial cover.
++     */
++    @Override
++    public boolean indirectFireIgnoresPartialCover() {
++        return false;
++    }
++
+     /**
+      * Can you shoot with one arm while prone
+      * Only with TacOps Prone firing enabled
+--- a/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
+@@ -56,10 +56,12 @@
+ import megamek.common.Team;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.board.CubeCoords;
+ import megamek.common.enums.AimingMode;
+ import megamek.common.enums.BuildingType;
++import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.Mounted;
+@@ -74,6 +76,7 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.*;
+ import megamek.server.totalWarfare.TWGameManager;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Disabled;
+@@ -308,6 +311,37 @@
+         game.addPlayer(0, player1);
+         game.addPlayer(1, player2);
+         game.initializeRulesManager(OptionsConstants.RULES_CORE);
++    }
++
++    @Test
++    void indirectFireIgnoresCoverOnTheSpotterLine() {
++        game.setOptions(new GameOptions());
++        game.getOptions().getOption(OptionsConstants.BASE_INDIRECT_FIRE).setValue(true);
++        game.setBoard(Board.createEmptyBoard(1, 14));
++        game.getBoard().getHex(0, 10).setLevel(4); // Block the launcher's view.
++        game.getBoard().getHex(0, 5).setLevel(1); // Cover on the spotter's side.
++        for (int id = 1; id <= 3; id++) {
++            Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++            unit.setOwner(id == 3 ? player2 : player1);
++            unit.setId(id);
++            game.addEntity(unit);
++            unit.setPosition(new Coords(0, id == 1 ? 13 : id == 2 ? 2 : 6));
++            unit.setDeployed(true);
++            unit.setGameOptions();
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.FIRING);
++        Entity spotter = game.getEntity(2);
++        Entity target = game.getEntity(3);
++        spotter.setSpotting(true);
++        spotter.setSpotTargetId(3);
++        assertTrue(LosEffects.calculateLOS(game, spotter, target).getTargetCover() != LosEffects.COVER_NONE);
++        WeaponMounted launcher = game.getEntity(1).getWeaponList().stream()
++              .filter(w -> w.getType().getName().startsWith("LRM")).findFirst().orElseThrow();
++        launcher.setMode("Indirect");
++        ToHitData shot = WeaponAttackAction.toHit(game, 1, target, launcher.getEquipmentNum(), false);
++        assertTrue(shot.getValue() <= 12, shot.getDesc());
++        assertEquals(LosEffects.COVER_NONE, shot.getCover());
+     }
+ 
+       @Test

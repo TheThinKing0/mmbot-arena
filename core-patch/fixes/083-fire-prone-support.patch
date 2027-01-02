@@ -1,0 +1,138 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -2507,17 +2507,19 @@
+             } else {
+                 // Has hip crit or lost leg(s): follow standard biped prone rules
+                 int l3ProneFiringArm = Entity.LOC_NONE;
+-
+-                if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) || attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++                boolean rightArmLost = isArmLostForProneFire(attacker, Mek.LOC_RIGHT_ARM);
++                boolean leftArmLost = isArmLostForProneFire(attacker, Mek.LOC_LEFT_ARM);
++
++                if (rightArmLost || leftArmLost) {
+                     if (Game.rulesManager.getRulesTarget().proneFireWithOneArm(
+                           game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PRONE_FIRE))) {
+                         // Can fire with only one arm
+-                        if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) && attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++                        if (rightArmLost && leftArmLost) {
+                             return new ToHitData(TargetRoll.IMPOSSIBLE,
+                                   Messages.getString("WeaponAttackAction.AeProneBothArmsDestroyed"));
+                         }
+ 
+-                        l3ProneFiringArm = attacker.isLocationBad(Mek.LOC_RIGHT_ARM) ?
++                        l3ProneFiringArm = rightArmLost ?
+                               Mek.LOC_LEFT_ARM :
+                               Mek.LOC_RIGHT_ARM;
+                     } else {
+@@ -2565,17 +2567,19 @@
+             }
+         } else {
+             int l3ProneFiringArm = Entity.LOC_NONE;
+-
+-            if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) || attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++            boolean rightArmLost = isArmLostForProneFire(attacker, Mek.LOC_RIGHT_ARM);
++            boolean leftArmLost = isArmLostForProneFire(attacker, Mek.LOC_LEFT_ARM);
++
++            if (rightArmLost || leftArmLost) {
+                 if (Game.rulesManager.getRulesTarget().proneFireWithOneArm(
+                       game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PRONE_FIRE))) {
+                     // Can fire with only one arm
+-                    if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) && attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++                    if (rightArmLost && leftArmLost) {
+                         return new ToHitData(TargetRoll.IMPOSSIBLE,
+                               Messages.getString("WeaponAttackAction.AeProneBothArmsDestroyed"));
+                     }
+ 
+-                    l3ProneFiringArm = attacker.isLocationBad(Mek.LOC_RIGHT_ARM) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
++                    l3ProneFiringArm = rightArmLost ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM;
+                 } else {
+                     // must have an arm intact
+                     return new ToHitData(TargetRoll.IMPOSSIBLE,
+@@ -2617,6 +2621,12 @@
+             }
+         }
+         return mods;
++    }
++
++    private static boolean isArmLostForProneFire(Entity attacker, int arm) {
++        return attacker.isLocationBad(arm)
++              || ((attacker.getLocationStatus(arm) == ILocationExposureStatus.BREACHED)
++              && Game.rulesManager.getRulesUnderwater().treatBreachedArmAsDestroyed());
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -55,6 +55,13 @@
+     public abstract boolean treatBreachedLegAsDestroyed();
+ 
+     /**
++     * @return true if a prone Mek must treat a breached arm as destroyed when firing
++     */
++    public boolean treatBreachedArmAsDestroyed() {
++        return false;
++    }
++
++    /**
+      * Does water block LOS?
+      *
+      * @return true if water blocks line of sight
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -50,6 +50,15 @@
+      */
+     @Override
+     public boolean treatBreachedLegAsDestroyed() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc}
++     * Core pp.67, 127.
++     */
++    @Override
++    public boolean treatBreachedArmAsDestroyed() {
+         return true;
+     }
+ 
+--- a/megamek/unittests/megamek/common/ComputeTest.java
++++ b/megamek/unittests/megamek/common/ComputeTest.java
+@@ -63,6 +63,7 @@
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.moves.MoveStep;
+ import megamek.common.options.GameOptions;
+ import megamek.common.options.IOption;
+@@ -70,6 +71,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.options.PilotOptions;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.*;
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeAll;
+@@ -1167,4 +1169,22 @@
+         assertFalse(Compute.isNonAerospaceOverflight(wige, groundStep, false), "a WiGE on the ground is not flying");
+         assertFalse(Compute.isNonAerospaceOverflight(tank, flyingStep, false), "a ground vehicle never flies over");
+     }
++
++    @Test
++    void breachedArmCannotSupportProneFire() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = new BipedMek();
++            mek.setGame(game);
++            mek.setProne(true);
++            WeaponMounted laser = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISMediumLaser"), Mek.LOC_RIGHT_ARM);
++            int weapon = mek.getEquipmentNum(laser);
++            assertEquals(2, Compute.getProneMods(game, mek, weapon).getValue());
++            mek.setLocationStatus(Mek.LOC_LEFT_ARM, ILocationExposureStatus.BREACHED);
++            assertEquals(TargetRoll.IMPOSSIBLE, Compute.getProneMods(game, mek, weapon).getValue());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

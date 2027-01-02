@@ -1,0 +1,111 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2754,6 +2754,14 @@
+             entity.isLocationBad(Mek.LOC_RIGHT_ARM) &&
+             (entity.isLocationBad(Mek.LOC_RIGHT_LEG) || entity.isLocationBad(Mek.LOC_LEFT_LEG))) {
+             LOGGER.debug("[STAND-TRACE] {} blocked: no arms + missing leg", stepType);
++            movementType = EntityMovementType.MOVE_ILLEGAL;
++            return;
++        }
++
++        // Nor can a quad that has lost three legs
++        if (((stepType == MoveStepType.GET_UP) || (stepType == MoveStepType.CAREFUL_STAND))
++            && (entity instanceof QuadMek quad) && (quad.countBadLegs() == 3)
++            && (Game.rulesManager.getRulesUnits().getLostQuadLegsWithoutRoll() > 3)) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+             return;
+         }
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -77,6 +77,13 @@
+     public abstract void quadPilotModForLegsDestroyed(int destroyedLegs, PilotingRollData roll);
+ 
+     /**
++     * @return the number of lost legs that makes a quad fail all Piloting Skill Rolls automatically
++     */
++    public int getLostQuadLegsWithoutRoll() {
++        return 3;
++    }
++
++    /**
+      * Reduce MP for a mek with hip hits.
+      *
+      * @param hipHits the number of hip hits
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -103,6 +103,12 @@
+         return 0;
+     }
+ 
++    /** {@inheritDoc} Core p.238: with three lost it is a biped that has lost one */
++    @Override
++    public int getLostQuadLegsWithoutRoll() {
++        return 4;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Quads modify PSR rolls for legs as per Core p.238
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -8949,7 +8949,7 @@
+                                                          .getSeatbeltLegModifier(getCrew().getPiloting(), 2),
+                                         "Both legs destroyed");
+         } else if (this instanceof QuadMek) {
+-            if (((QuadMek) this).countBadLegs() >= 3) {
++            if (((QuadMek) this).countBadLegs() >= Game.rulesManager.getRulesUnits().getLostQuadLegsWithoutRoll()) {
+                 return new PilotingRollData(entityId,
+                                             TargetRoll.AUTOMATIC_FAIL,
+                                             Game.rulesManager.getRulesPilot()
+--- a/megamek/src/megamek/common/units/QuadMek.java
++++ b/megamek/src/megamek/common/units/QuadMek.java
+@@ -52,10 +52,12 @@
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
++import megamek.common.moves.MoveStep;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.preference.PreferenceManager;
+ import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.TargetRoll;
+ import megamek.logging.MMLogger;
+ 
+ public class QuadMek extends Mek {
+@@ -317,6 +319,16 @@
+     @Override
+     public boolean needsRollToStand() {
+         return countBadLegs() != 0;
++    }
++
++    /** {@inheritDoc} The rules system's modifier for standing; Core p.51 */
++    @Override
++    public PilotingRollData checkGetUp(MoveStep step, EntityMovementType moveType) {
++        PilotingRollData roll = super.checkGetUp(step, moveType);
++        if ((roll.getValue() != TargetRoll.CHECK_FALSE) && (roll.getValue() != TargetRoll.AUTOMATIC_SUCCESS)) {
++            Game.rulesManager.getRulesPSR().standing(roll);
++        }
++        return roll;
+     }
+ 
+     @Override
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -140,6 +140,17 @@
+     }
+ 
+     @Test
++    void losingThreeLegsDoesNotFailEveryPilotingRoll() {
++        Entity quad = MMTestUtilities.getEntityForUnitTesting("Great Turtle GTR-1", false);
++        quad.setOwner(game.getPlayer(0));
++        game.addEntity(quad);
++        quad.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_LEG);
++        quad.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_RIGHT_LEG);
++        quad.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_ARM);
++        assertFalse(quad.getBasePilotingRoll().isAutomaticFail());
++    }
++
++    @Test
+     void testPushedCarrierRemovesPilot() {
+         game.setBoard(Board.createEmptyBoard(1, 1));
+         Entity carrier = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);

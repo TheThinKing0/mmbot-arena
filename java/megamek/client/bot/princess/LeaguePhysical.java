@@ -46,9 +46,9 @@ final class LeaguePhysical {
                         boolean spotting, boolean flipped, boolean leftLeg, boolean rightLeg) {
         static Pose read(Entity unit) {
             return new Pose(offset(unit, unit.getSecondaryFacing()), unit.getAlreadyTwisted(),
-                  Wire6.armBarred(unit, Mek.LOC_LEFT_ARM), Wire6.armBarred(unit, Mek.LOC_RIGHT_ARM),
+                  Wire6.limbBarred(unit, Mek.LOC_LEFT_ARM), Wire6.limbBarred(unit, Mek.LOC_RIGHT_ARM),
                   unit.isSpotting(), unit.getArmsFlipped(),
-                  unit.weaponFiredFrom(Mek.LOC_LEFT_LEG), unit.weaponFiredFrom(Mek.LOC_RIGHT_LEG));
+                  Wire6.limbBarred(unit, Mek.LOC_LEFT_LEG), Wire6.limbBarred(unit, Mek.LOC_RIGHT_LEG));
         }
 
         String line(int id) {
@@ -267,18 +267,18 @@ final class LeaguePhysical {
         me = bot.getLocalPlayer().getId();
         schedule = schedule(game);
         if (Sides.two(game)) {
-        var sides = WirePhase.seats(game).stream()
-              .sorted(Comparator.comparingInt(Player::getTeam)).toList();
-        require(sides.size() == 2 && sides.get(0).getTeam() > Player.TEAM_NONE
-              && sides.get(0).getTeam() < sides.get(1).getTeam(), "ambiguous physical team mapping");
-        players = sides.stream().map(Player::getId).toList();
-        observer = players.indexOf(bot.getLocalPlayer().getId());
-        require(observer >= 0, "physical observer is outside the game");
-        var low = game.getTeamForPlayer(sides.getFirst()).getInitiative();
-        var high = game.getTeamForPlayer(sides.getLast()).getInitiative();
-        require(low != null && high != null && low.size() > 0 && high.size() > 0
-              && low.compareTo(high) != 0, "unavailable physical initiative");
-        loser = low.compareTo(high) < 0 ? 0 : 1;
+            var sides = WirePhase.seats(game).stream()
+                  .sorted(Comparator.comparingInt(Player::getTeam)).toList();
+            require(sides.size() == 2 && sides.get(0).getTeam() > Player.TEAM_NONE
+                  && sides.get(0).getTeam() < sides.get(1).getTeam(), "ambiguous physical team mapping");
+            players = sides.stream().map(Player::getId).toList();
+            observer = players.indexOf(bot.getLocalPlayer().getId());
+            require(observer >= 0, "physical observer is outside the game");
+            var low = game.getTeamForPlayer(sides.getFirst()).getInitiative();
+            var high = game.getTeamForPlayer(sides.getLast()).getInitiative();
+            require(low != null && high != null && low.size() > 0 && high.size() > 0
+                  && low.compareTo(high) != 0, "unavailable physical initiative");
+            loser = low.compareTo(high) < 0 ? 0 : 1;
         } else {
             players = List.of();
             observer = 0;
@@ -415,6 +415,7 @@ final class LeaguePhysical {
             require(sent && proposed != null, "untracked local physical order");
             boolean hold = proposed.kind() == Kind.None && !proposed.marked();
             require(hold ? row == null : proposed.equals(row), "physical order refused or altered");
+            // Only a matching echo makes our order visible and frees the seat for its next proposal.
             visible.add(proposed);
             proposed = null;
             plannedFrame = null;
@@ -477,6 +478,7 @@ final class LeaguePhysical {
             var row = decode(game, actions);
             boolean hold = proposed.kind() == Kind.None && !proposed.marked();
             require(hold ? row == null : proposed.equals(row), "outgoing physical order changed");
+            // The outgoing actions match the proposal, which stays pending until the server replies.
             sent = true;
         } catch (RuntimeException e) {
             fail(bot, e);
@@ -598,7 +600,7 @@ final class LeaguePhysical {
     }
 
     static void checkPunch(Game game, Entity unit, Entity target, int arm, int loc) {
-        require(!Wire6.armBarred(unit, loc) && legal(PunchAttackAction.toHit(game, unit.getId(), target, arm, false)
+        require(!Wire6.limbBarred(unit, loc) && legal(PunchAttackAction.toHit(game, unit.getId(), target, arm, false)
                     .getValue()), "requested punch arm unavailable");
     }
 
@@ -608,7 +610,7 @@ final class LeaguePhysical {
         var left = KickAttackAction.toHit(game, kicker, target, KickAttackAction.LEFT);
         var right = KickAttackAction.toHit(game, kicker, target, KickAttackAction.RIGHT);
         require(!unit.entityIsQuad() && (!unit.isTripodMek() || BigMeks.enabled())
-                    && !unit.weaponFiredFrom(Mek.LOC_LEFT_LEG) && !unit.weaponFiredFrom(Mek.LOC_RIGHT_LEG)
+                    && !Wire6.limbBarred(unit, Mek.LOC_LEFT_LEG) && !Wire6.limbBarred(unit, Mek.LOC_RIGHT_LEG)
                     && legal(left.getValue()) && proof.tn() == left.getValue() && proof.tn() == right.getValue()
                     && left.getHitTable() == right.getHitTable() && left.getSideTable() == right.getSideTable()
                     && left.getCover() == right.getCover() && proof.damage() > 0
@@ -645,15 +647,15 @@ final class LeaguePhysical {
                 } else switch (row.kind()) {
                     case Push -> {
                         var push = new PushAttackAction(row.actor(), row.target(), target.getPosition());
-                        require(!row.marked() && !Wire6.armBarred(unit, Mek.LOC_LEFT_ARM)
-                              && !Wire6.armBarred(unit, Mek.LOC_RIGHT_ARM) && legal(push.toHit(game).getValue()),
+                        require(!row.marked() && !Wire6.limbBarred(unit, Mek.LOC_LEFT_ARM)
+                              && !Wire6.limbBarred(unit, Mek.LOC_RIGHT_ARM) && legal(push.toHit(game).getValue()),
                               "requested push unavailable");
                         actions.add(push);
                     }
                     case KickLeft, KickRight -> {
                         boolean left = row.kind() == Kind.KickLeft;
                         int leg = left ? KickAttackAction.LEFT : KickAttackAction.RIGHT;
-                        require(!unit.weaponFiredFrom(Wire6.kickFrom(unit, left))
+                        require(!Wire6.limbBarred(unit, Wire6.kickFrom(unit, left))
                               && legal(KickAttackAction.toHit(game, row.actor(), target, leg).getValue()),
                               "requested kick leg unavailable");
                         actions.add(new KickAttackAction(row.actor(), row.target(), leg));

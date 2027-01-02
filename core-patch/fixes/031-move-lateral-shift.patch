@@ -1,0 +1,58 @@
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -290,7 +290,14 @@
+                  (getEntity().getMovementMode() == EntityMovementMode.VTOL ||
+                   getEntity().getMovementMode() == EntityMovementMode.HOVER)) ||
+                 ((getEntity() instanceof TripodMek) && (((Mek) getEntity()).countBadLegs() == 0))) &&
++               !isShiftBarredByLostLeg() &&
+                !isJumping();
++    }
++
++    private boolean isShiftBarredByLostLeg() {
++        return ((getEntity() instanceof QuadMek) || (getEntity() instanceof TripodMek))
++              && (((Mek) getEntity()).countBadLegs() > 0)
++              && (Game.rulesManager instanceof CoreRulesManager);
+     }
+ 
+     /**
+@@ -510,6 +517,11 @@
+     private void performIllegalCheck(MoveStep step,
+                                      Coords start,
+                                      Coords land) {
++        if ((turnForLateralShift(step.getType()) != step.getType()) && isShiftBarredByLostLeg()) {
++            step.setMovementType(EntityMovementType.MOVE_ILLEGAL);
++            return;
++        }
++
+         // a jump cannot follow MP spent on the ground or start prone
+         if ((step.getType() == MoveStepType.START_JUMP)
+               && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -68,6 +68,7 @@
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.ArmorType;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.IArmorState;
+ import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+@@ -414,6 +415,18 @@
+         game.setTurnIndex(0, 0);
+     }
+ 
++    @Test
++    void quadCannotShiftAfterLosingALeg() {
++        game.setBoard(Board.createEmptyBoard(3, 3));
++        Mek quad = new QuadMek();
++        quad.setOwner(game.getPlayer(0));
++        game.addEntity(quad);
++        quad.setPosition(new Coords(1, 1));
++        assertTrue(new MovePath(game, quad).canShift());
++        quad.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_ARM);
++        assertFalse(new MovePath(game, quad).canShift());
++    }
++
+     private Mek placeDevastator() {
+         game.setBoard(Board.createEmptyBoard(1, 12));
+         Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);

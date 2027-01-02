@@ -1,0 +1,393 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -732,6 +732,7 @@
+ 4245=Death from above deals no damage as the target has been destroyed.
+ 4246=Attempting death from above on <data>
+ 4247=Raised shield takes charge damage
++4248=<data> (<data>) cancels charging its <data> because it declared a charge or death from above.
+ 4250=\ but the attacker is prone or incapacitated :
+ 4255=\ but the attack is impossible (<data>) :
+ 4260=, the DFA is an automatic hit (<data>),
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/SystemPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/SystemPanel.java
+@@ -592,6 +592,10 @@
+                               && m.getType().hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
+                               && !clientgui.getClient().getGame().getPhase().isMovement()) {
+                             clientgui.systemMessage(Messages.getString("MekDisplay.RetractableBladeModePhase"));
++                            return;
++                        }
++
++                        if (isCapacitorChargeBlocked(clientgui.getClient().getGame(), m, nMode)) {
+                             return;
+                         }
+ 
+@@ -1002,6 +1006,11 @@
+                           : mounted.pendingMode();
+                     for (int modeIndex = 0; modeIndex < visibleModeCount; modeIndex++) {
+                         EquipmentMode equipmentMode = mountedType.getMode(modeIndex);
++                        // Keep a queued charge selected so the player can still switch it off.
++                        if (!equipmentMode.equals(selectedMode)
++                              && isCapacitorChargeBlocked(client.getGame(), mounted, modeIndex)) {
++                            continue;
++                        }
+                         // Hack to prevent showing an option that is disabled by the server, but would
+                         // be overwritten by every entity update if made also in the client
+                         if (equipmentMode.equals("HotLoad") && en instanceof Mek
+@@ -1074,6 +1083,13 @@
+         }
+     }
+ 
++    private boolean isCapacitorChargeBlocked(Game game, Mounted<?> mounted, int mode) {
++        return (mounted.getType() instanceof MiscType misc) && misc.hasFlag(MiscType.F_PPC_CAPACITOR)
++              && misc.getMode(mode).equals(Mounted.MODE_CAPACITOR_CHARGE)
++              && !mounted.curMode().equals(Mounted.MODE_CAPACITOR_CHARGE)
++              && Game.rulesManager.getRulesWeapons().blocksWeaponCharge(game, en);
++    }
++
+     private void addListeners() {
+         locList.addListSelectionListener(this);
+         slotList.addListSelectionListener(this);
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -73,6 +73,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.compute.ComputeArc;
+ import megamek.common.enums.AimingMode;
++import megamek.common.enums.ChargeLevel;
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.BombLoadout;
+@@ -86,6 +87,7 @@
+ import megamek.common.event.GamePhaseChangeEvent;
+ import megamek.common.event.GameTurnChangeEvent;
+ import megamek.common.event.entity.GameEntityChangeEvent;
++import megamek.common.game.Game;
+ import megamek.common.game.GameTurn;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
+@@ -761,6 +763,11 @@
+         clientgui.getUnitDisplay().wPan.selectWeapon(weaponMounted);
+     }
+ 
++    private boolean isBombastChargeBlocked(WeaponMounted weapon) {
++        return (weapon.getChargeState() == ChargeLevel.CHARGE_NONE)
++              && Game.rulesManager.getRulesWeapons().blocksWeaponCharge(game, weapon.getEntity());
++    }
++
+     /**
+      * Charge Mode - Adds a Charge Mode Change to the current Attack Action
+      */
+@@ -773,6 +780,9 @@
+         }
+ 
+         // send change to the server
++        if (isBombastChargeBlocked(weaponMounted)) {
++            return;
++        }
+         int nChargeLevel = weaponMounted.switchChargeLevel();
+ 
+         clientgui.getClient().sendChargeLevelChange(weaponMounted.getEntity().getId(), weaponMounted.getEquipmentNum(),
+@@ -2034,7 +2044,7 @@
+         WeaponMounted wm = clientgui.getUnitDisplay().wPan.getSelectedWeapon();
+         if ((clientgui.getDisplayedUnit() !=null) && (wm != null) && clientgui.getDisplayedUnit().equals(attacker) &&
+             wm.getType().hasFlag(WeaponType.F_BOMBAST_LASER)) {
+-            setFireChargeLevelEnabled(true);
++            setFireChargeLevelEnabled(!isBombastChargeBlocked(wm));
+         } else {
+             setFireChargeLevelEnabled(false);
+         }
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -38,6 +38,7 @@
+ import megamek.common.Report;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
+ import megamek.common.units.Entity;
+ 
+ public abstract class RulesWeapons {
+@@ -158,4 +159,21 @@
+                                               final int nRange,
+                                               final int minRange,
+                                               final boolean hotLoaded);
++
++    /**
++     * @param entity the unit declaring its attacks
++     * @return whether charging a weapon replaces firing it
++     */
++    public boolean chargesInsteadOfFiring(Entity entity) {
++        return false;
++    }
++
++    /**
++     * @param game   the game holding pending displacement attacks
++     * @param entity the unit starting to charge a weapon
++     * @return whether its attack prevents charging
++     */
++    public boolean blocksWeaponCharge(Game game, Entity entity) {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -37,9 +37,13 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Report;
++import megamek.common.actions.AttackAction;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
++import megamek.common.game.Game;
+ import megamek.common.rules.RulesWeapons;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+@@ -208,4 +212,30 @@
+                                      final boolean hotLoaded) {
+         return toReturn;
+     }
++
++    /**
++     * {@inheritDoc} Core pp.185, 188 treat charging as the firing declaration.
++     */
++    @Override
++    public boolean chargesInsteadOfFiring(Entity entity) {
++        return entity instanceof Mek;
++    }
++
++    /**
++     * {@inheritDoc} Core pp.61, 78-79 exclude firing during a charge or death from above.
++     */
++    @Override
++    public boolean blocksWeaponCharge(Game game, Entity entity) {
++        if (!chargesInsteadOfFiring(entity)) {
++            return false;
++        }
++        // A cancelled attack can still be cached on the unit.
++        for (AttackAction attack : game.getChargesVector()) {
++            if (((attack instanceof ChargeAttackAction) || (attack instanceof DfaAttackAction))
++                  && (attack.getEntityId() == entity.getId())) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -42,9 +42,12 @@
+ import megamek.common.Hex;
+ import megamek.common.LosEffects;
+ import megamek.common.Report;
++import megamek.common.actions.EntityAction;
++import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentActivation;
+ import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.MiscMounted;
+@@ -507,6 +510,60 @@
+     }
+ 
+     /**
++     * @param game   the current game
++     * @param entity the unit requesting a charge
++     * @param weapon the laser or the weapon linked to the capacitor
++     * @return whether the server should reject the charge
++     */
++    public static boolean isChargingRefused(Game game, Entity entity, Mounted<?> weapon) {
++        if (Game.rulesManager.getRulesWeapons().blocksWeaponCharge(game, entity)) {
++            return true;
++        }
++        if ((weapon == null) || !Game.rulesManager.getRulesWeapons().chargesInsteadOfFiring(entity)) {
++            return false;
++        }
++        GamePhase phase = game.getPhase();
++        if (phase.isDuringOrAfter(GamePhase.FIRING_REPORT) && phase.isBefore(GamePhase.VICTORY)) {
++            return true;
++        }
++        return isFiredThisTurn(game, entity, weapon);
++    }
++
++    private static boolean isFiredThisTurn(Game game, Entity entity, Mounted<?> weapon) {
++        if (weapon.isUsedThisRound()) {
++            return true;
++        }
++        for (EntityAction action : game.getActionsVector()) {
++            if ((action instanceof WeaponAttackAction attack) && (attack.getEntityId() == entity.getId())
++                  && (attack.getWeaponId() == entity.getEquipmentNum(weapon))) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * A held capacitor charge can be retained until the PPC fires.
++     *
++     * @param game    the current game
++     * @param entity  the unit requesting a mode change
++     * @param mounted the equipment being switched
++     * @param newMode the requested mode index
++     * @return whether the mode would start a prohibited charge
++     */
++    public static boolean isCapacitorChargingRefused(Game game, Entity entity, Mounted<?> mounted, int newMode) {
++        if (!(mounted.getType() instanceof MiscType miscType) || !miscType.hasFlag(MiscType.F_PPC_CAPACITOR)
++              || (newMode < 0) || (newMode >= miscType.getModesCount())
++              || !miscType.getMode(newMode).equals(Mounted.MODE_CAPACITOR_CHARGE)) {
++            return false;
++        }
++        Mounted<?> ppc = mounted.getLinked();
++        boolean keepsHeldCharge = mounted.curMode().equals(Mounted.MODE_CAPACITOR_CHARGE)
++              && (ppc != null) && !isFiredThisTurn(game, entity, ppc);
++        return !keepsHeldCharge && isChargingRefused(game, entity, ppc);
++    }
++
++    /**
+      * Loop through the game and clear 'blood stalker' flag for any entities that have the given unit as the blood
+      * stalker target.
+      */
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3289,7 +3289,7 @@
+                                                                         target.getId(),
+                                                                         target.getPosition());
+                         entity.setDisplacementAttack(caa);
+-                        getGame().addDisplacementAttack(caa);
++                        gameManager.declareChargeOrDfa(entity, caa);
+                         charge = caa;
+                     } else {
+                         String message = "Illegal charge!! "
+@@ -3378,7 +3378,7 @@
+                                                                           targetID,
+                                                                           step,
+                                                                           curPos));
+-                    getGame().addDisplacementAttack(daa);
++                    gameManager.declareChargeOrDfa(entity, daa);
+                     charge = daa;
+ 
+                 } else {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -27213,6 +27213,11 @@
+             return;
+         }
+ 
++        if (ServerHelper.isCapacitorChargingRefused(game, entity, mounted, mode)) {
++            refuseSwitch(entity, mounted, connectionId);
++            return;
++        }
++
+         try {
+             if ((equipmentType instanceof MiscType miscType) && miscType.isBoobyTrap() && mode != 0
+                   && entity.hasBoobyTrap()) {
+@@ -27276,6 +27281,43 @@
+     }
+ 
+     /**
++     * Register the attack before checking pending charges against the same rules as new orders.
++     *
++     * @param entity the attacker
++     * @param attack the charge or death from above
++     */
++    void declareChargeOrDfa(Entity entity, DisplacementAttackAction attack) {
++        game.addDisplacementAttack(attack);
++        if (!Game.rulesManager.getRulesWeapons().blocksWeaponCharge(game, entity)) {
++            return;
++        }
++
++        for (Mounted<?> mount : entity.getEquipment()) {
++            EquipmentType type = mount.getType();
++            if ((type instanceof MiscType) && type.hasFlag(MiscType.F_PPC_CAPACITOR)
++                  && mount.pendingMode().equals(Mounted.MODE_CAPACITOR_CHARGE)
++                  && !mount.curMode().equals(Mounted.MODE_CAPACITOR_CHARGE)) {
++                mount.setMode(Mounted.MODE_OFF);
++            } else if ((type instanceof WeaponType) && type.hasFlag(WeaponType.F_BOMBAST_LASER)
++                  && (mount.getChargeState() == ChargeLevel.CHARGING)) {
++                mount.setChargeState(ChargeLevel.CHARGE_NONE);
++            } else {
++                continue;
++            }
++            Report report = new Report(4248);
++            report.subject = entity.getId();
++            report.addDesc(entity);
++            report.add(mount.getName());
++            addReport(report);
++        }
++    }
++
++    private void refuseSwitch(Entity entity, Mounted<?> mounted, int connectionId) {
++        sendServerChat(connectionId, entity.getShortName() + ": " + mounted.getName() + " cannot be switched now");
++        entityUpdate(entity.getId());
++    }
++
++    /**
+      * receive and process an entity charge change packet
+      *
+      * @param packet    the packet to be processed
+@@ -27309,7 +27351,17 @@
+             return;
+         }
+ 
++        if ((chargeInt == 1) && ServerHelper.isChargingRefused(game, entity, mounted)) {
++            refuseSwitch(entity, mounted, connectionId);
++            return;
++        }
++
+         if (chargeInt == 1) {
++            // A repeated order must not turn a held charge into a cancellable one.
++            if ((mounted.getChargeState() == ChargeLevel.CHARGED)
++                  && Game.rulesManager.getRulesWeapons().chargesInsteadOfFiring(entity)) {
++                return;
++            }
+             mounted.setChargeState(ChargeLevel.CHARGING);
+         } else if (chargeInt == 0) {
+             mounted.setChargeState(ChargeLevel.CHARGE_NONE);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -56,6 +56,7 @@
+ import megamek.common.Player;
+ import megamek.common.Report;
+ import megamek.common.actions.ActivateBloodStalkerAction;
++import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.actions.ProtoMekPhysicalAttackAction;
+ import megamek.common.bays.CargoBay;
+ import megamek.common.board.Board;
+@@ -73,6 +74,8 @@
+ import megamek.common.game.Game;
+ import megamek.common.game.GameTurn;
+ import megamek.common.moves.MovePath;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.Roll;
+@@ -1300,4 +1303,24 @@
+         // Hover vehicles immobilized over land should not be destroyed
+         assertFalse(landMotive.isDoomed());
+     }
++
++    @Test
++    void chargePreventsStartingACapacitorCharge() throws LocationFullException {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Mek mek = new BipedMek();
++        mek.setWeight(50);
++        mek.setId(1);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        Mounted<?> ppc = mek.addEquipment(EquipmentType.get("ISPPC"), Mek.LOC_RIGHT_TORSO);
++        Mounted<?> capacitor = mek.addEquipment(EquipmentType.get("ISPPCCapacitor"), Mek.LOC_RIGHT_TORSO);
++        capacitor.setLinked(ppc);
++        game.addDisplacementAttack(new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, new Coords(0, 1)));
++        game.setPhase(GamePhase.FIRING);
++
++        gameManager.handlePacket(0, new Packet(PacketCommand.ENTITY_MODE_CHANGE, 1, mek.getEquipmentNum(capacitor), 1));
++
++        assertEquals(Mounted.MODE_NONE, capacitor.pendingMode().getName());
++    }
+ }

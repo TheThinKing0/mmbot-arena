@@ -1,0 +1,158 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -392,14 +392,15 @@
+         final boolean armMounted = (club.getLocation() == Mek.LOC_LEFT_ARM
+               || club.getLocation() == Mek.LOC_RIGHT_ARM);
+ 
+-        if (hasClaws
++        final boolean checkEachArm = Game.rulesManager.getRulesPhysical().checksHandPerArm();
++        if ((hasClaws && !checkEachArm)
+               || (clubType.hasFlag(MiscTypeFlag.S_BACKHOE))
+               || (clubType.hasFlag(MiscTypeFlag.S_BUZZSAW))
+               || (clubType.hasFlag(MiscTypeFlag.S_CHAINSAW))
+               || (clubType.hasFlag(MiscTypeFlag.S_COMBINE))
+               || (clubType.hasFlag(MiscTypeFlag.S_DUAL_SAW))
+               || (clubType.hasFlag(MiscTypeFlag.S_FLAIL))
+-              || (clubType.hasFlag(MiscTypeFlag.S_LANCE))
++              || (clubType.hasFlag(MiscTypeFlag.S_LANCE) && !checkEachArm)
+               || (clubType.hasFlag(MiscTypeFlag.S_MINING_DRILL))
+               || (clubType.hasFlag(MiscTypeFlag.S_PILE_DRIVER))
+               || (clubType.hasFlag(MiscTypeFlag.S_ROCK_CUTTER))
+@@ -430,9 +431,8 @@
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Shoulder actuator destroyed");
+             }
+-            if ((!ae.hasWorkingSystem(Mek.ACTUATOR_HAND, Mek.LOC_RIGHT_ARM) || !ae
+-                  .hasWorkingSystem(Mek.ACTUATOR_HAND, Mek.LOC_LEFT_ARM))
+-                  && needsHand) {
++            if (needsHand && (isHandLacking((Mek) ae, Mek.LOC_RIGHT_ARM, true, checkEachArm)
++                  || isHandLacking((Mek) ae, Mek.LOC_LEFT_ARM, true, checkEachArm))) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Hand actuator destroyed");
+             }
+@@ -454,9 +454,8 @@
+                       "Shoulder actuator destroyed");
+             }
+             if (armMounted
+-                  && !ae.hasWorkingSystem(Mek.ACTUATOR_HAND,
+-                  club.getLocation())
+-                  && needsHand) {
++                  && needsHand
++                  && isHandLacking((Mek) ae, club.getLocation(), false, checkEachArm)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Hand actuator destroyed");
+             }
+@@ -647,6 +646,17 @@
+         return toHit;
+     }
+ 
++    private static boolean isHandLacking(Mek attacker, int arm, boolean bothArms, boolean checkEachArm) {
++        if (attacker.hasWorkingSystem(Mek.ACTUATOR_HAND, arm)) {
++            return false;
++        }
++        if (!checkEachArm) {
++            return true;
++        }
++        // A club needs a grip on each side. A built-in weapon only needs a hand if the arm had one.
++        return bothArms ? !attacker.hasClaw(arm) : attacker.hasSystem(Mek.ACTUATOR_HAND, arm);
++    }
++
+     public MiscMounted getClub() {
+         return club;
+     }
+--- a/megamek/src/megamek/common/actions/FindClubAction.java
++++ b/megamek/src/megamek/common/actions/FindClubAction.java
+@@ -38,6 +38,8 @@
+ 
+ import megamek.common.Hex;
+ import megamek.common.enums.BuildingType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.enums.MiscTypeFlag;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.BipedMek;
+@@ -117,6 +119,15 @@
+             return false;
+         }
+ 
++        if (Game.rulesManager.getRulesPhysical().isClubAllowedBesidePhysicalWeapon()) {
++            for (MiscMounted club : entity.getClubs()) {
++                if (club.getType().hasFlag(MiscTypeFlag.S_CLUB)) {
++                    return false;
++                }
++            }
++            return true;
++        }
++
+         // and last, check if you already have a club, greedy
+         return entity.getClubs().isEmpty();
+     }
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -314,6 +314,20 @@
+     }
+ 
+     /**
++     * @return whether each arm must provide its own grip and only an installed hand can fail
++     */
++    public boolean checksHandPerArm() {
++        return false;
++    }
++
++    /**
++     * @return whether a built-in weapon leaves room to pick up a club
++     */
++    public boolean isClubAllowedBesidePhysicalWeapon() {
++        return false;
++    }
++
++    /**
+      * @return whether an arm that fired TAG can still make a physical attack
+      */
+     public boolean isArmFreeAfterTag() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -424,10 +424,26 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Core pp.79, 82 distinguish a missing hand from a destroyed actuator.
++     */
++    @Override
++    public boolean checksHandPerArm() {
++        return true;
++    }
++
++    /**
+      * {@inheritDoc} Core p.77 keeps the attack's location table against a prone Mek one level up.
+      */
+     @Override
+     public boolean isHitTableChosenAgainstProneMekAbove() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc} Core p.79 counts only a carried club.
++     */
++    @Override
++    public boolean isClubAllowedBesidePhysicalWeapon() {
+         return true;
+     }
+ 
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -322,4 +322,14 @@
+         ToHitData counter = PushAttackAction.toHit(game, defender.getId(), attacker);
+         assertEquals(TargetRoll.IMPOSSIBLE, counter.getValue());
+     }
++
++    @Test
++    void hatchetDoesNotPreventPickingUpAClub() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        Coords position = attacker.getPosition();
++        game.getBoard().setHex(position, new Hex(0, "woods:1", null, position));
++        attacker.addEquipment(EquipmentType.get("Hatchet"), Mek.LOC_NONE);
++
++        assertTrue(FindClubAction.canMekFindClub(game, attacker.getId()));
++    }
+ }

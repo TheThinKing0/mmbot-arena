@@ -1,22 +1,61 @@
-Speed: find the stored odds of a path
+Keep piloting rolls only while scoring one path
 
-BasicPathRanker looks up the odds of a path with a copy of it. MegaMek stores them by end hex,
-facing and type of move, so the copy finds them. Once they are stored per route, as in the fix of
-piloting-roll odds, the copy does not. The path itself is now used, which saves working out its
-rolls twice. Without that fix this change has no effect. No decision changes.
+A path and its copies share steps and a unit. The unit can change without changing the path
+key. Use MegaMek's roll list for the two estimates of one score and clear it even if scoring
+fails. Validation and separate queries take fresh rolls.
 
-Test. MegaMek's BasicPathRankerTest. In 240 movement decisions the choices are the same and the
-lists of piloting rolls worked out fall from 120,549 to 62,327.
+Test. BasicPathRankerTest and the route and state checks.
 
-diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
---- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
-+++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
-@@ -1893,7 +1893,7 @@
-         MovePath pathCopy = path.clone();
- 
-         // Worry about failed piloting rolls (weighted by Fall Shame).
--        double successProbability = getMovePathSuccessProbability(pathCopy);
-+        double successProbability = getMovePathSuccessProbability(path);
-         double fallMod = calculateFallMod(successProbability);
-         scores.put("fallMod", fallMod);
-         scores.put("successProbability", successProbability);
+Needs: patch 07.
+
+diff --git a/megamek/src/megamek/client/bot/princess/PathRanker.java b/megamek/src/megamek/client/bot/princess/PathRanker.java
+--- a/megamek/src/megamek/client/bot/princess/PathRanker.java
++++ b/megamek/src/megamek/client/bot/princess/PathRanker.java
+@@ -158,6 +158,7 @@
+     }
+
+     private final Princess owner;
++    private boolean scoringPath;
+
+     public PathRanker(Princess princess) {
+         owner = princess;
+@@ -228,7 +229,14 @@
+                 try {
+                     count = count.add(BigDecimal.ONE);
+
+-                    RankedPath rankedPath = rankPath(path, game, maxRange, fallTolerance, enemies, allyCenter);
++                    RankedPath rankedPath;
++                    scoringPath = true;
++                    try {
++                        rankedPath = rankPath(path, game, maxRange, fallTolerance, enemies, allyCenter);
++                    } finally {
++                        scoringPath = false;
++                        getPathRankerState().clearPerRankPathsData();
++                    }
+
+                     returnPaths.add(rankedPath);
+
+@@ -734,12 +742,17 @@
+     }
+
+     protected List<TargetRoll> getPSRList(MovePath path) {
+-    	List<TargetRoll> result = getOwner().getPathRankerState().getPSRList(path);
+-
+-    	if (result == null) {
+-    		result = SharedUtility.getPSRList(path);
+-    		getOwner().getPathRankerState().putPSRList(path, result);
+-    	}
++        // Only the odds and damage of a single score share a path and unit state.
++        if (!scoringPath) {
++            return SharedUtility.getPSRList(path);
++        }
++
++        PathRankerState state = getPathRankerState();
++        List<TargetRoll> result = state.getPSRList(path);
++        if (result == null) {
++            result = SharedUtility.getPSRList(path);
++            state.putPSRList(path, result);
++        }
+
+         return result;
+     }

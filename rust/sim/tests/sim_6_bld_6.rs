@@ -387,6 +387,33 @@ fn falls_from_above_among_buildings() {
 }
 
 #[test]
+fn superheavy_pusher_checks_the_building_without_an_entry_roll() {
+    let mut b = board(bld(LIGHT, 0, 2));
+    let mut m = [unit(0, 150, 3, 0, GROUND), unit(1, 100, 2, 3, INSIDE)];
+    m[0].x6_mut().big_version = 1;
+    let mut dice = (0..).map(Rng::new).find(|r| {
+        let mut r = *r;
+        r.roll_2d6() == 12 && r.roll_2d6() == 12
+    }).unwrap();
+    move_rules::roll_log_start();
+    combat::resolve_physical_phase(&mut b, &mut m, &[attack(PhysicalKind::Push)], &mut dice);
+    let rolls = move_rules::roll_log_take();
+    assert_eq!(m[0].pos, at(2));
+    assert!(!rolls.iter().any(|r| r.0 == b'P' && r.1 == 0 && r.2 == 6));
+    assert_eq!(b.bld(at(2)).class, 0);
+}
+
+#[test]
+fn prone_superheavy_inside_level_one_is_not_a_dfa_target() {
+    let b = board(bld(LIGHT, 0, 1));
+    let mut t = unit(1, 150, 2, 3, INSIDE);
+    t.x6_mut().big_version = 1;
+    assert!(bldhit6::dfa_target(&b, &t));
+    t.prone = true;
+    assert!(!bldhit6::dfa_target(&b, &t));
+}
+
+#[test]
 fn bld_c5_the_pusher_follows_only_where_it_may() {
     for (tons, follows) in [(70, true), (55, false)] {
         let m = [unit(0, tons, 3, 0, GROUND), unit(1, 100, 2, 3, INSIDE)];

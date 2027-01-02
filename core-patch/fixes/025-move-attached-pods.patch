@@ -1,0 +1,61 @@
+--- a/megamek/src/megamek/client/bot/PhysicalCalculator.java
++++ b/megamek/src/megamek/client/bot/PhysicalCalculator.java
+@@ -174,7 +174,7 @@
+             // a competing damage value for comparison with other
+             // attacks
+ 
+-            if (entity.hasINarcPodsAttached()) {
++            if (entity.hasINarcPodsAttached() && Game.rulesManager.getRulesPhysical().canRemoveINarcPods()) {
+                 double test_ranking;
+                 double pod_ranking;
+                 INarcPod test_pod;
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -12133,7 +12133,8 @@
+         }
+ 
+         // check if we have iNarc pods attached that can be brushed off
+-        if (hasINarcPodsAttached() && (this instanceof Mek)) {
++        if (hasINarcPodsAttached() && (this instanceof Mek)
++              && Game.rulesManager.getRulesPhysical().canRemoveINarcPods()) {
+             return true;
+         }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -67,6 +67,7 @@
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.ArmorType;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
+@@ -305,6 +306,27 @@
+         new HeatResolver(manager).resolveHeat();
+ 
+         Mockito.verify(manager).resolveCrewConsciousness();
++    }
++
++    private Mek placeWolverine(int row) {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, row));
++        mek.setDeployed(true);
++        return mek;
++    }
++
++    @Test
++    void attachedPodAloneDoesNotGiveAPhysicalTurn() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        game.getOptions().getOption(OptionsConstants.BASE_SKIP_INELIGIBLE_PHYSICAL).setValue(true);
++        Mek mek = placeWolverine(0);
++        mek.attachINarcPod(new INarcPod(2, INarcPod.HOMING, Mek.LOC_RIGHT_TORSO));
++        mek.newRound(2);
++
++        assertTrue(mek.hasINarcPodsAttached());
++        assertFalse(mek.isEligibleForPhysical());
+     }
+ 
+     private void startMovement() {

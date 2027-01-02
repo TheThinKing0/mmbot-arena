@@ -69,6 +69,29 @@ fn squad() -> OtherUnit {
 }
 
 #[test]
+fn tank_advances_into_the_vacated_charge_hex_without_an_attack_roll() {
+    let mut board = Board::new_flat(6, 9);
+    let mut tank = unit(Body::Ground(Drive::Tracked, Vehicle::default()));
+    tank.mass_kg = 60_000;
+    let origin = Coord::new(2, 7);
+    let target_hex = Coord::new(2, 6);
+    tank.pose.hex = Some(origin);
+    let mut target = mek();
+    target.tonnage = 100;
+    target.pos = Coord::new(2, 5);
+    let order = Order {
+        unit: 0, victim: 0, target_hex, value: 0., elsewhere: false,
+        action: Action::Charge { origin, direction: 0, steps: 3, tn: 6 },
+    };
+    let charges = Charges { pending: vec![(tank, order)], ..Default::default() };
+    let mut rng = (0..).map(Rng::new).find(|r| r.clone().roll_2d6() == 12).unwrap();
+    let after = charges.finish(&mut board, &mut [target], &mut rng);
+    assert_eq!(after.survivors.len(), 1);
+    assert_eq!(after.survivors[0].pose.hex, Some(target_hex));
+    assert_eq!(rng.roll_2d6(), 12);
+}
+
+#[test]
 fn leg_and_swarm_follow_the_mek() {
     let board = Board::new_flat(9, 9);
     let mut target = mek();

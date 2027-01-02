@@ -1,0 +1,72 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -2459,8 +2459,18 @@
+             }
+             // we have one or two dead legs...
+ 
++            // A damaged quad needs its legs for support. Check both locations of a split weapon.
++            final boolean isProppedByAnyLeg = Game.rulesManager.getRulesTarget().isProneQuadProppedByAnyLeg();
++            if (isProppedByAnyLeg && (attacker.locationIsLeg(weapon.getLocation())
++                  || ((weapon.getSecondLocation() != Entity.LOC_NONE)
++                  && attacker.locationIsLeg(weapon.getSecondLocation())))) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE,
++                      Messages.getString("WeaponAttackAction.AeProneLegWeapon"));
++            }
++
+             // Need an intact front leg
+-            if (attacker.isLocationBad(Mek.LOC_RIGHT_ARM) && attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
++            if (!isProppedByAnyLeg
++                  && attacker.isLocationBad(Mek.LOC_RIGHT_ARM) && attacker.isLocationBad(Mek.LOC_LEFT_ARM)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       Messages.getString("WeaponAttackAction.AeProneQuadBothFrontLegs"));
+             }
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -50,6 +50,11 @@
+      * @return true if turret arcs and facing changes follow the Core Mek rules
+      */
+     public boolean usesMekTurrets(Entity unit) {
++        return false;
++    }
++
++    /** Whether a prone quad with a lost leg or a hip hit props itself up with any leg and fires no leg weapon. */
++    public boolean isProneQuadProppedByAnyLeg() {
+         return false;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -64,6 +64,12 @@
+         return unit instanceof Mek;
+     }
+ 
++    /** {@inheritDoc} Core pp.67, 238 */
++    @Override
++    public boolean isProneQuadProppedByAnyLeg() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Large targets get a -1 modifier to hit them. Superheavy meks are large targets Core rules page 64, 240
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1815,6 +1815,18 @@
+     }
+ 
+     @Test
++    void proneQuadCannotFireFromASupportingFrontLeg() throws Exception {
++        Entity quad = MMTestUtilities.getEntityForUnitTesting("Great Turtle GTR-1", false);
++        quad.setOwner(game.getPlayer(0));
++        game.addEntity(quad);
++        quad.setProne(true);
++        quad.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_LEG);
++        Mounted<?> laser = quad.addEquipment(EquipmentType.get("ISMediumLaser"), Entity.LOC_NONE);
++        laser.setLocation(Mek.LOC_RIGHT_ARM);
++        assertEquals(TargetRoll.IMPOSSIBLE, Compute.getProneMods(game, quad, quad.getEquipmentNum(laser)).getValue());
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

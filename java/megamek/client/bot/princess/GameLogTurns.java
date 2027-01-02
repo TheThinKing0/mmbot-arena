@@ -191,8 +191,8 @@ final class GameLogTurns {
                 for (Entity e : game.getEntitiesVector()) {
                     if (e instanceof Mek && !e.isDestroyed() && !e.isDoomed() && !e.getCrew().isDead() && e.isDeployed() && e.getPosition() != null) {
                         text.append("PHYSICAL\t").append(e.getId()).append('\t').append(Math.floorMod(e.getSecondaryFacing() - e.getFacing() + 3, 6) - 3);
-                        for (boolean yes : new boolean[] {e.getAlreadyTwisted(), e.weaponFiredFrom(Mek.LOC_LEFT_ARM), e.weaponFiredFrom(Mek.LOC_RIGHT_ARM),
-                              e.isSpotting(), e.getArmsFlipped(), e.weaponFiredFrom(Mek.LOC_LEFT_LEG), e.weaponFiredFrom(Mek.LOC_RIGHT_LEG)}) {
+                        for (boolean yes : new boolean[] {e.getAlreadyTwisted(), Wire6.limbBarred(e, Mek.LOC_LEFT_ARM), Wire6.limbBarred(e, Mek.LOC_RIGHT_ARM),
+                              e.isSpotting(), e.getArmsFlipped(), Wire6.limbBarred(e, Mek.LOC_LEFT_LEG), Wire6.limbBarred(e, Mek.LOC_RIGHT_LEG)}) {
                             text.append(yes ? "\t1" : "\t0");
                         }
                         text.append('\n');

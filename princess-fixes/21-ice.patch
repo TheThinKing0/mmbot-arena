@@ -11,13 +11,12 @@ Needs: fixes 0101 and 0102 of the Core patch.
 diff --git a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
 --- a/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
 +++ b/megamek/src/megamek/client/bot/princess/BasicPathRanker.java
-@@ -2864,6 +2864,13 @@
+@@ -2864,6 +2864,12 @@
              return 0;
          }
  
 +        // Ice that never breaks (Core p. 124) is no hazard to a Mek on top of it.
 +        if ((movingUnit instanceof Mek) && hex.containsTerrain(Terrains.ICE) && !hex.containsTerrain(Terrains.BLACK_ICE)
-+              && Game.rulesManager.getRulesTerrain().isIceOrdinaryGroundForMeks()
 +              && Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()) {
 +            return (step.getElevation() < 0) ? calcWaterHazard(movingUnit, hex, step, movePath) : 0;
 +        }

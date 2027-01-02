@@ -39,7 +39,7 @@ diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/
 diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 --- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 +++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
-@@ -1502,14 +1502,15 @@
+@@ -1507,14 +1507,15 @@
                      1,
                      mockGame));
  

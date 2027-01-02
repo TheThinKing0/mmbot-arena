@@ -124,15 +124,11 @@ fn wire6_take(t: &[&str], meta: &mut Vec<Vec<String>>, six: &mut Vec<Vec<String>
     Ok(true)
 }
 
-/// Requires the matching generated v6 bridge. The STRUCTURES bit is still
-/// checked by bldwire6 on every structure row.
-const WIRE6_STRUCTURES: bool = true;
-
 /// Core p.133. A collapse may leave its mover standing, even when it removed
 /// the last building. The simulator uses the paid window itself in that
 /// case. No synthetic building table is needed.
 fn wire6_continuation(b: &Board, six: &[Vec<String>], at: Coord, paid: u8, kind: &str) -> bool {
-    WIRE6_STRUCTURES && kind == "MOVE" && paid > 0 && b.in_bounds(at)
+    kind == "MOVE" && paid > 0 && b.in_bounds(at)
         && b.switches.on(bot_sim::equipment_switches::STRUCTURES)
         && six.iter().any(|r| r[0] == "WIRE6")
         && (b.has_bld() || !b.hexes.iter().any(|h| h.building_class != 0))
@@ -145,19 +141,11 @@ fn wire6_ground_end(b: &Board, m: &Mech, mv: &MoveCandidate) -> bool {
     steps.last().map_or((m.pos, m.x6().stand), |s| (s.hex, s.stand)) == (mv.dest, mv.x6().stand)
 }
 
-/// The gate, then `wire6_lay`.
-fn wire6_board(six: &[Vec<String>], b: &mut Board) -> R<()> {
-    if !WIRE6_STRUCTURES && six.iter().any(|r| matches!(r[0].as_str(), "BLD" | "SPAN" | "BSIGHT")) {
-        return Err("a board with buildings or bridges is not played by the live bot yet".into());
-    }
-    wire6_lay(six, b)
-}
-
 /// The reader of structures, after the HEX rows and before the units. BLD and SPAN rows need the switch STRUCTURES:
 /// without it the request is refused. Once one is there every building of a HEX row must have its BLD row, and every bridge its span,
 /// so that no rule meets half a structure; a request without any is release 0.1.3's, its HEX rows read as there. PAVED is read under ROADS, JUNGLE under AVALANCHE; else a road and heavy jungle are release
 /// 0.1.3's.
-fn wire6_lay(six: &[Vec<String>], b: &mut Board) -> R<()> {
+fn wire6_board(six: &[Vec<String>], b: &mut Board) -> R<()> {
     use bot_sim::bld6::BRIDGE;
     use bot_sim::equipment_switches::{AVALANCHE, ROADS, STRUCTURES};
     for r in six.iter().filter(|r| matches!(r[0].as_str(), "BLD" | "SPAN" | "BSIGHT")) {
@@ -2989,17 +2977,17 @@ mod wire6_checks {
         use bot_sim::equipment_switches::STRUCTURES;
         let all = [&[HOUSE][..], &BRIDGES[..]].concat();
         for &row in &all {
-            let e = wire6_lay(&rows(&[row]), &mut board(0, &[(1, 0, 2)])).unwrap_err();
+            let e = wire6_board(&rows(&[row]), &mut board(0, &[(1, 0, 2)])).unwrap_err();
             assert!(e.contains("not played"), "{row}: {e}");
         }
         let mut b = board(STRUCTURES, &[(1, 0, 2)]);
-        wire6_lay(&rows(&all), &mut b).unwrap();
+        wire6_board(&rows(&all), &mut b).unwrap();
         assert_eq!(bot_sim::bldwire6::rows(&b), all, "the rows come back");
         assert!(b.has_bld());
         // Without rows a board stays release 0.1.3's, with the switch too, and so does the building of its HEX row.
         for six in [vec![], vec!["WIRE6\t2"]] {
             let mut b = board(STRUCTURES, &[(1, 0, 2)]);
-            wire6_lay(&rows(&six), &mut b).unwrap();
+            wire6_board(&rows(&six), &mut b).unwrap();
             assert!(!b.has_records() && b.get(Coord::new(1, 0)).building_class == 2);
         }
     }
@@ -3129,7 +3117,7 @@ mod wire6_checks {
     #[test]
     fn half_a_structure_is_refused() {
         use bot_sim::equipment_switches::STRUCTURES;
-        let read = |text: &[&str], hex: &[(i16, i16, u8)]| wire6_lay(&rows(text), &mut board(STRUCTURES, hex));
+        let read = |text: &[&str], hex: &[(i16, i16, u8)]| wire6_board(&rows(text), &mut board(STRUCTURES, hex));
         assert!(read(&[HOUSE], &[(1, 0, 2), (3, 0, 2)]).is_err(), "a building of the HEX row without BLD");
         assert!(read(&[HOUSE], &[]).is_err(), "BLD without a building");
         assert!(read(&[HOUSE, HOUSE], &[(1, 0, 2)]).is_err(), "twice");
@@ -3152,15 +3140,15 @@ mod wire6_checks {
             let mut b = board(switches, &[]);
             b.get_mut(Coord::new(1, 1)).road = true;
             b.get_mut(Coord::new(2, 2)).road = true;
-            wire6_lay(&text, &mut b).unwrap();
+            wire6_board(&text, &mut b).unwrap();
             b
         };
         assert!(!read(0).has_records(), "as release 0.1.3");
         let b = read(ROADS);
         assert_eq!([(1, 1), (2, 2), (5, 5)].map(|(x, y)| b.site(Coord::new(x, y)).exits), [9, 0, 0], "a dirt road has no row");
         assert!(!b.is_jungle(Coord::new(3, 3)) && read(AVALANCHE).is_jungle(Coord::new(3, 3)));
-        assert!(wire6_lay(&rows(&["PAVED\t1\t1\t9"]), &mut board(ROADS, &[])).is_err(), "no road there");
-        assert!(wire6_lay(&rows(&["PAVED\t1"]), &mut board(ROADS, &[])).is_err());
+        assert!(wire6_board(&rows(&["PAVED\t1\t1\t9"]), &mut board(ROADS, &[])).is_err(), "no road there");
+        assert!(wire6_board(&rows(&["PAVED\t1"]), &mut board(ROADS, &[])).is_err());
     }
 
     /// A request with structures: unit 7 beside or in the house or at the bridge, unit 8 far away.
@@ -3172,7 +3160,7 @@ mod wire6_checks {
         let six = [&["WIRE6\t2", own.as_str(), "X6\t8\t2", HOUSE][..], &BRIDGES[..], more].concat();
         let mut s = snap(kind, units, &[], &six);
         s.b = board(bot_sim::equipment_switches::STRUCTURES, &[(1, 0, 2)]);
-        wire6_lay(&s.six, &mut s.b).unwrap();
+        wire6_board(&s.six, &mut s.b).unwrap();
         s
     }
 
@@ -3707,7 +3695,8 @@ mod wire6_checks {
             fs::write(PathBuf::from(&output).with_extension("refused.tsv"), refused).unwrap();
             fs::write(output, rows).unwrap();
         }
-        assert_eq!((files.len(), base, fixed, total), (4305, 2701, 2999, 4258));
+        let extra = usize::from(root.join("unofficial/Black Hawk (Nova) Phelan.mtf").is_file());
+        assert_eq!((files.len(), base, fixed, total), (4305 + extra, 2701 + extra, 2999 + extra, 4258 + extra));
     }
 
     #[test]

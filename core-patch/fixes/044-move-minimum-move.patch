@@ -1,0 +1,79 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2798,6 +2798,14 @@
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+ 
++        if ((type == MoveStepType.DEPLOY) && (movementType == EntityMovementType.MOVE_NONE)
++              && (entity instanceof Mek) && !(entity instanceof LandAirMek)
++              && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard()) {
++            boolean minimumMovement = !isJumping() && !isUnjammingRAC && (cachedEntityState.getWalkMP() > 0)
++                  && (getMpUsed() == getMp()) && !entity.isProne() && !entity.isStuck() && !entity.isGyroDestroyed();
++            movementType = minimumMovement ? EntityMovementType.MOVE_RUN : EntityMovementType.MOVE_ILLEGAL;
++        }
++
+         // amnesty for the first step
+         if (isFirstStep() &&
+             (movementType == EntityMovementType.MOVE_ILLEGAL) &&
+@@ -2806,7 +2814,9 @@
+             !entity.isHullDown() &&
+             !entity.isStuck() &&
+             !entity.isGyroDestroyed() &&
+-            (stepType == MoveStepType.FORWARDS)) {
++            (stepType == MoveStepType.FORWARDS) &&
++            (!(entity instanceof Mek) || (getMpUsed() == getMp())
++             || !Game.rulesManager.getRulesMovement().isMinimumMovementOnlyMPSpent())) {
+             movementType = EntityMovementType.MOVE_RUN;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -287,6 +287,12 @@
+     public int getEngagedMPBoosters(Entity entity) {
+         return (entity.isMASCUsed() ? 1 : 0) + (entity.isSuperchargerUsed() ? 1 : 0);
+     }
++
++    /** Whether Minimum Movement needs a unit that has spent no MP this turn. */
++    public boolean isMinimumMovementOnlyMPSpent() {
++        return false;
++    }
++
+     /**
+      * @return whether a charging or landing attacker checks terrain as part of its own movement
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -381,6 +381,13 @@
+         }
+         return (masc ? 1 : 0) + (supercharger ? 1 : 0);
+     }
++
++    /** Core p.49: "Such movement is the only MP it expends that turn." */
++    @Override
++    public boolean isMinimumMovementOnlyMPSpent() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Check the ground entered and resolve a failed water landing from the surface (Core pp.46, 50,
+      * 78-80, 122).
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -559,6 +559,17 @@
+         }
+     }
+ 
++    @Test
++    void cannotClaimMinimumMovementTwice() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Mek mek = placeWolverine(1);
++        mek.mpUsed = mek.getRunMP();
++        mek.moved = EntityMovementType.MOVE_RUN;
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal());
++    }
++
+     @Test
+     void quadCannotShiftAfterLosingALeg() {
+         game.setBoard(Board.createEmptyBoard(3, 3));

@@ -72,7 +72,6 @@ import megamek.common.units.IBuilding;
 import megamek.common.units.Targetable;
 import megamek.logging.MMLogger;
 import org.apache.logging.log4j.Level;
-import java.util.IdentityHashMap;
 
 public abstract class PathRanker implements IPathRanker {
     private final static MMLogger logger = MMLogger.create(PathRanker.class);
@@ -159,18 +158,10 @@ public abstract class PathRanker implements IPathRanker {
     }
 
     private final Princess owner;
-    private final Map<MovePath, List<TargetRoll>> cachedPsrLists = new IdentityHashMap<>();
-    // By path object: routes to the same end can need different rolls.
-    private final Map<MovePath, Double> passProbabilities = new IdentityHashMap<>();
-    private boolean psrCacheActive = false;
+    private boolean scoringPath;
 
     public PathRanker(Princess princess) {
         owner = princess;
-    }
-
-    /** The piloting rolls of this very path object in the current ranking pass, or {@code null}. */
-    protected @Nullable List<TargetRoll> cachedPsrList(MovePath path) {
-        return psrCacheActive ? cachedPsrLists.get(path) : null;
     }
 
     protected abstract RankedPath rankPath(MovePath path, Game game, int maxRange,
@@ -184,6 +175,7 @@ public abstract class PathRanker implements IPathRanker {
         if ((owner != null) && owner.isPrincessFixed()) {
             return rankPathsFixed(movePaths, game, maxRange, fallTolerance, enemies, friends);
         }
+
         // No point in ranking an empty list.
         if (movePaths.isEmpty()) {
             return new TreeSet<>();
@@ -191,7 +183,7 @@ public abstract class PathRanker implements IPathRanker {
 
         // the cached path probability data is really only relevant for one iteration
         // through this method
-        getPathRankerState().getPathSuccessProbabilities().clear();
+        getPathRankerState().clearPerRankPathsData();
 
         // Let's try to whittle down this list.
         List<MovePath> validPaths = validatePaths(movePaths, game, maxRange, fallTolerance);
@@ -273,6 +265,7 @@ public abstract class PathRanker implements IPathRanker {
     private TreeSet<RankedPath> rankPathsFixed(List<MovePath> movePaths, Game game, int maxRange,
           double fallTolerance, List<Entity> enemies,
           List<Entity> friends) {
+
         // No point in ranking an empty list.
         if (movePaths.isEmpty()) {
             return new TreeSet<>();
@@ -280,12 +273,8 @@ public abstract class PathRanker implements IPathRanker {
 
         // the cached path probability data is really only relevant for one iteration
         // through this method
-        getPathRankerState().getPathSuccessProbabilities().clear();
+        getPathRankerState().clearPerRankPathsData();
 
-        boolean previousPsrActive = psrCacheActive;
-        cachedPsrLists.clear();
-        passProbabilities.clear();
-        psrCacheActive = true;
         FireControl.FireControlType[] fcTypes = FireControl.FireControlType.values();
         @SuppressWarnings("unchecked")
         Map<FireControl.LosCacheKey, megamek.common.LosEffects>[] prevLosCaches = new Map[fcTypes.length];
@@ -304,9 +293,6 @@ public abstract class PathRanker implements IPathRanker {
                     fc.endRankingPass(prevLosCaches[idx]);
                 }
             }
-            cachedPsrLists.clear();
-            passProbabilities.clear();
-            psrCacheActive = previousPsrActive;
         }
     }
 
@@ -343,7 +329,14 @@ public abstract class PathRanker implements IPathRanker {
                 try {
                     count = count.add(BigDecimal.ONE);
 
-                    RankedPath rankedPath = rankPath(path, game, maxRange, fallTolerance, enemies, allyCenter);
+                    RankedPath rankedPath;
+                    scoringPath = true;
+                    try {
+                        rankedPath = rankPath(path, game, maxRange, fallTolerance, enemies, allyCenter);
+                    } finally {
+                        scoringPath = false;
+                        getPathRankerState().clearPerRankPathsData();
+                    }
 
                     returnPaths.add(rankedPath);
 
@@ -745,15 +738,8 @@ public abstract class PathRanker implements IPathRanker {
 
     // PrincessFixed: getMovePathSuccessProbability with the fixes.
     private double getMovePathSuccessProbabilityFixed(MovePath movePath) {
-        if (psrCacheActive && passProbabilities.containsKey(movePath)) {
-            return passProbabilities.get(movePath);
-        }
-
         MovePath pathCopy = movePath.clone();
         List<TargetRoll> pilotingRolls = getPSRList(pathCopy);
-        if (psrCacheActive) {
-            cachedPsrLists.put(movePath, pilotingRolls);
-        }
         double successProbability = 1.0;
         logger.trace("Calculating Move Path Success for {}", pathCopy);
 
@@ -800,9 +786,6 @@ public abstract class PathRanker implements IPathRanker {
             successProbability *= odds;
         }
         logger.trace("Success probability = {}", successProbability);
-        if (psrCacheActive) {
-            passProbabilities.put(movePath, successProbability);
-        }
 
         return successProbability;
     }
@@ -854,9 +837,6 @@ public abstract class PathRanker implements IPathRanker {
      * handled below via {@link #predictGravityOverspeedDamage}).
      */
     protected double calculateMovePathPSRDamage(Entity movingEntity, MovePath path) {
-        if ((owner != null) && owner.isPrincessFixed()) {
-            return calculateMovePathPSRDamageFixed(movingEntity, path);
-        }
         double damage = 0.0;
 
         List<TargetRoll> pilotingRolls = getPSRList(path);
@@ -876,40 +856,6 @@ public abstract class PathRanker implements IPathRanker {
                         || description.contains(PSR_DESC_GRAVITY_HIGH_JUMP)
             ) {
                 damage += predictGravityOverspeedDamage(movingEntity, path, roll);
-            }
-        }
-
-        return damage;
-    }
-
-    // PrincessFixed: calculateMovePathPSRDamage with the fixes.
-    private double calculateMovePathPSRDamageFixed(Entity movingEntity, MovePath path) {
-        return calculateMovePathPSRDamage(movingEntity, path, path);
-    }
-
-    protected double calculateMovePathPSRDamage(Entity movingEntity, MovePath originalPath, MovePath pathCopy) {
-        double damage = 0.0;
-
-        List<TargetRoll> pilotingRolls = cachedPsrList(originalPath);
-        if (pilotingRolls == null) {
-            pilotingRolls = getPSRList(pathCopy);
-        }
-        for (TargetRoll roll : pilotingRolls) {
-            // Have to use if/else as switch/case won't allow runtime loading of strings without SDK 17 LTS support
-            String description = roll.getLastPlainDesc().toLowerCase();
-            if (
-                  description.contains(Messages.getString("TacOps.leaping.leg_damage"))
-            ) {
-                damage += predictLeapDamage(movingEntity, roll);
-            } else if (
-                  description.contains(Messages.getString("TacOps.leaping.fall_damage"))
-            ) {
-                damage += predictLeapFallDamage(movingEntity, roll);
-            } else if (
-                  description.contains(PSR_DESC_GRAVITY_TOO_FAST)
-                        || description.contains(PSR_DESC_GRAVITY_HIGH_JUMP)
-            ) {
-                damage += predictGravityOverspeedDamage(movingEntity, pathCopy, roll);
             }
         }
 
@@ -967,7 +913,34 @@ public abstract class PathRanker implements IPathRanker {
     }
 
     protected List<TargetRoll> getPSRList(MovePath path) {
-        return SharedUtility.getPSRList(path);
+        if ((owner != null) && owner.isPrincessFixed()) {
+            return getPSRListFixed(path);
+        }
+    	List<TargetRoll> result = getOwner().getPathRankerState().getPSRList(path);
+
+    	if (result == null) {
+    		result = SharedUtility.getPSRList(path);
+    		getOwner().getPathRankerState().putPSRList(path, result);
+    	}
+
+        return result;
+    }
+
+    // PrincessFixed: getPSRList with the fixes.
+    private List<TargetRoll> getPSRListFixed(MovePath path) {
+        // Only the odds and damage of a single score share a path and unit state.
+        if (!scoringPath) {
+            return SharedUtility.getPSRList(path);
+        }
+
+        PathRankerState state = getPathRankerState();
+        List<TargetRoll> result = state.getPSRList(path);
+        if (result == null) {
+            result = SharedUtility.getPSRList(path);
+            state.putPSRList(path, result);
+        }
+
+        return result;
     }
 
     @Override

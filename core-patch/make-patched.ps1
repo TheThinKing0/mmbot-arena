@@ -5,13 +5,14 @@ Make a MegaMek source tree with the Core Rulebook fixes applied.
   .\make-patched.ps1 MEGAMEK_DIR [-Commit] [-Build] [-Test]
 
   -Clone DIR    clone MegaMek into DIR\megamek (DIR is created and must not exist yet)
-  -Ref REF      commit, tag or branch to check out after cloning (default: 32eca55, the commit the fixes are
+  -Ref REF      commit, tag or branch to check out after cloning (default: 48e12d6, the commit the fixes are
                 cut against; "main" is MegaMek's current development line, which the nightly builds come from)
   MEGAMEK_DIR   use an existing MegaMek checkout instead (it must have no uncommitted changes)
   -Commit       commit each fix on its own (message: the fix's title); with -Clone, on a new branch core-rules
   -Build        compile with Gradle afterwards (gradlew :megamek:jar)
   -Test         run MegaMek's test suite afterwards, the fixes' own tests included (gradlew :megamek:test)
-  -DataRef R    branch or tag of mm-data to clone when a Gradle step needs it (default: main)
+  -Through P    stop after bugs, core, new or buildings (includes preceding parts)
+  -DataRef R    revision of mm-data to clone for Gradle (default: 611d880e2)
 
 The fixes are applied in the order of fixes\series.txt with git apply. The script stops at the first fix that
 does not apply and says which.
@@ -22,15 +23,16 @@ The same script for sh: make-patched.sh. If PowerShell refuses to run scripts:
 param(
     [Parameter(Position = 0)][string]$MegaMek = '',
     [string]$Clone = '',
-    [string]$Ref = '32eca550339e172153cac4db084e228dd80cc945',
-    [string]$DataRef = 'main',
+    [string]$Ref = '48e12d63551581a5b5fb8b5047255dee969745a4',
+    [string]$DataRef = '611d880e2cca14405c64be92f08261b85564150e',
+    [ValidateSet('bugs','core','new','buildings','series')][string]$Through = 'series',
     [switch]$Commit,
     [switch]$Build,
     [switch]$Test,
     [switch]$Help
 )
 
-$PinShort = '32eca55'
+$PinShort = '48e12d6'
 $MegaMekUrl = 'https://github.com/MegaMek/megamek.git'
 $MmDataUrl = 'https://github.com/MegaMek/mm-data.git'
 $Fixes = Join-Path $PSScriptRoot 'fixes'
@@ -41,7 +43,7 @@ function Stop-Script([string]$Why) {
 }
 
 function Show-Usage([int]$Code) {
-    $text = Get-Content -LiteralPath $PSCommandPath -TotalCount 21 | Select-Object -Skip 1
+    $text = Get-Content -LiteralPath $PSCommandPath -TotalCount 22 | Select-Object -Skip 1
     $text | ForEach-Object { Write-Host $_ }
     exit $Code
 }
@@ -54,7 +56,7 @@ function Test-Identity([string]$Tree) {
 if ($Help) { Show-Usage 0 }
 if (-not $Clone -and -not $MegaMek) { Show-Usage 2 }
 if ($Clone -and $MegaMek) { Stop-Script 'give either -Clone DIR or a MegaMek folder, not both' }
-if (-not (Test-Path -LiteralPath (Join-Path $Fixes 'series.txt'))) { Stop-Script 'no fixes\series.txt beside this script' }
+if (-not (Test-Path -LiteralPath (Join-Path $Fixes "$Through.txt"))) { Stop-Script 'no fixes\series.txt beside this script' }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Stop-Script 'git is not installed' }
 
 if ($Clone) {
@@ -83,7 +85,7 @@ $at = (& git -C $MegaMek rev-parse --short=9 HEAD)
 Write-Host "MegaMek at $at ($(& git -C $MegaMek log -1 --format=%cd --date=short))"
 
 $applied = 0
-foreach ($line in Get-Content -LiteralPath (Join-Path $Fixes 'series.txt')) {
+foreach ($line in Get-Content -LiteralPath (Join-Path $Fixes "$Through.txt")) {
     $name = $line.Trim()
     if (-not $name -or $name.StartsWith('#')) { continue }
     $patch = Join-Path $Fixes $name
@@ -107,7 +109,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $Fixes 'series.txt')) {
         $md = Join-Path $Fixes ($name -replace '\.patch$', '.md')
         $title = if (Test-Path -LiteralPath $md) { Get-Content -LiteralPath $md -TotalCount 1 -Encoding UTF8 } else { '' }
         if (-not $title) { $title = $name -replace '\.patch$', '' }
-        & git -C $MegaMek -c maintenance.auto=false commit -q -m $title -m "Core Rulebook fix $($name.Substring(0, 4))."
+        & git -C $MegaMek -c maintenance.auto=false commit -q -m $title -m "Core Rulebook fix $($name.Split('-')[0])."
         if ($LASTEXITCODE -ne 0) { Stop-Script "commit of $name failed" }
     }
     $applied++
@@ -120,8 +122,10 @@ if ($Build -or $Test) {
     if (-not ((Test-Path (Join-Path $data 'build.gradle.kts')) -or (Test-Path (Join-Path $data 'build.gradle')))) {
         if (-not $Clone) { Stop-Script "Gradle needs mm-data beside the MegaMek folder: git clone $MmDataUrl `"$data`"" }
         Write-Host "Cloning mm-data ($DataRef) into $data ..."
-        & git clone -q --depth 1 --branch $DataRef $MmDataUrl $data
+        & git clone -q --filter=blob:none --no-checkout $MmDataUrl $data
         if ($LASTEXITCODE -ne 0) { Stop-Script 'mm-data clone failed' }
+        & git -C $data -c advice.detachedHead=false checkout -q $DataRef
+        if ($LASTEXITCODE -ne 0) { Stop-Script "cannot check out $DataRef" }
     }
     $tasks = @()
     if ($Build) { $tasks += ':megamek:jar' }

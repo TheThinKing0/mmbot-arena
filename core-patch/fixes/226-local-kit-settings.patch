@@ -1,0 +1,286 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -40,6 +40,7 @@
+ import megamek.common.options.IOption;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreBuildings;
++import megamek.common.rules.core.CoreKitRules;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.BuildingTerrain;
+ import megamek.common.units.Entity;
+@@ -136,7 +137,7 @@
+      */
+     public static int bridgeHeight(Game game, Entity entity) {
+         return entity instanceof Mek mek && mek.isSuperHeavy() && biped(entity)
+-              && active(game) ? 1 : entity.getHeight();
++              && CoreKitRules.enabled("BOT_BRIDGES") && active(game) ? 1 : entity.getHeight();
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -40,6 +40,7 @@
+ import java.util.*;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreKitRules;
+ import megamek.common.rules.core.CoreWeather;
+ import megamek.MMConstants;
+ import megamek.common.CoreBipedBuildings;
+@@ -780,7 +781,7 @@
+      */
+     public static boolean isEnemyIn(Game game, Entity entity, Coords coords,
+           boolean onlyMeks, boolean ignoreInfantry, int enLowEl, boolean ignoreHidden) {
+-        Hex crossing = CoreBipedBuildings.active(game)
++        Hex crossing = CoreKitRules.enabled("BOT_BRIDGES") && CoreBipedBuildings.active(game)
+               ? game.getBoard(entity).getHex(coords) : null;
+         int enHighEl = enLowEl + (crossing == null ? entity.getHeight()
+               : bridgeOccupancy(game, crossing, entity, enLowEl));
+@@ -1805,7 +1806,7 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target in dead zone");
+         }
+ 
+-        boolean coreC3 = attackingEntity.usesCoreC3() && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        boolean coreC3 = attackingEntity.usesCoreC3() && CoreKitRules.c3Enabled()
+               && (attackingEntity.hasC3() || attackingEntity.hasC3i());
+         ComputeC3Spotter.CoreEyes eyes = coreC3
+               ? ComputeC3Spotter.coreEyes(game, attackingEntity, target, isIndirect, allECMInfo) : null;
+--- a/megamek/src/megamek/common/compute/ComputeC3Spotter.java
++++ b/megamek/src/megamek/common/compute/ComputeC3Spotter.java
+@@ -45,6 +45,7 @@
+ import megamek.common.equipment.Mounted;
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.rules.core.CoreKitRules;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
+ 
+@@ -207,7 +208,7 @@
+      * @return False if the attacker cannot make use of C3 at this time
+      */
+     private static boolean cut(Entity unit) {
+-        return unit.usesCoreC3() && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        return unit.usesCoreC3() && CoreKitRules.c3Enabled()
+               ? unit.c3StealthCut() : unit.isStealthActive();
+     }
+ 
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -75,6 +75,7 @@
+ import megamek.common.planetaryConditions.Light;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.rules.core.CoreBuildings;
++import megamek.common.rules.core.CoreKitRules;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.units.*;
+ import megamek.logging.MMLogger;
+@@ -3839,7 +3840,7 @@
+                 // never wading through anything, so the water-depth MP shouldn't be charged.
+                 boolean inWaterColumn = nDestEl <= destHex.getLevel()
+                       && !(isMek && isOnBridgeDeck(destHex, elevation)
+-                            && CoreBipedBuildings.active(game));
++                            && CoreKitRules.enabled("BOT_BRIDGES") && CoreBipedBuildings.active(game));
+                 int waterDepth = destHex.terrainLevel(Terrains.WATER);
+                 // no additional cost when moving on surface of ice.
+                 boolean isOnIceSurface = destHex.containsTerrain(Terrains.ICE)
+@@ -3978,7 +3979,7 @@
+             // below it is independent. Both approaches can change level.
+             if (isMek && elevationCostReduction == 0 && deltaElevation > 0
+                   && (srcHex.containsTerrain(Terrains.BRIDGE) || destHex.containsTerrain(Terrains.BRIDGE))
+-                  && CoreBipedBuildings.active(game)
++                  && CoreKitRules.enabled("BOT_BRIDGES") && CoreBipedBuildings.active(game)
+                   && (isOnBridgeDeck(srcHex, prevEl) || srcHex.containsAnyTerrainOf(Terrains.ROAD, Terrains.PAVEMENT))
+                   && (isOnBridgeDeck(destHex, elevation)
+                         || destHex.containsAnyTerrainOf(Terrains.ROAD, Terrains.PAVEMENT))) {
+--- /dev/null
++++ b/megamek/src/megamek/common/rules/core/CoreKitRules.java
+@@ -0,0 +1,91 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.UncheckedIOException;
++import java.nio.charset.StandardCharsets;
++import java.util.HashSet;
++import java.util.Set;
++
++import megamek.common.game.Game;
++
++/** Read the local kit's profile once. Standalone rule tests have no kit resource. */
++public final class CoreKitRules {
++    private CoreKitRules() {}
++
++    private static final String RECEIPT = read();
++    private static final Set<String> ENABLED = parse(RECEIPT);
++
++    private static String read() {
++        try (InputStream input = CoreKitRules.class.getResourceAsStream("/kit-capabilities.txt")) {
++            if (input == null) {
++                return "";
++            }
++            return new String(input.readAllBytes(), StandardCharsets.UTF_8).strip();
++        } catch (IOException error) {
++            throw new UncheckedIOException(error);
++        }
++    }
++
++    static Set<String> parse(String receipt) {
++        if (receipt.isEmpty()) {
++            return Set.of();
++        }
++        String[] fields = receipt.split(";", -1);
++        if (fields.length < 3 || !"KIT1".equals(fields[0]) ||
++              !Set.of("off", "all").contains(fields[1])) {
++            throw new IllegalArgumentException("Invalid kit capabilities");
++        }
++        Set<String> keys = new HashSet<>();
++        for (int i = 2; i < fields.length; i++) {
++            String[] entry = fields[i].split(" ", -1);
++            if (entry.length != 4 || (!entry[1].equals("-") && !keys.add(entry[1]))) {
++                throw new IllegalArgumentException("Invalid capability entry");
++            }
++        }
++        return "all".equals(fields[1]) ? Set.copyOf(keys) : Set.of();
++    }
++
++    public static String receipt() { return RECEIPT; }
++
++    public static boolean enabled(String key) {
++        return ENABLED.contains(key) || (key.startsWith("BOT_")
++              ? "1".equals(System.getenv(key)) : Boolean.getBoolean(key));
++    }
++
++    public static boolean c3Enabled() {
++        return enabled("queen.c3") && Game.rulesManager.getRulesC3().c3AllowedWithECM();
++    }
++}
+--- a/megamek/src/megamek/common/rules/core/CoreMines.java
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -97,7 +97,7 @@
+     }
+ 
+     public static boolean enabled() {
+-        return Game.rulesManager.getRulesGame().allowMinefields(false);
++        return CoreKitRules.enabled("queen.mines") && Game.rulesManager.getRulesGame().usesCoreKitRules();
+     }
+ 
+     // Only the legacy fall-in-place call specifies 12 instead of the entry sentinel.
+--- a/megamek/src/megamek/common/rules/core/CoreWeather.java
++++ b/megamek/src/megamek/common/rules/core/CoreWeather.java
+@@ -49,11 +49,14 @@
+  * Other presets retain their normal effects.
+  */
+ public final class CoreWeather {
++    /** On for every game under the Core rules. BOT_CORE_WEATHER=0 replays games from before it. */
++    private static final boolean REQUESTED = !"0".equals(System.getenv("BOT_CORE_WEATHER"));
++
+     private CoreWeather() {
+     }
+ 
+     public static boolean enabled() {
+-        return Game.rulesManager.getRulesEnvironment().usesCoreWeather();
++        return REQUESTED && Game.rulesManager.getRulesGame().usesCoreKitRules();
+     }
+ 
+     public static boolean rain(Weather weather) {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -46,6 +46,7 @@
+ 
+ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreKitRules;
+ import megamek.common.rules.core.CoreWeather;
+ import megamek.MMConstants;
+ import megamek.client.bot.princess.FireControl;
+@@ -3306,6 +3307,7 @@
+                 // amphibious" units
+                 if (assumedAlt == hex.getLevel()) {
+                     if (hex.containsTerrain(Terrains.ICE) && hex.containsTerrain(Terrains.BRIDGE)
++                          && CoreKitRules.enabled("BOT_BRIDGES")
+                           && CoreBipedBuildings.biped(this)
+                           && CoreBipedBuildings.active(game)) {
+                         int deck = hex.terrainLevel(Terrains.BRIDGE_ELEV);
+@@ -8229,11 +8231,11 @@
+ 
+         // Active Mek Stealth prevents entity from participating in C3.
+         // Turn off the stealth, and your back in the network.
+-        if (usesCoreC3() && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        if (usesCoreC3() && CoreKitRules.c3Enabled()
+               ? c3StealthCut() : (this instanceof Mek || this instanceof Tank) && isStealthActive()) {
+             return false;
+         }
+-        if (e.usesCoreC3() && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        if (e.usesCoreC3() && CoreKitRules.c3Enabled()
+               ? e.c3StealthCut() : (e instanceof Mek || e instanceof Tank) && e.isStealthActive()) {
+             return false;
+         }
+@@ -8587,7 +8589,7 @@
+ 
+         setTurnInterrupted(false);
+         if ((this instanceof Tank || this instanceof BattleArmor)
+-              && Game.rulesManager.getRulesC3().c3AllowedWithECM()) {
++              && CoreKitRules.c3Enabled()) {
+             captureC3Stealth();
+             designateCoreC3();
+         }
+@@ -16775,7 +16777,7 @@
+     }
+ 
+     public int getExtraC3BV(int baseBV) {
+-        if (game != null && Game.rulesManager.getRulesC3().c3AllowedWithECM()
++        if (game != null && CoreKitRules.c3Enabled()
+               && getEquipment().stream().anyMatch(chip -> coreComputerKind(chip) != 0)) {
+             int members = coreC3Assigned && coreC3Size > 0 ? coreC3Size : assignedNetworkSize();
+             if (members < 2) {
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -77,6 +77,7 @@
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesEquipment;
++import megamek.common.rules.core.CoreKitRules;
+ import megamek.common.rules.core.CoreRulesEquipment;
+ import megamek.common.rules.totalwarfare.TWRulesEquipment;
+ import megamek.common.weapons.ppc.PPCWeapon;
+@@ -1227,7 +1228,7 @@
+         for (int loc = 0; loc < locations(); ++loc) {
+             setArmorDamagedThisTurn(loc, false);
+         }
+-        if (Game.rulesManager.getRulesC3().c3AllowedWithECM()) {
++        if (CoreKitRules.c3Enabled()) {
+             captureC3Stealth();
+             designateCoreC3();
+         }

@@ -1,0 +1,303 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -461,6 +461,12 @@
+             }
+         }
+ 
++        if ((bothArms ? (ae.hasRaisedShield(Mek.LOC_RIGHT_ARM) || ae.hasRaisedShield(Mek.LOC_LEFT_ARM))
++              : ae.hasRaisedShield(club.getLocation()))
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm is behind a raised shield");
++        }
++
+         if ((aimTable != ToHitData.HIT_NORMAL) && !hasHitTableChoice(clubType)
+               && Game.rulesManager.getRulesPhysical().limitsHitTableChoice()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapon cannot choose a hit location table");
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -282,6 +282,11 @@
+             if (!attackingEntity.hasWorkingSystem(Mek.ACTUATOR_HIP, legLoc)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Hip destroyed");
+             }
++        }
++
++        if (attackingEntity.hasRaisedShield((leg == LEFT) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM)
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Leg is behind a raised shield");
+         }
+ 
+         // check if attacker has fired leg-mounted weapons
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -197,6 +197,11 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
+         }
+ 
++        if ((ae.hasRaisedShield(Mek.LOC_RIGHT_ARM) || ae.hasRaisedShield(Mek.LOC_LEFT_ARM))
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm is behind a raised shield");
++        }
++
+         // check for no/minimal arms quirk
+         if (ae.hasQuirk(OptionsConstants.QUIRK_NEG_NO_ARMS)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No/minimal arms");
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -259,7 +259,10 @@
+         // If the attacker is actively using a shield, weapons in the same location are blocked
+         if (weapon != null
+               && attacker.hasShield()
+-              && attacker.hasRaisedShield(weapon.getLocation(), weapon.isRearMounted())) {
++              && (attacker.hasRaisedShield(weapon.getLocation(), weapon.isRearMounted())
++              || (weapon.isSplit() && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()
++              && attacker.hasRaisedShield(weapon.getSecondLocation(), weapon.isRearMounted())))
++              && !(weapon.isRearMounted() && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield())) {
+             return Messages.getString("WeaponAttackAction.ActiveShieldBlocking");
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -361,6 +361,11 @@
+         return swordDamage;
+     }
+ 
++    /** Whether a shield covers its arm, and raised that side and the center torso, from the front only (Core p.195). */
++    public boolean isShieldCoverageByArm() {
++        return false;
++    }
++
+     /**
+      * @return whether an arm that fired TAG can still make a physical attack
+      */
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -161,4 +161,9 @@
+      * @return 1
+      */
+     public int getSecondaryTargetModifier() {return 1;}
++
++    /** Whether a rear-mounted weapon may fire from a location behind a raised shield (Core p.195). */
++    public boolean isRearWeaponFreeOfRaisedShield() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -483,6 +483,12 @@
+         return Math.min(swordDamage, activeDamage);
+     }
+ 
++    /** Core pp.195-196 */
++    @Override
++    public boolean isShieldCoverageByArm() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core p.200 permits an attack with the arm that fired TAG. */
+     @Override
+     public boolean isArmFreeAfterTag() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -191,4 +191,10 @@
+             }
+         }
+     }
++
++    /** Core p.195 */
++    @Override
++    public boolean isRearWeaponFreeOfRaisedShield() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/BipedMek.java
++++ b/megamek/src/megamek/common/units/BipedMek.java
+@@ -275,6 +275,11 @@
+ 
+     @Override
+     public boolean hasRaisedShield(int location, boolean rear) {
++        // Core p.195: neither the head nor the rear
++        if ((rear || (location == Mek.LOC_HEAD))
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return false;
++        }
+ 
+         return switch (location) {
+             case Mek.LOC_CENTER_TORSO, Mek.LOC_HEAD -> {
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -62,6 +62,7 @@
+ import megamek.common.enums.TechBase;
+ import megamek.common.enums.TechRating;
+ import megamek.common.equipment.*;
++import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.enums.BombType;
+ import megamek.common.equipment.enums.MiscTypeFlag;
+ import megamek.common.exceptions.LocationFullException;
+@@ -6154,7 +6155,34 @@
+         }
+     }
+ 
++    /** @return the arm whose shield takes a hit on this location (Core p.195), or LOC_NONE, as in all other rules */
++    public int getGuardingShieldArm(int location, boolean rear) {
++        if (rear || !hasShield() || !Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return LOC_NONE;
++        }
++        for (int arm : new int[] { LOC_LEFT_ARM, LOC_RIGHT_ARM }) {
++            boolean covered = (location == arm) || (hasRaisedShield(arm) && ((location == LOC_CENTER_TORSO)
++                  || (location == ((arm == LOC_LEFT_ARM) ? LOC_LEFT_TORSO : LOC_RIGHT_TORSO))
++                  || (location == ((arm == LOC_LEFT_ARM) ? LOC_LEFT_LEG : LOC_RIGHT_LEG))));
++            if (covered && getMisc().stream().anyMatch(misc -> (misc.getLocation() == arm) && isWorkingShield(misc))) {
++                return arm;
++            }
++        }
++        return LOC_NONE;
++    }
++
++    /** Core p.196: a shield without absorbance or capacity is spent */
++    protected boolean isWorkingShield(MiscMounted misc) {
++        return misc.getType().hasFlag(MiscType.F_SHIELD) && !isLocationBad(misc.getLocation())
++              && (misc.getDamageAbsorption(this, misc.getLocation()) > 0)
++              && (misc.getCurrentDamageCapacity(this, misc.getLocation()) > 0);
++    }
++
+     public int shieldAbsorptionDamage(int damage, int location, boolean rear) {
++        if (Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            int arm = getGuardingShieldArm(location, rear);
++            return (arm == LOC_NONE) ? damage : getAbsorptionRate(arm, damage);
++        }
+         int damageAbsorption = damage;
+         if (hasRaisedShield(location, rear)) {
+             switch (location) {
+--- a/megamek/src/megamek/common/units/MekWithArms.java
++++ b/megamek/src/megamek/common/units/MekWithArms.java
+@@ -278,7 +278,8 @@
+ 
+         for (MiscMounted misc : getMisc()) {
+             MiscType type = misc.getType();
+-            if (type.hasFlag(MiscType.F_SHIELD) && type.hasFlag(shieldSize)) {
++            if (type.hasFlag(MiscType.F_SHIELD) && type.hasFlag(shieldSize) && ((Game.rulesManager == null)
++                  || !Game.rulesManager.getRulesPhysical().isShieldCoverageByArm() || isWorkingShield(misc))) {
+                 // ok so we have a shield of certain size. know which arm is it.
+                 if (misc.getLocation() == Mek.LOC_RIGHT_ARM) {
+                     raShield = 1;
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -538,7 +538,9 @@
+                 if (counter.getType() == null
+                       || !counter.isReady() || counter.isMissing()
+                       // no AMS when a shield in the AMS location
+-                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false))
++                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false)
++                      && !(counter.isRearMounted()
++                      && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield()))
+                       // shutdown means no AMS
+                       || pdEnt.isShutDown()) {
+                     continue;
+--- a/megamek/src/megamek/common/weapons/handlers/mrm/MRMSaturationHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/mrm/MRMSaturationHandler.java
+@@ -186,7 +186,9 @@
+                 if (counter.getType() == null
+                       || !counter.isReady() || counter.isMissing()
+                       // no AMS when a shield in the AMS location
+-                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false))
++                      || (pdEnt.hasShield() && pdEnt.hasRaisedShield(counter.getLocation(), false)
++                      && !(counter.isRearMounted()
++                      && Game.rulesManager.getRulesTarget().isRearWeaponFreeOfRaisedShield()))
+                       // shutdown means no AMS
+                       || pdEnt.isShutDown()) {
+                     continue;
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -575,4 +575,14 @@
+             }
+         }
+     }
++
++    /** Whether a mode change would raise a shield while the other arm's is raised (Core p.195: one at a time). */
++    public static boolean isSecondShieldRaised(Entity entity, Mounted<?> mounted, int newMode) {
++        return (mounted.getType() instanceof MiscType miscType) && miscType.hasFlag(MiscType.F_SHIELD)
++              && (newMode >= 0) && (newMode < miscType.getModesCount())
++              && miscType.getMode(newMode).equals(MiscType.S_ACTIVE_SHIELD)
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()
++              && entity.hasRaisedShield((mounted.getLocation() == Mek.LOC_LEFT_ARM) ? Mek.LOC_RIGHT_ARM
++              : Mek.LOC_LEFT_ARM);
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -801,6 +801,8 @@
+         // Set when the rules cap this internal explosion; its armor is vented where the last point lands
+         boolean cappedExplosion = false;
+         boolean sharedCompositePip = false;
++        // Core p.196: armor-piercing effects stop at a shield
++        boolean shieldTookPart = false;
+ 
+         // Allocate the damage
+         while (damage > 0) {
+@@ -885,7 +887,11 @@
+                 // if a shield absorbed the damage, then let's tell the world about it.
+                 if (damageNew != damage) {
+                     int absorb = damage - damageNew;
+-                    mek.damageThisPhase += absorb;
++                    if (Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++                        shieldTookPart = true;
++                    } else {
++                        mek.damageThisPhase += absorb;
++                    }
+                     damage = damageNew;
+ 
+                     report = new Report(3530);
+@@ -1243,7 +1249,7 @@
+                         }
+                     }
+                 }
+-            } else if (hit.getSpecCrit()) {
++            } else if (hit.getSpecCrit() && !shieldTookPart) {
+                 // ok, we dealt damage but didn't go on to internal
+                 // we get a chance of a crit, using Armor Piercing.
+                 // unless the armor negates it
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -27440,6 +27440,13 @@
+             return;
+         }
+ 
++        if (ServerHelper.isSecondShieldRaised(entity, mounted, mode)) {
++            sendServerChat(connectionId, entity.getShortName() + ": only one shield can be raised at a time");
++            // the client has already switched its own copy
++            entityUpdate(entity.getId());
++            return;
++        }
++
+         if (ServerHelper.isSecondEcmSuiteActivation(entity, mounted, mode)) {
+             String message = entity.getShortName() + ": " + mounted.getName()
+                   + " cannot be used while another ECM suite is in use - a unit may use only one at a time"
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -389,4 +389,13 @@
+ 
+         assertEquals(7, ClubAttackAction.getDamageFor(attacker, blade, false, false));
+     }
++
++    @Test
++    void raisedShieldPreventsAKickOnThatSide() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        attacker.addEquipment(EquipmentType.get("ISSmallShield"), Mek.LOC_RIGHT_ARM).setModeImmediately("Active");
++
++        ToHitData kick = KickAttackAction.toHit(game, 1, defender, KickAttackAction.RIGHT);
++        assertEquals(TargetRoll.IMPOSSIBLE, kick.getValue());
++    }
+ }
+--- a/megamek/src/megamek/common/units/TripodMek.java
++++ b/megamek/src/megamek/common/units/TripodMek.java
+@@ -318,6 +318,10 @@
+ 
+     @Override
+     public boolean hasRaisedShield(int location, boolean rear) {
++        if ((rear || (location == LOC_HEAD) || (location == LOC_CENTER_LEG))
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
++            return false;
++        }
+         return switch (location) {
+             case Mek.LOC_CENTER_TORSO, Mek.LOC_HEAD -> {
+                 // no rear head location so must be rear CT which is not projected by any shield

@@ -1,0 +1,77 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -16445,6 +16445,16 @@
+         addNewLines();
+     }
+ 
++    /** Counts damage suffered since the movement. Core p.78 */
++    private void completeChargeRun(Entity charger) {
++        if (!charger.isDoomed() && !charger.isDestroyed() && !charger.isProne()) {
++            for (PilotingRollData ignored : charger.checkRunningWithDamage(charger.moved, charger.delta_distance)) {
++                // the phase resolver adds pilot, terrain and existing damage once for the whole group
++                game.addPSR(new PilotingRollData(charger.getId(), 0, "completed charge run with damage"));
++            }
++        }
++    }
++
+     /**
+      * Handle a charge attack
+      */
+@@ -31550,7 +31560,16 @@
+                 cen = aaa.getEntityId();
+             }
+             case ChargeAttackAction ignored -> {
++                Entity charger = game.getEntity(aaa.getEntityId());
++                int pending = (physicalAttackMoves == null) ? 0 : physicalAttackMoves.size();
+                 resolveChargeAttack(pr, cen);
++                if ((charger instanceof Mek) && Game.rulesManager.getRulesPhysical().chargeCompletesMovement()) {
++                    if ((physicalAttackMoves != null) && (physicalAttackMoves.size() > pending)) {
++                        queuePhysicalAttackMove(charger.getId(), () -> completeChargeRun(charger));
++                    } else {
++                        completeChargeRun(charger);
++                    }
++                }
+                 cen = aaa.getEntityId();
+             }
+             case AirMekRamAttackAction ignored -> {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -2151,4 +2151,26 @@
+             h.close();
+         }
+     }
++
++    @Test
++    void missedChargeStillChecksGyroDamage() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            h.attacker.setPosition(new Coords(0, 2));
++            h.target.setPosition(new Coords(0, 1));
++            h.target.setDone(true);
++            h.attacker.moved = EntityMovementType.MOVE_RUN;
++            h.attacker.delta_distance = 3;
++            ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, h.target.getPosition());
++            h.attacker.setDisplacementAttack(charge);
++            h.game.addDisplacementAttack(charge);
++            damageGyro(h.attacker);
++            h.dice.next(1, 1);
++            h.manager.resolvePhysicalAttacks();
++
++            assertEquals(1, h.game.getPSRsForEntity(h.attacker).size());
++        } finally {
++            h.close();
++        }
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1415,7 +1415,8 @@
+         }
+ 
+         // if we ran with destroyed hip or gyro, we need a psr; with several, a failed one ends the sequence
+-        if (entity.canFall()) {
++        if (entity.canFall() && !((entity instanceof Mek) && entity.isCharging()
++              && Game.rulesManager.getRulesPhysical().chargeCompletesMovement())) {
+             for (PilotingRollData runningRoll : entity.checkRunningWithDamage(overallMoveType, md.getHexesMoved())) {
+                 if (!gameManager.doSkillCheckInPlace(entity, runningRoll)) {
+                     break;

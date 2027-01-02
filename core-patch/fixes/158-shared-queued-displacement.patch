@@ -1,0 +1,851 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -68,6 +68,14 @@
+ 
+ 
+     /**
++     * Does a charge complete the charger's movement at impact? If false, the running rolls are made before the charge.
++     * Core pp.78, 110-111
++     */
++    public boolean chargeCompletesMovement() {
++        return false;
++    }
++
++    /**
+      * @return whether spotting adds a modifier to physical attacks
+      */
+     public boolean spottingAffectsPhysical() {
+@@ -247,6 +255,13 @@
+     }
+ 
+     /**
++     * @return whether pushes, charges and deaths from above move units in attack order after all attacks
++     */
++    public boolean deferPhysicalMoves() {
++        return false;
++    }
++
++    /**
+      * What is the damage of the charge.
+      *
+      * @param entity     the attacking entity
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -48,6 +48,7 @@
+ import java.util.stream.Collectors;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.client.bot.AIType;
+ import megamek.client.bot.princess.BehaviorSettings;
+ import megamek.client.ui.Messages;
+@@ -211,6 +212,15 @@
+     // Track Physical Action results, HACK to deal with opposing pushes
+     // canceling each other
+     private final Vector<PhysicalResult> physicalResults = new Vector<>();
++
++    // Positions before the first physical attack, keyed by unit ID (Core p.76).
++    private Map<Integer, Coords> physicalAttacksStartHexes = new HashMap<>();
++
++    private record PhysicalAttackMove(int attackerId, Runnable move) {
++    }
++
++    /** Moves left for the end of the phase, in attack order; {@code null} while no such phase is resolved. Core p.76 */
++    private List<PhysicalAttackMove> physicalAttackMoves;
+ 
+     // Woods clearing tracker is stored on Game for serialization - access via game.getWoodsClearingTracker()
+ 
+@@ -9872,6 +9882,9 @@
+         return true;
+     }
+ 
++    /** The hex a charger or pusher advances into once its target has been displaced, else null. Core p.116 */
++    private Coords attackerAdvanceHex;
++
+     /**
+      * Only the advancing charger or landing attacker makes its own terrain checks (Core pp.45-46, 50).
+      */
+@@ -9987,7 +10000,7 @@
+                 displacementRoll = null;
+             }
+             Coords displacedTo = Compute.getAccidentalFallDisplacement(game, violation.getId(), fallPosition,
+-                  direction, violation == faller);
++                  direction, violation == faller, (violation == faller) ? null : attackerAdvanceHex);
+             if (displacedTo != null) {
+                 reports.addAll(doEntityDisplacement(violation, fallPosition, displacedTo, displacementRoll));
+                 // Update the violating entity's position on the
+@@ -10505,6 +10518,74 @@
+         }
+ 
+         return displacementReport;
++    }
++
++    // Core pp.113-116: an occupied hex at most two levels up is legal whatever lies beyond it
++    private boolean coreOccupiedLevel(Entity displaced, Coords src, Coords dest) {
++        return Game.rulesManager.getRulesMovement().usesCoreDisplacement()
++              && displaced instanceof Mek && game.getBoard(displaced).contains(dest)
++              && game.getBoard(displaced).getHex(dest).floor() - game.getBoard(displaced).getHex(src).floor() <= 2
++              && !displaced.isLocationProhibited(dest)
++              && Compute.stackingViolation(game, displaced.getId(), dest, false) instanceof Mek;
++    }
++
++    // Core pp.80, 81: straight on unless that hex is prohibited, then the hex nearest that hexside; the target's
++    // controller chooses between two that are equally near. Null if the Core rule does not apply or no hex is legal.
++    private Coords coreDisplacementNearest(Entity attacker, Entity displaced, Coords src, int direction,
++          Set<Coords> without) {
++        if (!Game.rulesManager.getRulesMovement().usesCoreDisplacement()
++              || !(attacker instanceof Mek) || !(displaced instanceof Mek)) {
++            return null;
++        }
++        for (int[] equallyNear : new int[][] { { 0 }, { 1, 5 }, { 2, 4 }, { 3 } }) {
++            List<Coords> legal = new ArrayList<>();
++            for (int offset : equallyNear) {
++                Coords dest = src.translated((direction + offset) % 6);
++                if (!without.contains(dest) && isCoreDfaHex(attacker, displaced, src, dest)) {
++                    legal.add(dest);
++                }
++            }
++            if (!legal.isEmpty()) {
++                return displacementChoices.choose(displaced, legal);
++            }
++        }
++        return null;
++    }
++
++    private boolean isCoreDfaHex(Entity attacker, Entity displaced, Coords src, Coords dest) {
++        return (!dest.equals(attacker.getPosition()) && coreOccupiedLevel(displaced, src, dest))
++              || Compute.isValidDisplacement(game, displaced.getId(), src, dest);
++    }
++
++    /**
++     * Core p.80: after a missed death from above the controller of the target chooses any adjacent hex that is not
++     * prohibited. The hex MegaMek prefers is offered first, and is taken if the question is switched off.
++     *
++     * @param without hexes whose walls have held
++     *
++     * @return the hex, or null if there is none
++     */
++    private @Nullable Coords missedDfaHex(Entity attacker, Entity displaced, Coords src, int direction,
++          Set<Coords> without) {
++        Coords preferred = Compute.getPreferredDisplacement(game, displaced.getId(), src, direction);
++        boolean chooses = displacementChoices.isAsking()
++              && Game.rulesManager.getRulesMovement().usesCoreDisplacement()
++              && (attacker instanceof Mek) && (displaced instanceof Mek);
++        if (!chooses && without.isEmpty()) {
++            return preferred;
++        }
++        List<Coords> hexes = new ArrayList<>();
++        if ((preferred != null) && !without.contains(preferred)) {
++            hexes.add(preferred);
++        }
++        for (int offset : new int[] { 0, 1, 5, 2, 4, 3 }) {
++            Coords dest = src.translated((direction + offset) % 6);
++            if (game.getBoard(displaced).contains(dest) && !hexes.contains(dest) && !without.contains(dest)
++                  && isCoreDfaHex(attacker, displaced, src, dest)) {
++                hexes.add(dest);
++            }
++        }
++        return hexes.isEmpty() ? null : (chooses ? displacementChoices.choose(displaced, hexes) : hexes.getFirst());
+     }
+ 
+     private void sendDominoEffectCFR(Entity e, int direction) {
+@@ -13070,10 +13151,31 @@
+                 }
+             }
+         }
++        physicalAttacksStartHexes = new HashMap<>();
++        physicalAttackMoves = null;
++        if (Game.rulesManager.getRulesPhysical().deferPhysicalMoves()) {
++            physicalAttackMoves = new ArrayList<>();
++            for (Entity entity : game.getEntitiesVector()) {
++                if (entity.getPosition() != null) {
++                    physicalAttacksStartHexes.put(entity.getId(), entity.getPosition());
++                }
++            }
++        }
+         int cen = Entity.NONE;
+-        for (PhysicalResult pr : physicalResults) {
+-            resolvePhysicalAttack(pr, cen);
+-            cen = pr.aaa.getEntityId();
++        try {
++            for (PhysicalResult pr : physicalResults) {
++                if ((physicalAttackMoves != null) && (pr.aaa instanceof PushAttackAction)) {
++                    // a push does no damage, so all of it is queued
++                    physicalAttackMoves.add(new PhysicalAttackMove(pr.aaa.getEntityId(),
++                          () -> resolvePhysicalAttack(pr, Entity.NONE)));
++                    continue;
++                }
++                resolvePhysicalAttack(pr, cen);
++                cen = pr.aaa.getEntityId();
++            }
++            resolvePhysicalAttackMoves();
++        } finally {
++            physicalAttackMoves = null;
+         }
+         physicalResults.removeAllElements();
+     }
+@@ -15704,7 +15806,22 @@
+ 
+         PilotingRollData pushPRD = getKickPushPSR(te, ae, te, "was pushed");
+ 
+-        if (Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
++        if ((te.isDoomed() || te.isDestroyed())
++              && Game.rulesManager.getRulesPhysical().deferPhysicalMoves()) {
++            // Core p.114: a destroyed Mek is not displaced, and the pusher stays
++            r = new Report(4188);
++            r.subject = ae.getId();
++            addReport(r);
++        } else if (isMovedSincePhysicalAttacksBegan(te)) {
++            // a unit already moved is not displaced again, but still rolls for the push
++            r = new Report(4186);
++            r.subject = ae.getId();
++            addReport(r);
++            if (te.canFall()) {
++                game.addPSR(pushPRD);
++            }
++        } else if ((ae instanceof Mek && coreOccupiedLevel(te, src, dest))
++              || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+             r = new Report(4170);
+             r.subject = ae.getId();
+             r.newlines = 0;
+@@ -15720,10 +15837,23 @@
+             }
+             addReport(r);
+ 
+-            addReport(doEntityDisplacement(te, src, dest, pushPRD));
++            // the pusher follows into src unless it has been moved
++            attackerAdvanceHex = isMovedSincePhysicalAttacksBegan(ae) ? null : src;
++            try {
++                addReport(doEntityDisplacement(te, src, dest, pushPRD));
++            } finally {
++                attackerAdvanceHex = null;
++            }
+ 
+             // if push actually moved the target, attacker follows through
+-            if (!te.getPosition().equals(src)) {
++            if (!te.getPosition().equals(src) && isMovedSincePhysicalAttacksBegan(ae)) {
++                // ... unless it has itself been moved from the hex it attacked from
++                r = new Report(4187);
++                r.subject = ae.getId();
++                r.indent(2);
++                r.addDesc(ae);
++                addReport(r);
++            } else if (!te.getPosition().equals(src)) {
+                 ae.setPosition(src);
+             }
+         } else {
+@@ -15752,6 +15882,59 @@
+               Mek.LOC_RIGHT_ARM);
+ 
+         addNewLines();
++    }
++
++    /**
++     * Has this unit been displaced since the phase's physical attacks began? Always {@code false} where the rules
++     * displace at once.
++     */
++    private boolean isMovedSincePhysicalAttacksBegan(Entity entity) {
++        Coords start = (physicalAttacksStartHexes == null) ? null : physicalAttacksStartHexes.get(entity.getId());
++        return (start != null) && !start.equals(entity.getPosition());
++    }
++
++    /**
++     * Makes the queued moves in attack order. What a move causes (a domino effect, a fall) happens at once. Core p.76
++     */
++    private void resolvePhysicalAttackMoves() {
++        List<PhysicalAttackMove> moves = physicalAttackMoves;
++        physicalAttackMoves = null;
++        if (moves == null) {
++            return;
++        }
++        for (PhysicalAttackMove move : moves) {
++            move.move().run();
++        }
++    }
++
++    private void queuePhysicalAttackMove(int attackerId, Runnable move) {
++        physicalAttackMoves.add(new PhysicalAttackMove(attackerId, move));
++    }
++
++    /** Only between Meks, while a phase is resolved where the rules ask for it. Core p.76 */
++    private boolean isPhysicalAttackMoveDeferred(Entity attacker, Targetable target) {
++        return (physicalAttackMoves != null) && (attacker instanceof Mek) && (target instanceof Mek);
++    }
++
++    /** Reports, at the end of the phase, whose moves follow. */
++    private void reportPhysicalAttackMoves(Entity attacker, Entity target, int messageId) {
++        Report r = new Report(4005);
++        r.subject = attacker.getId();
++        r.addDesc(attacker);
++        addReport(r);
++        r = new Report(messageId);
++        r.subject = attacker.getId();
++        r.indent();
++        r.add(target.getDisplayName());
++        addReport(r);
++    }
++
++    /** Reports, when the attack is resolved, that its moves follow at the end of the phase. */
++    private void reportPhysicalAttackMovesLater(Entity attacker) {
++        Report r = new Report(4189);
++        r.subject = attacker.getId();
++        r.indent(2);
++        addReport(r);
+     }
+ 
+     /**
+@@ -17151,33 +17334,14 @@
+                 }
+                 addReport(reports);
+             }
++        } else if (isPhysicalAttackMoveDeferred(ae, te)) {
++            // Core p.76
++            final PilotingRollData psr = chargePSR;
++            final Coords targetHex = te.getPosition();
++            queuePhysicalAttackMove(ae.getId(), () -> moveAfterCharge(ae, te, targetHex, direction, psr, true));
++            reportPhysicalAttackMovesLater(ae);
+         } else {
+-            // move attacker and target, if possible
+-            Coords src = te.getPosition();
+-            Coords dest = src.translated(direction);
+-
+-            // Core pp.78, 114: a destroyed target stays; the attacker advances if it survives its own damage
+-            boolean coreLeftInPlace = Game.rulesManager.getRulesPhysical().isDestroyedMekTargetLeftInPlace();
+-            boolean attackerAdvances = !(coreLeftInPlace && (ae instanceof Mek) && (ae.isDoomed() || ae.isDestroyed()));
+-            if ((te instanceof Mek) && (te.isDoomed() || te.isDestroyed()) && coreLeftInPlace) {
+-                addNewLines();
+-                if (attackerAdvances) {
+-                    addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
+-                }
+-            } else if (Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+-                addNewLines();
+-                addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
+-                if (attackerAdvances) {
+-                    addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
+-                }
+-            } else {
+-                PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", false);
+-                game.addPSR(psr);
+-                game.addPSR(chargePSR);
+-            }
+-
+-            addNewLines();
+-
++            moveAfterCharge(ae, te, te.getPosition(), direction, chargePSR, false);
+         }
+ 
+         // if the target is an industrial mek, it needs to check for crits at the end of
+@@ -17185,6 +17349,77 @@
+         if ((te instanceof Mek) && ((Mek) te).isIndustrial()) {
+             ((Mek) te).setCheckForCrit(true);
+         }
++    }
++
++    /**
++     * The moves of a charge that hit: the target is displaced and the attacker, if not destroyed, advances. Core pp.76,
++     * 78
++     *
++     * @param src       the hex the target held when the charge was made
++     * @param chargePSR the charger's roll for the charge, or {@code null}
++     * @param queued    whether the moves are made at the end of the phase
++     */
++    private void moveAfterCharge(Entity ae, Entity te, Coords src, int direction, PilotingRollData chargePSR,
++          boolean queued) {
++        if (queued) {
++            reportPhysicalAttackMoves(ae, te, 4193);
++        }
++        Coords dest = src.translated(direction);
++
++        // Core pp.78, 114: a destroyed target stays; the attacker advances if it survives its own damage
++        boolean coreLeftInPlace = Game.rulesManager.getRulesPhysical().isDestroyedMekTargetLeftInPlace();
++        boolean attackerAdvances = !(coreLeftInPlace && (ae instanceof Mek) && (ae.isDoomed() || ae.isDestroyed()));
++        if (queued && attackerAdvances && isMovedSincePhysicalAttacksBegan(ae)) {
++            // it was moved by an earlier move of the phase; it still rolls for its charge
++            Report r = new Report(4196);
++            r.subject = ae.getId();
++            r.indent(2);
++            r.addDesc(ae);
++            addReport(r);
++            attackerAdvances = false;
++            if (chargePSR != null) {
++                game.addPSR(chargePSR);
++            }
++        }
++        if ((te instanceof Mek) && (te.isDoomed() || te.isDestroyed()) && coreLeftInPlace) {
++            addNewLines();
++            if (attackerAdvances) {
++                addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
++            }
++        } else if (queued && !src.equals(te.getPosition())) {
++            // it was moved by an earlier move of the phase; it still rolls, and the attacker advances if the hex is
++            // free
++            Report r = new Report(4194);
++            r.subject = ae.getId();
++            r.indent(2);
++            addReport(r);
++            game.addPSR(new PilotingRollData(te.getId(), 2, "was charged"));
++            if (attackerAdvances && (Compute.stackingViolation(game, ae, src, null, ae.climbMode(), false) == null)) {
++                addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
++            } else if (attackerAdvances && (chargePSR != null)) {
++                game.addPSR(chargePSR);
++            }
++        } else if ((ae instanceof Mek && coreOccupiedLevel(te, src, dest))
++              || Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
++            addNewLines();
++            // a Mek charger advances into src
++            attackerAdvanceHex = (attackerAdvances && (ae instanceof Mek)) ? src : null;
++            try {
++                addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
++            } finally {
++                attackerAdvanceHex = null;
++            }
++            if (attackerAdvances) {
++                addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
++            }
++        } else {
++            boolean cumulative = (te instanceof Mek) && Game.rulesManager.getRulesPhysical().chargeCompletesMovement();
++            PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", cumulative);
++            game.addPSR(psr);
++            game.addPSR(chargePSR);
++        }
++
++        addNewLines();
+     }
+ 
+     private static boolean isBehindShield(Entity target, HitData hit) {
+@@ -17781,15 +18016,18 @@
+         infantry.turnsLayingExplosives = -1;
+     }
+ 
++    /** The attack's modifier applies to both its own PSR and the separate unusual-gravity roll. */
++    private Vector<Report> doSuccessfulDfaLanding(Entity attacker, Coords from, Coords to) {
++        int modifier = Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier();
++        return doAttackerOwnMove(attacker, from, to,
++              new PilotingRollData(attacker.getId(), modifier, "executed death from above"), modifier);
++    }
++
+     /** Lands the attacker of a successful death from above in the target's hex. */
+     private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest) {
+         ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+         // HACK: to avoid automatic falls, displace from dest to dest
+-        addReport(doAttackerOwnMove(ae,
+-              dest,
+-              dest,
+-              new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+-                    "executed death from above")));
++        addReport(doSuccessfulDfaLanding(ae, dest, dest));
+         if ((ae instanceof Mek mek) && Game.rulesManager.getRulesPSR().checksDamageOnDfaLanding()) {
+             // The phase resolver adds every modifier of the group to each roll.
+             int gyroHits = mek.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_GYRO, Mek.LOC_CENTER_TORSO);
+@@ -17798,6 +18036,107 @@
+                 // the phase resolver adds existing gyro and leg penalties to the entire group
+                 game.addPSR(new PilotingRollData(ae.getId(), gyroModifier, "completed DFA jump with damage"));
+                 gyroModifier = 0;
++            }
++        }
++    }
++
++    /**
++     * One hex away from the attack, or into the nearest hex that is not prohibited; with no such hex the target is
++     * destroyed. Core pp.80, 114
++     */
++    private void displaceDfaTarget(Entity ae, Entity te, Coords dest, int direction) {
++        // Target entities are pushed away or destroyed; Core p.114: a destroyed Mek stays
++        boolean leftInPlace = (te instanceof Mek)
++              && (te.isDoomed() || te.isDestroyed())
++              && Game.rulesManager.getRulesPhysical().isDestroyedMekTargetLeftInPlace();
++        if ((te != null) && !leftInPlace) {
++            Coords targetDest = coreDisplacementNearest(ae, te, dest, direction, Set.of());
++            if (targetDest == null) {
++                targetDest = Compute.getValidDisplacement(game, te.getId(), dest, direction);
++            }
++            if (targetDest != null) {
++                addReport(doEntityDisplacement(te,
++                      dest,
++                      targetDest,
++                      new PilotingRollData(te.getId(), 2, "hit by death from above")));
++            } else {
++                // ack! automatic death! Tanks suffer an ammo/power plant hit.
++                // TODO : a Mek suffers a Head Blown Off crit.
++                addReport(destroyEntity(te,
++                      "impossible displacement",
++                      te instanceof Mek,
++                      te instanceof Mek));
++            }
++        }
++    }
++
++    /**
++     * The moves of a death from above that hit: the target is displaced if still in its hex, and the attacker, if not
++     * destroyed, lands there. Core p.76
++     */
++    private void moveAfterDfaHit(Entity ae, Entity te, Hex aeHex, Hex teHex, Coords dest, int direction) {
++        reportPhysicalAttackMoves(ae, te, 4198);
++        if (dest.equals(te.getPosition())) {
++            displaceDfaTarget(ae, te, dest, direction);
++        } else if (!te.isDoomed() && !te.isDestroyed()) {
++            Report r = new Report(4194);
++            r.subject = ae.getId();
++            r.indent(2);
++            addReport(r);
++            game.addPSR(new PilotingRollData(te.getId(), 2, "hit by death from above"));
++        }
++        if (ae.isDoomed() || ae.isDestroyed()) {
++            // destroyed by its own damage in the air: it does not land
++            ae.setDisplacementAttack(null);
++            return;
++        }
++        landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++        // entity isn't DFA-ing anymore
++        ae.setDisplacementAttack(null);
++    }
++
++    /**
++     * The moves of a death from above that missed: the target, if still in its hex, steps aside (with no legal hex the
++     * attacker is destroyed), and the attacker lands and falls 2 levels. Core pp.76, 80
++     */
++    private void moveAfterMissedDfa(Entity ae, Entity te, Coords dest, int direction) {
++        reportPhysicalAttackMoves(ae, te, 4198);
++        Report r;
++        if (dest.equals(te.getPosition()) && !te.isDoomed() && !te.isDestroyed()) {
++            Coords targetDest = missedDfaHex(ae, te, dest, direction, Set.of());
++            if (targetDest == null) {
++                ae.setDisplacementAttack(null);
++                addReport(destroyEntity(ae, "impossible displacement", ae instanceof Mek, ae instanceof Mek));
++                return;
++            }
++            addReport(doEntityDisplacement(te, dest, targetDest, null));
++        } else if (!dest.equals(te.getPosition())) {
++            r = new Report(4194);
++            r.subject = ae.getId();
++            r.indent(2);
++            addReport(r);
++        }
++        // attacker falls into destination hex
++        r = new Report(4265);
++        r.subject = ae.getId();
++        r.addDesc(ae);
++        r.add(dest.getBoardNum(), true);
++        r.indent();
++        addReport(r);
++        // entity isn't DFA-ing anymore
++        ae.setDisplacementAttack(null);
++        addReport(doEntityFall(ae, dest,
++              CoreWeather.windy(game.getPlanetaryConditions()) ? 3 : 2, 3, ae.getBasePilotingRoll(), false, false), 1);
++        Entity violation = Compute.stackingViolation(game, ae, dest, null, ae.climbMode(), false);
++        if (violation != null) {
++            // a unit still in the hex gets displaced
++            Coords violationDest = Compute.getValidDisplacement(game, violation.getId(), dest, direction);
++            mainPhaseReport.addAll(doEntityDisplacement(violation,
++                  dest,
++                  violationDest,
++                  new PilotingRollData(violation.getId(), 0, "domino effect")));
++            if (!game.getOutOfGameEntitiesVector().contains(violation)) {
++                entityUpdate(violation.getId());
+             }
+         }
+     }
+@@ -17957,11 +18296,18 @@
+         // if the DFA misses do the effects and exit
+         if (targetEntity != null && rollValue < toHit.getValue()) {
+             Coords dest = targetEntity.getPosition();
+-            Coords targetDest = Compute.getPreferredDisplacement(game, targetEntity.getId(), dest, direction);
+             // miss
+             r = new Report(4035);
+             r.subject = ae.getId();
+             addReport(r);
++            if (isPhysicalAttackMoveDeferred(ae, targetEntity)) {
++                // Core p.76
++                final Entity missedTarget = targetEntity;
++                queuePhysicalAttackMove(ae.getId(), () -> moveAfterMissedDfa(ae, missedTarget, dest, direction));
++                reportPhysicalAttackMovesLater(ae);
++                return;
++            }
++            Coords targetDest = Compute.getPreferredDisplacement(game, targetEntity.getId(), dest, direction);
+             if (targetDest != null) {
+                 // move target to preferred hex
+                 addReport(doEntityDisplacement(targetEntity, dest, targetDest, null));
+@@ -18085,25 +18431,8 @@
+                       0,
+                       false));
+             }
+-            // Target entities are pushed away or destroyed; Core p.114: a destroyed Mek stays
+-            boolean leftInPlace = (targetEntity instanceof Mek)
+-                  && (targetEntity.isDoomed() || targetEntity.isDestroyed())
+-                  && Game.rulesManager.getRulesPhysical().isDestroyedMekTargetLeftInPlace();
+-            if ((targetEntity != null) && !leftInPlace) {
+-                Coords targetDest = Compute.getValidDisplacement(game, targetEntity.getId(), dest, direction);
+-                if (targetDest != null) {
+-                    addReport(doEntityDisplacement(targetEntity,
+-                          dest,
+-                          targetDest,
+-                          new PilotingRollData(targetEntity.getId(), 2, "hit by death from above")));
+-                } else {
+-                    // ack! automatic death! Tanks suffer an ammo/power plant hit.
+-                    // TODO : a Mek suffers a Head Blown Off crit.
+-                    addReport(destroyEntity(targetEntity,
+-                          "impossible displacement",
+-                          targetEntity instanceof Mek,
+-                          targetEntity instanceof Mek));
+-                }
++            if (!isPhysicalAttackMoveDeferred(ae, targetEntity)) {
++                displaceDfaTarget(ae, targetEntity, dest, direction);
+             }
+ 
+         }
+@@ -18130,7 +18459,14 @@
+         }
+ 
+         boolean landsBeforeItsDamage = (ae instanceof Mek) && (target.getTargetType() == Targetable.TYPE_ENTITY)
+-              && Game.rulesManager.getRulesPhysical().isDfaAttackerDamagedAfterLanding();
++              && Game.rulesManager.getRulesPhysical().isDfaAttackerDamagedAfterLanding()
++              && !isPhysicalAttackMoveDeferred(ae, targetEntity);
++        // Core p.79: the attacker takes its own damage in the air, with no location under water
++        boolean damagedInTheAir = isPhysicalAttackMoveDeferred(ae, targetEntity);
++        int elevationBeforeItsDamage = ae.getElevation();
++        if (damagedInTheAir && (elevationBeforeItsDamage < 0)) {
++            ae.setElevation(0);
++        }
+         if (landsBeforeItsDamage) {
+             landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
+         }
+@@ -18148,6 +18484,9 @@
+             addReport(damageEntity(ae, hit, cluster));
+             damageTaken -= cluster;
+         }
++        if (damagedInTheAir) {
++            ae.setElevation(elevationBeforeItsDamage);
++        }
+ 
+         if (ae.hasQuirk(OptionsConstants.QUIRK_NEG_WEAK_LEGS)) {
+             addNewLines();
+@@ -18167,6 +18506,16 @@
+         // That's it for target buildings.
+         if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) {
++            return;
++        }
++        if (damagedInTheAir) {
++            // Core p.76
++            final Entity hitTarget = targetEntity;
++            queuePhysicalAttackMove(ae.getId(), () -> moveAfterDfaHit(ae, hitTarget, aeHex, teHex, dest, direction));
++            reportPhysicalAttackMovesLater(ae);
++            if ((target instanceof Mek mek) && mek.isIndustrial()) {
++                mek.setCheckForCrit(true);
++            }
+             return;
+         }
+         if (!landsBeforeItsDamage) {
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -712,11 +712,19 @@
+ 4175=\ into hex <data>.
+ 4180=\ off the board.
+ 4185=succeeds, but target can't be moved.
++4186=succeeds, but the target has already been moved this phase and is not pushed.
++4187=<data> (<data>) has already been moved this phase and does not follow.
++4188=succeeds, but the target has been destroyed this phase and is not pushed.
++4189=The units move after all physical attacks of the phase.
+ 4190=Charge cancelled as the target has been destroyed.
+ 4191=TeleMissile attack cancelled as the target has been destroyed.
+ 4192=Ram cancelled as the target has been destroyed.
++4193=Moves after the charge on <data>:
++4194=the target has already been moved this phase and is not displaced again.
+ 4195=Charge cancelled as the attacker has fallen.
++4196=<data> (<data>) has already been moved this phase and does not advance.
+ 4197=Ram cancelled as the attacker has landed.
++4198=Moves after the death from above on <data>:
+ 4200=Charge cancelled as the attacker has been immobilized.
+ 4202=Ram cancelled as the attacker has been immobilized.
+ 4205=Charge cancelled as the target has fallen.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -88,6 +88,12 @@
+         });
+     }
+ 
++    /** {@inheritDoc} Core pp.78, 110-111 */
++    @Override
++    public boolean chargeCompletesMovement() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Core p.70 limits the spotting modifier to ranged attacks.
+      */
+@@ -343,6 +349,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Core p.76
++     */
++    @Override
++    public boolean deferPhysicalMoves() {
++        return true;
++    }
++
++    /**
+      * {@inheritDoc} Punches are -1 to hit. Core p.82
+      */
+     @Override
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/PushOrderTest.java
+@@ -0,0 +1,77 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import java.util.List;
++
++import megamek.common.actions.KickAttackAction;
++import megamek.common.actions.PushAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.Test;
++
++class PushOrderTest {
++    @Test
++    void kickResolvesBeforeAnEarlierPush() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            h.game.setBoard(Board.createEmptyBoard(5, 5));
++            Coords center = new Coords(2, 2);
++            h.target.setPosition(center);
++            h.attacker.setPosition(center.translated(3));
++            Entity kicker = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++            kicker.setId(3);
++            kicker.setOwner(h.attacker.getOwner());
++            h.game.addEntity(kicker);
++            kicker.setPosition(center.translated(1));
++            kicker.setFacing(4);
++            kicker.setSecondaryFacing(4);
++            kicker.setDeployed(true);
++
++            h.game.addAction(new PushAttackAction(1, 2, center));
++            h.dice.next(6, 6, 6, 6);
++            h.resolve(new KickAttackAction(3, Targetable.TYPE_ENTITY, 2, KickAttackAction.RIGHT));
++
++            assertEquals(List.of(4055, 4155), h.manager.getMainPhaseReport().stream()
++                  .map(report -> report.messageId).filter(id -> (id == 4055) || (id == 4155)).toList());
++        } finally {
++            h.close();
++        }
++    }
++}
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1114,6 +1114,14 @@
+               getDisplacementRange(game, src), fallerMissed);
+     }
+ 
++    /** The same, for a unit fallen on while a charging or pushing unit advances into {@code advanceHex}. */
++    @Nullable
++    public static Coords getAccidentalFallDisplacement(Game game, int entityId, Coords src, int direction,
++          boolean fallerMissed, @Nullable Coords advanceHex) {
++        return Game.rulesManager.getRulesMovement().getAccidentalFallDisplacement(game, entityId, src, direction,
++              getDisplacementRange(game, src), fallerMissed, advanceHex);
++    }
++
+     /**
+      * How far a unit is displaced out of the given hex: two hexes out of the central hex of a grounded DropShip,
+      * otherwise one.
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -104,6 +104,13 @@
+     public abstract boolean enableBackwardsElevationChange(boolean toBackwardsElevation, Entity entity);
+ 
+     /**
++     * @return whether Mek displacement uses the first hex, the water bottom and the Core domino procedure
++     */
++    public boolean usesCoreDisplacement() {
++        return false;
++    }
++
++    /**
+      * Do we add leg damage together, or do hips override.
+      *
+      * @param b true if using cumulative leg damage
+@@ -235,6 +242,19 @@
+           boolean forwards);
+ 
+     /**
++     * The same as {@link #getAccidentalFallDisplacement(Game, int, Coords, int, int, boolean)}, for a unit fallen on
++     * while a charging or pushing unit is about to advance. Core pp.76-78, 116
++     *
++     * @param advanceHex the hex the attacker advances into, or null
++     * @return the hex, or null if no valid displacement could be found
++     */
++    @Nullable
++    public Coords getAccidentalFallDisplacement(Game game, int entityId, Coords src, int direction, int range,
++          boolean fallerMissed, @Nullable Coords advanceHex) {
++        return getAccidentalFallDisplacement(game, entityId, src, direction, range, fallerMissed);
++    }
++
++    /**
+      * Do we change the accidental fall elevation?
+      *
+      * @param fallElevation height of the fall
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -276,6 +276,25 @@
+         return step.isMoveLegal() && (((entity.getFacing() + 3) % 6) != towardsIntruder) && !ran;
+     }
+ 
++    /** {@inheritDoc} Core pp.76-78, 116: the attacker's advance hex is drawn only if no other legal hex is left. */
++    @Nullable
++    @Override
++    public Coords getAccidentalFallDisplacement(Game game, int entityId, Coords src, int direction, int range,
++          boolean fallerMissed, @Nullable Coords advanceHex) {
++        if (fallerMissed || (advanceHex == null)) {
++            return getAccidentalFallDisplacement(game, entityId, src, direction, range, fallerMissed);
++        }
++        List<Coords> others = new ArrayList<>();
++        for (int checkDirection = 0; checkDirection < 6; checkDirection++) {
++            Coords dest = src.translated(checkDirection, range);
++            if (!dest.equals(advanceHex) && Compute.isValidDisplacement(game, entityId, src, dest)) {
++                others.add(dest);
++            }
++        }
++        return others.isEmpty() ? getAccidentalFallDisplacement(game, entityId, src, direction, range, false)
++              : others.get(Compute.randomInt(others.size()));
++    }
++
+     /**
+      * {@inheritDoc}
+      * No MP cost for domino displacement. Core p.114

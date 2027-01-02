@@ -1659,7 +1659,7 @@ final class Wire6 {
     static KickAttackAction muleKick(Game g, Entity m, Entity target, boolean left) {
         int leg = left ? KickAttackAction.LEFT_MULE : KickAttackAction.RIGHT_MULE;
         int n = KickAttackAction.toHit(g, m.getId(), target, leg).getValue();
-        require(on() && m.entityIsQuad() && !m.weaponFiredFrom(left ? Mek.LOC_LEFT_LEG : Mek.LOC_RIGHT_LEG)
+        require(on() && m.entityIsQuad() && !limbBarred(m, left ? Mek.LOC_LEFT_LEG : Mek.LOC_RIGHT_LEG)
               && n <= 12 && n != megamek.common.rolls.TargetRoll.CHECK_FALSE, "requested mule kick unavailable");
         return new KickAttackAction(m.getId(), target.getId(), leg);
     }
@@ -1746,8 +1746,9 @@ final class Wire6 {
         return !(on() && waits) && (!movement || done);
     }
 
-    static boolean armBarred(Entity m, int loc) {
-        return !on() || m.entityIsQuad() ? m.weaponFiredFrom(loc) : m.isBarredByFiring(loc);
+    static boolean limbBarred(Entity m, int loc) {
+        // Core p.200 leaves the limb free when only TAG fired, including a quad's front leg.
+        return on() ? m.isBarredByFiring(loc) : m.weaponFiredFrom(loc);
     }
 
     static Entity anchor(Game g, int owner, boolean start) {

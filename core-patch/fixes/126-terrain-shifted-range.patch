@@ -1,0 +1,92 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -1706,7 +1706,7 @@
+         int modifier = weaponType.getToHitModifier(weapon);
+         if ((target != null) && weaponType.hasHitModifiersByRange()) {
+             int nRange = ae.getPosition().distance(target.getPosition());
+-            int[] nRanges = weaponType.getRanges(weapon, ammo);
++            int[] nRanges = Compute.getBracketRanges(ae, (WeaponMounted) weapon, ammo);
+ 
+             if (nRange <= nRanges[RangeType.RANGE_SHORT]) {
+                 modifier = weaponType.getToHitModifierAtRange(weapon, RangeType.RANGE_SHORT);
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3601,6 +3601,39 @@
+         }
+     }
+ 
++    private static boolean isBracketShiftedUnderWater(Entity attacker, WeaponMounted weapon) {
++        return (attacker instanceof Mek) && weapon.getType().hasFlag(WeaponType.F_ENERGY)
++              && (attacker.getLocationStatus(weapon.getLocation()) == ILocationExposureStatus.WET)
++              && Game.rulesManager.getRulesUnderwater().usesCoreUnderwaterFire();
++    }
++
++    /** The ranges that decide the bracket of an attack for its damage and modifiers (Core p.127). */
++    public static int[] getBracketRanges(Entity attacker, WeaponMounted weapon, Mounted<?> ammo) {
++        return isBracketShiftedUnderWater(attacker, weapon) ? weapon.getType().getWRanges()
++              : weapon.getType().getRanges(weapon, ammo);
++    }
++
++    /**
++     * Damage tables take a distance in normal ranges. Use the end of the corresponding
++     * bracket when an underwater energy weapon shifts up one bracket (Core p.127).
++     *
++     * @param attacker the firing unit
++     * @param weapon   the weapon making the attack
++     * @param range    the distance to the target
++     * @return the distance to use in the damage table
++     */
++    public static int getDamageTableRange(Entity attacker, WeaponMounted weapon, int range) {
++        if (!isBracketShiftedUnderWater(attacker, weapon)) {
++            return range;
++        }
++        WeaponType weaponType = weapon.getType();
++        int[] ranges = weaponType.getWRanges();
++        if (range <= ranges[RangeType.RANGE_SHORT]) {
++            return weaponType.getShortRange();
++        }
++        return (range <= ranges[RangeType.RANGE_MEDIUM]) ? weaponType.getMediumRange() : weaponType.getLongRange();
++    }
++
+     /**
+      * Returns the weapon attack out of a list that has the highest expected damage
+      */
+--- a/megamek/src/megamek/common/weapons/handlers/PPCHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/PPCHandler.java
+@@ -97,7 +97,7 @@
+      */
+     @Override
+     protected int calcDamagePerHit() {
+-        double toReturn = weaponType.getDamage(nRange);
++        double toReturn = weaponType.getDamage(Compute.getDamageTableRange(attackingEntity, weapon, nRange));
+ 
+         if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_ENERGY_WEAPONS)
+               && weapon.hasModes()) {
+--- a/megamek/src/megamek/common/weapons/handlers/VariableSpeedPulseLaserWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/VariableSpeedPulseLaserWeaponHandler.java
+@@ -64,8 +64,8 @@
+      */
+     @Override
+     protected int calcDamagePerHit() {
+-        int[] nRanges = weaponType.getRanges(weapon);
+-        double toReturn = weaponType.getDamage(nRange);
++        int[] nRanges = Compute.getBracketRanges(attackingEntity, weapon, weapon.getLinked());
++        double toReturn = weaponType.getDamage(Compute.getDamageTableRange(attackingEntity, weapon, nRange));
+ 
+         if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_ENERGY_WEAPONS)
+               && weapon.hasModes()) {
+--- a/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
+@@ -1295,4 +1295,12 @@
+         ToHitData shot = submergedShot("ISMediumLaser", 0);
+         assertEquals(TargetRoll.IMPOSSIBLE, shot.getValue(), shot.getDesc());
+     }
++
++    @Test
++    void submergedPulseLaserUsesItsMediumRangeModifierAtTwoHexes() throws LocationFullException {
++        ToHitData shot = submergedShot("ISMediumVSPLaser", 1);
++        String weaponMod = Messages.getString("WeaponAttackAction.WeaponMod");
++        assertTrue(shot.getModifiers().stream().anyMatch(modifier ->
++              weaponMod.equals(modifier.description()) && (modifier.value() == -2)), shot.getDesc());
++    }
+ }

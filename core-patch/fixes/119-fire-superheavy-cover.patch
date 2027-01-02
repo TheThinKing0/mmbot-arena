@@ -1,0 +1,103 @@
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -101,6 +101,8 @@
+         public boolean targetInfantry;
+         public boolean targetIsMek;
+         public boolean attackerIsMek;
++        private boolean noAttackerCover;
++        private boolean noTargetCover;
+         public boolean attOffBoard;
+         public Coords attackPos;
+         public Coords targetPos;
+@@ -723,6 +725,10 @@
+         ai.targetPos = targetPosition;
+         ai.targetEntity = target.getTargetType() == Targetable.TYPE_ENTITY;
+         ai.targetIsMek = target instanceof Mek;
++        ai.noAttackerCover = (attacker instanceof Mek a) && a.isProne()
++              && (Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0);
++        ai.noTargetCover = (target instanceof Mek t) && t.isProne()
++              && (Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0);
+         if (ai.targetEntity) {
+             ai.targetId = target.getId();
+         }
+@@ -1800,7 +1806,7 @@
+         // Partial Cover related code
+         boolean potentialCover = false;
+         // check for target partial cover
+-        if (targetAdjacent && ai.targetIsMek) {
++        if (targetAdjacent && ai.targetIsMek && !ai.noTargetCover) {
+             if (los.blocked && partialCover) {
+                 los.targetCover = COVER_FULL;
+                 potentialCover = true;
+@@ -1812,7 +1818,7 @@
+             }
+         }
+         // check for attacker partial (horizontal) cover
+-        if (attackerAdjacent && ai.attackerIsMek) {
++        if (attackerAdjacent && ai.attackerIsMek && !ai.noAttackerCover) {
+             if (los.blocked && partialCover) {
+                 los.attackerCover = COVER_FULL;
+                 potentialCover = true;
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -40,6 +40,14 @@
+ import megamek.common.units.QuadMek;
+ 
+ public abstract class RulesUnits {
++    /**
++     * @param mek the prone Mek
++     * @return the number of levels above its base
++     */
++    public int proneMekHeight(Mek mek) {
++        return 0;
++    }
++
+     /**
+      * Any modifier for a mule kick.
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -43,6 +43,15 @@
+ import megamek.common.units.QuadMek;
+ 
+ public class CoreRulesUnits extends RulesUnits {
++    /**
++     * {@inheritDoc}
++     * A prone superheavy occupies two levels (Core p.240).
++     */
++    @Override
++    public int proneMekHeight(Mek mek) {
++        return mek.isSuperHeavy() ? 1 : 0;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Mule kicks have no additional modifier Core p.238
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2200,7 +2200,7 @@
+      */
+     @Override
+     public int height() {
+-        return isProne() ? 0 : isSuperHeavy() ? 2 : 1;
++        return isProne() ? Game.rulesManager.getRulesUnits().proneMekHeight(this) : isSuperHeavy() ? 2 : 1;
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1947,6 +1947,14 @@
+     }
+ 
+     @Test
++    void proneSuperheavyOccupiesTwoLevels() {
++        Mek mek = new BipedMek();
++        mek.setWeight(150);
++        mek.setProne(true);
++        assertEquals(1, mek.height());
++    }
++
++    @Test
+     void chargerChecksRubbleInTheHexItEnters() {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

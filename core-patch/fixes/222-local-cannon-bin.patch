@@ -1,0 +1,84 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -147,6 +147,7 @@
+ import megamek.common.weapons.TeleMissile;
+ import megamek.common.weapons.Weapon;
+ import megamek.common.weapons.artillery.ArrowIV;
++import megamek.common.weapons.artillery.ArtilleryCannonWeapon;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+ import megamek.common.weapons.handlers.AttackHandler;
+ import megamek.common.weapons.handlers.DamageFalloff;
+@@ -12020,7 +12021,8 @@
+         entityUpdate(entity.getId());
+ 
+         List<EntityAction> outgoing = spotterNamed ? accepted : entityActions;
+-        if (outgoing.stream().anyMatch(a -> (Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()
++        if (outgoing.stream().anyMatch(a -> privateCannonLink(a)
++              || (Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()
+                     && a instanceof SpotAction spot && spot.getTargetType() == Targetable.TYPE_HEX_ARTILLERY)
+               || a instanceof ArtilleryAttackAction shot && shot.coreDistantArrow(game))) {
+             for (Player viewer : game.getPlayersList()) {
+@@ -12044,6 +12046,19 @@
+             // a "charge" attack. It doesn't matter to the client.
+             send(p);
+         }
++    }
++
++    /** The action names the munition publicly. Only its player needs the preferred bin. */
++    private boolean privateCannonLink(EntityAction action) {
++        if (!Game.rulesManager.getRulesGame().usesCoreKitRules()
++              || action.getClass() != WeaponAttackAction.class) {
++            return false;
++        }
++        WeaponAttackAction shot = (WeaponAttackAction) action;
++        Entity actor = game.getEntityFromAllSources(shot.getEntityId());
++        return actor instanceof Mek && actor.getWeapon(shot.getWeaponId()) != null
++              && actor.getWeapon(shot.getWeaponId()).getType()
++                    instanceof ArtilleryCannonWeapon;
+     }
+ 
+     private List<EntityAction> visibleArrows(List<EntityAction> actions, Player viewer) {
+@@ -12063,7 +12078,15 @@
+                     continue;
+                 }
+             }
+-            visible.add(a);
++            if (privateCannonLink(a) && (viewer == null || viewer.isObserver()
++                  || game.getEntityFromAllSources(a.getEntityId()).getOwnerId() != viewer.getId())) {
++                WeaponAttackAction copy = new WeaponAttackAction((WeaponAttackAction) a);
++                copy.setAmmoId(WeaponAttackAction.UNASSIGNED);
++                copy.setAmmoCarrier(WeaponAttackAction.UNASSIGNED);
++                visible.add(copy);
++            } else {
++                visible.add(a);
++            }
+         }
+         return visible;
+     }
+--- a/megamek/src/megamek/common/rules/RulesGame.java
++++ b/megamek/src/megamek/common/rules/RulesGame.java
+@@ -333,4 +333,11 @@
+               .anyMatch(ammo -> (ammo.getUsableShotsLeft() > 0) && !(ammo.getType() instanceof BombType)
+                     && ammo.getType().getMunitionType().contains(AmmoType.Munitions.M_HOMING));
+     }
++
++    /**
++     * @return whether the game uses the Core kit's order visibility, scoring and optional rule settings
++     */
++    public boolean usesCoreKitRules() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesGame.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesGame.java
+@@ -170,4 +170,10 @@
+     public void setWalkOnDeployment(final boolean walkOn) {
+         logger.debug("Setting walk on deployment should never occur when running core.");
+     }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean usesCoreKitRules() {
++        return true;
++    }
+ }

@@ -1,0 +1,230 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -316,7 +316,9 @@
+         }
+ 
+         // attacker is spotting
+-        if (attackingEntity.isSpotting() && !attackingEntity.getCrew().hasActiveCommandConsole()) {
++        if (attackingEntity.isSpotting() && !attackingEntity.getCrew().hasActiveCommandConsole()
++              && (!(attackingEntity instanceof Mek)
++                    || Game.rulesManager.getRulesPhysical().spottingAffectsPhysical())) {
+             toHit.addModifier(+1, "attacker is spotting");
+         }
+         // piloting skill differential
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -418,8 +418,8 @@
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
+             }
+             // check if attacker has fired arm-mounted weapons
+-            if (ae.weaponFiredFrom(Mek.LOC_RIGHT_ARM)
+-                  || ae.weaponFiredFrom(Mek.LOC_LEFT_ARM)) {
++            if (ae.isBarredByFiring(Mek.LOC_RIGHT_ARM)
++                  || ae.isBarredByFiring(Mek.LOC_LEFT_ARM)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Weapons fired from arm this turn");
+             }
+@@ -442,7 +442,7 @@
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm missing");
+             }
+             // check if attacker has fired arm-mounted weapons
+-            if (ae.weaponFiredFrom(club.getLocation()) && armMounted) {
++            if (ae.isBarredByFiring(club.getLocation()) && armMounted) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Weapons fired from arm this turn");
+             }
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -360,7 +360,8 @@
+         }
+ 
+         // attacker is spotting (no penalty with second pilot in command console)
+-        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()) {
++        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
++              && Game.rulesManager.getRulesPhysical().spottingAffectsPhysical()) {
+             toHit.addModifier(+1, "attacker is spotting");
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -270,7 +270,8 @@
+ 
+         // if we're spotting for indirect fire, add +1
+         if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
+-              && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)) {
++              && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)
++              && (!(ae instanceof Mek) || Game.rulesManager.getRulesPhysical().spottingAffectsPhysical())) {
+             toHit.addModifier(+1, "attacker is spotting for indirect LRM fire");
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -186,7 +186,7 @@
+         }
+ 
+         // check if attacker has fired arm-mounted weapons
+-        if (ae.weaponFiredFrom(armLoc)) {
++        if (ae.isBarredByFiring(armLoc)) {
+             return "Weapons fired from arm this turn";
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -202,7 +202,7 @@
+         }
+ 
+         // check if attacker has fired arm-mounted weapons
+-        if (ae.weaponFiredFrom(Mek.LOC_RIGHT_ARM) || ae.weaponFiredFrom(Mek.LOC_LEFT_ARM)) {
++        if (ae.isBarredByFiring(Mek.LOC_RIGHT_ARM) || ae.isBarredByFiring(Mek.LOC_LEFT_ARM)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapons fired from arm this turn");
+         }
+ 
+@@ -324,7 +324,8 @@
+         }
+ 
+         // attacker is spotting
+-        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()) {
++        if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
++              && Game.rulesManager.getRulesPhysical().spottingAffectsPhysical()) {
+             toHit.addModifier(+1, "attacker is spotting");
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -68,6 +68,13 @@
+ 
+ 
+     /**
++     * @return whether spotting adds a modifier to physical attacks
++     */
++    public boolean spottingAffectsPhysical() {
++        return true;
++    }
++
++    /**
+      * Do shields boost punch damage.
+      *
+      * @param entity the entity attacking
+@@ -293,6 +300,13 @@
+     }
+ 
+     /**
++     * @return whether an arm that fired TAG can still make a physical attack
++     */
++    public boolean isArmFreeAfterTag() {
++        return false;
++    }
++
++    /**
+      * Can a unit remove an attached iNarc pod during play (a Mek brushing it off, or a vehicle crew pulling it off)?
+      *
+      * @return {@code true} if attached iNarc pods can be removed, {@code false} if they stay until their location is
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -89,6 +89,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Core p.70 limits the spotting modifier to ranged attacks.
++     */
++    @Override
++    public boolean spottingAffectsPhysical() {
++        return false;
++    }
++
++    /**
+      * {@inheritDoc} Shield rules for damage while punching. Core p.82, p.195
+      */
+     @Override
+@@ -399,6 +407,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.200 permits an attack with the arm that fired TAG. */
++    @Override
++    public boolean isArmFreeAfterTag() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} A Narc or iNarc pod is only destroyed when the location it is attached to is destroyed, and
+      * otherwise remains in effect for the entire battle. Core p.188, p.193
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -5539,6 +5539,23 @@
+     }
+ 
+     /**
++     * @param loc the location used for a punch, push or club attack
++     * @return whether firing a weapon from this location prevents the attack
++     */
++    public boolean isBarredByFiring(int loc) {
++        if (!Game.rulesManager.getRulesPhysical().isArmFreeAfterTag()) {
++            return weaponFiredFrom(loc);
++        }
++        for (WeaponMounted weapon : getWeaponList()) {
++            if (weapon.isUsedThisRound() && !weapon.getType().hasFlag(WeaponType.F_TAG)
++                  && ((weapon.getLocation() == loc) || (weapon.isSplit() && (weapon.getSecondLocation() == loc)))) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
+      * @return True when a weapon has been fired from the specified location this turn.
+      */
+     public boolean weaponFiredFrom(int loc) {
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -18,6 +18,7 @@
+ package megamek.common.actions;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.ArgumentMatchers.anyInt;
+@@ -34,6 +35,7 @@
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
++import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
+@@ -267,4 +269,13 @@
+         assertTrue(attacker.isEligibleForPhysical());
+         assertEquals(3, attacker.getSecondaryFacing());
+     }
++
++    @Test
++    void firingTagLeavesTheArmFreeToPunch() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        attacker.addEquipment(EquipmentType.get("ISTAG"), Mek.LOC_RIGHT_ARM).setUsedThisRound(true);
++
++        ToHitData punch = PunchAttackAction.toHit(game, attacker.getId(), defender, PunchAttackAction.RIGHT, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, punch.getValue(), punch.getDesc());
++    }
+ }
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -47,6 +47,7 @@
+ import megamek.common.compute.ComputeSideTable;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
++import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.rolls.TargetRoll;
+@@ -285,6 +286,10 @@
+ 
+         // check if attacker has fired leg-mounted weapons
+         for (Mounted<?> mounted : attackingEntity.getWeaponList()) {
++            if (mounted.getType().hasFlag(WeaponType.F_TAG)
++                  && Game.rulesManager.getRulesPhysical().isArmFreeAfterTag()) {
++                continue;
++            }
+             if (mounted.isUsedThisRound() && (mounted.getLocation() == kickingLeg)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE,
+                       "Weapons fired from leg this turn");

@@ -1,0 +1,193 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3602,7 +3602,8 @@
+             int deltaElevation = Math.abs(nSrcEl - nDestEl);
+             if (isMek && (deltaElevation > Game.rulesManager.getRulesTerrain().getMaxElevationChangeAllowed(srcHex,
+                                                                                                             destHex,
+-                                                                                                            getEntity().getMaxElevationChange()))) {
++                                                                                                            getEntity().getMaxElevationChange(),
++                                                                                                            getEntity()))) {
+                 LOGGER.debug("calcMovementCostFor elevation: prevEl={}, elevation={}, " +
+                              "srcHex.level={}, destHex.level={}, nSrcEl={}, nDestEl={}, deltaElevation={}",
+                              prevEl, elevation, srcHex.getLevel(), destHex.getLevel(),
+@@ -3612,7 +3613,8 @@
+                 isMek &&
+                 (deltaElevation > Game.rulesManager.getRulesTerrain().getMaxElevationChangeAllowed(srcHex,
+                                                                                                    destHex,
+-                                                                                                   getEntity().getMaxElevationChange())) &&
++                                                                                                   getEntity().getMaxElevationChange(),
++                                                                                                   getEntity())) &&
+                 (nDestEl < nSrcEl)) {
+                 // leaping (moving down more than 2 hexes) always costs 4 mp
+                 // regardless of anything else
+@@ -3647,7 +3649,8 @@
+                                   && (deltaElevation > Game.rulesManager.getRulesTerrain()
+                                                                         .getMaxElevationChangeAllowed(srcHex,
+                                                                                                       destHex,
+-                                                                                                      entity.getMaxElevationChange()));
++                                                                                                      entity.getMaxElevationChange(),
++                                                                                                      entity));
+             boolean isEdgeDescent = canUseClimbing && isCliffDrop && !isClimbing;
+             if (isEdgeDescent) {
+                 int climbCostPerLevel = ClimbingHelper.getClimbingMPCostPerLevel((Mek) entity);
+@@ -3695,7 +3698,7 @@
+             }
+             int elevationCostReduction = Game.rulesManager.getRulesTerrain()
+                                                           .getRoadElevationCostDifference(srcHex, destHex,
+-                                                                                                   deltaElevation);
++                                                                                                   deltaElevation, entity);
+             if (entity.hasAbility(OptionsConstants.PILOT_TM_MOUNTAINEER)) {
+                 mp += Math.max(0, deltaElevation - 1 - elevationCostReduction);
+             } else {
+@@ -4079,7 +4082,7 @@
+         if ((movementType != EntityMovementType.MOVE_JUMP) && !isVTOLFlight) {
+             int maxDown = Game.rulesManager.getRulesTerrain().getMaxElevationChangeAllowed(srcHex, destHex,
+                                                                                            entity.getMaxElevationDown(
+-                                                                                                   srcAlt));
++                                                                                                   srcAlt), entity);
+             if (movementMode == EntityMovementMode.WIGE &&
+                 (srcEl == 0 ||
+                  (srcHex.containsTerrain(Terrains.BLDG_ELEV) &&
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -33,6 +33,7 @@
+  */
+ 
+ import megamek.common.Hex;
++import megamek.common.units.Entity;
+ 
+ public abstract class RulesTerrain {
+ 
+@@ -47,6 +48,19 @@
+     public abstract int getRoadElevationCostDifference(Hex srcHex, Hex destHex, int deltaElevation);
+ 
+     /**
++     * Do we change the road elevation cost for this unit? Core pp.53, 122
++     *
++     * @param srcHex the source hexagon
++     * @param destHex the destination hexagon
++     * @param deltaElevation the change in elevation
++     * @param entity the moving unit
++     * @return the road elevation cost difference
++     */
++    public int getRoadElevationCostDifference(Hex srcHex, Hex destHex, int deltaElevation, Entity entity) {
++        return getRoadElevationCostDifference(srcHex, destHex, deltaElevation);
++    }
++
++    /**
+      * Can we change more levels than normally allowed?
+      *
+      * @param srcHex the source hexagon
+@@ -56,6 +70,19 @@
+      */
+     public abstract int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange);
+ 
++    /**
++     * Can this unit change more levels than normally allowed between these hexes? Core pp.46, 53, 142
++     *
++     * @param srcHex the source hexagon
++     * @param destHex the destination hexagon
++     * @param maxElevationChange the maximum elevation change normally allowed
++     * @param entity the moving unit
++     * @return the adjusted maximum elevation change allowed
++     */
++    public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange, Entity entity) {
++        return getMaxElevationChangeAllowed(srcHex, destHex, maxElevationChange);
++    }
++
+     /** Whether movement costs and piloting rolls use the Core terrain table, including terrain under water. */
+     public boolean usesCoreTerrainTable() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -35,6 +35,7 @@
+ import megamek.common.Hex;
+ import megamek.common.rules.RulesTerrain;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Terrains;
+ 
+ public class CoreRulesTerrain extends RulesTerrain {
+@@ -51,9 +52,18 @@
+         return 0;
+     }
+ 
++    /** {@inheritDoc} Core pp.46, 53, 142: a road raises the limit only for vehicle and infantry Assets. */
++    @Override
++    public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange, Entity entity) {
++        if (Mek.isInMekMode(entity)) {
++            return maxElevationChange;
++        }
++        return getMaxElevationChangeAllowed(srcHex, destHex, maxElevationChange);
++    }
++
+     /**
+      * {@inheritDoc}
+-     * Using roads can increase the max elevation change by 1. Core p.53
++     * Using roads can increase the max elevation change by 1 for vehicle and infantry Assets. Core p.142
+      */
+     @Override
+     public int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange) {
+@@ -63,6 +73,21 @@
+         return maxElevationChange;
+     }
+ 
++    /** Core pp.53, 122: pavement includes roads. */
++    private static boolean isPaved(Hex hex) {
++        return hex.containsTerrain(Terrains.ROAD) || hex.containsTerrain(Terrains.PAVEMENT);
++    }
++
++    /** {@inheritDoc} Core pp.53, 122: every paved hex counts for a Mek. */
++    @Override
++    public int getRoadElevationCostDifference(Hex srcHex, Hex destHex, int deltaElevation, Entity entity) {
++        if (Mek.isInMekMode(entity) && isPaved(srcHex) && isPaved(destHex)
++              && (deltaElevation > 0)) {
++            return 1;
++        }
++        return getRoadElevationCostDifference(srcHex, destHex, deltaElevation);
++    }
++
+     /** {@inheritDoc} Core pp.47–48, 122–127. */
+     @Override
+     public boolean usesCoreTerrainTable() {
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -390,6 +390,16 @@
+ 
+     // QuadVees, LAMs, and tracked 'Meks can change movement mode.
+     protected EntityMovementMode originalMovementMode = EntityMovementMode.BIPED;
++
++    /** A QuadVee or Land-Air Mek remains a Mek object when driving or flying. */
++    public static boolean isInMekMode(Entity unit) {
++        if (!(unit instanceof Mek)) {
++            return false;
++        }
++        EntityMovementMode mode = unit.getMovementMode();
++        return (mode != EntityMovementMode.TRACKED) && (mode != EntityMovementMode.WHEELED)
++              && (mode != EntityMovementMode.WIGE) && (mode != EntityMovementMode.AERODYNE);
++    }
+ 
+     /**
+      * Construct a new, blank, Mek.
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -358,6 +358,19 @@
+               Game.rulesManager.getRulesPilot().getSeatbeltRoll(mek, 0, 5, List.of(), roll).getValue());
+     }
+ 
++    @Test
++    void pavementGivesTheRoadDiscount() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        for (int row = 0; row < 2; row++) {
++            Coords pos = new Coords(0, row);
++            game.getBoard().setHex(pos, new Hex(1 - row, "pavement:1", null, pos));
++        }
++        MovePath path = new MovePath(game, placeWolverine(1));
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++        assertEquals(1, path.getMpUsed());
++    }
++
+     @Test
+     void jumpingInPlaceCostsOneMp() {
+         game.setBoard(Board.createEmptyBoard(1, 1));

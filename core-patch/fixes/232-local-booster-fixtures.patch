@@ -1,0 +1,17 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -17045,6 +17045,14 @@
+         return failedSupercharger;
+     }
+ 
++    public void setMASCFailed(boolean failed) {
++        failedMASC = failed;
++    }
++
++    public void setSuperchargerFailed(boolean failed) {
++        failedSupercharger = failed;
++    }
++
+     public int getSuperchargerTarget() {
+         // uses same TNs as MASC
+         return getMASCorSuperchargerTarget(nSuperchargerLevel);

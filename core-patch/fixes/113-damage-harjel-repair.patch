@@ -1,0 +1,166 @@
+--- a/megamek/src/megamek/common/rules/RulesArmor.java
++++ b/megamek/src/megamek/common/rules/RulesArmor.java
+@@ -253,6 +253,13 @@
+         return false;
+     }
+ 
++    /**
++     * @return whether HarJel repairs a torso as one location, splitting points evenly between its facings
++     */
++    public boolean splitsHarJelRepair() {
++        return false;
++    }
++
+     /** Whether an armored hip or shoulder can prevent a Limb Blown Off result (Core p.207). */
+     public boolean canJointSaveLimb(Entity entity, CriticalSlot joint) {
+         return joint.isArmored();
+--- a/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
+@@ -291,6 +291,15 @@
+ 
+     /**
+      * {@inheritDoc}
++     * A stripped facing starts at zero when dividing the repair (Core p.208).
++     */
++    @Override
++    public boolean splitsHarJelRepair() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc}
+      * A damaged shoulder or hip cannot save the limb a second time (Core p.207).
+      */
+     @Override
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -93,6 +93,10 @@
+                 }
+ 
+                 mek.damageThisPhase += armorDamage;
++                // CASE and CASE II deal armor damage. Uncased venting below does not trigger repair.
++                if (armorDamage > 0) {
++                    mek.setArmorDamagedThisTurn(loc, true);
++                }
+                 report = new Report(6131);
+                 report.subject = mek.getId();
+                 report.indent(3);
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2666,16 +2666,14 @@
+     }
+ 
+     /**
+-     * did the armor in this location take damage which did not destroy it at least once this turn? this is used to
+-     * decide whether to trigger Harjel II/III
++     * Tracks armor damage this turn for HarJel II/III. Under Core a hit may strip one facing.
+      */
+     public void setArmorDamagedThisTurn(int loc, boolean tookDamage) {
+         armorDamagedThisTurn[loc] = tookDamage;
+     }
+ 
+     /**
+-     * did the armor in this location take damage which did not destroy it at least once this turn? this is used to
+-     * decide whether to trigger Harjel II/III
++     * Tracks armor damage this turn for HarJel II/III. Under Core a hit may strip one facing.
+      */
+     public boolean isArmorDamagedThisTurn(int loc) {
+         return armorDamagedThisTurn[loc];
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -3807,10 +3807,7 @@
+                     entity.setArmor(entity.getArmor(hit) - damage, hit);
+                 }
+ 
+-                // set "armor damage" flag for HarJel II/III
+-                // we only care about this if there is armor remaining,
+-                // so don't worry about the case where damage exceeds
+-                // armorThreshold
++                // Record armor pips lost for HarJel II/III.
+                 if ((entity instanceof Mek) && (damage > 0)) {
+                     ((Mek) entity).setArmorDamagedThisTurn(hit.getLocation(), true);
+                 }
+@@ -3856,6 +3853,10 @@
+                 // Only the armor pips removed count toward the 20-damage PSR, for armor that absorbs two points per
+                 // pip as for any other (Core p.201; TO:AUE p.93)
+                 entity.damageThisPhase += pipsRemoved;
++                if ((entity instanceof Mek mek) && (pipsRemoved > 0)
++                      && Game.rulesManager.getRulesArmor().splitsHarJelRepair()) {
++                    mek.setArmorDamagedThisTurn(hit.getLocation(), true);
++                }
+                 damage = absorbsTwoPerPip ? (tmpDamageHold - (2 * absorbed)) : (damage - absorbed);
+                 report = new Report(6090);
+                 report.subject = entityId;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -18034,10 +18034,21 @@
+                             }
+                         }
+ 
++                        boolean splitRepair = Game.rulesManager.getRulesArmor().splitsHarJelRepair();
++                        if (splitRepair) {
++                            desiredFrontRepair = toRepair / 2;
++                        }
+                         desiredRearRepair = toRepair - desiredFrontRepair;
+ 
+-                        int availableFrontRepair = me.getOArmor(loc) - me.getArmor(loc);
+-                        int availableRearRepair = me.getOArmor(loc, true) - me.getArmor(loc, true);
++                        int front = me.getArmor(loc);
++                        int rear = me.getArmor(loc, true);
++                        if (splitRepair) {
++                            // A destroyed facing has no pips. Its negative sentinel is not a debt.
++                            front = Math.max(0, front);
++                            rear = Math.max(0, rear);
++                        }
++                        int availableFrontRepair = me.getOArmor(loc) - front;
++                        int availableRearRepair = me.getOArmor(loc, true) - rear;
+                         frontRepair = Math.min(availableFrontRepair, desiredFrontRepair);
+                         rearRepair = Math.min(availableRearRepair, desiredRearRepair);
+                         int surplus = desiredFrontRepair - frontRepair;
+@@ -18050,7 +18061,7 @@
+                         }
+ 
+                         if (frontRepair > 0) {
+-                            me.setArmor(me.getArmor(loc) + frontRepair, loc);
++                            me.setArmor(front + frontRepair, loc);
+                             r = new Report(harJelII ? 9850 : 9851);
+                             r.subject = me.getId();
+                             r.addDesc(entity);
+@@ -18059,7 +18070,7 @@
+                             addReport(r);
+                         }
+                         if (rearRepair > 0) {
+-                            me.setArmor(me.getArmor(loc, true) + rearRepair, loc, true);
++                            me.setArmor(rear + rearRepair, loc, true);
+                             r = new Report(harJelII ? 9850 : 9851);
+                             r.subject = me.getId();
+                             r.addDesc(entity);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
+@@ -1437,4 +1437,26 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void harJelSplitsRepairBetweenFacings() throws Exception {
++        RulesManager saved = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = loadMek("Crab CRB-20.mtf");
++            int loc = Mek.LOC_LEFT_TORSO;
++            mek.addEquipment(EquipmentType.get("HarJel II Self-Repair System"), loc).setModeImmediately("2F/0R");
++            mek.initializeArmor(10, loc);
++            mek.initializeRearArmor(10, loc);
++            mek.setArmor(7, loc);
++            mek.setArmor(9, loc, true);
++            mek.setArmorDamagedThisTurn(loc, true);
++            gameMan.resolveHarJelRepairs();
++            assertEquals(8, mek.getArmor(loc));
++            assertEquals(10, mek.getArmor(loc, true));
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }

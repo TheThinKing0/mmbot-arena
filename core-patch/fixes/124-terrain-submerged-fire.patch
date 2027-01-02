@@ -1,0 +1,133 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -267,9 +267,17 @@
+         // Change hit table for partial cover, accommodate for partial underwater (legs)
+         if (los.getTargetCover() != LosEffects.COVER_NONE && !semiguidedNoWater) {
+             if (underWater && (targetInWater && (targEl == 0) && (entityTarget != null && entityTarget.height() > 0))) {
+-                // weapon underwater, target in partial water
+-                toHit.setHitTable(HIT_PARTIAL_COVER);
+-                toHit.setCover(LosEffects.COVER_UPPER);
++                // A torpedo uses the normal table and rerolls dry locations (Core pp.127, 187).
++                if (!isIndirect && (attacker instanceof Mek) && targetInWaterPartialCover
++                      && !entityTarget.isProne()
++                      && Game.rulesManager.getRulesUnderwater().usesCoreUnderwaterFire()) {
++                    boolean isTorpedo = (weaponType != null) && weaponType.getAmmoType().isTorpedo();
++                    toHit.setHitTable(isTorpedo ? ToHitData.HIT_NORMAL : ToHitData.HIT_KICK);
++                    toHit.setCover(LosEffects.COVER_NONE);
++                } else {
++                    toHit.setHitTable(HIT_PARTIAL_COVER);
++                    toHit.setCover(LosEffects.COVER_UPPER);
++                }
+             } else {
+                 if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)) {
+                     toHit.setCover(los.getTargetCover());
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -71,6 +71,13 @@
+     public abstract boolean waterBlocksLOS();
+ 
+     /**
++     * @return whether underwater attacks use the Core path, location and energy range rules
++     */
++    public boolean usesCoreUnderwaterFire() {
++        return false;
++    }
++
++    /**
+      * Get the short range of the weapon in water
+      * @param weaponType
+      * @return short range
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -73,6 +73,16 @@
+     @Override
+     public boolean waterBlocksLOS() {
+         return false;
++    }
++
++    /**
++     * {@inheritDoc}
++     * Underwater fire needs a continuous path and hits submerged locations. Energy weapons
++     * shift range brackets. Core pp.62, 67, 127, 187.
++     */
++    @Override
++    public boolean usesCoreUnderwaterFire() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
+@@ -50,6 +50,7 @@
+ 
+ import megamek.client.ui.Messages;
+ import megamek.common.GameBoardTestCase;
++import megamek.common.Hex;
+ import megamek.common.LosEffects;
+ import megamek.common.Player;
+ import megamek.common.TargetRollModifier;
+@@ -69,6 +70,7 @@
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.options.GameOptions;
+ import megamek.common.options.IOption;
+ import megamek.common.options.OptionsConstants;
+@@ -1257,4 +1259,34 @@
+             assertTrue(los.canSee(), "The DropShip hex at 0104 is in clear view from 0101");
+         }
+     }
++
++    private ToHitData submergedShot(String weapon, int interveningDepth) throws LocationFullException {
++        game.setBoard(Board.createEmptyBoard(1, 3));
++        for (int row = 0; row < 3; row++) {
++            Coords pos = new Coords(0, row);
++            int depth = (row == 1) ? interveningDepth : 1;
++            game.getBoard().setHex(pos, new Hex(0, "water:" + depth, null, pos));
++        }
++        Mek attacker = createMek("Attacker", "ATK", "Pilot");
++        Mek target = createMek("Target", "TGT", "Pilot");
++        for (Mek mek : List.of(attacker, target)) {
++            mek.setOwnerId((mek == attacker) ? player1.getId() : player2.getId());
++            mek.setId((mek == attacker) ? 1 : 2);
++            mek.setPosition(new Coords(0, (mek == attacker) ? 2 : 0));
++            mek.setElevation(-1);
++            when(mek.getCrew().isActive()).thenReturn(true);
++            when(mek.getCrew().getCrewType()).thenReturn(CrewType.SINGLE);
++            game.addEntity(mek);
++        }
++        Mounted<?> laser = attacker.addEquipment(EquipmentType.get(weapon), Mek.LOC_LEFT_LEG);
++        attacker.setLocationStatus(Mek.LOC_LEFT_LEG, ILocationExposureStatus.WET);
++        return WeaponAttackAction.toHit(game, attacker.getId(), target, laser.getEquipmentNum(), false);
++    }
++
++    @Test
++    void submergedLaserHitsOnlyTheLegsOfAWadingMek() throws LocationFullException {
++        ToHitData shot = submergedShot("ISMediumLaser", 1);
++        assertEquals(ToHitData.HIT_KICK, shot.getHitTable(), shot.getDesc());
++        assertEquals(LosEffects.COVER_NONE, shot.getCover());
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -1141,6 +1141,19 @@
+         return false;
+     }
+ 
++    @Override
++    protected void initHit(Entity entityTarget) {
++        super.initHit(entityTarget);
++        if ((attackingEntity instanceof Mek) && (entityTarget instanceof Mek) && weaponType.getAmmoType().isTorpedo()
++              && !entityTarget.isProne() && ((entityTarget.getElevation() == -1)
++              || (entityTarget.isSuperHeavy() && (entityTarget.getElevation() == -2)))
++              && Game.rulesManager.getRulesUnderwater().usesCoreUnderwaterFire()) {
++            while (!entityTarget.locationIsLeg(hit.getLocation())) {
++                super.initHit(entityTarget);
++            }
++        }
++    }
++
+     /**
+      * @return the distance penalty when only an APDS engages a single missile
+      */

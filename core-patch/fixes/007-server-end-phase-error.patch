@@ -1,0 +1,63 @@
+--- a/megamek/src/megamek/client/bot/BotClient.java
++++ b/megamek/src/megamek/client/bot/BotClient.java
+@@ -884,13 +884,22 @@
+                     // the other three concealment systems, Nova CEWS and the radical heat sink. The end
+                     // phase is the right moment because the turn's heat has been resolved by then, so
+                     // each unit is being judged on the heat it actually finished the turn carrying.
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - start", getName(), phase);
+-                    heatEquipmentManager.manageOwnedUnits();
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - finished", getName(), phase);
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - start", getName(), phase);
+-                    endOfTurnProcessing();
+-                    DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - finished", getName(),
+-                          phase);
++                    try {
++                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - start", getName(), phase);
++                        heatEquipmentManager.manageOwnedUnits();
++                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - finished", getName(), phase);
++                        // A late joiner may have missed every phase that initializes the bot.
++                        initialize();
++                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - start", getName(), phase);
++                        endOfTurnProcessing();
++                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - finished", getName(),
++                              phase);
++                    } catch (Exception ex) {
++                        // The server still needs Done when end-of-turn processing fails.
++                        LOGGER.error(ex, "finishTurn");
++                        DONE_LEDGER_LOGGER.error("[DoneLedger] {}: end of turn work for {} threw: {}", getName(), phase,
++                              ex.toString());
++                    }
+                     // intentional fallthrough: all reports must click "done", otherwise the game
+                     // never moves on.
+                 case INITIATIVE_REPORT:
+--- a/megamek/unittests/megamek/client/bot/BotClientTest.java
++++ b/megamek/unittests/megamek/client/bot/BotClientTest.java
+@@ -38,7 +38,11 @@
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
++import static org.mockito.Mockito.doNothing;
++import static org.mockito.Mockito.doThrow;
+ import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.spy;
++import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+ 
+ import java.lang.reflect.Method;
+@@ -542,4 +546,16 @@
+         assertEquals(true, worker.invoke(bot, true), "the last attempt answers the turn");
+         assertTrue(bot.isRefusedTurnRestart(0, BOT_PLAYER_ID, false), "a move was sent on this turn");
+     }
++
++    @Test
++    void endTurnErrorStillSendsDone() {
++        BotClient bot = spy(new RecordingBotClient());
++        doNothing().when(bot).sendDone(true);
++        doThrow(new IllegalStateException("end of turn")).when(bot).endOfTurnProcessing();
++
++        bot.changePhase(GamePhase.END_REPORT);
++
++        verify(bot).endOfTurnProcessing();
++        verify(bot).sendDone(true);
++    }
+ }

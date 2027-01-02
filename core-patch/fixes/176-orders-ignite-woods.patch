@@ -1,0 +1,118 @@
+--- a/megamek/src/megamek/client/ui/clientGUI/MapMenu.java
++++ b/megamek/src/megamek/client/ui/clientGUI/MapMenu.java
+@@ -1485,8 +1485,7 @@
+         // Clearing hexes and igniting hexes
+         if (isFiringDisplay && !board.isSpace() && !board.isLowAltitude()) {
+             menu.add(targetMenuItem(new HexTarget(coords, board, Targetable.TYPE_HEX_CLEAR)));
+-            if (canStartFires
+-                  && (h.hasVegetation() || h.containsTerrain(Terrains.FIELDS))) {
++            if (offerIgnitionForCurrentShooter(h)) {
+                 menu.add(targetMenuItem(new HexTarget(coords, board, Targetable.TYPE_HEX_IGNITE)));
+             }
+         }
+@@ -2049,4 +2048,18 @@
+     public boolean getHasMenu() {
+         return hasMenu;
+     }
++
++    boolean offerIgnitionForCurrentShooter(Hex hex) {
++        return (currentPanel instanceof FiringDisplay firing)
++              && isIgniteTargetOffered(game, hex, firing.currentEntity());
++    }
++
++    /** Core p.123 */
++    static boolean isIgniteTargetOffered(Game game, Hex hex, Entity shooter) {
++        if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE)) {
++            return hex.hasVegetation() || hex.containsTerrain(Terrains.FIELDS);
++        }
++        return (shooter instanceof Mek) && hex.hasVegetation()
++              && Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal();
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1957,6 +1957,9 @@
+               || (target.getTargetType() != Targetable.TYPE_HEX_IGNITE)) {
+             return false;
+         }
++        if (!(attackingEntity instanceof Mek)) {
++            return false;
++        }
+         Report.addNewline(vPhaseReport);
+         gameManager.addHexIgnitionHeat(target.getPosition(), target.getBoardId(), subjectId, heat, infernoMissiles,
+               vPhaseReport);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -7995,6 +7995,7 @@
+                 }
+                 vPhaseReport.addAll(tryClearHex(t.getPosition(), t.getBoardId(), missiles * 4, attId));
+                 if ((t.getTargetType() == Targetable.TYPE_HEX_IGNITE)
++                      && (game.getEntityFromAllSources(attId) instanceof Mek)
+                       && Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal()) {
+                     // Core p.123
+                     addHexIgnitionHeat(t.getPosition(), t.getBoardId(), attId, 0, missiles, vPhaseReport);
+--- /dev/null
++++ b/megamek/unittests/megamek/client/ui/clientGUI/MapMenuIgnitionTest.java
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.client.ui.clientGUI;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Hex;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Tank;
++import org.junit.jupiter.api.Test;
++
++class MapMenuIgnitionTest {
++
++    @Test
++    void onlyAMekCanIgniteWoodsWithoutTheFireOption() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.getOptions().getOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE).setValue(false);
++            Hex woods = new Hex(0, "woods:1", null);
++            assertTrue(MapMenu.isIgniteTargetOffered(game, woods, new BipedMek()));
++            assertFalse(MapMenu.isIgniteTargetOffered(game, woods, new Tank()));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
++}

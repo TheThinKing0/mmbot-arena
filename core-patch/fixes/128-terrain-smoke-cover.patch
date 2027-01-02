@@ -1,0 +1,322 @@
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1683,7 +1683,7 @@
+             int foliageElev = Terrains.getTerrainElevation(Terrains.FOLIAGE_ELEV,
+                   hex.terrainLevel(Terrains.FOLIAGE_ELEV),
+                   false);
+-            int smokeLevel = hex.terrainLevel(Terrains.SMOKE);
++            int smokeLevel = Compute.smokeLevelForSight(hex);
+             boolean hasFoliage = (woodsLevel != Terrain.LEVEL_NONE) || (jungleLevel != Terrain.LEVEL_NONE);
+ 
+             if (hasFoliage || smokeLevel != Terrain.LEVEL_NONE) {
+@@ -1694,6 +1694,9 @@
+                       ai.attackAbsHeight, ai.targetAbsHeight,
+                       attackerAdjacent, targetAdjacent);
+             }
++
++            // 1 light, 2 heavy
++            int woodsPointsHere = 0;
+ 
+             // Check 1 level high woods and jungle
+             if (hasFoliage && foliageElev == 1) {
+@@ -1708,9 +1711,11 @@
+                 if (affectsLos) {
+                     if ((woodsLevel == 1) || (jungleLevel == 1)) {
+                         los.lightWoods++;
++                        woodsPointsHere = 1;
+                         logger.debug("    -> {} counted as LIGHT WOODS (1-level foliage)", coords);
+                     } else if ((woodsLevel == 2) || (jungleLevel == 2)) {
+                         los.heavyWoods++;
++                        woodsPointsHere = 2;
+                         logger.debug("    -> {} counted as HEAVY WOODS (1-level foliage)", coords);
+                     } else {
+                         los.ultraWoods++;
+@@ -1734,8 +1739,15 @@
+ 
+                 int smokeModifier = 0;
+                 if (affectsLos) {
++                    // Core p.124
++                    boolean smokeCap = Game.rulesManager.getRulesTarget().usesCoreSmoke();
++                    if (smokeCap && (foliageElev > 1)) {
++                        woodsPointsHere = ((woodsLevel == 1) || (jungleLevel == 1)) ? 1
++                              : (((woodsLevel == 2) || (jungleLevel == 2)) ? 2 : woodsPointsHere);
++                    }
++                    int smokeRoom = smokeCap ? Math.max(0, 2 - woodsPointsHere) : 2;
+                     // smoke and woods stack for LOS so check them both
+-                    switch (hex.terrainLevel(Terrains.SMOKE)) {
++                    switch (Compute.getSmokeLevelForCover(smokeLevel, smokeRoom)) {
+                         case SmokeCloud.SMOKE_LIGHT:
+                         case SmokeCloud.SMOKE_LI_LIGHT:
+                         case SmokeCloud.SMOKE_LI_HEAVY:
+@@ -1755,13 +1767,17 @@
+                     if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {
+                         los.bapReduceSmoke += smokeModifier;
+                     }
+-                    // Check woods/jungle
+-                    if ((woodsLevel == 1) || (jungleLevel == 1)) {
+-                        los.lightWoods++;
+-                        logger.debug("    -> {} counted as LIGHT WOODS (2-level foliage)", coords);
+-                    } else if ((woodsLevel == 2) || (jungleLevel == 2)) {
+-                        los.heavyWoods++;
+-                        logger.debug("    -> {} counted as HEAVY WOODS (2-level foliage)", coords);
++                    // Core pp.122, 124. Smoke reaches level two independently.
++                    // Low foliage was already tested at its own elevation above.
++                    if (!smokeCap || (foliageElev != 1)) {
++                        // Check woods/jungle
++                        if ((woodsLevel == 1) || (jungleLevel == 1)) {
++                            los.lightWoods++;
++                            logger.debug("    -> {} counted as LIGHT WOODS (2-level foliage)", coords);
++                        } else if ((woodsLevel == 2) || (jungleLevel == 2)) {
++                            los.heavyWoods++;
++                            logger.debug("    -> {} counted as HEAVY WOODS (2-level foliage)", coords);
++                        }
+                     }
+                 } else {
+                     if (smokeLevel != Terrain.LEVEL_NONE || hasFoliage) {
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3315,7 +3315,90 @@
+         return toHit;
+     }
+ 
++    /** The level that a target reaches in its hex, for the modifiers of woods, jungle and smoke. */
++    private static int topInTerrain(Entity target) {
++        return target.getElevation() + Game.rulesManager.getRulesTarget().getHeightInTerrain(target) + 1;
++    }
++
+     /**
++     * The smoke level of a hex for line of sight and attack modifiers, with a fire counted as light smoke where the
++     * rules say so. Core p.124
++     *
++     * @return the smoke level, {@link Terrain#LEVEL_NONE} if none
++     */
++    public static int smokeLevelForSight(Hex hex) {
++        int smoke = hex.terrainLevel(Terrains.SMOKE);
++        if (hex.containsTerrain(Terrains.FIRE) && !hex.containsTerrain(Terrains.BUILDING)
++              && Game.rulesManager.getRulesTarget().usesCoreSmoke()) {
++            if (smoke == Terrain.LEVEL_NONE) {
++                return SmokeCloud.SMOKE_LIGHT;
++            } else if (smoke == SmokeCloud.SMOKE_LIGHT) {
++                return SmokeCloud.SMOKE_HEAVY; // two light smokes (p.124)
++            }
++        }
++        return smoke;
++    }
++
++    /**
++     * The smoke part of the target terrain modifier (0, 1 or 2), after the cap it shares with woods. Core p.124
++     *
++     * @param entityTarget     the target unit, {@code null} for a hex or building target
++     * @param underwaterWeapon whether the attack is made underwater
++     */
++    private static int targetSmokeModifier(Game game, Hex hex, @Nullable Entity entityTarget,
++          boolean underwaterWeapon) {
++        boolean isAboveSmoke = (entityTarget == null)
++              || (entityTarget.relHeight() + 1 > 2)
++              || (smokeLevelForSight(hex) == Terrain.LEVEL_NONE);
++        boolean isUnderwater = (entityTarget != null)
++              && hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
++              && (entityTarget.getElevation() < hex.getLevel());
++        if (isAboveSmoke || isUnderwater || underwaterWeapon) {
++            return 0;
++        }
++        boolean hasWoods = hex.containsTerrain(Terrains.WOODS) || hex.containsTerrain(Terrains.JUNGLE);
++        boolean isAboveWoods = (topInTerrain(entityTarget) > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
++              || entityTarget.isAirborne()
++              || !hasWoods;
++        int woodsLevel = Math.max(hex.terrainLevel(Terrains.WOODS), hex.terrainLevel(Terrains.JUNGLE));
++        // Core p.124: smoke adds only what is left of 2 after the woods
++        int smokeRoom = 2;
++        if (Game.rulesManager.getRulesTarget().usesCoreSmoke()
++              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_WOODS_COVER)
++              && !isAboveWoods) {
++            smokeRoom = 2 - Math.clamp(woodsLevel, 0, 2);
++        }
++        if (smokeRoom == 0) {
++            return 0;
++        }
++        int smoke = smokeLevelForSight(hex);
++        return switch (getSmokeLevelForCover(smoke, smokeRoom)) {
++            case SmokeCloud.SMOKE_LIGHT -> 1;
++            case SmokeCloud.SMOKE_HEAVY -> 2;
++            default -> 0;
++        };
++    }
++
++    /**
++     * Smoke and woods share a limit of two points per hex (Core p.124).
++     *
++     * @param smoke the smoke type in the hex
++     * @param room  the points still available after counting foliage
++     * @return the equivalent light, heavy or absent smoke for both sight and attack modifiers
++     */
++    public static int getSmokeLevelForCover(int smoke, int room) {
++        if (room == 0) {
++            return SmokeCloud.SMOKE_NONE;
++        }
++        return switch (smoke) {
++            case SmokeCloud.SMOKE_LIGHT, SmokeCloud.SMOKE_LI_LIGHT, SmokeCloud.SMOKE_LI_HEAVY,
++                  SmokeCloud.SMOKE_CHAFF_LIGHT, SmokeCloud.SMOKE_GREEN -> SmokeCloud.SMOKE_LIGHT;
++            case SmokeCloud.SMOKE_HEAVY -> (room == 1) ? SmokeCloud.SMOKE_LIGHT : SmokeCloud.SMOKE_HEAVY;
++            default -> SmokeCloud.SMOKE_NONE;
++        };
++    }
++
++    /**
+      * Modifier to attacks due to target terrain TODO:um....should VTOLs get modifiers for smoke, etc.
+      */
+     public static ToHitData getTargetTerrainModifier(Game game, Targetable target) {
+@@ -3366,15 +3449,9 @@
+         // Standard meks should not benefit from 1 level high woods
+ 
+         boolean isAboveWoods = (entityTarget == null)
+-              || (entityTarget.relHeight() + 1 > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
++              || (topInTerrain(entityTarget) > hex.terrainLevel(Terrains.FOLIAGE_ELEV))
+               || entityTarget.isAirborne()
+               || !hasWoods;
+-        boolean isAboveSmoke = (entityTarget == null)
+-              || (entityTarget.relHeight() + 1 > 2)
+-              || !hex.containsTerrain(Terrains.SMOKE);
+-        boolean isUnderwater = (entityTarget != null)
+-              && hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
+-              && (entityTarget.getElevation() < hex.getLevel());
+         boolean isAboveStructures = (entityTarget != null) &&
+               ((entityTarget.relHeight() > hex.ceiling()) ||
+                     entityTarget.isAirborne());
+@@ -3421,26 +3498,18 @@
+                 }
+             }
+         }
+-        if (!isAboveSmoke && !isUnderwater && !underwaterWeapon) {
+-            switch (hex.terrainLevel(Terrains.SMOKE)) {
+-                case SmokeCloud.SMOKE_LIGHT:
+-                case SmokeCloud.SMOKE_LI_LIGHT:
+-                case SmokeCloud.SMOKE_LI_HEAVY:
+-                case SmokeCloud.SMOKE_CHAFF_LIGHT:
+-                case SmokeCloud.SMOKE_GREEN:
+-                    // EI reduces modifier by 1 per hex, minimum +1 per hex (IO p.69)
+-                    // Light smoke is already +1, so EI provides no benefit
+-                    toHit.addModifier(1, "target in light smoke");
+-                    break;
+-                case SmokeCloud.SMOKE_HEAVY:
+-                    // Always add full heavy smoke modifier
+-                    toHit.addModifier(2, "target in heavy smoke");
+-                    if (eiStatus > 0) {
+-                        // EI reduces modifier by 1 per hex (IO p.69)
+-                        // Track in ToHitData for combined EI modifier at the end
+-                        toHit.addEiReduction(1);
+-                    }
+-                    break;
++        int smokeModifier = targetSmokeModifier(game, hex, entityTarget, underwaterWeapon);
++        if (smokeModifier == 1) {
++            // EI reduces modifier by 1 per hex, minimum +1 per hex (IO p.69)
++            // Light smoke is already +1, so EI provides no benefit
++            toHit.addModifier(1, "target in light smoke");
++        } else if (smokeModifier == 2) {
++            // Always add full heavy smoke modifier
++            toHit.addModifier(2, "target in heavy smoke");
++            if (eiStatus > 0) {
++                // EI reduces modifier by 1 per hex (IO p.69)
++                // Track in ToHitData for combined EI modifier at the end
++                toHit.addEiReduction(1);
+             }
+         }
+         if (hex.terrainLevel(Terrains.GEYSER) == Terrains.GEYSER_LVL_ACTIVE) {
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -92,6 +92,13 @@
+      * @return true if the aimed location is hit
+      */
+     public abstract boolean checkAimedLocation();
++
++    /**
++     * @return whether fire, foliage and active probes affect smoke as described on Core p.124
++     */
++    public boolean usesCoreSmoke() {
++        return false;
++    }
+ 
+     /**
+      * @return whether an exposed aim ignores horizontal cover and rerolls covered hits
+@@ -228,6 +235,14 @@
+      */
+     public int getSecondaryTargetModifier() {return 1;}
+ 
++    /**
++     * @param target the unit in the terrain
++     * @return its height above the base for terrain modifiers
++     */
++    public int getHeightInTerrain(Entity target) {
++        return target.height();
++    }
++
+     /** Whether a rear-mounted weapon may fire from a location behind a raised shield (Core p.195). */
+     public boolean isRearWeaponFreeOfRaisedShield() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -97,6 +97,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.124 */
++    @Override
++    public boolean usesCoreSmoke() {
++        return true;
++    }
++
+     /** {@inheritDoc} Aim at an exposed location above horizontal cover (Core p.70). */
+     @Override
+     public boolean aimAvoidsHorizontalCover() {
+@@ -105,6 +111,16 @@
+ 
+     /**
+      * {@inheritDoc}
++     * A standing superheavy still benefits from two levels of foliage (Core p.240).
++     */
++    @Override
++    public int getHeightInTerrain(Entity target) {
++        return (target instanceof Mek mek) && mek.isSuperHeavy()
++              ? Math.min(1, mek.height()) : super.getHeightInTerrain(target);
++    }
++
++    /**
++     * {@inheritDoc}
+      * Secondary arcs are +1. Core p.64
+      */
+     @Override
+--- a/megamek/unittests/megamek/common/LosEffectsTest.java
++++ b/megamek/unittests/megamek/common/LosEffectsTest.java
+@@ -44,6 +44,7 @@
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.when;
+ 
++import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.board.CubeCoords;
+ import megamek.common.enums.BuildingType;
+@@ -528,6 +529,24 @@
+         }
+ 
+         @Test
++        void heavySmokeAndLightWoodsInOneHexCountAsTwoPoints() {
++            game.setBoard(Board.createEmptyBoard(1, 3));
++            Coords middle = new Coords(0, 1);
++            game.getBoard().setHex(middle, new Hex(0, "woods:1;foliage_elev:2;smoke:2", null, middle));
++            RulesManager previous = Game.rulesManager;
++            try {
++                Game.rulesManager = new CoreRulesManager();
++                LosEffects.AttackInfo attack = buildGroundAttackInfo(new Coords(0, 0), new Coords(0, 2));
++                LosEffects result = LosEffects.calculateLos(game, attack);
++                assertEquals(1, result.lightWoods);
++                assertEquals(1, result.lightSmoke);
++                assertTrue(result.hasLoS);
++            } finally {
++                Game.rulesManager = previous;
++            }
++        }
++
++        @Test
+         @DisplayName("1 light wood + 2 light smoke should block LOS (combined = 3)")
+         void shouldBlockLos_WoodsAndSmokeCombined() {
+             // This is the exact scenario from bug #8167

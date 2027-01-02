@@ -1,0 +1,86 @@
+--- a/megamek/resources/megamek/common/messages.properties
++++ b/megamek/resources/megamek/common/messages.properties
+@@ -961,6 +961,7 @@
+ HeatBreakdown.combatComputer=Combat computer
+ HeatBreakdown.flawedCooling=Flawed cooling quirk
+ HeatBreakdown.heatSinks=Heat sinks
++HeatBreakdown.snow=Snow
+ HeatBreakdown.submerged=Submerged
+ HeatBreakdown.radicalHeatSink=Radical heat sink
+ HeatBreakdown.coolantPod=Coolant pod
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2450,7 +2450,26 @@
+ 
+     @Override
+     public int getHeatCapacityWithWater() {
+-        return getHeatCapacity(true, false) + Math.min(sinksUnderwater(), 6);
++        return getHeatCapacity(true, false) + Math.min(sinksUnderwater(), 6) + getSnowDissipation();
++    }
++
++    /** @return the heat that snow takes off in the Heat Phase: 1 for each leg, or 4 for a prone Mek. Core pp.103, 125 */
++    public int getSnowDissipation() {
++        if (!Game.rulesManager.getRulesTerrain().usesCoreTerrainTable() || (game == null) || (getPosition() == null)
++              || isOffBoard() || (getElevation() != 0) || !game.hasBoardLocation(getPosition(), getBoardId())
++              || !game.getHex(getPosition(), getBoardId()).containsTerrain(Terrains.SNOW)) {
++            return 0;
++        }
++        if (isProne()) {
++            return 4;
++        }
++        int legs = 0;
++        for (int location = 0; location < locations(); location++) {
++            if (locationIsLeg(location) && !isLocationBad(location)) {
++                legs++;
++            }
++        }
++        return legs;
+     }
+ 
+     private boolean isInLostLocation(MiscMounted mounted) {
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -503,6 +503,9 @@
+                 }
+                 return Math.max(0, mp);
+             case SNOW:
++                if (isWalkingMek(e, moveMode) && coreTerrain) {
++                    return 0;
++                }
+                 if (level == 2) {
+                     if ((moveMode == EntityMovementMode.HOVER) || (moveMode == EntityMovementMode.WIGE)) {
+                         return 0;
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -497,7 +497,11 @@
+             int toSink = entity.getHeatCapacityWithWater() + radicalHSBonus;
+             // Record where the dissipation comes from for the heat-report "sinks" tooltip.
+             entity.getHeatBreakdown().addDissipation(entity.getHeatCapacity(), Messages.getString("HeatBreakdown.heatSinks"));
+-            int submergedDissipation = entity.getHeatCapacityWithWater() - entity.getHeatCapacity();
++            int snowDissipation = mek.getSnowDissipation();
++            if (snowDissipation > 0) {
++                entity.getHeatBreakdown().addDissipation(snowDissipation, Messages.getString("HeatBreakdown.snow"));
++            }
++            int submergedDissipation = entity.getHeatCapacityWithWater() - entity.getHeatCapacity() - snowDissipation;
+             if (submergedDissipation > 0) {
+                 entity.getHeatBreakdown().addDissipation(submergedDissipation, Messages.getString("HeatBreakdown.submerged"));
+             }
+--- a/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
+@@ -109,4 +109,16 @@
+             Game.rulesManager = previous;
+         }
+     }
++
++    @Test
++    void deepSnowMovementCostForABipedMek() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            Terrain terrain = new Terrain(Terrains.SNOW, 2);
++            assertEquals(0, terrain.movementCost(new BipedMek()));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

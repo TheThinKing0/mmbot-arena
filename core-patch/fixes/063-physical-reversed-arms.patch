@@ -1,0 +1,66 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -464,6 +464,11 @@
+             }
+         }
+ 
++        if ((bothArms || armMounted) && ae.getArmsFlipped()
++              && Game.rulesManager.getRulesPhysical().blocksClubWithFlippedArms()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Arms are flipped to the rear");
++        }
++
+         // check for no/minimal arms quirk
+         if (armMounted && ae.hasQuirk(OptionsConstants.QUIRK_NEG_NO_ARMS)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No/minimal arms");
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -327,6 +327,11 @@
+         return false;
+     }
+ 
++    /** Whether reversed arms cannot make a club or physical weapon attack (Core p.62). */
++    public boolean blocksClubWithFlippedArms() {
++        return false;
++    }
++
+     /**
+      * @return whether a built-in weapon leaves room to pick up a club
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -439,6 +439,12 @@
+         return true;
+     }
+ 
++    /** Core p.62 */
++    @Override
++    public boolean blocksClubWithFlippedArms() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Core p.77 keeps the attack's location table against a prone Mek one level up.
+      */
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -344,4 +344,20 @@
+         ToHitData attack = ClubAttackAction.toHit(game, attacker.getId(), defender, blade, ToHitData.HIT_NORMAL, false);
+         assertNotEquals(TargetRoll.IMPOSSIBLE, attack.getValue(), attack.getDesc());
+     }
++
++    private MiscMounted armWeapon(String name, int arm) throws Exception {
++        MiscMounted weapon = (MiscMounted) attacker.addEquipment(EquipmentType.get(name), Mek.LOC_NONE);
++        weapon.setLocation(arm);
++        return weapon;
++    }
++
++    @Test
++    void flippedArmsBarAHatchet() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        MiscMounted hatchet = armWeapon("Hatchet", Mek.LOC_RIGHT_ARM);
++        attacker.setArmsFlipped(true);
++
++        ToHitData hit = ClubAttackAction.toHit(game, 1, defender, hatchet, ToHitData.HIT_NORMAL, false);
++        assertEquals(TargetRoll.IMPOSSIBLE, hit.getValue());
++    }
+ }

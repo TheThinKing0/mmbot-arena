@@ -1,0 +1,56 @@
+--- a/megamek/src/megamek/common/actions/WeaponAttackAction.java
++++ b/megamek/src/megamek/common/actions/WeaponAttackAction.java
+@@ -66,6 +66,7 @@
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
++import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
+@@ -95,6 +96,7 @@
+     private AimingMode aimMode = AimingMode.NONE;
+     private int otherAttackInfo = UNASSIGNED;
+     private boolean nemesisConfused;
++    private transient Roll rollMade;
+     private boolean swarmingMissiles;
+     protected int launchVelocity = DEFAULT_VELOCITY;
+     /**
+@@ -675,6 +677,7 @@
+     /** Discard resolution-only state on a newly submitted order. */
+     public void clearNemesisDiversion() {
+         nemesisConfused = false;
++        rollMade = null;
+     }
+ 
+     /**
+@@ -689,6 +692,17 @@
+      */
+     public void setNemesisConfused(boolean nemesisConfused) {
+         this.nemesisConfused = nemesisConfused;
++    }
++
++    /**
++     * @return the previously made attack roll, or null if the attack has yet to be rolled
++     */
++    public @Nullable Roll getRollMade() {
++        return rollMade;
++    }
++
++    public void setRollMade(@Nullable Roll rollMade) {
++        this.rollMade = rollMade;
+     }
+ 
+     public boolean isSwarmingMissiles() {
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -2163,7 +2163,8 @@
+               && Game.rulesManager.getRulesArtillery().usesCoreArtillery() && attackingEntity instanceof Mek
+               && !attackingEntity.isOffBoard() && weaponType instanceof ArrowIV
+               && weaponAttackAction.getTargetType() == Targetable.TYPE_HEX_ARTILLERY;
+-        if (!arrivalRoll) {
++        roll = weaponAttackAction.getRollMade();
++        if (roll == null && !arrivalRoll) {
+             roll = rollToHit();
+         }
+ 

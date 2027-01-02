@@ -1,0 +1,261 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -3552,17 +3552,29 @@
+                                                                       : "MovementDisplay.moveHullDownGo"));
+     }
+ 
++    boolean unjamAlreadyDeclared(Entity unit) {
++        return Game.rulesManager.getRulesMovement().declaresUnjamBeforeMoving(unit) && (unit.isUnjammingRAC()
++              || ((cmd != null) && cmd.contains(MoveStepType.UNJAM_RAC)));
++    }
++
++    private boolean canUnjamBeforeCharge() {
++        return (gear == GEAR_CHARGE)
++              && Game.rulesManager.getRulesMovement().declaresUnjamBeforeMoving(currentEntity())
++              && (cmd != null) && (cmd.length() == 0);
++    }
++
+     private void updateRACButton() {
+         final Entity currentEntity = currentEntity();
+         if (currentEntity == null) {
+             return;
+         }
+-        isUnJammingRAC = false;
++        isUnJammingRAC = unjamAlreadyDeclared(currentEntity);
+         GameOptions opts = game.getOptions();
+-        setUnjamEnabled(currentEntity.canUnjamRAC() &&
++        setUnjamEnabled(!isUnJammingRAC && currentEntity.canUnjamRAC() &&
+                         ((gear == MovementDisplay.GEAR_LAND) ||
+                          (gear == MovementDisplay.GEAR_TURN) ||
+-                         (gear == MovementDisplay.GEAR_BACKUP)) &&
++                         (gear == MovementDisplay.GEAR_BACKUP) ||
++                         canUnjamBeforeCharge()) &&
+                         ((cmd.getMpUsed() <= currentEntity.getWalkMP()) ||
+                          (cmd.getLastStep().isOnlyPavementOrRoad() &&
+                           (cmd.getMpUsed() <= (currentEntity.getWalkMP() + 1)))) &&
+@@ -7347,10 +7359,13 @@
+             currentButtonGroup %= numButtonGroups;
+             setupButtonPanel();
+         } else if (actionCmd.equals(MoveCommand.MOVE_UNJAM.getCmd())) {
++            if (unjamAlreadyDeclared(entity)) {
++                return;
++            }
+             String title = Messages.getString("MovementDisplay.UnjamRAC.title");
+             String msg = Messages.getString("MovementDisplay.UnjamRAC.message");
+             if ((gear == MovementDisplay.GEAR_JUMP) ||
+-                (gear == MovementDisplay.GEAR_CHARGE) ||
++                ((gear == MovementDisplay.GEAR_CHARGE) && !canUnjamBeforeCharge()) ||
+                 (gear == MovementDisplay.GEAR_DFA) ||
+                 ((cmd.getMpUsed() > entity.getWalkMP()) &&
+                  !(cmd.getLastStep().isOnlyPavementOrRoad() &&
+@@ -7366,6 +7381,10 @@
+             } else if (clientgui.doYesNoDialog(title, msg)) {
+                 addStepToMovePath(MoveStepType.UNJAM_RAC);
+                 isUnJammingRAC = true;
++                if (gear == GEAR_CHARGE) {
++                    setUnjamEnabled(false);
++                    return;
++                }
+                 ready();
+                 // If ready() fires, it will call endMyTurn, which sets cen to Entity.NONE. If this doesn't happen,
+                 // it means that the ready() was cancelled (ie, not all Velocity is spent), if it is canceled, we
+@@ -7546,6 +7565,9 @@
+                 clear();
+             }
+             gear = MovementDisplay.GEAR_CHARGE;
++            if (Game.rulesManager.getRulesMovement().declaresUnjamBeforeMoving(entity)) {
++                updateRACButton();
++            }
+             computeMovementEnvelope(entity);
+         } else if (actionCmd.equals(MoveCommand.MOVE_DFA.getCmd())) {
+             if (gear != MovementDisplay.GEAR_JUMP) {
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -376,7 +376,8 @@
+                   && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
+                   && ((step.getMovementType(false) == EntityMovementType.MOVE_WALK)
+                   || (step.getMovementType(false) == EntityMovementType.MOVE_RUN))) {
+-                step.setMovementType((step.isThisStepBackwards() || !step.isRunAllowed())
++                step.setMovementType((step.isThisStepBackwards() || !step.isRunAllowed()
++                      || step.isAfterUnjamDeclaration())
+                       ? EntityMovementType.MOVE_ILLEGAL : EntityMovementType.MOVE_RUN);
+             }
+             step.useDeclaredBoosters();
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -166,6 +166,7 @@
+     private boolean isUsingSupercharger;
+     private MPBoosters declaredBoosters = null;
+     private boolean isWalkOnPath = false;
++    private boolean followsUnjam = false;
+     private int targetNumberSupercharger; // psr
+     private boolean firstStep; // check if no previous
+     private boolean isTurning; // method
+@@ -280,6 +281,7 @@
+             isCarefulPath = path.isCareful();
+             declaredBoosters = path.getDeclaredBoosters();
+             isWalkOnPath = (type == MoveStepType.DEPLOY) || path.contains(MoveStepType.DEPLOY);
++            followsUnjam = path.contains(MoveStepType.UNJAM_RAC);
+             boardId = path.getFinalBoardId();
+         }
+ 
+@@ -1869,7 +1871,7 @@
+ 
+         Coords curPos = getPosition();
+         Coords lastPos = prev.getPosition();
+-        boolean isUnjammingRAC = entity.isUnjammingRAC();
++        boolean isUnjammingRAC = entity.isUnjammingRAC() || isAfterUnjamDeclaration();
+         prevStepOnPavement = prev.isPavementStep();
+         isTurning = prev.isTurning();
+         isUnloaded = prev.isUnloaded();
+@@ -2351,6 +2353,12 @@
+         }
+         if (type == MoveStepType.UNJAM_RAC) {
+             movementType = EntityMovementType.MOVE_NONE;
++            if (Game.rulesManager.getRulesMovement().declaresUnjamBeforeMoving(entity)
++                  && (isJumping() || (prev.getMovementType(false) == EntityMovementType.MOVE_RUN)
++                  || (prev.getMovementType(false) == EntityMovementType.MOVE_SPRINT))) {
++                movementType = EntityMovementType.MOVE_ILLEGAL;
++                return;
++            }
+         }
+         // infantry are allowed to clear mines
+         if ((type == MoveStepType.CLEAR_MINEFIELD) && (entity instanceof Infantry)) {
+@@ -3471,6 +3479,10 @@
+         if (isUsingSupercharger) {
+             setTargetNumberSupercharger(entity.getSuperchargerTarget());
+         }
++    }
++
++    boolean isAfterUnjamDeclaration() {
++        return followsUnjam && Game.rulesManager.getRulesMovement().declaresUnjamBeforeMoving(entity);
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -348,4 +348,12 @@
+         return false;
+     }
+ 
++    /**
++     * @param unit the moving unit
++     * @return whether an unjamming attempt is declared before movement and survives a fall
++     */
++    public boolean declaresUnjamBeforeMoving(Entity unit) {
++        return false;
++    }
++
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -458,4 +458,13 @@
+         return true;
+     }
+ 
++    /**
++     * {@inheritDoc}
++     * A Mek may stand still or spend Walking MP while clearing a rotary autocannon (Core p.183).
++     */
++    @Override
++    public boolean declaresUnjamBeforeMoving(Entity unit) {
++        return unit instanceof Mek;
++    }
++
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2528,10 +2528,31 @@
+         return true;
+     }
+ 
++    /** Core p.183. Records the declaration before the first step, whatever happens during the move. */
++    private boolean declareUnjam() {
++        if (!Game.rulesManager.getRulesMovement().declaresUnjamBeforeMoving(entity)) {
++            return false;
++        }
++        for (MoveStep step : md.getStepVector()) {
++            if (step.getMovementType(false) == EntityMovementType.MOVE_ILLEGAL) {
++                return false;
++            }
++            if (step.getType() == MoveStepType.UNJAM_RAC) {
++                if (!entity.isUnjammingRAC()) {
++                    entity.setUnjammingRAC(true);
++                    getGame().addAction(new UnjamAction(entity.getId()));
++                }
++                return true;
++            }
++        }
++        return false;
++    }
++
+     /**
+      * Iterate through the steps of the movement path and handle each step.
+      */
+     private void processSteps() {
++        final boolean unjamDeclared = declareUnjam();
+         MoveStep previousStep = null;
+         for (final ListIterator<MoveStep> i = md.getSteps(); i.hasNext(); ) {
+             if (i.hasPrevious()) {
+@@ -3342,6 +3363,10 @@
+                 }
+             } else if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+                 entity.setHullDown(false);
++            }
++
++            if (unjamDeclared && (step.getType() == MoveStepType.UNJAM_RAC)) {
++                continue;
+             }
+ 
+             if (step.getType() == MoveStepType.UNJAM_RAC) {
+--- a/megamek/unittests/megamek/common/MovePathTest.java
++++ b/megamek/unittests/megamek/common/MovePathTest.java
+@@ -46,6 +46,8 @@
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+@@ -56,6 +58,7 @@
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
+ import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -150,4 +153,31 @@
+         path.getStepVector().add(step);
+         assertFalse(path.isAllUnderwater(game));
+     }
++
++    @Test
++    void unjammingPreventsRunning() throws Exception {
++        RulesManager saved = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setBoard(Board.createEmptyBoard(1, 2));
++            Player owner = new Player(0, "Player");
++            game.addPlayer(0, owner);
++            Entity mek = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++            mek.setOwner(owner);
++            game.addEntity(mek);
++            mek.setPosition(new Coords(0, 1));
++            mek.setFacing(0);
++            WeaponMounted gun = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISRotaryAC2"), Mek.LOC_LEFT_ARM);
++            gun.setJammedImmediately(true);
++            MovePath path = new MovePath(game, mek);
++            path.setDeclaredRun(true);
++            path.addStep(MoveStepType.UNJAM_RAC);
++            path.addStep(MoveStepType.FORWARDS);
++            assertFalse(path.isMoveLegal());
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }

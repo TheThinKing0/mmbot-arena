@@ -93,7 +93,7 @@
 | Core optional rules | Hidden Units, when any unit starts hidden. Queen and Council take over at initiative once they see all those units revealed on the map |
 | Simultaneous deployment | That phase |
 | Mixed forces | Conventional infantry, ejected crews, support vehicles, ProtoMeks and other units the bots do not know. She flies fighters. On ground maps Queen and Council can fire a fighter’s guns directly |
-| 47 of MegaMek's 4,305 Meks | Every turn of a Land-Air Mek, a QuadVee, a Mek with cluster Arrow IV, or the Temax Cat. She plays Meks with full-size artillery pieces except when Queen or Council fire them directly. Queen and Council play the rest and fight these Meks |
+| 47 of MegaMek's 4,306 Meks | Every turn of a Land-Air Mek, a QuadVee, a Mek with cluster Arrow IV, or the Temax Cat. She plays Meks with full-size artillery pieces except when Queen or Council fire them directly. Queen and Council play the rest and fight these Meks |
 | Ammunition | Every turn of a Mek with cluster Arrow IV, improved inferno or magnetic pulse ATM rounds, or with caseless mixed with other rounds for the same gun |
 | Artillery | Separate targeting turns |
 | Mines | Minefield deployment when the player has any kind other than conventional mines |

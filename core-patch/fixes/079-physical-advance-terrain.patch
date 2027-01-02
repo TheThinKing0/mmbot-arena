@@ -1,0 +1,101 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9833,6 +9833,38 @@
+     }
+ 
+     /**
++     * The rolls of an attacker whose own movement takes it into rubble, or into sand with a level change. None along a
++     * road. Core pp.46, 50, 53, 122
++     */
++    private void rollForGroundEntered(Entity attacker, Hex from, Hex into, boolean isLevelChanged,
++          Vector<Report> report) {
++        if (!attacker.isMakingDfa() && (attacker.moved != EntityMovementType.MOVE_JUMP)
++              && from.hasPavement() && into.hasPavement()) {
++            return;
++        }
++        List<String> causes = new ArrayList<>();
++        if (into.containsTerrain(Terrains.RUBBLE)) {
++            causes.add("entering Rubble");
++        }
++        if (into.containsTerrain(Terrains.SAND) && isLevelChanged) {
++            causes.add("entering sand with a level change");
++        }
++        for (String cause : causes) {
++            PilotingRollData roll = attacker.getBasePilotingRoll(attacker.moved);
++            attacker.addPilotingModifierForTerrain(roll);
++            roll.append(new PilotingRollData(attacker.getId(), 0, cause));
++            // A roll of the landing, not one held for the attack
++            DisplacementAttackAction attack = attacker.getDisplacementAttack();
++            attacker.setDisplacementAttack(null);
++            try {
++                doSkillCheckInPlace(attacker, roll, report);
++            } finally {
++                attacker.setDisplacementAttack(attack);
++            }
++        }
++    }
++
++    /**
+      * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
+      * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
+      *
+@@ -10226,6 +10258,13 @@
+                     doSkillCheckInPlace(entity, waterRoll, displacementReport);
+                 }
+             }
++        }
++        if ((entity == attackerOnItsOwnMove) && (entity instanceof Mek)
++              && entity.isOnGroundOf(destHex, entity.getElevation())
++              && Game.rulesManager.getRulesMovement().checksAttackTerrain()) {
++            boolean isLevelChanged = !entity.isMakingDfa()
++                  && ((srcHex.getLevel() + oldElev) != (destHex.getLevel() + entity.getElevation()));
++            rollForGroundEntered(entity, srcHex, destHex, isLevelChanged, displacementReport);
+         }
+ 
+         // Update the entity's position on the client.
+@@ -17718,6 +17757,7 @@
+             Board board = game.getBoard(attacker);
+             Coords landing = dfaAttack.getTargetPos();
+             Hex landingHex = board.getHex(landing);
++            boolean wasRubble = landingHex.containsTerrain(Terrains.RUBBLE);
+             int waterDepth = landingHex.containsTerrain(Terrains.ICE) ? 0 : landingHex.terrainLevel(Terrains.WATER);
+             attacker.setElevation((waterDepth > 0) ? -waterDepth
+                   : attacker.calcElevation(board.getHex(attacker.getPosition()), landingHex, 0, false));
+@@ -17745,6 +17785,9 @@
+                 if (doSkillCheckInPlace(attacker, waterRoll)) {
+                     attacker.setElevation(landedElevation);
+                 }
++            }
++            if (wasRubble && !attacker.isProne() && attacker.isOnGroundOf(landingHex, attacker.getElevation())) {
++                rollForGroundEntered(attacker, landingHex, landingHex, false, mainPhaseReport);
+             }
+             if (deferredFall && !attacker.isProne()) {
+                 // the deferred fall, from where it stands (0 levels, p.114)
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1818,4 +1818,25 @@
+             h.close();
+         }
+     }
++
++    @Test
++    void chargerChecksRubbleInTheHexItEnters() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            h.attacker.setPosition(new Coords(0, 2));
++            h.target.setPosition(new Coords(0, 1));
++            h.target.setDone(true);
++            Coords destination = h.target.getPosition();
++            h.game.getBoard().setHex(destination, new Hex(0, "rubble:1", null, destination));
++            h.attacker.moved = EntityMovementType.MOVE_WALK;
++            h.attacker.delta_distance = 3;
++            h.manager.resolveChargeDamage(h.attacker, h.target, new ToHitData(4, "charge"), 0);
++
++            assertEquals(destination, h.attacker.getPosition());
++            assertTrue(h.manager.getMainPhaseReport().stream().anyMatch(report -> (report.subject == 1)
++                  && (report.messageId == 2180) && report.text().contains("Rubble")));
++        } finally {
++            h.close();
++        }
++    }
+ }

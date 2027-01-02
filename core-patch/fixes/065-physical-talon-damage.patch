@@ -1,0 +1,62 @@
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -93,7 +93,7 @@
+         int toReturn = (int) Math.ceil((entity.getWeight() / 10.0) * 3.0);
+ 
+         if (DfaAttackAction.hasTalons(entity)) {
+-            toReturn = (int) (toReturn * 1.5);
++            toReturn = Game.rulesManager.getRulesPhysical().getTalonDfaDamage(toReturn);
+         }
+ 
+         if (targetInfantry) {
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -338,6 +338,14 @@
+     }
+ 
+     /**
++     * @param damage death from above damage before applying talons
++     * @return the damage with talons
++     */
++    public int getTalonDfaDamage(int damage) {
++        return (int) (damage * 1.5);
++    }
++
++    /**
+      * @return whether a built-in weapon leaves room to pick up a club
+      */
+     public boolean isClubAllowedBesidePhysicalWeapon() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -460,6 +460,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Round up after applying the talon bonus (Core p.80).
++     */
++    @Override
++    public int getTalonDfaDamage(int damage) {
++        return (int) Math.ceil(damage * 1.5);
++    }
++
++    /**
+      * {@inheritDoc} Core p.79 counts only a carried club.
+      */
+     @Override
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -369,4 +369,14 @@
+         ToHitData hit = ClubAttackAction.toHit(game, 1, defender, lance, ToHitData.HIT_PUNCH, false);
+         assertEquals(TargetRoll.IMPOSSIBLE, hit.getValue());
+     }
++
++    @Test
++    void talonsRoundDeathFromAboveDamageUp() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        attacker.setWeight(50);
++        attacker.addEquipment(EquipmentType.get("Talons"), Mek.LOC_LEFT_LEG);
++        attacker.addEquipment(EquipmentType.get("Talons"), Mek.LOC_RIGHT_LEG);
++
++        assertEquals(23, DfaAttackAction.getDamageFor(attacker, false));
++    }
+ }

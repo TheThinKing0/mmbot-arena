@@ -1,0 +1,278 @@
+--- a/megamek/src/megamek/common/equipment/MiscMounted.java
++++ b/megamek/src/megamek/common/equipment/MiscMounted.java
+@@ -53,6 +53,7 @@
+ 
+     private int baseDamageAbsorptionRate = 0;
+     private int baseDamageCapacity = 0;
++    private int floatingShieldCriticals;
+     private int damageTaken = 0;
+     private int mineType = MINE_NONE;
+     private int vibraSetting = 20;
+@@ -107,12 +108,18 @@
+     @Override
+     public void clearGameState() {
+         super.clearGameState();
++        floatingShieldCriticals = 0;
+         // Without this, a bridge laid or about to be laid in the last game still counts as placed, at a hex of that
+         // game's map. Damage to the bridge and its deploy mechanism is kept.
+         if (bridgeLayerState != null) {
+             bridgeLayerState.clearPendingDeploy();
+             bridgeLayerState.setDeployed(false);
+         }
++    }
++
++    /** Core p.196: damage the shield itself without damaging any equipment slot. */
++    public void addFloatingShieldCriticals(int hits) {
++        floatingShieldCriticals += hits;
+     }
+ 
+     public int getBaseDamageAbsorptionRate() {
+@@ -142,7 +149,7 @@
+             return 0;
+         }
+ 
+-        int base = baseDamageAbsorptionRate;
++        int base = baseDamageAbsorptionRate - floatingShieldCriticals;
+ 
+         for (int slot = 0; slot < entity.getNumberOfCriticalSlots(location); slot++) {
+             CriticalSlot cs = entity.getCritical(location, slot);
+@@ -184,7 +191,7 @@
+             return 0;
+         }
+ 
+-        int base = baseDamageCapacity;
++        int base = baseDamageCapacity - 5 * floatingShieldCriticals;
+ 
+         for (int slot = 0; slot < entity.getNumberOfCriticalSlots(location); slot++) {
+             CriticalSlot cs = entity.getCritical(location, slot);
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -3208,21 +3208,40 @@
+     }
+ 
+     /**
++     * The second roll selects only a location (Core p.95). Keep the normal chassis-specific location
++     * tables and cover rerolls, but suppress another floating critical during this roll.
++     */
++    private static final ThreadLocal<Boolean> CORE_FLOATING_LOCATION = new ThreadLocal<>();
++
++    private HitData rollFloatingLocation(int table, int side) {
++        if (!Game.rulesManager.getRulesCharts().floatingRollLocatesOnly()) {
++            return rollHitLocation(table, side);
++        }
++        CORE_FLOATING_LOCATION.set(true);
++        try {
++            return rollHitLocation(table, side);
++        } finally {
++            CORE_FLOATING_LOCATION.remove();
++        }
++    }
++
++    /**
+      * Called when a thru-armor-crit is rolled. Checks the game options and either returns no critical hit, rolls a
+      * floating crit, or returns a TAC in the specified location.
+      */
+     protected HitData tac(int table, int side, int location, int cover,
+           boolean rear) {
+-        if (gameOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_NO_TAC)) {
++        if (Boolean.TRUE.equals(CORE_FLOATING_LOCATION.get())
++              || gameOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_NO_TAC)) {
+             return new HitData(location, rear);
+         } else if (gameOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_FLOATING_CRITS)) {
+-            HitData hd = rollHitLocation(table, side);
++            HitData hd = rollFloatingLocation(table, side);
+             // check for cover and keep rolling until you get something without
+             // cover
+             int i = 0;
+             while (removePartialCoverHits(hd.getLocation(), cover, side)
+                   && (i < 500)) {
+-                hd = rollHitLocation(table, side);
++                hd = rollFloatingLocation(table, side);
+                 i++;
+             }
+             return new HitData(hd.getLocation(), hd.isRear(), HitData.EFFECT_TAC);
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -805,6 +805,9 @@
+         boolean sharedCompositePip = false;
+         // Core p.196: armor-piercing effects stop at a shield
+         boolean shieldTookPart = false;
++        boolean floatingCritical = hit.isThroughArmorCritical()
++              && game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_FLOATING_CRITS)
++              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm();
+ 
+         // Allocate the damage
+         while (damage > 0) {
+@@ -892,6 +895,11 @@
+                   !damageIS &&
+                   mek.hasShield() &&
+                   ((hit.getEffect() & HitData.EFFECT_NO_CRITICAL_SLOTS) != HitData.EFFECT_NO_CRITICAL_SLOTS)) {
++                int shieldArm = floatingCritical ? mek.getGuardingShieldArm(hit.getLocation(), hit.isRear())
++                      : Entity.LOC_NONE;
++                MiscMounted floatingShield = (shieldArm == Entity.LOC_NONE) ? null : mek.getMisc().stream()
++                      .filter(mount -> (mount.getLocation() == shieldArm) && mount.getType().hasFlag(MiscType.F_SHIELD))
++                      .findFirst().orElse(null);
+                 int damageNew = mek.shieldAbsorptionDamage(damage, hit.getLocation(), hit.isRear());
+                 // if a shield absorbed the damage, then let's tell the world about it.
+                 if (damageNew != damage) {
+@@ -909,6 +917,13 @@
+                     report.add(absorb);
+                     reportVec.addElement(report);
+ 
++                    if (floatingShield != null) {
++                        // Core p.196: the floating critical checks the shield, not the armor or structure behind it.
++                        reportVec.addAll(manager.criticalFloatingShield(mek, floatingShield,
++                              hit.glancingMod() + mods.critBonus));
++                        mods.crits -= mods.locationCrits;
++                        mods.locationCrits = 0;
++                    }
+                     if (damage <= 0) {
+                         mods.clearCriticalChecks();
+                         mods.specCrits = 0;
+@@ -1274,7 +1289,16 @@
+             reportVec.addAll(manager.breachCheck(mek, hit.getLocation(), null, underWater));
+ 
+             // Deal special effect damage and crits
+-            if (!carryTac) {
++            if (floatingCritical && (damage > 0) && (mods.locationCrits > 0) && !carryTac) {
++                // Core p.95: check explosives here, then carry only the floating critical inward.
++                int floating = mods.locationCrits;
++                mods.crits -= floating;
++                mods.locationCrits = 0;
++                dealSpecialCritEffects(mek, reportVec, hit, mods, damageType);
++                mods.locationCrits = floating;
++                mods.crits += floating;
++                carryTac = true;
++            } else if (!carryTac) {
+                 dealSpecialCritEffects(mek, reportVec, hit, mods, damageType);
+             }
+ 
+@@ -1347,6 +1371,7 @@
+             // terminates anyway.)
+             if (damage > 0) {
+                 hit = nextHit;
++                floatingCritical = floatingCritical && carryTac && (mods.locationCrits > 0);
+                 updateArmorTypeMap(mods, mek, hit);
+                 if (carryTac && (mods.locationCrits > 0)) {
+                     // the critical meets the armor of the location it is carried to
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23676,6 +23676,15 @@
+      */
+     public Vector<Report> criticalEntity(final Entity en, int loc, boolean isRear, int critMod, boolean rollNumber,
+           boolean isCapital, int damage, DamageType damageType) {
++        return criticalEntity(en, loc, isRear, critMod, rollNumber, isCapital, damage, damageType, null);
++    }
++
++    Vector<Report> criticalFloatingShield(Mek mek, MiscMounted shield, int critMod) {
++        return criticalEntity(mek, shield.getLocation(), false, critMod, true, false, 0, DamageType.NONE, shield);
++    }
++
++    private Vector<Report> criticalEntity(final Entity en, int loc, boolean isRear, int critMod, boolean rollNumber,
++          boolean isCapital, int damage, DamageType damageType, @Nullable MiscMounted floatingShield) {
+ 
+         if (en.hasQuirk("poor_work")) {
+             critMod += 1;
+@@ -23719,7 +23728,7 @@
+                 critMod += 2;
+             }
+             // reinforced structure gets a -1 mod
+-            if ((en instanceof Mek) && ((Mek) en).hasReinforcedStructure(loc)) {
++            if ((floatingShield == null) && (en instanceof Mek mek) && mek.hasReinforcedStructure(loc)) {
+                 critMod -= 1;
+             }
+             if (critMod != 0) {
+@@ -23751,7 +23760,7 @@
+                 r = new Report(6320);
+                 r.subject = en.getId();
+                 vDesc.addElement(r);
+-            } else if (advancedCrit && roll <= 14) {
++            } else if ((floatingShield != null) || (advancedCrit && roll <= 14)) {
+                 hits = 3;
+                 r = new Report(6325);
+                 r.subject = en.getId();
+@@ -23864,6 +23873,12 @@
+             }
+         } else {
+             hits = 1;
++        }
++
++        if (floatingShield != null) {
++            // The critical reduces the shield's DA and DC without selecting a slot (Core p.196).
++            floatingShield.addFloatingShieldCriticals(hits);
++            return vDesc;
+         }
+ 
+         // Check if there is the potential for a reactive armor crit
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1802,6 +1802,19 @@
+     }
+ 
+     @Test
++    void secondTwoLocatesFloatingCriticalInCenterTorso() {
++        game.getOptions().getOption(OptionsConstants.ADVANCED_COMBAT_FLOATING_CRITS).setValue(true);
++        Mek mek = new BipedMek();
++        mek.setGame(game);
++        try (MockedStatic<Compute> dice = mockStatic(Compute.class)) {
++            dice.when(() -> Compute.d6(2)).thenReturn(2, 2, 12);
++            HitData hit = mek.rollHitLocation(ToHitData.HIT_NORMAL, ToHitData.SIDE_FRONT);
++            assertEquals(Mek.LOC_CENTER_TORSO, hit.getLocation());
++            assertTrue(hit.isThroughArmorCritical());
++        }
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {
+--- a/megamek/src/megamek/common/rules/RulesCharts.java
++++ b/megamek/src/megamek/common/rules/RulesCharts.java
+@@ -111,6 +111,11 @@
+ 
+         return "";
+     }
++
++    /**
++     * @return whether a second roll of 2 locates a floating critical without rolling again
++     */
++    public abstract boolean floatingRollLocatesOnly();
+ 
+     /**
+      * Mek Punch hit chart.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesCharts.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesCharts.java
+@@ -54,6 +54,15 @@
+ 
+      /**
+      * {@inheritDoc}
++     * The second roll selects only a location (Core p.95).
++     */
++    @Override
++    public boolean floatingRollLocatesOnly() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc}
+      * Core p.81
+      */
+      @Override
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesCharts.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesCharts.java
+@@ -53,6 +53,15 @@
+     }
+     
+     /**
++     * {@inheritDoc}
++     * Keep the normal hit table for each roll under the floating critical option.
++     */
++    @Override
++    public boolean floatingRollLocatesOnly() {
++        return false;
++    }
++
++    /**
+      * Mek Punch hit chart.
+      * Punch hit location chart.
+      *

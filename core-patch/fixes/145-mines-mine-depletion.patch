@@ -1,0 +1,187 @@
+--- a/megamek/src/megamek/common/equipment/Minefield.java
++++ b/megamek/src/megamek/common/equipment/Minefield.java
+@@ -95,6 +95,8 @@
+     private boolean sea = false;
+     private int depth = 0;
+     private boolean detonated = false;
++    // Core p.156. Remaining groups and attack number are independent.
++    private int coreTarget;
+     private boolean weaponDelivered = true;
+ 
+     private Minefield() {
+@@ -159,6 +161,7 @@
+         mf.playerId = playerId;
+         mf.coords = coords;
+         mf.density = density;
++        mf.coreTarget = coreTarget;
+         mf.oneUse = oneUse;
+         mf.type = type;
+         mf.sea = sea;
+@@ -192,6 +195,23 @@
+ 
+     public Coords getCoords() {
+         return coords;
++    }
++
++    public int coreTrigger() {
++        return coreTarget == 0 ? getTrigger() : coreTarget;
++    }
++
++    public void spendCoreGroup() {
++        coreTarget = coreTrigger();
++        setDensity(Math.max(0, density - 5));
++        setDetonated(false);
++    }
++
++    public void reinforceCore(int incoming, int room) {
++        if (room > 0) {
++            coreTarget = Math.max(7, coreTrigger() - incoming / 10);
++            setDensity(density + Math.min(room, incoming));
++        }
+     }
+ 
+     public int getDensity() {
+--- a/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
++++ b/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
+@@ -33,12 +33,14 @@
+ package megamek.server.totalWarfare;
+ 
+ import java.util.Enumeration;
++import java.util.List;
+ 
+ import megamek.common.Report;
+ import megamek.common.board.Coords;
+ import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.game.Game;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.Entity;
+ 
+ /**
+@@ -108,6 +110,11 @@
+         }
+     }
+ 
++    static List<Minefield> friendlyFields(List<Minefield> fields, int playerId) {
++        return fields.stream().filter(f -> f.getPlayerId() == playerId
++              && f.getType() == Minefield.TYPE_CONVENTIONAL).toList();
++    }
++
+     /**
+      * Adds a Thunder minefield to the hex.
+      *
+@@ -118,6 +125,24 @@
+      */
+     public void deliverThunderMinefield(Coords coords, int playerId, int damage, int entityId) {
+         Game game = getGame();
++        if (CoreMines.applies(game.getEntity(entityId))) {
++            List<Minefield> own = friendlyFields(game.getMinefields(coords), playerId);
++            int room = 30 - own.stream().mapToInt(Minefield::getDensity).sum();
++            if (room <= 0) {
++                return;
++            }
++            Minefield field;
++            if (own.isEmpty()) {
++                field = Minefield.createMinefield(coords, playerId, Minefield.TYPE_CONVENTIONAL, Math.min(30, damage));
++            } else {
++                field = own.get(0);
++                gameManager.removeMinefield(field);
++                field.reinforceCore(damage, room);
++            }
++            game.addMinefield(field);
++            gameManager.checkForRevealMinefield(field, game.getEntity(entityId));
++            return;
++        }
+         Minefield minefield = null;
+         Enumeration<Minefield> minefields = game.getMinefields(coords).elements();
+         // Check if there already are Thunder minefields in the hex.
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -116,6 +116,7 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesPSR;
+ import megamek.common.rules.RulesUnderwater;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.turns.CounterGrappleTurn;
+ import megamek.common.turns.PrephaseTurn;
+@@ -8373,7 +8374,12 @@
+             }
+ 
+             // set the target number
+-            if (target == -1) {
++            boolean coreField = CoreMines.applies(entity)
++                  && mf.getType() == Minefield.TYPE_CONVENTIONAL;
++            if (coreField) {
++                target = mf.coreTrigger();
++                revealMinefield(mf);
++            } else if (target == -1) {
+                 target = mf.getTrigger();
+ 
+                 if (entity instanceof Infantry) {
+@@ -8470,8 +8476,17 @@
+             }
+ 
+             // check the direct reduction
+-            mf.checkReduction(0, true);
+-            revealMinefield(mf);
++            if (coreField) {
++                mf.spendCoreGroup();
++                if (mf.getDensity() == 0) {
++                    fieldsToRemove.add(mf);
++                } else {
++                    sendChangedMines(c);
++                }
++            } else {
++                mf.checkReduction(0, true);
++                revealMinefield(mf);
++            }
+         }
+ 
+         for (Minefield mf : fieldsToRemove) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -84,6 +84,7 @@
+ import megamek.common.equipment.EquipmentTypeLookup;
+ import megamek.common.equipment.IArmorState;
+ import megamek.common.equipment.INarcPod;
++import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
+@@ -101,6 +102,7 @@
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesPSR;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.*;
+ import megamek.common.weapons.DamageType;
+ import megamek.common.weapons.handlers.DamageFalloff;
+@@ -279,6 +281,27 @@
+         game.addControlRoll(new PilotingRollData(mek.getId(), 0, "highest damage threshold exceeded"));
+         gameManager.addControlWithAdvAtmospheric(mek, rolls, reasons, new PilotingRollData(mek.getId(), 5, BASE_ROLL));
+         assertEquals(1, rolls.size());
++    }
++
++    @Test
++    void thunderDoesNotReinforceEnemyMines() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        game.addPlayer(1, new Player(1, "Other side"));
++        Coords at = new Coords(0, 0);
++        Minefield enemy = Minefield.createMinefield(
++                  at, 1, Minefield.TYPE_CONVENTIONAL, 10);
++        game.addMinefield(enemy);
++        Mek shooter = new BipedMek();
++        shooter.setOwner(game.getPlayer(0));
++        shooter.setPosition(new Coords(0, 1));
++        game.addEntity(shooter);
++        try (MockedStatic<CoreMines> mines = mockStatic(
++              CoreMines.class, CALLS_REAL_METHODS)) {
++            mines.when(CoreMines::enabled).thenReturn(true);
++            gameManager.deliverThunderMinefield(at, 0, 10, shooter.getId());
++        }
++        assertEquals(10, enemy.getDensity());
++        assertEquals(2, game.getMinefields(at).size());
+     }
+ 
+     @Test

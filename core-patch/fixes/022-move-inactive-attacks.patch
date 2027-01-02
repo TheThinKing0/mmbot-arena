@@ -1,0 +1,53 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesGame.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesGame.java
+@@ -40,6 +40,7 @@
+ import megamek.common.enums.GamePhase;
+ import megamek.common.rules.RulesGame;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.logging.MMLogger;
+ 
+ public class CoreRulesGame extends RulesGame {
+@@ -65,6 +66,11 @@
+     public boolean eligibleForPhase(Entity entity,
+           @Nullable GamePhase phase) {
+         if (phase != null) {
++            // Core pp.41, 49: a conscious Mek without movement points may still declare attacks
++            if ((entity instanceof Mek) && (phase.isFiring() || phase.isPhysical() || phase.isOffboard())
++                  && (entity.isShutDown() || ((entity.getCrew() != null) && entity.getCrew().isUnconscious()))) {
++                return false;
++            }
+             if (entity.isImmobile() && phase.isMovement()) {
+                 return false;
+             }
+--- a/megamek/unittests/megamek/common/rules/RulesGameTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesGameTest.java
+@@ -19,6 +19,7 @@
+ package megamek.common.rules;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import megamek.common.Player;
+@@ -28,6 +29,7 @@
+ import megamek.common.rules.core.CoreRulesGame;
+ import megamek.common.rules.totalwarfare.TWRulesGame;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import org.junit.jupiter.api.Test;
+ import org.mockito.Mockito;
+ 
+@@ -65,4 +67,12 @@
+         assertEquals(1, core.getDeploymentWidth(player, Board.START_EDGE, 8));
+         assertEquals(1, total.getDeploymentWidth(player, Board.START_EDGE, 8));
+     }
++
++    @Test
++    void shutdownPreventsTagDeclaration() {
++        Mek mek = Mockito.mock(Mek.class);
++        Mockito.when(mek.isShutDown()).thenReturn(true);
++
++        assertFalse(new CoreRulesGame().eligibleForPhase(mek, GamePhase.OFFBOARD));
++    }
+ }

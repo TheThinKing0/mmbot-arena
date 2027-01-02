@@ -1,0 +1,91 @@
+--- a/megamek/src/megamek/common/Player.java
++++ b/megamek/src/megamek/common/Player.java
+@@ -129,6 +129,21 @@
+ 
+     // victory points this player's side starts the game with, from a scenario's faction definition
+     private int startingVictoryPoints = 0;
++
++    // Public side total from the last initiative, never the server's objective or scan history.
++    private Integer publicSideVP;
++
++    public int getPublicSideVP() {
++        return publicSideVP == null ? 0 : publicSideVP;
++    }
++
++    public boolean hasPublicSideVP() {
++        return publicSideVP != null;
++    }
++
++    public void setPublicSideVP(int points) {
++        publicSideVP = points;
++    }
+     private int streakCompensationBonus = 0;
+ 
+     private Camouflage camouflage = new Camouflage(Camouflage.COLOUR_CAMOUFLAGE, PlayerColour.BLUE.name());
+@@ -1166,6 +1181,7 @@
+ 
+         copy.constantInitBonus = constantInitBonus;
+         copy.startingVictoryPoints = startingVictoryPoints;
++        copy.publicSideVP = publicSideVP;
+         copy.streakCompensationBonus = streakCompensationBonus;
+ 
+         copy.camouflage = camouflage;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -164,6 +164,7 @@
+ import megamek.server.UnitOwnershipRules.OwnershipVerdict;
+ import megamek.server.commands.*;
+ import megamek.server.props.OrbitalBombardment;
++import megamek.server.victory.VictoryPointTracker;
+ import megamek.server.victory.VictoryResult;
+ 
+ /**
+@@ -580,6 +581,28 @@
+         for (Player player : this.game.getPlayersList()) {
+             player.setGame(this.game);
+             player.setGhost(true);
++            // Older saves lack the public initiative snapshot. Never expose current-round awards.
++            if (!player.hasPublicSideVP() && this.game.getOptions() != null
++                  && OptionsConstants.RULES_CORE.equals(this.game.getOptions().stringOption(OptionsConstants.RULES_SYSTEM))
++                  && this.game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_OBJECTIVES)) {
++                VictoryPointTracker tracker = VictoryPointTracker.findTracker(this.game.getVictoryContext());
++                if (tracker != null) {
++                    int points = 0;
++                    for (VictoryPointTracker.VictoryPointAward award : tracker.getAwardLog()) {
++                        if (award.gameRound() >= this.game.getCurrentRound()) {
++                            continue;
++                        }
++                        boolean side = switch (award.recipient()) {
++                            case PLAYER -> player.getTeam() == Player.TEAM_NONE && player.getId() == award.recipientId();
++                            case TEAM -> player.getTeam() != Player.TEAM_NONE && player.getTeam() == award.recipientId();
++                        };
++                        if (side) {
++                            points += award.points();
++                        }
++                    }
++                    player.setPublicSideVP(points);
++                }
++            }
+         }
+ 
+         // might need to restore weapon type for some attacks that take multiple
+@@ -3258,6 +3281,19 @@
+                   initiativeAptitude);
+         }
+ 
++        if (Game.rulesManager.getRulesGame().usesCoreKitRules()
++              && game.getOptions().booleanOption(OptionsConstants.VICTORY_USE_OBJECTIVES)) {
++            VictoryPointTracker tally = VictoryPointTracker.findTracker(game.getVictoryContext());
++            for (Player player : game.getPlayersList()) {
++                int total = 0;
++                if (tally != null) {
++                    total = player.getTeam() == Player.TEAM_NONE
++                          ? tally.getPlayerVictoryPoints(player.getId())
++                          : tally.getTeamVictoryPoints(player.getTeam());
++                }
++                player.setPublicSideVP(total);
++            }
++        }
+         transmitAllPlayerUpdates();
+     }
+ 

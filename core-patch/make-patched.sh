@@ -5,13 +5,14 @@
 #   ./make-patched.sh MEGAMEK_DIR [--commit] [--build] [--test]
 #
 #   --clone DIR   clone MegaMek into DIR/megamek (DIR is created and must not exist yet)
-#   --ref REF     commit, tag or branch to check out after cloning (default: 32eca55, the commit the fixes are
+#   --ref REF     commit, tag or branch to check out after cloning (default: 48e12d6, the commit the fixes are
 #                 cut against; "main" is MegaMek's current development line, which the nightly builds come from)
 #   MEGAMEK_DIR   use an existing MegaMek checkout instead (it must have no uncommitted changes)
 #   --commit      commit each fix on its own (message: the fix's title); with --clone, on a new branch core-rules
 #   --build       compile with Gradle afterwards (gradlew :megamek:jar)
 #   --test        run MegaMek's test suite afterwards, the fixes' own tests included (gradlew :megamek:test)
-#   --data-ref R  branch or tag of mm-data to clone when a Gradle step needs it (default: main)
+#   --through P  stop after bugs, core, new or buildings (includes preceding parts)
+#   --data-ref R  revision of mm-data to clone for Gradle (default: 611d880e2)
 #
 # The fixes are applied in the order of fixes/series.txt with git apply. The script stops at the first fix that
 # does not apply and says which.
@@ -19,22 +20,23 @@
 # The same script for PowerShell: make-patched.ps1.
 
 set -u
-PIN=32eca550339e172153cac4db084e228dd80cc945
-PIN_SHORT=32eca55
+PIN=48e12d63551581a5b5fb8b5047255dee969745a4
+PIN_SHORT=48e12d6
 MEGAMEK_URL=https://github.com/MegaMek/megamek.git
 MMDATA_URL=https://github.com/MegaMek/mm-data.git
 HERE=$(cd "$(dirname "$0")" && pwd)
 FIXES="$HERE/fixes"
 
 die() { echo "make-patched: $*" >&2; exit 1; }
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-clone= ref=$PIN tree= commit=0 build=0 test=0 data_ref=main
+order=series clone= ref=$PIN tree= commit=0 build=0 test=0 data_ref=611d880e2cca14405c64be92f08261b85564150e
 while [ $# -gt 0 ]; do
     case "$1" in
         --clone) [ $# -ge 2 ] || die "--clone needs a folder"; clone=$2; shift ;;
         --ref) [ $# -ge 2 ] || die "--ref needs a commit, tag or branch"; ref=$2; shift ;;
-        --data-ref) [ $# -ge 2 ] || die "--data-ref needs a branch or tag"; data_ref=$2; shift ;;
+        --data-ref) [ $# -ge 2 ] || die "--data-ref needs a revision"; data_ref=$2; shift ;;
+        --through) case "${2:-}" in bugs|core|new|buildings) order=$2; shift ;; *) die "invalid --through part" ;; esac ;;
         --commit) commit=1 ;;
         --build) build=1 ;;
         --test) test=1 ;;
@@ -46,7 +48,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$clone" ] || [ -n "$tree" ] || usage 2
 [ -z "$clone" ] || [ -z "$tree" ] || die "give either --clone DIR or a MegaMek folder, not both"
-[ -f "$FIXES/series.txt" ] || die "no fixes/series.txt beside this script"
+[ -f "$FIXES/$order.txt" ] || die "no fixes/series.txt beside this script"
 command -v git >/dev/null 2>&1 || die "git is not installed"
 need_identity() {
     git -C "$1" var GIT_COMMITTER_IDENT >/dev/null 2>&1 ||
@@ -96,7 +98,7 @@ while read -r name; do
             die "commit of ${name%.patch} failed"
     fi
     applied=$((applied + 1))
-done < "$FIXES/series.txt"
+done < "$FIXES/$order.txt"
 echo "Applied $applied fixes."
 
 if [ "$build" = 1 ] || [ "$test" = 1 ]; then
@@ -104,7 +106,8 @@ if [ "$build" = 1 ] || [ "$test" = 1 ]; then
     if [ ! -f "$parent/mm-data/build.gradle.kts" ] && [ ! -f "$parent/mm-data/build.gradle" ]; then
         [ -n "$clone" ] || die "Gradle needs mm-data beside the MegaMek folder: git clone $MMDATA_URL $parent/mm-data"
         echo "Cloning mm-data ($data_ref) into $parent/mm-data ..."
-        git clone -q --depth 1 --branch "$data_ref" "$MMDATA_URL" "$parent/mm-data" || die "mm-data clone failed"
+        git clone -q --filter=blob:none --no-checkout "$MMDATA_URL" "$parent/mm-data" || die "mm-data clone failed"
+        git -C "$parent/mm-data" -c advice.detachedHead=false checkout -q "$data_ref" || die "cannot check out $data_ref"
     fi
     tasks=
     [ "$build" = 1 ] && tasks=":megamek:jar"

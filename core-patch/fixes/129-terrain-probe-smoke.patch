@@ -1,0 +1,217 @@
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -34,7 +34,9 @@
+ package megamek.common;
+ 
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+@@ -170,6 +172,7 @@
+     int ultraWoods = 0;
+     int lightSmoke = 0;
+     int bapReduceSmoke = 0;
++    private Map<Coords, Integer> interveningSmoke = Map.of();
+     int heavySmoke = 0;
+     int screen = 0;
+     int softBuildings = 0;
+@@ -273,6 +276,7 @@
+         lightSmoke += other.lightSmoke;
+         heavySmoke += other.heavySmoke;
+         bapReduceSmoke += other.bapReduceSmoke;
++        other.interveningSmoke.forEach(this::addInterveningSmoke);
+         buildingLevelsOrHexes += other.buildingLevelsOrHexes;
+         screen += other.screen;
+         softBuildings += other.softBuildings;
+@@ -322,6 +326,23 @@
+     }
+ 
+     public int getBAPReduceSmoke() { return bapReduceSmoke; }
++
++    private void addInterveningSmoke(Coords coords, int modifier) {
++        if (interveningSmoke.isEmpty()) {
++            interveningSmoke = new HashMap<>();
++        }
++        interveningSmoke.put(coords, modifier);
++    }
++
++    public int getInterveningSmokeWithin(Coords position, int range) {
++        int modifier = 0;
++        for (Map.Entry<Coords, Integer> smoke : interveningSmoke.entrySet()) {
++            if (position.distance(smoke.getKey()) <= range) {
++                modifier += smoke.getValue();
++            }
++        }
++        return modifier;
++    }
+ 
+     public int getScreen() {
+         return screen;
+@@ -1763,6 +1784,9 @@
+                             logger.debug("    -> {} counted as HEAVY SMOKE (2-level check)", coords);
+                             break;
+                     }
++                    if (smokeModifier > 0) {
++                        los.addInterveningSmoke(coords, smokeModifier);
++                    }
+                     Entity attacker = game.getEntity(ai.attackerId);
+                     if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {
+                         los.bapReduceSmoke += smokeModifier;
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -329,6 +329,8 @@
+ 
+         // target terrain
+         toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        // Core p.124: an active probe ignores the smoke of the target's hex
++        toHit.append(Compute.getProbeTargetSmokeModifier(game, attackingEntity, te, false));
+ 
+         PhysicalAttackAction.addDisplacementModifier(toHit, attackingEntity, te);
+         if ((attackingEntity instanceof Mek) && attackingEntity.isSuperHeavy()) {
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -266,6 +266,9 @@
+         if (ae.hasActiveEiCockpit()) {
+             toHit.addModifier(-1, Messages.getString("Compute.EnhancedImaging"));
+         }
++
++        // Core p.124: an active probe ignores the smoke of the target's hex
++        toHit.append(Compute.getProbeTargetSmokeModifier(game, ae, target, false));
+ 
+         // attacker movement
+         toHit.append(Compute.getAttackerMovementModifier(game, attackerId));
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -318,6 +318,8 @@
+ 
+         // target terrain
+         toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        // Core p.124: an active probe ignores the smoke of the target's hex
++        toHit.append(Compute.getProbeTargetSmokeModifier(game, ae, te, false));
+ 
+         // damaged or missing actuators
+         if (!ae.hasWorkingSystem(Mek.ACTUATOR_SHOULDER, Mek.LOC_RIGHT_ARM)) {
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -191,6 +191,8 @@
+               && !isPointBlankShot
+               && !semiGuidedIndirectVsTaggedTarget
+               && !indirectMortarWithoutSpotter) {
++            // Reduce only the remaining terrain for semi-guided fire (Core pp.124, 193).
++            terrainModifier.append(Compute.getProbeTargetSmokeModifier(game, attacker, target, underWater));
+             toHit.append(terrainModifier);
+         }
+ 
+@@ -364,7 +366,7 @@
+         }
+         // Reduces smoke modifiers for Active Probes if the rules support it.
+         if (attacker.hasBAP(true) && (los.getLightSmoke() + los.getHeavySmoke() > 0) && los.canSee()) {
+-            int smokeReduction = Game.rulesManager.getRulesTarget().getBAPSmokeReduction(los);
++            int smokeReduction = Game.rulesManager.getRulesTarget().getProbeSmokeReduction(attacker, los, underWater);
+             if (smokeReduction > 0) {
+                 toHit.addModifier(-smokeReduction, Messages.getString("WeaponAttackAction.BAPSmokeReduction"));
+             }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3399,6 +3399,35 @@
+     }
+ 
+     /**
++     * The modifier by which an active probe cancels the smoke of the target's own hex: negative, or none. Core p.124
++     *
++     * @param underwaterWeapon whether the attack is made underwater
++     * @return the modifier to add to the attack, empty if none
++     */
++    public static ToHitData getProbeTargetSmokeModifier(Game game, @Nullable Entity attacker, Targetable target,
++          boolean underwaterWeapon) {
++        ToHitData toHit = new ToHitData();
++        if (!Game.rulesManager.getRulesTarget().usesCoreSmoke() || !(attacker instanceof Mek)
++              || (attacker.getPosition() == null) || (target.getPosition() == null)
++              || (target.getTargetType() == Targetable.TYPE_HEX_AERO_BOMB)
++              || (target.getTargetType() == Targetable.TYPE_HEX_ARTILLERY)
++              || !attacker.hasBAP(true)
++              || (attacker.getPosition().distance(target.getPosition()) > attacker.getBAPRange())) {
++            return toHit;
++        }
++        Hex hex = game.getHexOf(target);
++        if (hex == null) {
++            return toHit;
++        }
++        int smokeModifier = targetSmokeModifier(game, hex, (target instanceof Entity entity) ? entity : null,
++              underwaterWeapon);
++        if (smokeModifier > 0) {
++            toHit.addModifier(-smokeModifier, "active probe ignores the smoke in the target's hex");
++        }
++        return toHit;
++    }
++
++    /**
+      * Modifier to attacks due to target terrain TODO:um....should VTOLs get modifiers for smoke, etc.
+      */
+     public static ToHitData getTargetTerrainModifier(Game game, Targetable target) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -229,6 +229,16 @@
+         return los.getBAPReduceSmoke();
+     }
+ 
++    /** Core p.124. In indirect fire the line of sight is the spotter's, the probe the firing Mek's. */
++    @Override
++    public int getProbeSmokeReduction(Entity attacker, LosEffects los, boolean underWater) {
++        if (!(attacker instanceof Mek)) {
++            return super.getProbeSmokeReduction(attacker, los, underWater);
++        }
++        return (underWater || (attacker.getPosition() == null)) ? 0
++              : los.getInterveningSmokeWithin(attacker.getPosition(), attacker.getBAPRange());
++    }
++
+     /**
+      * {@inheritDoc}
+      *
+--- a/megamek/unittests/megamek/common/LosEffectsTest.java
++++ b/megamek/unittests/megamek/common/LosEffectsTest.java
+@@ -547,6 +547,27 @@
+         }
+ 
+         @Test
++        void indirectFireUsesTheFiringMeksProbeRange() {
++            game.setBoard(Board.createEmptyBoard(1, 4));
++            Coords smoke = new Coords(0, 1);
++            game.getBoard().setHex(smoke, new Hex(0, "smoke:1", null, smoke));
++            Mek shooter = mock(Mek.class);
++            when(shooter.getPosition()).thenReturn(new Coords(0, 3));
++            when(shooter.getBAPRange()).thenReturn(2);
++            RulesManager previous = Game.rulesManager;
++            try {
++                Game.rulesManager = new CoreRulesManager();
++                LosEffects.AttackInfo sight = buildGroundAttackInfo(new Coords(0, 0), new Coords(0, 2));
++                LosEffects los = LosEffects.calculateLos(game, sight);
++                assertEquals(1, Game.rulesManager.getRulesTarget().getProbeSmokeReduction(shooter, los, false));
++                when(shooter.getBAPRange()).thenReturn(1);
++                assertEquals(0, Game.rulesManager.getRulesTarget().getProbeSmokeReduction(shooter, los, false));
++            } finally {
++                Game.rulesManager = previous;
++            }
++        }
++
++        @Test
+         @DisplayName("1 light wood + 2 light smoke should block LOS (combined = 3)")
+         void shouldBlockLos_WoodsAndSmokeCombined() {
+             // This is the exact scenario from bug #8167
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -155,6 +155,11 @@
+      */
+     public abstract int getBAPSmokeReduction(LosEffects los);
+ 
++    /** The intervening smoke modifier that the working probe of the firing unit ignores (Core p.124). */
++    public int getProbeSmokeReduction(Entity attacker, LosEffects los, boolean underWater) {
++        return getBAPSmokeReduction(los);
++    }
++
+     /**
+      * @param unit     the ECM carrier
+      * @param location the location of the missing suite

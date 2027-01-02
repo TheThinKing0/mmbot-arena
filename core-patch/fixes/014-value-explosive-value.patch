@@ -1,0 +1,46 @@
+--- a/megamek/src/megamek/common/battleValue/HeatTrackingBVCalculator.java
++++ b/megamek/src/megamek/common/battleValue/HeatTrackingBVCalculator.java
+@@ -214,7 +214,7 @@
+      */
+     protected boolean countsAsExplosive(Mounted<?> mounted) {
+         EquipmentType eType = mounted.getType();
+-        if (mounted.isWeaponGroup() || (mounted.getLocation() == Entity.LOC_NONE)
++        if (mounted.isInoperable() || mounted.isWeaponGroup() || (mounted.getLocation() == Entity.LOC_NONE)
+               || !eType.isExplosive(mounted, true)) {
+             return false;
+         } else if ((eType instanceof AmmoType) && (mounted.getUsableShotsLeft() == 0)) {
+--- a/megamek/unittests/megamek/common/battleValue/MekExplosiveEquipmentBVTest.java
++++ b/megamek/unittests/megamek/common/battleValue/MekExplosiveEquipmentBVTest.java
+@@ -33,6 +33,7 @@
+ 
+ package megamek.common.battleValue;
+ 
++import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import java.util.stream.Stream;
+@@ -44,6 +45,7 @@
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Mek;
+ import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.params.ParameterizedTest;
+ import org.junit.jupiter.params.provider.Arguments;
+ import org.junit.jupiter.params.provider.MethodSource;
+@@ -96,6 +98,16 @@
+               () -> weaponName + " in a CASE II-protected location must not receive an explosive-equipment penalty.\n" + report);
+     }
+ 
++    @Test
++    void destroyedRifleHasNoPenalty() throws Exception {
++        Mek mek = createMek();
++        Mounted<?> rifle = mek.addEquipment(EquipmentType.get("ISGaussRifle"), Mek.LOC_RIGHT_TORSO);
++        rifle.setHit(true);
++        mek.applyDamage();
++
++        assertEquals(createMek().calculateBattleValue(), mek.calculateBattleValue());
++    }
++
+     private Mounted<?> addWeapon(String weaponName) throws Exception {
+         Mek mek = createMek();
+         EquipmentType equipmentType = EquipmentType.get(weaponName);

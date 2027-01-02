@@ -1,0 +1,54 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -530,6 +530,14 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Attacker is prone");
+         }
+ 
++        // Core p.77. A picked-up club doesn't have a location: use the right arm, as getDamageFor does
++        int limb = (club.getLocation() == Entity.LOC_NONE) ? Mek.LOC_RIGHT_ARM : club.getLocation();
++        if (Game.rulesManager.getRulesPhysical().blocksSubmergedTarget()
++              && (target instanceof Mek submerged) && submerged.isUnderwater()
++              && (ae.getLocationStatus(limb) != ILocationExposureStatus.WET)) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++        }
++
+         // Can we club the prone mek?
+         if (levelTable.isEmpty() && (target instanceof Entity) && ((Entity) target).isProne()) {
+             if (Game.rulesManager.getRulesPhysical().cannotClubProne(targetElevation, attackerElevation)) {
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -312,6 +312,12 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+         }
+ 
++        // Core p.77
++        if ((te instanceof Mek) && te.isUnderwater()
++              && Game.rulesManager.getRulesPhysical().blocksSubmergedTarget()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++        }
++
+         // Attacks against adjacent buildings automatically hit.
+         if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK) ||
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -444,4 +444,19 @@
+         assertNotEquals(TargetRoll.IMPOSSIBLE, hit.getValue(), hit.getDesc());
+         assertEquals(ToHitData.HIT_NORMAL, hit.getHitTable());
+     }
++
++    @Test
++    void hatchetCannotReachAFullySubmergedMekFromAbove() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        Coords from = attacker.getPosition();
++        Coords to = defender.getPosition();
++        game.getBoard().setHex(from, new Hex(0, "water:1", null, from));
++        game.getBoard().setHex(to, new Hex(0, "water:2", null, to));
++        attacker.setElevation(-1);
++        defender.setElevation(-2);
++        MiscMounted hatchet = armWeapon("Hatchet", Mek.LOC_RIGHT_ARM);
++
++        ToHitData hit = ClubAttackAction.toHit(game, 1, defender, hatchet, ToHitData.HIT_NORMAL, false);
++        assertEquals(TargetRoll.IMPOSSIBLE, hit.getValue());
++    }
+ }

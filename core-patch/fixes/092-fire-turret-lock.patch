@@ -1,0 +1,84 @@
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -47,6 +47,7 @@
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.compute.TurretFacing;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentActivation;
+ import megamek.common.equipment.Minefield;
+@@ -511,6 +512,31 @@
+ 
+     /**
+      * @param game   the current game
++     * @param entity the unit requesting the turn
++     * @param weapon the weapon on the turret
++     *
++     * @return true if the phase or a turret hit prevents the turn
++     */
++    public static boolean isTurretTurnRefused(Game game, Entity entity, Mounted<?> weapon) {
++        if (!Game.rulesManager.getRulesTarget().usesMekTurrets(entity) || !weapon.isMekTurretMounted()) {
++            return false;
++        }
++        GamePhase phase = game.getPhase();
++        boolean inPlay = phase.isDuringOrAfter(GamePhase.INITIATIVE) && phase.isBefore(GamePhase.VICTORY);
++        if (inPlay && (entity.isDone() || (!phase.isFiring() && !phase.isOffboard()))) {
++            return true;
++        }
++        for (MiscMounted turret : entity.getMisc()) {
++            if (TurretFacing.isMekTurretItem(turret) && (turret.getLocation() == weapon.getLocation())
++                  && (turret.isHit() || turret.isInoperable())) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * @param game   the current game
+      * @param entity the unit requesting a charge
+      * @param weapon the laser or the weapon linked to the capacitor
+      * @return whether the server should reject the charge
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -28068,6 +28068,11 @@
+         if (m == null) {
+             return;
+         }
++        if (Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(e)
++              || ServerHelper.isTurretTurnRefused(game, e, m)) {
++            refuseSwitch(e, m, connectionId);
++            return;
++        }
+         // A Directional Torso Mount (BMM p.83) stores its facing separately and validates legal facings by mount type.
+         if (m.hasDirectionalTorsoMount() && (e instanceof Mek directionalMek)) {
+             DirectionalTorsoMountRules.applyMountFacing(directionalMek, equipId, facing);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -173,6 +173,25 @@
+     }
+ 
+     @Test
++    void turretHitLocksItsCurrentFacing() throws Exception {
++        Mek mek = new BipedMek();
++        mek.setOwner(game.getPlayer(0));
++        mek.setId(1);
++        mek.setWeight(50);
++        game.addEntity(mek);
++        Mounted<?> turret = mek.addEquipment(EquipmentType.get("ISQuadTurret"), Mek.LOC_LEFT_TORSO);
++        Mounted<?> laser = mek.addEquipment(EquipmentType.get("ISMediumLaser"), Mek.LOC_LEFT_TORSO);
++        laser.setMekTurretMounted(true);
++        game.setPhase(GamePhase.FIRING);
++        int weapon = mek.getEquipmentNum(laser);
++        gameManager.handlePacket(0, new Packet(PacketCommand.ENTITY_MOUNTED_FACING_CHANGE, 1, weapon, 2));
++        assertEquals(2, laser.getFacing());
++        turret.setHit(true);
++        gameManager.handlePacket(0, new Packet(PacketCommand.ENTITY_MOUNTED_FACING_CHANGE, 1, weapon, 4));
++        assertEquals(2, laser.getFacing());
++    }
++
++    @Test
+     void testAddControlWithAdvAtmosphericIncludesAllReasonsAero() {
+         AeroSpaceFighter aero = new AeroSpaceFighter();
+         game.addEntity(aero);

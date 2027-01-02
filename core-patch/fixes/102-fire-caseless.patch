@@ -1,0 +1,212 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -422,6 +422,7 @@
+ 3168=\ Edge used to reroll damaging RISC malfunction! (Edge remaining: <data>)
+ 3169=\ RISC reroll is <data>.
+ 3170=<span class='warning'>THE RAC JAMS</span>;
++3171=<span class='warning'>THE CASELESS AMMO FEED BREAKS DOWN. THE WEAPON IS USELESS</span>;
+ 3172=<span class='warning'>THE INSULATOR OVERHEATS THE LASER</span>;
+ 3173=<span class='warning'>Ammo feed problem, possible jam, rolls <data>: </span>
+ 3175=Fired PPC without field inhibitor, checking for damage:
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -176,6 +176,14 @@
+     }
+ 
+     /**
++     * @param entity the unit carrying the weapon
++     * @return whether a caseless feed is fixed and must check for critical hits on a roll of 2
++     */
++    public boolean usesCaselessFeedRules(Entity entity) {
++        return false;
++    }
++
++    /**
+      * @param entity the unit firing the weapon or taking the hit
+      *
+      * @return true if Core weapon rules apply to this unit
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -234,6 +234,15 @@
+ 
+     /**
+      * {@inheritDoc}
++     * A Mek must keep its caseless feed. On a roll of 2 the weapon fails permanently (Core pp.191-192).
++     */
++    @Override
++    public boolean usesCaselessFeedRules(Entity entity) {
++        return entity instanceof Mek;
++    }
++
++    /**
++     * {@inheritDoc}
+      * Core pp.72, 127, 182-185, 190.
+      */
+     @Override
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -5487,6 +5487,12 @@
+         WeaponType weaponType = mounted.getType();
+         AmmoType ammoType = mountedAmmo.getType();
+ 
++        AmmoMounted linkedAmmo = mounted.getLinkedAmmo();
++        if ((linkedAmmo != null) && Game.rulesManager.getRulesWeapons().usesCaselessFeedRules(this)
++              && (isCaseless(linkedAmmo.getType()) != isCaseless(ammoType))) {
++            return false;
++        }
++
+         if (mountedAmmo.isAmmoUsable() &&
+             !weaponType.hasFlag(WeaponType.F_ONE_SHOT) &&
+             (ammoType.getAmmoType() == weaponType.getAmmoType()) &&
+@@ -5524,6 +5530,10 @@
+         }
+ 
+         return loadWeapon(mounted, mountedAmmo);
++    }
++
++    private static boolean isCaseless(AmmoType ammoType) {
++        return ammoType.getMunitionType().contains(AmmoType.Munitions.M_CASELESS);
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
+@@ -44,6 +44,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+@@ -141,6 +142,55 @@
+     @Override
+     protected boolean doChecks(Vector<Report> vPhaseReport) {
+         return doAmmoFeedProblemCheck(vPhaseReport);
++    }
++
++    /**
++     * Resolves the failure of caseless ammunition on an attack roll of 2: the shot misses, the weapon is useless and a
++     * critical hit check strikes the weapon's own slots from the top (Core pp.191-192).
++     *
++     * @param vPhaseReport the attack reports
++     * @return true if the weapon failed
++     */
++    protected boolean failsCaselessFeed(Vector<Report> vPhaseReport) {
++        if ((roll.getIntValue() > 2) || !(weaponEntity instanceof Mek mek) || (ammoType == null)
++              || !ammoType.getMunitionType().contains(AmmoType.Munitions.M_CASELESS)
++              || !Game.rulesManager.getRulesWeapons().usesCaselessFeedRules(mek)) {
++            return false;
++        }
++        bMissed = true;
++        Report report = new Report(3171);
++        report.subject = subjectId;
++        vPhaseReport.addElement(report);
++
++        int location = weapon.getLocation();
++        int check = Compute.d6(2) - (mek.hasReinforcedStructure(location) ? 1 : 0);
++        int hits = (check >= 12) ? 3 : (check >= 10) ? 2 : (check >= 8) ? 1 : 0;
++        report = new Report(6305);
++        report.subject = subjectId;
++        report.indent(3);
++        report.add(mek.getLocationAbbr(location));
++        report.newlines = 0;
++        vPhaseReport.addElement(report);
++        report = new Report(6310);
++        report.subject = subjectId;
++        report.add(check);
++        report.newlines = 0;
++        vPhaseReport.addElement(report);
++        report = new Report((hits == 0) ? 6005 : 6310 + 5 * hits);
++        report.subject = subjectId;
++        vPhaseReport.addElement(report);
++
++        for (int struck : weapon.allLocations()) {
++            for (int slot = 0; slot < mek.getNumberOfCriticalSlots(struck); slot++) {
++                CriticalSlot critical = mek.getCritical(struck, slot);
++                if ((hits > 0) && (critical != null) && (critical.getMount() == weapon) && critical.isHittable()) {
++                    vPhaseReport.addAll(gameManager.applyCriticalHit(mek, struck, critical, true, 0, false));
++                    hits--;
++                }
++            }
++        }
++        weapon.setDestroyed(true);
++        return true;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/weapons/handlers/RACHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/RACHandler.java
+@@ -76,6 +76,8 @@
+             return true;
+         } else if (attackingEntity.isConventionalInfantry()) {
+             return false;
++        } else if (failsCaselessFeed(vPhaseReport)) {
++            return false;
+         }
+         boolean jams = false;
+         int jamThreshold = racJamThreshold(howManyShots);
+--- a/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
+@@ -175,6 +175,9 @@
+     protected boolean doChecks(Vector<Report> vPhaseReport) {
+         if (super.doChecks(vPhaseReport)) {
+             return true;
++        }
++        if (failsCaselessFeed(vPhaseReport)) {
++            return false;
+         }
+ 
+         if ((roll.getIntValue() == 2)
+--- a/megamek/src/megamek/common/weapons/handlers/ac/ACCaselessHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/ac/ACCaselessHandler.java
+@@ -62,6 +62,9 @@
+         if (doAmmoFeedProblemCheck(vPhaseReport)) {
+             return true;
+         }
++        if (failsCaselessFeed(vPhaseReport)) {
++            return false;
++        }
+ 
+         if ((roll.getIntValue() <= 2) && !attackingEntity.isConventionalInfantry()) {
+             Roll diceRoll = Compute.rollD6(2);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -76,6 +76,8 @@
+ import megamek.common.enums.BasementType;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.ArmorType;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.IArmorState;
+@@ -83,6 +85,7 @@
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
+ import megamek.common.game.GameTurn;
+@@ -1740,6 +1743,20 @@
+     }
+ 
+     @Test
++    void caselessFeedRejectsStandardRounds() throws Exception {
++        Mek mek = new BipedMek();
++        int loc = Mek.LOC_LEFT_TORSO;
++        WeaponMounted gun = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISAC10"), loc);
++        AmmoType standard = (AmmoType) EquipmentType.get("ISAC10 Ammo");
++        AmmoType caseless = AmmoType.getMunitionsFor(standard.getAmmoType()).stream()
++              .filter(round -> (round.getBaseAmmo() == standard)
++                    && round.getMunitionType().contains(AmmoType.Munitions.M_CASELESS))
++              .findFirst().orElseThrow();
++        gun.setLinked(mek.addEquipment(caseless, loc));
++        assertFalse(mek.loadWeapon(gun, (AmmoMounted) mek.addEquipment(standard, loc)));
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

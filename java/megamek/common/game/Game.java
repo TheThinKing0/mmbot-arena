@@ -98,6 +98,7 @@ import megamek.common.interfaces.IEntityRemovalConditions;
 import megamek.common.interfaces.PlanetaryConditionsUsing;
 import megamek.common.interfaces.ReportEntry;
 import megamek.common.loaders.MapSettings;
+import megamek.common.net.packets.Packet;
 import megamek.common.options.GameOptions;
 import megamek.common.options.IGameOptions;
 import megamek.common.options.IOption;
@@ -143,12 +144,19 @@ public final class Game extends AbstractGame implements Serializable,
     /** Core p.56. Saved once per game. A save predating this field reads as zero. */
     private int buildingSightSeed = uuid.hashCode();
 
+    /**
+     * @return the saved seed used by both clients and server for divided sight lines (Core p.56)
+     */
     public int getBuildingSightSeed() {
         return buildingSightSeed;
     }
 
-    /** The server's seed, never the client's own UUID. Older round packets have just the round. */
-    public void readBuildingSightSeed(megamek.common.net.packets.Packet round) {
+    /**
+     * Use the server's seed. Older round updates contain only the round number.
+     *
+     * @param round round update packet
+     */
+    public void readBuildingSightSeed(Packet round) {
         buildingSightSeed = round.getObject(1) instanceof Integer seed ? seed : 0;
     }
 
@@ -1181,8 +1189,10 @@ public final class Game extends AbstractGame implements Serializable,
     }
 
     /**
-     * A join or load includes the server's ordered displacement list, even when empty. Install it before
-     * notifying listeners about the new entities. A routine entity refresh has no such field and keeps the list.
+     * Replaces the entities and restores pending displacement attacks before notifying listeners.
+     *
+     * @param entities      the new roster
+     * @param displacements attacks in declaration order, an empty list to clear them, or {@code null} to keep them
      */
     public synchronized void setEntitiesVector(List<Entity> entities, @Nullable List<EntityAction> displacements) {
         if (displacements != null) {
@@ -1198,8 +1208,8 @@ public final class Game extends AbstractGame implements Serializable,
             }
             for (Entity entity : entities) {
                 // A movement-only replay omits other kinds of displacement. Leave their entity fields alone.
-                var attack = byActor.get(entity.getId());
-                var current = entity.getDisplacementAttack();
+                DisplacementAttackAction attack = byActor.get(entity.getId());
+                DisplacementAttackAction current = entity.getDisplacementAttack();
                 if ((attack != null) || (current instanceof ChargeAttackAction)
                       || (current instanceof DfaAttackAction)) {
                     entity.setDisplacementAttack(attack);
@@ -1725,6 +1735,36 @@ public final class Game extends AbstractGame implements Serializable,
         }
     }
 
+    /** An unfinished displacement survives saving during a movement replot (Core p.114). */
+    public static final class PendingFallDomino implements Serializable {
+        @Serial
+        private static final long serialVersionUID = 1L;
+        private final Coords hex;
+        private final int direction;
+
+        public PendingFallDomino(Coords hex, int direction) {
+            this.hex = hex;
+            this.direction = direction;
+        }
+
+        public Coords hex() {
+            return hex;
+        }
+
+        public int direction() {
+            return direction;
+        }
+    }
+
+    private Map<Integer, PendingFallDomino> pendingFallDominoes;
+
+    public Map<Integer, PendingFallDomino> getPendingFallDominoes() {
+        if (pendingFallDominoes == null) {
+            pendingFallDominoes = new LinkedHashMap<>();
+        }
+        return pendingFallDominoes;
+    }
+
     // Core p.204. Store counts, never references to slots. Old saves and games without
     // a pending replot have no field in XML. A server manager does not survive a reload.
     private Map<Integer, Map<Integer, Integer>> heldBoosterCriticalSlots;
@@ -1751,6 +1791,37 @@ public final class Game extends AbstractGame implements Serializable,
             heldBoosterCriticalSlots = null;
         }
         return hits;
+    }
+
+    // Keep the binding with the pending orders in the save, off the units sent to other players (Core p.182).
+    private Map<ArtilleryAttackAction, Integer> arrowSpotters;
+
+    public void rememberArrowSpotter(ArtilleryAttackAction shot, int spotterId) {
+        if (arrowSpotters == null) {
+            arrowSpotters = new HashMap<>();
+        }
+        arrowSpotters.put(shot, spotterId);
+    }
+
+    public void restoreArrowSpotters() {
+        if (arrowSpotters == null) {
+            return;
+        }
+        for (Map.Entry<ArtilleryAttackAction, Integer> entry : arrowSpotters.entrySet()) {
+            ArtilleryAttackAction shot = entry.getKey();
+            Entity shooter = getEntity(shot.getEntityId());
+            Entity spotter = getEntity(entry.getValue());
+            if ((shooter != null) && (spotter != null) && getActionsVector().contains(shot)) {
+                shooter.setNamedSpotter(shot.getTarget(this), spotter.getId());
+                spotter.setSpotTarget(shot.getTargetType(), shot.getTargetId());
+            }
+        }
+    }
+
+    @Override
+    public void clearActions(boolean clearUnjam) {
+        super.clearActions(clearUnjam);
+        arrowSpotters = null;
     }
 
     /** Fixes the line for all attacks between the two units for the rest of the turn (Core p.56) */
@@ -1784,6 +1855,7 @@ public final class Game extends AbstractGame implements Serializable,
     @Override
     public synchronized void reset() {
         super.reset();
+        pendingFallDominoes = null;
         heldBoosterCriticalSlots = null;
         sightLines = null;
         uuid = UUID.randomUUID();

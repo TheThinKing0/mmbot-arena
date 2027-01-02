@@ -1,0 +1,130 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -676,6 +676,23 @@
+         if (!game.getPhase().isOffboard() && isTAG) {
+             return Messages.getString("WeaponAttackAction.TagOnlyInOffboard");
+         }
++        if (isTAG && Game.rulesManager.getRulesTarget().usesCoreTargeting(attacker)) {
++            for (EntityAction action : game.getActionsVector()) {
++                if (!(action instanceof WeaponAttackAction previous) || (previous.getEntityId() != attacker.getId())) {
++                    continue;
++                }
++                // Only earlier declarations constrain this TAG.
++                if (previous.getWeaponId() == weaponId) {
++                    break;
++                }
++                Mounted<?> tag = attacker.getEquipment(previous.getWeaponId());
++                if ((tag != null) && tag.getType().hasFlag(WeaponType.F_TAG)
++                      && ((previous.getTargetId() != target.getId())
++                      || (previous.getTargetType() != target.getTargetType()))) {
++                    return "All TAGs of a unit must designate the same target";
++                }
++            }
++        }
+ 
+         // Unit-specific Reasons
+ 
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -142,6 +142,15 @@
+     }
+ 
+     /**
++     * @param attacker the firing unit
++     *
++     * @return true if Core targeting rules apply to this unit's declarations and diversions
++     */
++    public boolean usesCoreTargeting(Entity attacker) {
++        return false;
++    }
++
++    /**
+      * Compute whether this specific target will get an immobile mod, and applies the mod if necessary
+      *
+      * @param target       Targetable being attacked
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -136,6 +136,15 @@
+     }
+ 
+     /**
++     * {@inheritDoc}
++     * Core pp.190, 194, 200.
++     */
++    @Override
++    public boolean usesCoreTargeting(Entity attacker) {
++        return attacker instanceof Mek;
++    }
++
++    /**
+      * {@inheritDoc} Core pp.70, 185, 200 distinguish manual and computer-assisted aim.
+      */
+     @Override
+--- a/megamek/unittests/megamek/common/actions/compute/ComputeToHitIsImpossibleTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/ComputeToHitIsImpossibleTest.java
+@@ -34,20 +34,29 @@
+ package megamek.common.actions.compute;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
+ import static org.junit.jupiter.api.Assertions.assertNull;
+ 
+ import megamek.client.ui.Messages;
+ import megamek.common.Player;
+ import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.ConvInfantry;
++import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.weapons.infantry.InfantryWeapon;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.DisplayName;
+@@ -198,4 +207,35 @@
+ 
+         assertNull(ComputeToHitIsImpossible.disposableWeaponGateReason(game, infantry, null, legAttack));
+     }
++
++    @Test
++    void secondTagMustDesignateTheSameTarget() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setBoard(Board.createEmptyBoard(3, 8));
++            game.addPlayer(1, new Player(1, "Defender"));
++            for (int id = 1; id <= 3; id++) {
++                Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++                unit.setId(id);
++                unit.setOwner(game.getPlayer(id == 1 ? 0 : 1));
++                game.addEntity(unit);
++                unit.setPosition(id == 1 ? new Coords(1, 7) : new Coords(id - 1, 3));
++                unit.setDeployed(true);
++            }
++            game.setupTeams();
++            game.setPhase(GamePhase.OFFBOARD);
++            Entity mek = game.getEntity(1);
++            Mounted<?> first = mek.addEquipment(EquipmentType.get("ISTAG"), Entity.LOC_NONE);
++            Mounted<?> second = mek.addEquipment(EquipmentType.get("ISTAG"), Entity.LOC_NONE);
++            first.setLocation(Mek.LOC_CENTER_TORSO);
++            second.setLocation(Mek.LOC_CENTER_TORSO);
++            game.addAction(new WeaponAttackAction(1, 2, mek.getEquipmentNum(first)));
++            int tag = mek.getEquipmentNum(second);
++            assertNotEquals(TargetRoll.IMPOSSIBLE, new WeaponAttackAction(1, 2, tag).toHit(game).getValue());
++            assertEquals(TargetRoll.IMPOSSIBLE, new WeaponAttackAction(1, 3, tag).toHit(game).getValue());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

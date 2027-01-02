@@ -1,0 +1,120 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -552,6 +552,28 @@
+     }
+ 
+     /**
++     * The hex this ground step's elevation is measured from. A Mek walking onto the board comes from a bare hex at the
++     * entry hex's level, so it stands on the bottom of a water hex. Core p.224
++     */
++    private Hex elevationOrigin(Game game, Entity entity, MoveStep prev) {
++        if ((getType() == MoveStepType.DEPLOY) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard()) {
++            return new Hex(game.getBoard(boardId).getHex(getPosition()).getLevel());
++        }
++        return game.getBoard(boardId).getHex(prev.getPosition());
++    }
++
++    private boolean isWalkOnFromSameLevel() {
++        return (getType() == MoveStepType.DEPLOY) && (entity instanceof Mek) && !isJumping()
++              && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard();
++    }
++
++    /** The server compiles the path again with the Mek already on the bottom of a water hex. */
++    private int elevationAtOrigin() {
++        return isWalkOnFromSameLevel() ? Math.max(0, elevation) : elevation;
++    }
++
++    /**
+      * Helper for compile(), to deal with steps that move to a new hex.
+      *
+      * @param game              The current {@link Game}
+@@ -730,9 +752,9 @@
+                     // the waterline (the dest hex's own water/no-water state is what matters).
+                     setElevation(ClimbingHelper.getClimbDestinationElevation(hex));
+                 } else {
+-                    setElevation(entity.calcElevation(game.getBoard(boardId).getHex(prev.getPosition()),
++                    setElevation(entity.calcElevation(elevationOrigin(game, entity, prev),
+                                                       game.getBoard(boardId).getHex(getPosition()),
+-                                                      elevation,
++                                                      elevationAtOrigin(),
+                                                       climbMode()));
+                 }
+             } else if (isClimbing) {
+@@ -741,9 +763,9 @@
+                 Hex curHex = game.getBoard(boardId).getHex(getPosition());
+                 setElevation(ClimbingHelper.getClimbDestinationElevation(curHex));
+             } else {
+-                setElevation(entity.calcElevation(game.getBoard(boardId).getHex(prev.getPosition()),
++                setElevation(entity.calcElevation(elevationOrigin(game, entity, prev),
+                                                   game.getBoard(boardId).getHex(getPosition()),
+-                                                  elevation,
++                                                  elevationAtOrigin(),
+                                                   climbMode()));
+             }
+         }
+@@ -3175,7 +3197,9 @@
+                                   || (stepType == MoveStepType.HULL_DOWN)
+                                   || (isClimbing && (stepType == MoveStepType.DOWN));
+         boolean movementPossible = isInPlaceAction
+-                                   || isMovementPossible(game, lastPos, prev.getElevation(), cachedEntityState);
++                                   || isMovementPossible(game, lastPos,
++                                         isWalkOnFromSameLevel() ? getElevation() : prev.getElevation(),
++                                         cachedEntityState);
+         if (!movementPossible ||
+             (isUnloaded && !(type == MoveStepType.CHAFF || type == MoveStepType.UNLOAD))
+         ) {
+@@ -3457,6 +3481,9 @@
+         // destHex.getLevel() (ignoring the BLDG_ELEV / BRIDGE_ELEV component) and the
+         // nDestEl > nSrcEl check below missed the climb, dropping the climbing MP cost.
+         int nDestEl = destHex.getLevel() + elevation;
++        if (isWalkOnFromSameLevel()) {
++            nSrcEl = nDestEl;
++        }
+         PlanetaryConditions conditions = game.getPlanetaryConditions();
+ 
+         mp = 1;
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2648,6 +2648,10 @@
+                         fellDuringMovement = gameManager.checkBoosterFailures(entity, md);
+                         if (fellDuringMovement) {
+                             // the Mek has not moved yet and plots again
++                            if (step.getType() == MoveStepType.DEPLOY) {
++                                mpUsed = step.getMpUsed();
++                                distance = step.getDistance();
++                            }
+                             md.clear();
+                             break;
+                         }
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -571,6 +571,28 @@
+         assertFalse(new MovePath(game, quad).canShift());
+     }
+ 
++    private Mek walkOnMek(String terrain) {
++        game.setBoard(Board.createEmptyBoard(1, 3));
++        Coords edge = new Coords(0, 2);
++        game.getBoard().setHex(edge, new Hex(0, terrain, null, edge));
++        Mek mek = placeWolverine(2);
++        mek.setDeployed(false);
++        mek.setStartingPos(Board.START_S);
++        mek.setDeployRound(2);
++        startMovement();
++        return mek;
++    }
++
++    @Test
++    void walkingOnPaysDepthButNoDescent() {
++        Mek mek = walkOnMek("water:1");
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.DEPLOY);
++        assertTrue(path.isMoveLegal());
++        assertEquals(-1, path.getLastStep().getElevation());
++        assertEquals(2, path.getMpUsed());
++    }
++
+     private Mek placeDevastator() {
+         game.setBoard(Board.createEmptyBoard(1, 12));
+         Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);

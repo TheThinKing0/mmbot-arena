@@ -1,0 +1,89 @@
+--- a/megamek/src/megamek/common/rules/RulesArmor.java
++++ b/megamek/src/megamek/common/rules/RulesArmor.java
+@@ -35,6 +35,7 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.enums.HitDamageType;
+@@ -231,4 +232,9 @@
+ 
+     /** Whether ablation armor on the struck facing negates a taser effect at impact. */
+     public abstract boolean blocksAblationTaserEffect();
++
++    /** Whether an armored hip or shoulder can prevent a Limb Blown Off result (Core p.207). */
++    public boolean canJointSaveLimb(Entity entity, CriticalSlot joint) {
++        return joint.isArmored();
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
+@@ -35,6 +35,7 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.enums.HitDamageType;
+@@ -269,4 +270,13 @@
+     public boolean blocksAblationTaserEffect() {
+         return true;
+     }
++
++    /**
++     * {@inheritDoc}
++     * A damaged shoulder or hip cannot save the limb a second time (Core p.207).
++     */
++    @Override
++    public boolean canJointSaveLimb(Entity entity, CriticalSlot joint) {
++        return joint.isArmored() && (!(entity instanceof Mek) || !joint.isDamaged());
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23753,7 +23753,7 @@
+                     vDesc.addElement(r);
+                 } else if (en.locationIsLeg(loc)) {
+                     CriticalSlot cs = en.getCritical(loc, 0);
+-                    if ((cs != null) && cs.isArmored()) {
++                    if ((cs != null) && Game.rulesManager.getRulesArmor().canJointSaveLimb(en, cs)) {
+                         r = new Report(6700);
+                         r.subject = en.getId();
+                         r.add(en.getLocationName(loc));
+@@ -23781,7 +23781,7 @@
+                     return vDesc;
+                 } else if ((loc == Mek.LOC_RIGHT_ARM) || (loc == Mek.LOC_LEFT_ARM)) {
+                     CriticalSlot cs = en.getCritical(loc, 0);
+-                    if ((cs != null) && cs.isArmored()) {
++                    if ((cs != null) && Game.rulesManager.getRulesArmor().canJointSaveLimb(en, cs)) {
+                         r = new Report(6700);
+                         r.subject = en.getId();
+                         r.add(en.getLocationName(loc));
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1757,6 +1757,22 @@
+     }
+ 
+     @Test
++    void damagedShoulderCannotSaveArm() {
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        int arm = Mek.LOC_LEFT_ARM;
++        CriticalSlot shoulder = mek.getCritical(arm, 0);
++        shoulder.setArmored(true);
++        shoulder.setHit(true);
++        try (MockedStatic<Compute> dice = mockStatic(Compute.class)) {
++            dice.when(() -> Compute.d6(2)).thenReturn(12);
++            gameManager.criticalEntity(mek, arm, false, 0, 1);
++        }
++        assertTrue(mek.isLocationBlownOff(arm));
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

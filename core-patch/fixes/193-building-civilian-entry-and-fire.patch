@@ -1,0 +1,737 @@
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -31,6 +31,8 @@
+  * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
+  * affiliated with Microsoft.
+  */
++
++import java.util.List;
+ 
+ import megamek.common.board.Coords;
+ import megamek.common.enums.BuildingType;
+@@ -42,6 +44,7 @@
+ import megamek.common.units.BuildingTerrain;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
++import megamek.common.units.Mek;
+ import megamek.common.units.QuadMek;
+ import megamek.common.units.Terrains;
+ import megamek.common.units.TripodMek;
+@@ -294,6 +297,49 @@
+         return full(game, attacker, target) ? 2 : (partly(game, target) ? 1 : 0);
+     }
+ 
++    /**
++     * Identify the adjacent civilian building that would otherwise give the target partial cover (Core p.135).
++     *
++     * @param game     current game
++     * @param attacker attacking unit
++     * @param target   target of the attack
++     *
++     * @return the intervening hex, or null if there is none
++     */
++    public static Coords civilianCover(Game game, Entity attacker, Entity target) {
++        if (!active(game) || (attacker == null) || !(target instanceof Mek) || target.isProne()
++              || (target.getPosition() == null) || (attacker.getPosition() == null)
++              || (attacker.getBoardId() != target.getBoardId())
++              || !game.hasBoardLocation(attacker.getPosition(), attacker.getBoardId())
++              || !game.hasBoardLocation(target.getPosition(), target.getBoardId())
++              || !game.getBoard(target.getBoardId()).isGround()) {
++            return null;
++        }
++        int boardId = target.getBoardId();
++        int top = game.getHex(target.getPosition(), boardId).getLevel() + target.getElevation() + target.getHeight();
++        int attackerTop = game.getHex(attacker.getPosition(), boardId).getLevel() + attacker.getElevation()
++              + attacker.getHeight();
++        if (attackerTop > top) {
++            return null;
++        }
++        // Core pp.56, 135. Only the last intervening pair can be adjacent on a divided line.
++        List<Coords> chosen = LosEffects.calculateLOS(game, attacker, target).getSelectedSplitHexes();
++        for (Coords coords : Coords.intervening(attacker.getPosition(), target.getPosition(), true)) {
++            if (!chosen.isEmpty() && !chosen.contains(coords)) {
++                continue;
++            }
++            if ((coords.distance(target.getPosition()) != 1) || coords.equals(attacker.getPosition())
++                  || (kind(game, coords, boardId) != CoreBuildings.CIVILIAN)) {
++                continue;
++            }
++            Hex hex = game.getHex(coords, boardId);
++            if ((hex.getLevel() < top) && (hex.getLevel() + hex.terrainLevel(Terrains.BLDG_ELEV) == top)) {
++                return coords;
++            }
++        }
++        return null;
++    }
++
+     /**
+      * The top of a wall counts as a roof (Core p.131).
+      *
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -187,6 +187,17 @@
+         return entity.isDeployed() && (entity.getElevation() == 0) && (type(game, entity, entity.getPosition()) > 0);
+     }
+ 
++    /**
++     * @param game   current game
++     * @param entity unit being checked
++     * @param hex    hex being checked
++     *
++     * @return whether the jump begins inside this building, so it need not clear its own roof (Core p.132)
++     */
++    public static boolean jumpsOutOf(Game game, Entity entity, Coords hex) {
++        return CoreBipedBuildings.biped(entity) && hex.equals(entity.getPosition()) && startsInside(game, entity);
++    }
++
+     /**
+      * Check the selected approach, occupied levels and the Mek's ability to enter (Core pp.131-134).
+      *
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -53,6 +53,7 @@
+ import megamek.common.game.IGame;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.Dropship;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+@@ -1951,8 +1952,12 @@
+ 
+         // Partial Cover related code
+         boolean potentialCover = false;
++        // Core p.135: no cover from the levels of a civilian building; the ground below still covers
++        boolean coreCivilianOnly = (bldg != null) && (bldgEl > 0) && CoreBipedBuildings.active(game)
++              && (CoreBipedBuildings.kind(game, coords, ai.boardId) == CoreBuildings.CIVILIAN);
+         // check for target partial cover
+-        if (targetAdjacent && ai.targetIsMek && !ai.noTargetCover) {
++        if (targetAdjacent && ai.targetIsMek && !ai.noTargetCover
++              && !(coreCivilianOnly && (hexEl < ai.targetAbsHeight))) {
+             if (los.blocked && partialCover) {
+                 los.targetCover = COVER_FULL;
+                 potentialCover = true;
+@@ -1964,7 +1969,8 @@
+             }
+         }
+         // check for attacker partial (horizontal) cover
+-        if (attackerAdjacent && ai.attackerIsMek && !ai.noAttackerCover) {
++        if (attackerAdjacent && ai.attackerIsMek && !ai.noAttackerCover
++              && !(coreCivilianOnly && (hexEl < ai.attackAbsHeight))) {
+             if (los.blocked && partialCover) {
+                 los.attackerCover = COVER_FULL;
+                 potentialCover = true;
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -38,6 +38,7 @@
+ import java.util.*;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.EntryRules;
+ import megamek.common.Hex;
+ import megamek.common.ManeuverType;
+ import megamek.common.board.Board;
+@@ -55,6 +56,7 @@
+ import megamek.common.pathfinder.comparators.MovePathGreedyComparator;
+ import megamek.common.preference.PreferenceManager;
+ import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.units.*;
+ import megamek.logging.MMLogger;
+@@ -610,6 +612,11 @@
+         if (isJumping() && !(entity instanceof Infantry)) {
+             Hex destHex = game.getBoard(step.getBoardId()).getHex(step.getPosition());
+             int building = destHex.terrainLevel(Terrains.BLDG_ELEV);
++            // Core p.132
++            if ((EntryRules.type(game, entity, step.getPosition()) == CoreBuildings.CIVILIAN)
++                  || EntryRules.jumpsOutOf(game, entity, step.getPosition())) {
++                building = 0;
++            }
+             if (building > 0) {
+                 int maxElevation = (entity.getJumpMP() +
+                                     entity.getElevation() +
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -73,6 +73,7 @@
+ import megamek.common.planetaryConditions.Fog;
+ import megamek.common.planetaryConditions.Light;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.units.*;
+ import megamek.logging.MMLogger;
+@@ -678,6 +679,10 @@
+                                 game.getBoard(boardId).getHex(entity.getPosition()).getLevel()) - hex.getLevel();
+             }
+             int building = hex.terrainLevel(Terrains.BLDG_ELEV);
++            // Core p.132
++            if (EntryRules.type(game, entity, getPosition()) == CoreBuildings.CIVILIAN) {
++                building = 0;
++            }
+             int depth = -hex.depth(true);
+             int ceiling = hex.ceiling();
+ 
+@@ -4636,7 +4641,9 @@
+         if (!(src.equals(dest)) &&
+             (src != entity.getPosition()) &&
+             (isJumping() || (entity.getMovementMode() == EntityMovementMode.VTOL)) &&
+-            (srcEl < srcHex.terrainLevel(Terrains.BLDG_ELEV))) {
++            (srcEl < srcHex.terrainLevel(Terrains.BLDG_ELEV)) &&
++            // Core p.132
++            !(isJumping() && (EntryRules.type(game, entity, src) == CoreBuildings.CIVILIAN))) {
+             return false;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreBuildings.java
++++ b/megamek/src/megamek/common/rules/core/CoreBuildings.java
+@@ -127,6 +127,23 @@
+         };
+     }
+ 
++    /**
++     * @param kind Core structure class
++     *
++     * @return the heat needed per level to ignite this structure (Core p.136)
++     */
++    public static int fireHeatPerLevel(int kind) {
++        return switch (kind) {
++            case CIVILIAN -> 0;
++            case LIGHT -> 1;
++            case MEDIUM -> 2;
++            case HEAVY -> 3;
++            case HARDENED -> 4;
++            case CASTLE_BRIAN -> 5;
++            default -> throw new IllegalArgumentException("not a building class " + kind);
++        };
++    }
++
+     /**
+      * The first bonus applies at 21 damage, then increases for every ten more points (Core p.135).
+      *
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1806,6 +1806,16 @@
+             }
+ 
+             applyEntityDamage(entityTarget, nDamage, vPhaseReport);
++            // Core p.135
++            if (entityTarget.locationIsLeg(hit.getLocation())
++                  && !(weapon.hasModes() && weapon.curMode().isIndirect())) {
++                Coords civilian = CoreBipedBuildings.civilianCover(game, attackingEntity, entityTarget);
++                if (civilian != null) {
++                    vPhaseReport.addAll(gameManager.damageBuilding(
++                          game.getBoard(entityTarget.getBoardId()).getBuildingAt(civilian),
++                          Math.max(1, nDamage), civilian));
++                }
++            }
+             if (damageType.equals(DamageType.ANTI_TSM) && (target instanceof Mek)
+                   && entityTarget.antiTSMVulnerable()) {
+                 vPhaseReport.addAll(gameManager.doGreenSmokeDamage(entityTarget));
+@@ -1953,12 +1963,16 @@
+ 
+     /**
+      * Records a successful attack's heat and inferno missiles against a hex attacked for igniting. Core p.123
++     * A building has rules of its own, see {@link TWGameManager#recordBuildingFireHeat}.
+      *
+      * @param heat            the heat the weapon deals to a BattleMek, 0 for none
+      * @param infernoMissiles the inferno missiles that struck
+      * @return true if the rules sum the heat over the phase, so that no ignition roll is made
+      */
+     protected boolean recordHexIgnitionHeat(int heat, int infernoMissiles, Vector<Report> vPhaseReport) {
++        if (gameManager.recordBuildingFireHeat(target, subjectId, heat, vPhaseReport)) {
++            return true;
++        }
+         if (!Game.rulesManager.getRulesTerrain().isHexIgnitedByPhaseHeatTotal()
+               || (target.getTargetType() != Targetable.TYPE_HEX_IGNITE)) {
+             return false;
+--- /dev/null
++++ b/megamek/src/megamek/server/totalWarfare/CoreBuildingFire.java
+@@ -0,0 +1,169 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.LinkedHashMap;
++import java.util.Map;
++import java.util.Vector;
++
++import megamek.common.CoreBipedBuildings;
++import megamek.common.Hex;
++import megamek.common.Report;
++import megamek.common.ReportMessages;
++import megamek.common.board.BoardLocation;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.planetaryConditions.Weather;
++import megamek.common.rules.core.CoreBuildings;
++import megamek.common.rules.core.CoreWeather;
++import megamek.common.units.Entity;
++import megamek.common.units.Infantry;
++import megamek.common.units.Targetable;
++import megamek.common.units.Terrains;
++
++/** Buildings set on fire by the heat dealt to them in a phase (Core pp.124, 135-136) */
++final class CoreBuildingFire {
++
++    private final TWGameManager gameManager;
++    private final Map<BoardLocation, Integer> heatDealt = new LinkedHashMap<>();
++    private GamePhase phase;
++    private int round;
++
++    CoreBuildingFire(TWGameManager gameManager) {
++        this.gameManager = gameManager;
++    }
++
++    /**
++     * Record heat dealt to the structure itself and report the running total (Core pp.123, 136).
++     *
++     * @param target     target of the attack
++     * @param attackerId ID of the attacker
++     * @param heat       heat dealt by this attack
++     * @param reports    reports to append to
++     */
++    void record(Targetable target, int attackerId, int heat, Vector<Report> reports) {
++        if (heat <= 0) {
++            return;
++        }
++        Game game = gameManager.getGame();
++        // A shot may resolve after its unit has been removed. This lookup never authorizes a new order.
++        Entity source = game.getEntityFromAllSources(attackerId);
++        if ((source == null) && (attackerId != Entity.NONE)) {
++            return;
++        }
++        if ((phase != game.getPhase()) || (round != game.getRoundCount())) {
++            heatDealt.clear();
++            phase = game.getPhase();
++            round = game.getRoundCount();
++        }
++        BoardLocation location = BoardLocation.of(target.getPosition(), target.getBoardId());
++        new ObjectiveDestructionHandler(gameManager).checkFragileObjectivesInHex(location.coords(),
++              location.boardId(), ObjectiveDestructionHandler.FragileRisk.HEAT_WEAPON);
++        // Core pp.135, 146: even a civilian building survives an infantry attack.
++        if ((source instanceof Infantry)
++              && (CoreBipedBuildings.structureClass(game, location.coords(), location.boardId())
++              == CoreBuildings.CIVILIAN)) {
++            return;
++        }
++        int total = heatDealt.merge(location, heat, Integer::sum);
++        int needed = heatNeeded(game, location);
++        if (needed <= 0) {
++            return;
++        }
++        Report report = new Report(8150);
++        report.subject = attackerId;
++        report.indent(2);
++        report.add(location.coords().getBoardNum());
++        report.add(needed);
++        report.add(total);
++        boolean burning = game.getHex(location.coords(), location.boardId()).containsTerrain(Terrains.FIRE);
++        String outcome = burning ? "buildingFire.burning" : isRaining(game) ? "buildingFire.weather"
++              : total >= needed ? "buildingFire.ignite" : "buildingFire.none";
++        report.add(ReportMessages.getString(outcome));
++        reports.add(report);
++    }
++
++    /**
++     * @param game     current game
++     * @param location board and hex of the structure
++     *
++     * @return the ignition threshold for the height above the surface, or zero if the structure cannot burn
++     */
++    private static int heatNeeded(Game game, BoardLocation location) {
++        int kind = CoreBipedBuildings.structureClass(game, location.coords(), location.boardId());
++        Hex hex = game.getHex(location.coords(), location.boardId());
++        if ((kind == 0) || (hex == null)) {
++            return 0;
++        }
++        // Core pp.47, 53, 136. Depth does not increase the deck's height.
++        int levels = hex.containsTerrain(Terrains.BRIDGE)
++              ? Math.max(1, hex.terrainLevel(Terrains.BRIDGE_ELEV)) : hex.terrainLevel(Terrains.BLDG_ELEV);
++        return CoreBuildings.fireHeatPerLevel(kind) * levels;
++    }
++
++    /**
++     * Resolve accumulated heat in first-hit order at phase end (Core pp.135-136).
++     */
++    void ignite() {
++        Game game = gameManager.getGame();
++        heatDealt.forEach((location, heat) -> {
++            if (CoreBipedBuildings.structureClass(game, location.coords(), location.boardId())
++                  == CoreBuildings.CIVILIAN) {
++                // Core pp.130, 135-136: it falls with the other buildings destroyed this phase, without a fire
++                game.getBoard(location.boardId()).getBuildingAt(location.coords()).setCurrentCF(0, location.coords());
++                return;
++            }
++            int needed = heatNeeded(game, location);
++            if ((needed <= 0) || (heat < needed) || isRaining(game)
++                  || game.getHex(location.coords(), location.boardId()).containsTerrain(Terrains.FIRE)) {
++                return;
++            }
++            Vector<Report> reports = new Vector<>();
++            gameManager.ignite(location.coords(), location.boardId(), Terrains.FIRE_LVL_NORMAL, reports, true);
++            reports.forEach(gameManager::addReport);
++        });
++        heatDealt.clear();
++    }
++
++    /**
++     * @param game current game
++     *
++     * @return whether rain or snow prevents ignition (Core pp.121, 136)
++     */
++    private static boolean isRaining(Game game) {
++        Weather weather = game.getPlanetaryConditions().getWeather();
++        return CoreWeather.snow(weather) || weather.isLightRain()
++              || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
++              || weather.isGustingRain() || weather.isLightningStorm();
++    }
++}
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -32,22 +32,29 @@
+  * affiliated with Microsoft.
+  */
+ 
++import java.util.LinkedHashSet;
++import java.util.Set;
+ import java.util.Vector;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.common.CoreBipedBuildings;
+ import megamek.common.EntryRules;
++import megamek.common.Hex;
+ import megamek.common.Report;
+ import megamek.common.ReportMessages;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
++import megamek.common.moves.MoveStep;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementType;
+ import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
+ 
+ /** What moving into and onto a building does at once (Core Rulebook pp.132-135) */
+ final class EntryResolver {
+@@ -182,4 +189,38 @@
+         return new Entry(collapsed, displaced);
+     }
+ 
++    /**
++     * Collapse civilian buildings the jump cannot clear, leaving a death from above to its attack (Core p.132).
++     *
++     * @param gameManager manager resolving the move
++     * @param mover       moving unit
++     * @param path        declared movement path
++     * @param start       starting hex, or the deployment hex for a walk onto the map
++     * @param landing     landing hex, or null when the attack resolves the landing
++     * @param jumpTop     highest absolute level of the jump
++     */
++    static void jumpThroughCivilian(TWGameManager gameManager, Entity mover, MovePath path, Coords start,
++          Coords landing, int jumpTop) {
++        Game game = gameManager.getGame();
++        Set<Coords> hexes = new LinkedHashSet<>();
++        for (MoveStep step : path.getStepVector()) {
++            // The step of a death from above is its target's hex, which is left to the attack
++            if ((step.getType() != MoveStepType.DFA) && (step.getPosition() != null)
++                  && !step.getPosition().equals(start)) {
++                hexes.add(step.getPosition());
++            }
++        }
++        for (Coords coords : hexes) {
++            if (EntryRules.type(game, mover, coords) != CoreBuildings.CIVILIAN) {
++                continue;
++            }
++            Hex hex = game.getHex(coords, mover.getBoardId());
++            int buildingTop = hex.getLevel() + hex.terrainLevel(Terrains.BLDG_ELEV);
++            if (coords.equals(landing) || (buildingTop > jumpTop)) {
++                gameManager.collapseBuilding(game.getBoard(mover.getBoardId()).getBuildingAt(coords),
++                      game.getPositionMapMulti(), coords, gameManager.getMainPhaseReport());
++            }
++        }
++    }
++
+ }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -172,6 +172,11 @@
+     private Report report;
+     private PilotingRollData rollTarget;
+ 
++    /** The hex the unit starts in; null for one that comes onto the board */
++    private final Coords movementStart;
++    /** Core p.50: the level a jump can reach */
++    private int jumpTop;
++
+     /**
+      * Steps through an entity movement packet, executing it.
+      *
+@@ -192,6 +197,20 @@
+         }
+         this.md = md;
+         this.losCache = (losCache == null) ? new HashMap<>() : losCache;
++        movementStart = ((entity == null) || md.contains(MoveStepType.DEPLOY)) ? null : entity.getPosition();
++        jumpTop = (movementStart == null) ? 0 : jumpTopFrom(movementStart, entity.getElevation());
++    }
++
++    /**
++     * @param start     jump starting hex
++     * @param elevation elevation relative to the hex
++     *
++     * @return the highest absolute level of the jump, or zero if its starting hex is unknown
++     */
++    private int jumpTopFrom(Coords start, int elevation) {
++        Hex hex = getGame().hasBoardLocation(start, entity.getBoardId())
++              ? getGame().getHex(start, entity.getBoardId()) : null;
++        return (hex == null) ? 0 : hex.getLevel() + elevation + entity.getJumpMPWithTerrain();
+     }
+ 
+     /**
+@@ -473,6 +492,8 @@
+                                                 shouldSkipDeploymentHexCollapse(md, position));
+             Hex hex = gameManager.getGame().getBoard(boardId).getHex(position);
+             addReport(gameManager.doSetLocationsExposure(entity, hex, false, entity.getElevation()));
++            // Core p.224: the hex off the map has the level or depth of this one
++            jumpTop = jumpTopFrom(position, Math.min(0, entity.getElevation()));
+             // Update Aero sensors for a space or atmospheric game
+             if (entity instanceof IAero aero) {
+                 aero.updateSensorOptions();
+@@ -1801,6 +1822,8 @@
+                 }
+             }
+ 
++            // Core p.132
++            EntryResolver.jumpThroughCivilian(gameManager, entity, md, movementStart, curPos, jumpTop);
+             // check for building collapse
+             IBuilding bldg = getGame().getBoard(curBoardId).getBuildingAt(curPos);
+             if (bldg != null) {
+@@ -3543,6 +3566,8 @@
+ 
+                     DfaAttackAction daa = new DfaAttackAction(entity.getId(), targetType, targetID, step.getPosition());
+                     entity.setDisplacementAttack(daa);
++                    // Core p.79
++                    EntryResolver.jumpThroughCivilian(gameManager, entity, md, movementStart, null, jumpTop);
+                     entity.setElevation(Game.rulesManager.getRulesMovement()
+                                                          .getDFAElevation(entity.getGame(),
+                                                                           entity.getId(),
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -1891,6 +1891,13 @@
+ 8132=Destroy Check for <data> in hex <data> (<msg:entry.weight,entry.failed>); needs <data>, rolls <data><data> : <span class='success'>holds</span>.
+ entry.weight=excess weight
+ entry.failed=failed entry roll
++
++# Core buildings: fire in buildings
++8150=Checking for building fire in hex <data>; needs <data> heat, has taken <data> this phase : <data>
++buildingFire.none=no fire.
++buildingFire.ignite=<span class='warning'>catches fire at the end of the phase!</span>
++buildingFire.weather=no fire (rain or snow).
++buildingFire.burning=already on fire.
+ 
+ # Saved reports made before the structure, reason or fire outcome was recorded
+ legacy.8100=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
+--- /dev/null
++++ b/megamek/src/megamek/common/weapons/CoreHeatOnBuildings.java
+@@ -0,0 +1,58 @@
++package megamek.common.weapons;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import megamek.common.CoreBipedBuildings;
++import megamek.common.game.Game;
++import megamek.common.units.Targetable;
++
++/** Heat-causing weapons fired at a building hex (Core pp.123, 135-136) */
++public final class CoreHeatOnBuildings {
++
++    private CoreHeatOnBuildings() {}
++
++    /**
++     * @param game   current game
++     * @param target target of the attack
++     *
++     * @return whether the attack can ignite a structure in the target hex (Core pp.123, 135-136)
++     */
++    public static boolean isTarget(Game game, Targetable target) {
++        return (target != null) && switch (target.getTargetType()) {
++            case Targetable.TYPE_BUILDING, Targetable.TYPE_BLDG_IGNITE, Targetable.TYPE_HEX_IGNITE ->
++                  CoreBipedBuildings.structureClass(game, target.getPosition(), target.getBoardId()) > 0;
++            default -> false;
++        };
++    }
++
++}
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -138,6 +138,7 @@
+ import megamek.common.verifier.TestEntity;
+ import megamek.common.voting.Poll;
+ import megamek.common.voting.VoteThreshold;
++import megamek.common.weapons.CoreHeatOnBuildings;
+ import megamek.common.weapons.DamageType;
+ import megamek.common.weapons.TaserEffects;
+ import megamek.common.weapons.TeleMissile;
+@@ -227,6 +228,8 @@
+     private List<PhysicalAttackMove> physicalAttackMoves;
+ 
+     private CoreStructureDamage coreStructureDamage;
++
++    private CoreBuildingFire coreBuildingFire;
+ 
+     // Woods clearing tracker is stored on Game for serialization - access via game.getWoodsClearingTracker()
+ 
+@@ -8030,6 +8033,9 @@
+                       vPhaseReport);
+                 break;
+             case Targetable.TYPE_BUILDING:
++                if (recordBuildingFireHeat(t, attId, 0, vPhaseReport)) {
++                    break;
++                }
+                 Vector<Report> vBuildingDamageReport = damageBuilding(game.getBoard().getBuildingAt(t.getPosition()),
+                       2 * missiles,
+                       t.getPosition());
+@@ -13508,6 +13514,7 @@
+             reports.forEach(this::addReport);
+         }
+         hexIgnitionTotals.clear();
++        coreBuildingFire().ignite();
+         // Resolve the terrain only after every gun has fired (Core pp.86, 190).
+         for (Coords c : arrowFire) {
+             Vector<Report> reports = new Vector<>();
+@@ -13522,6 +13529,32 @@
+             }
+         }
+         arrowSmoke.clear();
++    }
++
++    private CoreBuildingFire coreBuildingFire() {
++        if (coreBuildingFire == null) {
++            coreBuildingFire = new CoreBuildingFire(this);
++        }
++        return coreBuildingFire;
++    }
++
++    /**
++     * Record only attacks on a structure, even if the hit adds no ignition heat (Core pp.135-136).
++     *
++     * @param target       target of the attack
++     * @param entityId     ID of the attacker
++     * @param heat         heat dealt by this attack
++     * @param vPhaseReport reports for the current phase
++     *
++     * @return whether the building rules handled this attack
++     */
++    public boolean recordBuildingFireHeat(Targetable target, int entityId, int heat,
++          Vector<Report> vPhaseReport) {
++        if (!CoreHeatOnBuildings.isTarget(getGame(), target)) {
++            return false;
++        }
++        coreBuildingFire().record(target, entityId, heat, vPhaseReport);
++        return true;
+     }
+ 
+     /** Rain prevents ignition even when the terrain can burn. Core p.123. */
+@@ -27524,7 +27557,7 @@
+         ignite(hexCoords, 0, fireLevel, reports, true);
+     }
+ 
+-    private void ignite(Coords hexCoords, int boardId, int fireLevel, Vector<Report> reports,
++    void ignite(Coords hexCoords, int boardId, int fireLevel, Vector<Report> reports,
+           boolean ignoreStartFireOption) {
+         // you can't start fires in some planetary conditions!
+         if (game.getPlanetaryConditions().cannotStartFire() != null) {
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -65,6 +65,7 @@
+ 
+ /** Map buildings with real terrain, movement and attack orders. */
+ class BuildingHexTest {
++    private static final Coords NORTH = new Coords(0, 0);
+     private static final Coords SITE = new Coords(0, 1);
+     private static final Coords SOUTH = new Coords(0, 2);
+     private static final String HEAVY = "building:3:0;bldg_cf:90;bldg_elev:2";
+@@ -199,4 +200,18 @@
+         new MovePathHandler(manager, unit, path, null).processMovement();
+         assertTrue(manager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == 8130));
+     }
++
++    @Test
++    void aJumpCanPassThroughATallCivilianBuilding() {
++        board("", "building:1:0;bldg_cf:15;bldg_elev:6;bldg_core_class:1", "", "");
++        Entity unit = mek("Wolverine WVR-6R", 0, new Coords(0, 3));
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, unit);
++        path.addStep(MoveStepType.START_JUMP);
++        for (int step = 0; step < 3; step++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        assertTrue(path.isMoveLegal());
++        assertEquals(NORTH, path.getFinalCoords());
++    }
+ }

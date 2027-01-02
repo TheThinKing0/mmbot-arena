@@ -1,0 +1,178 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
+@@ -801,6 +801,9 @@
+                             en.getLocationName(Mek.LOC_RIGHT_ARM)));
+             }
+ 
++            final int leftBladeLocations = leftBladeExtend ? chooseBladeLocations(Mek.LOC_LEFT_ARM) : 0;
++            final int rightBladeLocations = rightBladeExtend ? chooseBladeLocations(Mek.LOC_RIGHT_ARM) : 0;
++
+             boolean zweihandering = false;
+             int armChosenZwei = PunchAttackAction.RIGHT;
+             if (canZweihander) {
+@@ -849,7 +852,7 @@
+             }
+ 
+             if ((leftArm.getValue() != TargetRoll.IMPOSSIBLE) && (rightArm.getValue() != TargetRoll.IMPOSSIBLE)) {
+-                addAttack(new PunchAttackAction(currentEntity,
++                addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       PunchAttackAction.BOTH,
+@@ -858,7 +861,7 @@
+                       zweihandering));
+                 if (isMeleeMaster && !zweihandering) {
+                     // hit 'em again!
+-                    addAttack(new PunchAttackAction(currentEntity,
++                    addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                           target.getTargetType(),
+                           target.getId(),
+                           PunchAttackAction.BOTH,
+@@ -867,7 +870,7 @@
+                           zweihandering));
+                 }
+             } else if (leftArm.getValue() < rightArm.getValue()) {
+-                addAttack(new PunchAttackAction(currentEntity,
++                addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       PunchAttackAction.LEFT,
+@@ -876,7 +879,7 @@
+                       zweihandering));
+                 if (isMeleeMaster && !zweihandering) {
+                     // hit 'em again!
+-                    addAttack(new PunchAttackAction(currentEntity,
++                    addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                           target.getTargetType(),
+                           target.getId(),
+                           PunchAttackAction.LEFT,
+@@ -885,7 +888,7 @@
+                           zweihandering));
+                 }
+             } else {
+-                addAttack(new PunchAttackAction(currentEntity,
++                addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       PunchAttackAction.RIGHT,
+@@ -894,7 +897,7 @@
+                       zweihandering));
+                 if (isMeleeMaster && !zweihandering) {
+                     // hit 'em again!
+-                    addAttack(new PunchAttackAction(currentEntity,
++                    addPunch(leftBladeLocations, rightBladeLocations, new PunchAttackAction(currentEntity,
+                           target.getTargetType(),
+                           target.getId(),
+                           PunchAttackAction.RIGHT,
+@@ -905,6 +908,33 @@
+             }
+             ready();
+         }
++    }
++
++    private int chooseBladeLocations(int arm) {
++        if (!Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons() || !(target instanceof Entity victim)) {
++            return -1;
++        }
++        String[] names = new String[victim.locations()];
++        for (int location = 0; location < names.length; location++) {
++            names[location] = victim.getLocationName(location);
++        }
++        int[] chosen = clientgui.doChoiceDialog(Messages.getString("PhysicalDisplay.ExtendBladeDialog.title"),
++              "Extend the blade in the " + currentEntity().getLocationName(arm)
++                    + " if the punch hits one of these locations:",
++              names);
++        int locations = 0;
++        if (chosen != null) {
++            for (int location : chosen) {
++                locations |= 1 << location;
++            }
++        }
++        return locations;
++    }
++
++    private void addPunch(int leftBladeLocations, int rightBladeLocations, PunchAttackAction punch) {
++        punch.setBladeLocations(PunchAttackAction.LEFT, leftBladeLocations);
++        punch.setBladeLocations(PunchAttackAction.RIGHT, rightBladeLocations);
++        addAttack(punch);
+     }
+ 
+     private void doSearchlight() {
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -71,6 +71,9 @@
+     // booleans for retractable blade extension
+     private boolean leftBlade = false;
+     private boolean rightBlade = false;
++    /** One bit per location of the target in which the blade is wanted. */
++    private int leftBladeLocations = -1;
++    private int rightBladeLocations = -1;
+     private boolean zweihandering = false;
+ 
+     public PunchAttackAction(int entityId, int targetId, int arm) {
+@@ -118,6 +121,20 @@
+             return rightBlade;
+         }
+         return false;
++    }
++
++    public void setBladeLocations(int arm, int locations) {
++        if (arm == LEFT) {
++            leftBladeLocations = locations;
++        } else if (arm == RIGHT) {
++            rightBladeLocations = locations;
++        }
++    }
++
++    public boolean isBladeExtended(int arm, int location) {
++        int locations = (arm == LEFT) ? leftBladeLocations : rightBladeLocations;
++        return isBladeExtended(arm) && (((locations & (1 << location)) != 0)
++              || !Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons());
+     }
+ 
+     public ToHitData toHit(Game game) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -13844,7 +13844,7 @@
+                           false));
+                 }
+                 // check for extending retractable blades
+-                if (paa.isBladeExtended(paa.getArm())) {
++                if (paa.isBladeExtended(paa.getArm(), hit.getLocation())) {
+                     addNewLines();
+                     r = new Report(4455);
+                     r.indent(2);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerClubPsrTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerClubPsrTest.java
+@@ -49,6 +49,7 @@
+ import megamek.common.Player;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.ClubAttackAction;
++import megamek.common.actions.PunchAttackAction;
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+@@ -62,6 +63,7 @@
+ import megamek.common.rules.RulesManager;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.AfterEach;
+@@ -220,6 +222,15 @@
+     }
+ 
+     @Test
++    void punchBladeExtendsOnlyAtTheChosenLocation() {
++        PunchAttackAction punch = new PunchAttackAction(ATTACKER_ID, Targetable.TYPE_ENTITY, TARGET_ID,
++              PunchAttackAction.LEFT, true, false, false);
++        punch.setBladeLocations(PunchAttackAction.LEFT, 1 << Mek.LOC_CENTER_TORSO);
++        assertTrue(punch.isBladeExtended(PunchAttackAction.LEFT, Mek.LOC_CENTER_TORSO));
++        assertFalse(punch.isBladeExtended(PunchAttackAction.LEFT, Mek.LOC_LEFT_ARM));
++    }
++
++    @Test
+     void missedClubAttackQueuesNoPsr() {
+         assertAttackNeedsARoll();
+         // Snake eyes misses any club attack that needs a roll

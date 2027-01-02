@@ -1,0 +1,133 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -1254,13 +1254,10 @@
+                         report.add(mek.getLocationAbbr(nextHit));
+                         reportVec.addElement(report);
+ 
+-                        // If there are split weapons in this location, mark it as a hit, even if it took no criticalSlots.
+                         for (WeaponMounted m : mek.getWeaponList()) {
+-                            if (m.isSplit()) {
+-                                if ((m.getLocation() == hit.getLocation()) ||
+-                                      (m.getLocation() == nextHit.getLocation())) {
+-                                    mek.setWeaponHit(m);
+-                                }
++                            if (m.isSplit() && Game.rulesManager.getRulesUnits()
++                                  .losesSplitWeapon(m, hit.getLocation(), nextHit.getLocation())) {
++                                mek.setWeaponHit(m);
+                             }
+                         }
+                         // if this is damage from a nail/rivet gun, and we transfer to a location that has armor, and
+--- a/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
+@@ -72,6 +72,7 @@
+ import megamek.common.equipment.LiftHoist;
+ import megamek.common.equipment.MekArms;
+ import megamek.common.equipment.Transporter;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+@@ -1459,4 +1460,26 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void transferLeavesOppositeSplitWeaponIntact() throws EntityLoadingException {
++        RulesManager saved = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = loadMek("Crab CRB-20.mtf");
++            WeaponMounted gun = mek.getWeaponList().getFirst();
++            gun.setLocation(Mek.LOC_CENTER_TORSO);
++            gun.setSecondLocation(Mek.LOC_RIGHT_TORSO);
++            gun.setSplit(true);
++            mek.setArmor(0, Mek.LOC_LEFT_TORSO);
++            mek.setInternal(1, Mek.LOC_LEFT_TORSO);
++            int before = mek.getArmor(Mek.LOC_CENTER_TORSO);
++            manager.damageEntity(new DamageInfo(mek, new HitData(Mek.LOC_LEFT_TORSO), 2));
++            assertEquals(before - 1, mek.getArmor(Mek.LOC_CENTER_TORSO));
++            assertFalse(gun.isHit());
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -33,6 +33,7 @@
+  */
+ 
+ import megamek.common.HitData;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+@@ -108,6 +109,14 @@
+     public boolean getPhysicalTwistEnabled() { return false;
+     }
+ 
++    /**
++     * @param weapon a split weapon
++     * @param lost   the destroyed location
++     * @param next   the location receiving excess damage
++     * @return whether the location loss disables the weapon
++     */
++    public abstract boolean losesSplitWeapon(WeaponMounted weapon, int lost, int next);
++
+     /** Whether the second pip of a point of composite structure damage transfers to the next location. */
+     public abstract boolean transfersCompositePip(Mek mek, HitData hit, boolean ammoExplosion);
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -34,6 +34,7 @@
+ 
+ import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rules.RulesUnits;
+@@ -264,6 +265,15 @@
+         return true;
+     }
+ 
++    /**
++     * {@inheritDoc}
++     * Losing either half destroys the weapon (Core pp.88-89, 184).
++     */
++    @Override
++    public boolean losesSplitWeapon(WeaponMounted weapon, int lost, int next) {
++        return (weapon.getLocation() == lost) || (weapon.getSecondLocation() == lost);
++    }
++
+     /** Core p.205 shares the last point only with exposed composite structure in the next location. */
+     @Override
+     public boolean transfersCompositePip(Mek mek, HitData hit, boolean ammoExplosion) {
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesUnits.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesUnits.java
+@@ -33,6 +33,7 @@
+  */
+ 
+ import megamek.common.HitData;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rules.RulesUnits;
+@@ -152,6 +153,15 @@
+         return false;
+     }
+ 
++    /**
++     * {@inheritDoc}
++     * Keep the Total Warfare check of the primary mount at both ends of the transfer.
++     */
++    @Override
++    public boolean losesSplitWeapon(WeaponMounted weapon, int lost, int next) {
++        return (weapon.getLocation() == lost) || (weapon.getLocation() == next);
++    }
++
+     /** An extra point created by composite structure does not transfer (BMM p.117). */
+     @Override
+     public boolean transfersCompositePip(Mek mek, HitData hit, boolean ammoExplosion) {

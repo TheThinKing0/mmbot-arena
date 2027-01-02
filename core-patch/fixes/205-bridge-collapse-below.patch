@@ -1,0 +1,39 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -448,7 +448,9 @@
+                 int floor = entity.getElevation();
+                 // units trapped in a basement under a collapsing building are
+                 // destroyed
+-                if (floor < 0) {
++                final boolean coreUnderBridge = (coreKind > 0) && isBridge && CoreBipedBuildings.biped(entity)
++                      && (floor < bridgeEl);
++                if ((floor < 0) && !coreUnderBridge) {
+                     vPhaseReport.addAll(gameManager.destroyEntity(entity,
+                           "Crushed under building rubble",
+                           false,
+@@ -477,6 +479,7 @@
+                 final boolean coreCollapse = (coreKind > 0) && CoreBipedBuildings.biped(entity)
+                       && (isBelow(entity, isBridge, numFloors) || (entity.getElevation() == numFloors));
+                 if (coreCollapse) {
++                    // Core p.137: a bridge falls as one level on a unit under it
+                     int above = (entity.getElevation() == numFloors) ? 0
+                           : isBridge ? 1 : Math.max(0, numFloors - (entity.height() + 1));
+                     // Core p.136
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -342,4 +342,15 @@
+         manager.collapseBuilding(game.getBoard().getBuildingAt(SITE), game.getPositionMapMulti(), SITE, new Vector<>());
+         assertFalse(game.getBoard().getHex(SITE).containsTerrain(Terrains.FIRE));
+     }
++
++    @Test
++    void aSubmergedMekIsNotCrushedAsABasementOccupant() {
++        board("", "water:1;bridge:3:9;bridge_elev:2:9;bridge_cf:90", "");
++        Entity unit = mek("Atlas AS7-D", 0, SITE);
++        unit.setElevation(-1);
++        game.setPhase(GamePhase.FIRING);
++        manager.collapseBuilding(game.getBoard().getBuildingAt(SITE), game.getPositionMapMulti(), SITE, new Vector<>());
++        assertFalse(unit.isDestroyed() || unit.isDoomed());
++        assertEquals(-1, unit.getElevation());
++    }
+ }

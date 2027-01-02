@@ -463,7 +463,7 @@ pub fn push_to_hit(board: &Board, attacker: &Mech, target: &Mech) -> Option<i32>
         + target.tmm()
         + crate::probe::target_cover(board, attacker, target)
         + target_mod(board, target, false)
-        + i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && crate::bldsight6::water(board, target) == 1)
+        + i32::from(crate::game_rules::on(crate::game_rules::DISPLACEMENT_ORDER) && target.water_cover(crate::bldsight6::water(board, target)))
         + 2 * shoulders_out(attacker)
         + crate::gear6::both_arms_mod(attacker);
     if tn > 12 && !crate::game_rules::physical_no_cap() { None } else { Some(tn) }

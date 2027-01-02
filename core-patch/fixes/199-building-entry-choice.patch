@@ -1,0 +1,285 @@
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -3980,6 +3980,11 @@
+ MovementDisplay.moveClimbMode=Climb Mode
+ MovementDisplay.moveClimbModeOn=Climbing
+ MovementDisplay.moveClimbModeOff=Move Thru
++MovementDisplay.moveCarefulEntry=Careful Entry
++MovementDisplay.moveCarefulEntryTip=Expend all movement to enter the building directly in front, no entry roll or Destroy Check.
++MovementDisplay.moveFailEntry=Destructive Entry
++MovementDisplay.moveFailEntryOn=Destructive Entry (On)
++MovementDisplay.moveFailEntryTip=Enter a building hex while forcing a Destroy Check, applies to all building hexes until toggled off.
+ MovementDisplay.moveDescend=Descend
+ MovementDisplay.moveDescendTip=<html>Open the Dangle / Drop / Climb Down dialog for a Mek mid-climb or mid-dangle.<br>Only enabled when the unit is on a cliff face or dangling.</html>
+ MovementDisplay.climbModeCtx.upCliff=Cliff
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -73,6 +73,8 @@
+ import megamek.client.ui.widget.MekPanelTabStrip;
+ import megamek.codeUtilities.MathUtility;
+ import megamek.common.AtmosphericLandingMovePath;
++import megamek.common.CoreBipedBuildings;
++import megamek.common.EntryRules;
+ import megamek.common.Hex;
+ import megamek.common.IndustrialElevator;
+ import megamek.common.LandingDirection;
+@@ -1997,6 +1999,8 @@
+         setDropCargoEnabled(false);
+ 
+         getBtn(MoveCommand.MOVE_CLIMB_MODE).setEnabled(false);
++        getBtn(MoveCommand.MOVE_CAREFUL_ENTRY).setEnabled(false);
++        getBtn(MoveCommand.MOVE_FAIL_ENTRY).setEnabled(false);
+         getBtn(MoveCommand.MOVE_DIG_IN).setEnabled(false);
+         getBtn(MoveCommand.MOVE_HIT_DECK).setEnabled(false);
+         getBtn(MoveCommand.MOVE_CALL_SUPPORT).setEnabled(false);
+@@ -4414,6 +4418,25 @@
+ 
+     private void updateClimbButton() {
+         updateClimbModeButtonText();
++        updateCoreEntryButtons();
++    }
++
++    /**
++     * Offer careful entry and show whether the player has chosen to fail the entry roll (Core p.133).
++     */
++    private void updateCoreEntryButtons() {
++        Entity entity = currentEntity();
++        boolean covered = CoreBipedBuildings.biped(entity) && CoreBipedBuildings.active(game);
++        MPBoosters boosters = (cmd == null) ? null : cmd.getDeclaredBoosters();
++        getBtn(MoveCommand.MOVE_CAREFUL_ENTRY).setEnabled(covered
++              && (EntryRules.carefulEntry(game, entity, boosters) != null));
++        getBtn(MoveCommand.MOVE_CAREFUL_ENTRY).setToolTipText(
++              Messages.getString("MovementDisplay.moveCarefulEntryTip"));
++        boolean failing = (cmd != null) && cmd.coreDeliberateEntry();
++        getBtn(MoveCommand.MOVE_FAIL_ENTRY).setEnabled(covered);
++        getBtn(MoveCommand.MOVE_FAIL_ENTRY).setText(Messages.getString(failing
++              ? "MovementDisplay.moveFailEntryOn" : "MovementDisplay.moveFailEntry"));
++        getBtn(MoveCommand.MOVE_FAIL_ENTRY).setToolTipText(Messages.getString("MovementDisplay.moveFailEntryTip"));
+     }
+ 
+     /**
+@@ -4779,6 +4802,11 @@
+                                : Messages.getString("MovementDisplay.climbModeBtn.bridgeUnder");
+             return new ClimbModeContext(Messages.getString("MovementDisplay.climbModeCtx.bridge"),
+                                         bridgeBtn, Messages.getString(bridgeTipKey));
++        }
++        // Core pp.132, 134: a Mek reaches a roof only from another roof
++        if ((frontHex != null) && ((EntryRules.structure(game, entity, frontPos) > 0)
++              || (EntryRules.structure(game, entity, curPos) > 0))) {
++            return new ClimbModeContext(null, null, Messages.getString("MovementDisplay.climbModeTip.none"));
+         }
+         if (frontHex != null) {
+             int curAlt = ((curHex != null) ? curHex.getLevel() : 0) + curElevation;
+@@ -7327,6 +7355,11 @@
+     public synchronized void actionPerformed(ActionEvent ev) {
+         final Entity entity = currentEntity();
+         final String actionCmd = ev.getActionCommand();
++        if ((actionCmd.equals(MoveCommand.MOVE_CAREFUL_ENTRY.getCmd())
++              || actionCmd.equals(MoveCommand.MOVE_FAIL_ENTRY.getCmd()))
++              && (!CoreBipedBuildings.biped(entity) || !CoreBipedBuildings.active(game))) {
++            return;
++        }
+         if (actionCmd.equals(MoveCommand.MOVE_BOOSTERS.getCmd())
+               && (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving())) {
+             return;
+@@ -7396,6 +7429,7 @@
+         } else if (actionCmd.equals(MoveCommand.MOVE_BOOSTERS.getCmd())) {
+             cmd.setDeclaredBoosters(nextBoosters(cmd.getDeclaredBoosters(), entity.getArmedMPBoosters()));
+             updateBoosterButton();
++            updateCoreEntryButtons();
+             updateMove();
+             updateDonePanel();
+             computeMovementEnvelope(entity);
+@@ -7923,6 +7957,23 @@
+             }
+             updateClimbModeButtonText();
+             computeMovementEnvelope(entity);
++        } else if (actionCmd.equals(MoveCommand.MOVE_CAREFUL_ENTRY.getCmd())) {
++            MPBoosters boosters = cmd.getDeclaredBoosters();
++            clear();
++            MovePath carefulEntry = EntryRules.carefulEntry(game, entity, boosters);
++            if (carefulEntry != null) {
++                cmd = carefulEntry;
++                updateBoosterButton();
++                updateMove();
++                updateDonePanel();
++            }
++            updateCoreEntryButtons();
++        } else if (actionCmd.equals(MoveCommand.MOVE_FAIL_ENTRY.getCmd())) {
++            if (cmd.coreCarefulEntry()) {
++                clear();
++            }
++            cmd.declareCoreEntry(false, !cmd.coreDeliberateEntry());
++            updateCoreEntryButtons();
+         } else if (actionCmd.equals(MoveCommand.MOVE_LAY_MINE.getCmd())) {
+             int i = chooseMineToLay();
+             if (i != -1) {
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/commands/MoveCommand.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/commands/MoveCommand.java
+@@ -84,6 +84,8 @@
+     MOVE_HULL_DOWN("moveHullDown", MovementDisplay.CMD_MEK | MovementDisplay.CMD_TANK),
+     MOVE_CLIMB_MODE("moveClimbMode",
+                     MovementDisplay.CMD_MEK | MovementDisplay.CMD_TANK | MovementDisplay.CMD_INF | MovementDisplay.CMD_PROTOMEK),
++    MOVE_CAREFUL_ENTRY("moveCarefulEntry", MovementDisplay.CMD_MEK),
++    MOVE_FAIL_ENTRY("moveFailEntry", MovementDisplay.CMD_MEK),
+     MOVE_DESCEND("moveDescend", MovementDisplay.CMD_MEK),
+     MOVE_SWIM("moveSwim", MovementDisplay.CMD_MEK),
+     MOVE_SHAKE_OFF("moveShakeOff", MovementDisplay.CMD_TANK | MovementDisplay.CMD_VTOL),
+@@ -268,12 +270,14 @@
+         boolean advVehicle = false;
+         boolean vtolStrafe = false;
+         boolean bridgeBuilding = false;
++        boolean coreRules = false;
+ 
+         if (opts != null) {
+             selfDestruct = opts.booleanOption(OptionsConstants.ADVANCED_TAC_OPS_SELF_DESTRUCT);
+             advVehicle = opts.booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_VEHICLE_ADVANCED_MANEUVERS);
+             vtolStrafe = opts.booleanOption(OptionsConstants.ADVANCED_COMBAT_VTOL_STRAFING);
+             bridgeBuilding = opts.booleanOption(OptionsConstants.ADVANCED_BRIDGE_BUILDING_ENGINEERS);
++            coreRules = OptionsConstants.RULES_CORE.equals(opts.stringOption(OptionsConstants.RULES_SYSTEM));
+         }
+ 
+         ArrayList<MoveCommand> flaggedCommands = new ArrayList<>();
+@@ -292,6 +296,8 @@
+             } else if ((command == MOVE_STRAFE) && !vtolStrafe) {
+                 continue;
+             } else if ((command == MOVE_BUILD_BRIDGE) && !bridgeBuilding) {
++                continue;
++            } else if (((command == MOVE_CAREFUL_ENTRY) || (command == MOVE_FAIL_ENTRY)) && !coreRules) {
+                 continue;
+             }
+ 
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -34,7 +34,9 @@
+ 
+ import java.util.OptionalInt;
+ 
++import jakarta.annotation.Nullable;
+ import megamek.common.board.Coords;
++import megamek.common.enums.MPBoosters;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+@@ -211,6 +213,28 @@
+         return (change == 0) ? 1 : ((change == -1) ? 2 : 0);
+     }
+ 
++    /**
++     * Plot the entire careful entry before offering it to the player (Core p.133).
++     *
++     * @param game     current game
++     * @param entity   unit about to move
++     * @param boosters declared boosters, or null if undeclared
++     *
++     * @return the legal one-step move, or null if careful entry is unavailable
++     */
++    public static @Nullable MovePath carefulEntry(Game game, Entity entity, @Nullable MPBoosters boosters) {
++        if (!CoreBipedBuildings.biped(entity) || ((entity instanceof Mek mek) && mek.isSuperHeavy())
++              || (entity.getPosition() == null)
++              || (type(game, entity, entity.getPosition().translated(entity.getFacing())) == 0)) {
++            return null;
++        }
++        MovePath path = new MovePath(game, entity);
++        path.setDeclaredBoosters(boosters);
++        path.declareCoreEntry(true, false);
++        path.addStep(MoveStepType.FORWARDS);
++        return path.isMoveLegal() ? path : null;
++    }
++
+     /**
+      * Active triple-strength myomer raises the effective weight class for entry (Core pp.132-133).
+      *
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -811,6 +811,7 @@
+             } else {
+                 step = new MoveStep(this, step.getType());
+             }
++            step.setCoreDeliberateEntry(temp.elementAt(i).coreDeliberateEntry());
+             this.addStep(step);
+         }
+ 
+@@ -909,6 +910,10 @@
+             }
+         }
+ 
++        if (steps.isEmpty()) {
++            coreCarefulEntry = false;
++        }
++
+         // Find the new last step in the path.
+         int index = steps.size() - 1;
+         while ((index >= 0) && getStep(index).setEndPos(true) && !getStep(index).isLegal(this)) {
+@@ -921,6 +926,7 @@
+ 
+     public void clear() {
+         steps.removeAllElements();
++        coreCarefulEntry = false;
+     }
+ 
+     public boolean isValidPositionForBrace(MoveStep step) {
+@@ -1285,6 +1291,9 @@
+ 
+         }
+         steps = goodSteps;
++        if (steps.isEmpty()) {
++            coreCarefulEntry = false;
++        }
+     }
+ 
+     /**
+@@ -1549,6 +1558,7 @@
+         return coreCarefulEntry;
+     }
+ 
++    /** @return whether the steps added next fail their entry rolls on purpose */
+     public boolean coreDeliberateEntry() {
+         return coreDeliberateEntry;
+     }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -5358,6 +5358,10 @@
+         return coreDeliberateEntry;
+     }
+ 
++    void setCoreDeliberateEntry(boolean deliberate) {
++        coreDeliberateEntry = deliberate;
++    }
++
+     /**
+      * Helper function to determine whether sprint is available as a game option to the entity
+      */
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -5573,6 +5573,13 @@
+                 break;
+             }
+ 
++            // Core p.133: after surviving the collapse the unit may go on, on a new path
++            if (collapsedAroundUnit) {
++                mpUsed = step.getMpUsed();
++                fellDuringMovement = true;
++                break;
++            }
++
+             // dropping prone intentionally?
+             if (step.getType() == MoveStepType.GO_PRONE) {
+                 mpUsed = step.getMpUsed();
+--- a/megamek/unittests/megamek/common/MovePathTest.java
++++ b/megamek/unittests/megamek/common/MovePathTest.java
+@@ -180,4 +180,14 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void clearingThePathCancelsCarefulEntry() {
++        Game game = mock(Game.class);
++        when(game.getPlanetaryConditions()).thenReturn(new PlanetaryConditions());
++        MovePath path = new MovePath(game, mock(BipedMek.class));
++        path.declareCoreEntry(true, false);
++        path.clear();
++        assertFalse(path.coreCarefulEntry());
++    }
+ }

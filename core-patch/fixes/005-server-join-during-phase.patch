@@ -1,0 +1,118 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -222,6 +222,11 @@
+ 
+     private final List<DemolitionCharge> explodingCharges = new ArrayList<>();
+ 
++    /**
++     * True from {@link #setGame(IGame)} until the first player receives the game.
++     */
++    private boolean gameJustLoaded = false;
++
+     private final GhostTargetHelper ghostTargetHelper = new GhostTargetHelper(this);
+ 
+     /**
+@@ -486,6 +491,7 @@
+             return;
+         }
+         this.game = (Game) game;
++        gameJustLoaded = true;
+         lobbyBoardHandler().restoreFromGame(this.game);
+ 
+         List<Integer> orphanEntities = new ArrayList<>();
+@@ -1018,6 +1024,8 @@
+ 
+         Player player = getGame().getPlayer(connectionId);
+         if (player != null) {
++            boolean firstAfterLoading = gameJustLoaded;
++            gameJustLoaded = false;
+             send(connectionId, new Packet(PacketCommand.SENDING_MINEFIELDS, player.getMinefields()));
+ 
+             if (getGame().getPhase().isLounge()) {
+@@ -1046,6 +1054,8 @@
+                 }
+ 
+                 setPlayerDone(player, getGame().getEntitiesOwnedBy(player) <= 0);
++                // The report display checks the player's ready state when it opens.
++                send(new Packet(PacketCommand.PLAYER_READY, connectionId, player.isDone()));
+                 send(connectionId, packetHelper.createPhaseChangePacket());
+             }
+ 
+@@ -1080,7 +1090,9 @@
+                     send(connectionId, packetHelper.createTurnListPacket());
+                 }
+                 send(connectionId, packetHelper.createTurnIndexPacket(connectionId));
+-            } else if (!getGame().getPhase().isLounge() && !getGame().getPhase().isStartingScenario()) {
++            } else if (firstAfterLoading
++                  && (getGame().getPhase().usesTurns() || getGame().shouldSkipCurrentPhase())) {
++                // An autosave can catch an automatic phase that no player can end.
+                 endCurrentPhase();
+             }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/LiveReportJoinTest.java
+@@ -0,0 +1,64 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.fail;
++
++import megamek.common.Player;
++import megamek.common.enums.GamePhase;
++import megamek.common.net.packets.Packet;
++import org.junit.jupiter.api.Test;
++
++class LiveReportJoinTest {
++
++    @Test
++    void joiningKeepsReportOpen() {
++        TWGameManager host = new TWGameManager() {
++            @Override
++            public void send(int id, Packet packet) {
++            }
++
++            @Override
++            public void send(Packet packet) {
++            }
++
++            @Override
++            protected void endCurrentPhase() {
++                fail("Joining closed the report for the other players");
++            }
++        };
++        host.getGame().addPlayer(1, new Player(1, "Seat"));
++        host.getGame().setPhase(GamePhase.MOVEMENT_REPORT);
++        host.sendCurrentInfo(1);
++    }
++}

@@ -1,0 +1,299 @@
+--- a/megamek/src/megamek/client/Client.java
++++ b/megamek/src/megamek/client/Client.java
+@@ -646,7 +646,8 @@
+             game.setForces(forces);
+         }
+ 
+-        game.setEntitiesVector(newEntities);
++        game.setEntitiesVector(newEntities,
++              packet.getObject(3) == null ? null : packet.getEntityActionList(3));
+ 
+         // CRITICAL FIX: Reconstruct C3 networks from UUIDs (matches server-side handling)
+         // This is necessary for lobby-configured networks (Naval C3, Nova CEWS, C3i)
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -785,7 +785,8 @@
+         List<Entity> newOutOfGame = (List<Entity>) packet.getObject(1);
+ 
+         // Replace the entities in the game.
+-        getGame().setEntitiesVector(newEntities);
++        getGame().setEntitiesVector(newEntities,
++              packet.getObject(3) == null ? null : packet.getEntityActionList(3));
+         if (newOutOfGame != null) {
+             getGame().setOutOfGameEntitiesVector(newOutOfGame);
+         }
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -60,6 +60,9 @@
+ import megamek.common.WoodsClearingTracker;
+ import megamek.common.actions.ArtilleryAttackAction;
+ import megamek.common.actions.AttackAction;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.actions.DisplacementAttackAction;
+ import megamek.common.actions.EnemyArtilleryInbound;
+ import megamek.common.actions.EntityAction;
+ import megamek.common.actions.RamAttackAction;
+@@ -1157,6 +1160,37 @@
+     }
+ 
+     public synchronized void setEntitiesVector(List<Entity> entities) {
++        setEntitiesVector(entities, null);
++    }
++
++    /**
++     * Replaces the entities and restores pending displacement attacks before notifying listeners.
++     *
++     * @param entities      the new roster
++     * @param displacements attacks in declaration order, an empty list to clear them, or {@code null} to keep them
++     */
++    public synchronized void setEntitiesVector(List<Entity> entities, @Nullable List<EntityAction> displacements) {
++        if (displacements != null) {
++            // Player records arrived before the saved options. Group them now, before TEAM_INITIATIVE.
++            setupTeams();
++            resetCharges();
++            Map<Integer, DisplacementAttackAction> byActor = new HashMap<>();
++            for (EntityAction action : displacements) {
++                if (action instanceof DisplacementAttackAction attack) {
++                    pendingDisplacementAttacks.add(attack);
++                    byActor.put(attack.getEntityId(), attack);
++                }
++            }
++            for (Entity entity : entities) {
++                // A movement-only replay omits other kinds of displacement. Leave their entity fields alone.
++                DisplacementAttackAction attack = byActor.get(entity.getId());
++                DisplacementAttackAction current = entity.getDisplacementAttack();
++                if ((attack != null) || (current instanceof ChargeAttackAction)
++                      || (current instanceof DfaAttackAction)) {
++                    entity.setDisplacementAttack(attack);
++                }
++            }
++        }
+         reindexEntities(entities);
+         resetEntityPositionLookup();
+         processGameEvent(new GameEntityNewEvent(this, entities));
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -1026,6 +1026,8 @@
+         if (player != null) {
+             boolean firstAfterLoading = gameJustLoaded;
+             gameJustLoaded = false;
++            boolean replayActions = game.getPhase().isFiring() || game.getPhase().isTargeting()
++                  || game.getPhase().isOffboard() || game.getPhase().isPhysical();
+             send(connectionId, new Packet(PacketCommand.SENDING_MINEFIELDS, player.getMinefields()));
+ 
+             if (getGame().getPhase().isLounge()) {
+@@ -1046,12 +1048,24 @@
+                 send(connectionId, packetHelper.createBoardsPacket());
+                 send(connectionId, createAllReportsPacket(player));
+ 
+-                // Send entities *before* other phase changes.
+-                if (doBlind()) {
+-                    send(connectionId, createFilteredFullEntitiesPacket(player, null));
+-                } else {
+-                    send(connectionId, createFullEntitiesPacket());
+-                }
++                boolean blind = doBlind();
++                Packet snapshot = blind ? createFilteredFullEntitiesPacket(player, null) : createFullEntitiesPacket();
++                // Only a join or load carries a fourth field. Even an empty queue replaces the client's old one.
++                // Phase listeners need this order immediately. Ordinary actions must wait until after clearActions().
++                List<AttackAction> pending = new ArrayList<>(game.getChargesVector());
++                if (!replayActions) {
++                    pending.removeIf(a -> !(a instanceof ChargeAttackAction) && !(a instanceof DfaAttackAction));
++                }
++                if (blind) {
++                    List<?> visible = (List<?>) snapshot.getObject(0);
++                    pending.removeIf(attack -> !visible.contains(game.getEntity(attack.getEntityId()))
++                          || ((attack.getTargetType() == Targetable.TYPE_ENTITY)
++                                && (game.getEntity(attack.getTargetId()) != null)
++                                && !visible.contains(game.getEntity(attack.getTargetId()))));
++                }
++                send(connectionId, new Packet(PacketCommand.SENDING_ENTITIES, snapshot.getObject(0),
++                      snapshot.getObject(1), snapshot.getObject(2), pending));
++                send(connectionId, packetHelper.createTeamInitiativePacket());
+ 
+                 setPlayerDone(player, getGame().getEntitiesOwnedBy(player) <= 0);
+                 // The report display checks the player's ready state when it opens.
+@@ -1065,13 +1079,8 @@
+                 send(connectionId, packetHelper.createPlanetaryConditionsPacket());
+             }
+ 
+-            if (game.getPhase().isFiring() ||
+-                  game.getPhase().isTargeting() ||
+-                  game.getPhase().isOffboard() ||
+-                  game.getPhase().isPhysical()) {
+-                // can't go above, need board to have been sent
++            if (replayActions) {
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getActionsVector(), false));
+-                send(connectionId, packetHelper.createAttackPacket(getGame().getChargesVector(), true));
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getRamsVector(), true));
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getTeleMissileAttacksVector(), true));
+             }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/DisplacementSnapshotTest.java
+@@ -0,0 +1,165 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.util.List;
++
++import megamek.client.Client;
++import megamek.common.Player;
++import megamek.common.actions.ChargeAttackAction;
++import megamek.common.actions.DfaAttackAction;
++import megamek.common.actions.EntityAction;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.enums.GamePhase;
++import megamek.common.game.Game;
++import megamek.common.interfaces.IEntityRemovalConditions;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.marshalling.PacketMarshaller;
++import megamek.common.net.marshalling.PacketMarshallerFactory;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Targetable;
++import org.junit.jupiter.api.Test;
++
++class DisplacementSnapshotTest {
++    private static class Host extends TWGameManager {
++        private Packet snapshot;
++
++        @Override
++        public void send(Packet packet) {
++        }
++
++        @Override
++        public void send(int id, Packet packet) {
++            if (packet.command() == PacketCommand.SENDING_ENTITIES) {
++                snapshot = packet;
++            }
++        }
++    }
++
++    private static class Peer extends Client {
++        private Peer() {
++            super("Peer", "localhost", 0);
++        }
++
++        private void join(Host host) throws Exception {
++            host.snapshot = null;
++            host.sendCurrentInfo(0);
++            PacketMarshaller wire = PacketMarshallerFactory.getInstance()
++                  .getMarshaller(PacketMarshaller.NATIVE_SERIALIZATION_MARSHALING);
++            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++            wire.marshall(host.snapshot, bytes);
++            receiveEntities(wire.unmarshall(new ByteArrayInputStream(bytes.toByteArray())));
++        }
++    }
++
++    @Test
++    void rejoiningReplacesCharges() throws Exception {
++        Host host = new Host();
++        Peer peer = new Peer();
++        peer.getGame().addPlayer(0, new Player(0, "Seat"));
++        Game game = host.getGame();
++        game.addPlayer(0, new Player(0, "Seat"));
++        game.setBoard(Board.createEmptyBoard(2, 2));
++        for (int id = 1; id <= 4; id++) {
++            BipedMek mek = new BipedMek();
++            mek.setId(id);
++            mek.setOwner(game.getPlayer(0));
++            game.addEntity(mek);
++            mek.setPosition(new Coords((id - 1) % 2, (id - 1) / 2));
++            mek.setDeployed(true);
++        }
++        game.setPhase(GamePhase.MOVEMENT_REPORT);
++        DfaAttackAction dfa = new DfaAttackAction(2, 3, new Coords(0, 1));
++        ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 4, new Coords(1, 1));
++        game.getEntity(2).setDisplacementAttack(dfa);
++        game.getEntity(1).setDisplacementAttack(charge);
++        game.addDisplacementAttack(dfa);
++        game.addDisplacementAttack(charge);
++
++        for (int i = 0; i < 2; i++) {
++            peer.join(host);
++            assertEquals(List.of(2, 1), peer.getGame().getChargesVector().stream()
++                  .map(EntityAction::getEntityId).toList());
++        }
++        game.resetCharges();
++        game.getEntity(1).setDisplacementAttack(null);
++        game.getEntity(2).setDisplacementAttack(null);
++        peer.join(host);
++        assertTrue(peer.getGame().getChargesVector().isEmpty());
++    }
++
++    @Test
++    void reportJoinDoesNotRevealAnUnseenCharge() throws Exception {
++        Host host = new Host();
++        Game game = host.getGame();
++        game.setBoard(Board.createEmptyBoard(1, 60));
++        game.getBoard().getHex(new Coords(0, 30)).setLevel(10);
++        for (int id = 1; id <= 3; id++) {
++            Player seat = new Player(id, "Seat " + id);
++            seat.setTeam(id);
++            game.addPlayer(id, seat);
++            BipedMek mek = new BipedMek();
++            mek.setId(id);
++            mek.setOwner(seat);
++            game.addEntity(mek);
++            mek.setPosition(new Coords(0, (id == 3) ? 59 : id - 1));
++            mek.setDeployed(true);
++        }
++        game.setupTeams();
++        game.getOptions().getOption(OptionsConstants.ADVANCED_DOUBLE_BLIND).setValue(true);
++        game.setPhase(GamePhase.MOVEMENT);
++        ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, new Coords(0, 1));
++        game.getEntity(1).setDisplacementAttack(charge);
++        game.addDisplacementAttack(charge);
++        game.setPhase(GamePhase.MOVEMENT_REPORT);
++        host.sendCurrentInfo(3);
++        assertEquals(List.of(game.getEntity(3)), host.snapshot.getEntityList(0));
++        assertTrue(host.snapshot.getObject(3) == null || host.snapshot.getEntityActionList(3).isEmpty());
++        assertEquals(List.of(charge), game.getChargesVector());
++        host.sendCurrentInfo(1);
++        assertEquals(List.of(charge), host.snapshot.getEntityActionList(3));
++
++        // A removed target is already in the out-of-game roster. Keep its pending attack for the attacker.
++        game.removeEntity(2, IEntityRemovalConditions.REMOVE_SALVAGEABLE);
++        host.sendCurrentInfo(1);
++        assertEquals(List.of(charge), host.snapshot.getEntityActionList(3));
++    }
++}

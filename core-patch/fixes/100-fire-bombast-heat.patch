@@ -1,0 +1,54 @@
+--- a/megamek/src/megamek/common/weapons/handlers/BombastLaserWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/BombastLaserWeaponHandler.java
+@@ -97,7 +97,7 @@
+         int damage = getDamageValue(mounted);
+         return switch (damage) {
+             case 16 -> 12;
+-            case 12 -> 8;
++            case 12 -> Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(mounted.getEntity()) ? 9 : 8;
+             case 8 -> 6;
+             default -> 12;
+         };
+--- a/megamek/unittests/megamek/common/weapons/lasers/innerSphere/ISBombastLaserTest.java
++++ b/megamek/unittests/megamek/common/weapons/lasers/innerSphere/ISBombastLaserTest.java
+@@ -33,6 +33,7 @@
+ package megamek.common.weapons.lasers.innerSphere;
+ 
+ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
++import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+@@ -41,8 +42,11 @@
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
++import megamek.common.weapons.handlers.BombastLaserWeaponHandler;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+@@ -122,4 +126,20 @@
+         assertFalse(bombastLaser.getType().isExplosive(bombastLaser),
+               "A Bombast Laser that has discharged into an attack should no longer be explosive");
+     }
++
++    @Test
++    void twelveDamageGeneratesNineHeatInCore() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Mounted<?> laser = bombastLaserMount();
++            laser.setModeImmediately("Damage 12");
++            Game game = laser.getEntity().getGame();
++            game.initializeRulesManager(OptionsConstants.RULES_TW);
++            assertEquals(8, BombastLaserWeaponHandler.getHeat(laser));
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            assertEquals(9, BombastLaserWeaponHandler.getHeat(laser));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

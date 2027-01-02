@@ -1,0 +1,115 @@
+--- a/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
++++ b/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
+@@ -134,6 +134,10 @@
+             toHitTable = ToHitData.HIT_BELOW;
+         }
+ 
++        // A Mek's full hit location table knows no random side
++        int side = ((entity instanceof Mek) && (toHitTable == ToHitData.HIT_NORMAL)) ? Compute.randomInt(4)
++              : ToHitData.SIDE_RANDOM;
++
+         //Calculate damage per TO:AR p. 47 "HAZARDOUS LIQUID POOLS TABLE"
+         int totalDamage = Math.floorDiv(Compute.d6(hazardousLiquidClass.numberOfDice), hazardousLiquidClass.divisor)
+               + hazardousLiquidClass.staticExtraDamage;
+@@ -145,7 +149,7 @@
+         while (totalDamage > 0) {
+             int damage = Math.min(totalDamage, 5);
+             totalDamage = (Math.max(totalDamage - 5, 0));
+-            HitData hitData = entity.rollHitLocation(toHitTable, ToHitData.SIDE_RANDOM);
++            HitData hitData = entity.rollHitLocation(toHitTable, side);
+             reports.addAll((twGameManager.damageEntity(entity, hitData, damage)));
+ 
+         }
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/ProneLiquidHitTest.java
+@@ -0,0 +1,90 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.ArgumentMatchers.notNull;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import java.util.Vector;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.game.Game;
++import megamek.common.units.Entity;
++import megamek.common.util.HazardousLiquidPoolUtil;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.Test;
++
++class ProneLiquidHitTest {
++
++    @Test
++    void proneMekTakesOneHit() {
++        TWGameManager host = mock(TWGameManager.class);
++        when(host.damageEntity(any(), any(), anyInt())).thenReturn(new Vector<>());
++        Game game = new Game(Board.createEmptyBoard(1, 1));
++        Player owner = new Player(0, "Seat");
++        game.addPlayer(0, owner);
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++        mek.setOwner(owner);
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setProne(true);
++
++        // Class 2 liquid on a 4, then four points of damage.
++        Compute.setRNG(new MMRandom() {
++            @Override
++            public int randomInt(int bound) {
++                return Math.min(4, bound) - 1;
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        });
++        try {
++            HazardousLiquidPoolUtil.getHazardousLiquidDamage(mek, false, 0, host);
++            verify(host).damageEntity(eq(mek), notNull(), eq(4));
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
++        }
++    }
++}

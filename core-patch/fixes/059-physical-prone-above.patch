@@ -1,0 +1,75 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
+@@ -1297,7 +1297,9 @@
+         }
+         final int attackerElevation = attacker.getElevation() + game.getHexOf(attacker).getLevel();
+         final int targetElevation = target.getElevation() + game.getHexOf(target).getLevel();
+-        if (attackerElevation != targetElevation) {
++        final boolean isProneMekAbove = (attackerElevation + 1 == targetElevation) && ((Mek) target).isProne()
++              && Game.rulesManager.getRulesPhysical().isHitTableChosenAgainstProneMekAbove();
++        if ((attackerElevation != targetElevation) && !isProneMekAbove) {
+             logger.debug("[CalledBlow] {}: no called blow choice - attacker (total elevation {}) and target "
+                         + "(total elevation {}) are not at the same elevation",
+                   attacker.getShortName(), attackerElevation, targetElevation);
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -624,6 +624,10 @@
+                 if (target.getHeight() == 0) {
+                     if (isConvertedQuadVee(target, game)) {
+                         toHit.setHitTable(ToHitData.HIT_PUNCH);
++                    } else if ((aimTable != ToHitData.HIT_NORMAL) && (target instanceof Mek)
++                          && Game.rulesManager.getRulesPhysical().isHitTableChosenAgainstProneMekAbove()) {
++                        toHit.setHitTable(aimTable);
++                        toHit.addModifier(4, "called shot");
+                     } else {
+                         toHit.setHitTable(ToHitData.HIT_NORMAL);
+                     }
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -385,7 +385,9 @@
+         } else {
+             if ((attackerHeight == targetElevation) && !ae.isHullDown()) {
+                 if (target.getHeight() == 0) {
+-                    toHit.setHitTable(ToHitData.HIT_NORMAL);
++                    boolean proneMek = target instanceof Mek mek && mek.isProne()
++                          && Game.rulesManager.getRulesPhysical().isHitTableChosenAgainstProneMekAbove();
++                    toHit.setHitTable(proneMek ? ToHitData.HIT_PUNCH : ToHitData.HIT_NORMAL);
+                 } else {
+                     toHit.setHitTable(ToHitData.HIT_KICK);
+                 }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -415,6 +415,14 @@
+         return false;
+     }
+ 
++    /**
++     * {@inheritDoc} Core p.77 keeps the attack's location table against a prone Mek one level up.
++     */
++    @Override
++    public boolean isHitTableChosenAgainstProneMekAbove() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core p.200 permits an attack with the arm that fired TAG. */
+     @Override
+     public boolean isArmFreeAfterTag() {
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -299,4 +299,16 @@
+         ToHitData kick = KickAttackAction.toHit(game, attacker.getId(), defender, KickAttackAction.LEFT);
+         assertEquals(before + 4, kick.getValue());
+     }
++
++    @Test
++    void punchAgainstProneMekOneLevelUpUsesPunchTable() {
++        placeMeks("Wolverine WVR-6R", 0);
++        Coords position = defender.getPosition();
++        game.getBoard().setHex(position, new Hex(1, "", null, position));
++        defender.setProne(true);
++
++        ToHitData punch = PunchAttackAction.toHit(game, attacker.getId(), defender, PunchAttackAction.RIGHT, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, punch.getValue(), punch.getDesc());
++        assertEquals(ToHitData.HIT_PUNCH, punch.getHitTable());
++    }
+ }

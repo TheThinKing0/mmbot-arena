@@ -1,0 +1,126 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1221,6 +1221,7 @@
+             if (((other.isSpotting() && (other.getSpotTargetId() == target.getId())
+                   && Targetable.isSameTarget(other.getSpotTarget(game), target))
+                   || isCameraSpotter || (taggedBy == other.getId()))
++                  && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
+                   && !attacker.isEnemyOf(other)) {
+                 // what are this guy's mods to the attack?
+                 ToHitData mods = isCameraSpotter && ReconCameraRules.isAerospaceCamera(other)
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -151,6 +151,15 @@
+     }
+ 
+     /**
++     * @param unit the prospective spotter
++     *
++     * @return true if an attached Haywire pod prevents indirect fire spotting
++     */
++    public boolean isSpottingBarredByHaywirePod(Entity unit) {
++        return false;
++    }
++
++    /**
+      * Compute whether this specific target will get an immobile mod, and applies the mod if necessary
+      *
+      * @param target       Targetable being attacked
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -41,6 +41,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.AimingMode;
+ import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.rules.RulesTarget;
+@@ -145,6 +146,15 @@
+     }
+ 
+     /**
++     * {@inheritDoc}
++     * Core p.193.
++     */
++    @Override
++    public boolean isSpottingBarredByHaywirePod(Entity unit) {
++        return (unit instanceof Mek) && unit.isINarcedWith(INarcPod.HAYWIRE);
++    }
++
++    /**
+      * {@inheritDoc} Core pp.70, 185, 200 distinguish manual and computer-assisted aim.
+      */
+     @Override
+--- a/megamek/src/megamek/common/weapons/handlers/TAGHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/TAGHandler.java
+@@ -83,8 +83,10 @@
+             }
+ 
+             // per errata, being painted by a TAG also spots the target for indirect fire
+-            attackingEntity.setSpotting(true);
+-            attackingEntity.setSpotTargetId(entityTarget.getId());
++            if (!Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(attackingEntity)) {
++                attackingEntity.setSpotting(true);
++                attackingEntity.setSpotTargetId(entityTarget.getId());
++            }
+ 
+             Report r = new Report(3188);
+             r.subject = subjectId;
+--- a/megamek/unittests/megamek/common/GameTest.java
++++ b/megamek/unittests/megamek/common/GameTest.java
+@@ -46,10 +46,18 @@
+ import java.util.HashSet;
+ 
+ import java.util.Map;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.equipment.INarcPod;
+ import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.util.SerializationHelper;
+ import megamek.server.victory.VictoryResult;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.Test;
+ 
+ class GameTest {
+@@ -120,6 +128,35 @@
+         assertSame(winningPlayer, victoryResult2.getWinningPlayer());
+         assertSame(winningTeam, victoryResult2.getWinningTeam());
+     }
++
++    @Test
++    void haywirePreventsSpottingForIndirectFire() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setBoard(Board.createEmptyBoard(1, 8));
++            Player owner = new Player(0, "Attacker");
++            game.addPlayer(0, owner);
++            for (int id = 1; id <= 3; id++) {
++                Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++                unit.setId(id);
++                unit.setOwner(owner);
++                game.addEntity(unit);
++                unit.setPosition(new Coords(0, 7 - 2 * id));
++                unit.setDeployed(true);
++            }
++            Entity spotter = game.getEntity(2);
++            Entity target = game.getEntity(3);
++            target.setTaggedBy(2);
++            assertSame(spotter, Compute.findSpotter(game, game.getEntity(1), target));
++            spotter.attachINarcPod(new INarcPod(2, INarcPod.HAYWIRE, Mek.LOC_CENTER_TORSO));
++            spotter.newRound(2);
++            assertNull(Compute.findSpotter(game, game.getEntity(1), target));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ 
+     @Test
+     void boosterHitsSurviveReloadAndApplyOnlyOnce() {

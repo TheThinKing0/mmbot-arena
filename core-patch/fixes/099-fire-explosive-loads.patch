@@ -1,0 +1,164 @@
+--- a/megamek/src/megamek/common/equipment/AmmoMounted.java
++++ b/megamek/src/megamek/common/equipment/AmmoMounted.java
+@@ -40,7 +40,9 @@
+ 
+ import megamek.common.equipment.enums.BombType;
+ import megamek.common.equipment.enums.BombType.BombTypeEnum;
++import megamek.common.game.Game;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ 
+ public class AmmoMounted extends Mounted<AmmoType> {
+ 
+@@ -127,7 +129,11 @@
+             }
+         }
+ 
+-        return damagePerShot * rackSize * getBaseShotsLeft();
++        int damagePerRound = damagePerShot * rackSize;
++        if (getEntity() instanceof Mek) {
++            damagePerRound = Game.rulesManager.getRulesExplosions().ammunitionDamagePerRound(getType(), damagePerRound);
++        }
++        return damagePerRound * getBaseShotsLeft();
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -38,6 +38,7 @@
+ 
+ import megamek.common.HitData;
+ import megamek.common.Report;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.units.Entity;
+@@ -116,4 +117,14 @@
+      * @return whether internal explosion damage is capped
+      */
+     public abstract boolean explosionsAreReduced();
++
++    /**
++     * @param ammoType the ammunition in a Mek's bin
++     * @param damage   the normal damage of one round
++     *
++     * @return the damage that one round contributes to the explosion
++     */
++    public int ammunitionDamagePerRound(AmmoType ammoType, int damage) {
++        return damage;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -38,6 +38,7 @@
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.IArmorState;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponType;
+@@ -267,4 +268,17 @@
+     public boolean explosionsAreReduced() {
+         return true;
+     }
++
++    /**
++     * {@inheritDoc}
++     * Core pp.184, 208. Heavy flamer rounds do five damage each and unused coolant pods do two.
++     */
++    @Override
++    public int ammunitionDamagePerRound(AmmoType ammoType, int damage) {
++        return switch (ammoType.getAmmoType()) {
++            case HEAVY_FLAMER -> 5;
++            case COOLANT_POD -> 2;
++            default -> damage;
++        };
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -39,6 +39,7 @@
+ import megamek.common.CriticalSlot;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
+ import megamek.common.rules.RulesHeat;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementType;
+@@ -121,14 +122,18 @@
+ 
+             // Core p.107 (TW p.160), compare one rack's
+             // damage. Ties go to most rounds.
+-            int newRack = ammoType.getDamagePerShot() * ammoType.getRackSize();
++            int newRack = damageOfOneRound(mounted, ammoType);
+             int newDamage = mounted.getExplosionDamage();
+ 
+             Mounted<?> mount2 = cs.getMount2();
+             if ((mount2 != null) && (mount2.getType() instanceof AmmoType) && (mount2.getHittableShotsLeft() > 0)) {
+                 // must be for same weaponType, so rackSize stays
+                 ammoType = (AmmoType) mount2.getType();
+-                newRack += ammoType.getDamagePerShot() * ammoType.getRackSize();
++                // Core pp.107, 240. Compare one round, then the whole slot.
++                if (!(mounted.getEntity() instanceof Mek mek && mek.isSuperHeavy()
++                      && mounted.getType().equals(mount2.getType()))) {
++                    newRack += damageOfOneRound(mount2, ammoType);
++                }
+                 newDamage += mount2.getExplosionDamage();
+             }
+ 
+@@ -183,4 +188,10 @@
+         return super.addsRHSMovementHeat(entity)
+               && (!(entity instanceof Mek) || (entity.moved != EntityMovementType.MOVE_NONE));
+     }
++
++    private static int damageOfOneRound(Mounted<?> bin, AmmoType ammoType) {
++        int damage = ammoType.getDamagePerShot() * ammoType.getRackSize();
++        return (bin.getEntity() instanceof Mek)
++              ? Game.rulesManager.getRulesExplosions().ammunitionDamagePerRound(ammoType, damage) : damage;
++    }
+ }
+--- a/megamek/unittests/megamek/common/rules/RulesExplosionsTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesExplosionsTest.java
+@@ -18,11 +18,18 @@
+  */
+ package megamek.common.rules;
+ 
++import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ 
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreRulesExplosions;
+ import megamek.common.rules.totalwarfare.TWRulesExplosions;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -40,4 +47,22 @@
+         assertInstanceOf(RulesExplosions.class, core, "Core rules should extend the base rules type.");
+         assertInstanceOf(RulesExplosions.class, totalWarfare, "Total warfare rules should extend the base rules type.");
+     }
++
++    @Test
++    void heavyFlamerRoundsExplodeForFivePointsEach() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            EquipmentType.initializeTypes();
++            Game game = new Game();
++            Mek mek = new BipedMek();
++            AmmoMounted bin = (AmmoMounted) mek.addEquipment(EquipmentType.get("IS Heavy Flamer Ammo"), Mek.LOC_RIGHT_LEG);
++            bin.setShotsLeft(4);
++            game.initializeRulesManager(OptionsConstants.RULES_TW);
++            assertEquals(8, bin.getExplosionDamage());
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            assertEquals(20, bin.getExplosionDamage());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

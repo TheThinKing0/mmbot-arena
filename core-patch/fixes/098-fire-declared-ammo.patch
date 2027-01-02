@@ -1,0 +1,318 @@
+--- a/megamek/src/megamek/common/equipment/AmmoType.java
++++ b/megamek/src/megamek/common/equipment/AmmoType.java
+@@ -2116,6 +2116,35 @@
+         return is(otherAmmoType.getAmmoType());
+     }
+ 
++    /**
++     * Compare the ammunition, irrespective of bin capacity.
++     *
++     * @param other the ammunition in another bin
++     *
++     * @return true for the same weapon, rack size, tech base and munition
++     */
++    public boolean isSameMunition(AmmoType other) {
++        return equalsAmmoTypeOnly(other)
++              && (getRackSize() == other.getRackSize())
++              && (getTechBase() == other.getTechBase())
++              && getMunitionType().equals(other.getMunitionType());
++    }
++
++    /**
++     * @param bins the unit's ammunition bins
++     *
++     * @return the number of usable rounds of this munition across all bin sizes
++     */
++    public int countUsableShots(List<AmmoMounted> bins) {
++        int rounds = 0;
++        for (AmmoMounted bin : bins) {
++            if (isSameMunition(bin.getType()) && bin.isAmmoUsable()) {
++                rounds += bin.getUsableShotsLeft();
++            }
++        }
++        return rounds;
++    }
++
+     /**
+      * Gets a value indicating whether this {@code AmmoType} is compatible with another {@code AmmoType}.
+      * <p>
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -161,6 +161,21 @@
+                                               final boolean hotLoaded);
+ 
+     /**
++     * Reload a weapon during an attack.
++     *
++     * @param unit           the firing unit
++     * @param weapon         the weapon whose bin ran out
++     * @param preferSameAmmo whether to try the same ammunition first
++     */
++    public void reloadWeapon(Entity unit, WeaponMounted weapon, boolean preferSameAmmo) {
++        if (preferSameAmmo) {
++            unit.loadWeaponWithSameAmmo(weapon);
++        } else {
++            unit.loadWeapon(weapon);
++        }
++    }
++
++    /**
+      * @param entity the unit firing the weapon or taking the hit
+      *
+      * @return true if Core weapon rules apply to this unit
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -215,6 +215,25 @@
+ 
+     /**
+      * {@inheritDoc}
++     * Core p.190. A Mek cannot switch munitions after declaring the attack.
++     * Leave the empty bin linked if no matching round remains.
++     */
++    @Override
++    public void reloadWeapon(Entity unit, WeaponMounted weapon, boolean preferSameAmmo) {
++        megamek.common.equipment.AmmoMounted declared = weapon.getLinkedAmmo();
++        if ((declared == null) || !usesCoreWeaponRules(unit)) {
++            super.reloadWeapon(unit, weapon, preferSameAmmo);
++            return;
++        }
++        for (megamek.common.equipment.AmmoMounted bin : unit.getAmmo()) {
++            if (declared.getType().isSameMunition(bin.getType()) && unit.loadWeapon(weapon, bin)) {
++                return;
++            }
++        }
++    }
++
++    /**
++     * {@inheritDoc}
+      * Core pp.72, 127, 182-185, 190.
+      */
+     @Override
+--- a/megamek/src/megamek/common/weapons/AmmoWeapon.java
++++ b/megamek/src/megamek/common/weapons/AmmoWeapon.java
+@@ -84,7 +84,7 @@
+         WeaponMounted weapon = (WeaponMounted) ae.getEquipment(waa.getWeaponId());
+         AmmoMounted ammo = weapon.getLinkedAmmo();
+         if (ammo == null || ammo.getUsableShotsLeft() < 1) {
+-            ae.loadWeaponWithSameAmmo(weapon);
++            Game.rulesManager.getRulesWeapons().reloadWeapon(ae, weapon, true);
+             ammo = weapon.getLinkedAmmo();
+             // We need to make the WAA ammoId match the new ammo bin
+             waa.setAmmoId(ae.getEquipmentNum(ammo));
+--- a/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/AmmoWeaponHandler.java
+@@ -51,6 +51,7 @@
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.IBomber;
++import megamek.common.units.Mek;
+ import megamek.logging.MMLogger;
+ import megamek.server.totalWarfare.TWGameManager;
+ 
+@@ -87,7 +88,7 @@
+         }
+ 
+         if (ammo.getUsableShotsLeft() <= 0) {
+-            weaponEntity.loadWeaponWithSameAmmo(weapon);
++            Game.rulesManager.getRulesWeapons().reloadWeapon(weaponEntity, weapon, true);
+             ammo = (AmmoMounted) weapon.getLinked();
+         }
+         ammo.setShotsLeft(ammo.getBaseShotsLeft() - 1);
+--- a/megamek/src/megamek/common/weapons/handlers/MGAWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MGAWeaponHandler.java
+@@ -106,13 +106,15 @@
+         setDone();
+         checkAmmo();
+         howManyShots = weapon.getCurrentShots();
+-        int total = weaponEntity.getTotalAmmoOfType(ammo.getType());
++        int total = Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(weaponEntity)
++              ? ammo.getType().countUsableShots(weaponEntity.getAmmo())
++              : weaponEntity.getTotalAmmoOfType(ammo.getType());
+         if (total <= howManyShots) {
+             howManyShots = total;
+         }
+         shotsNeedFiring = howManyShots;
+         if (ammo.getUsableShotsLeft() == 0) {
+-            weaponEntity.loadWeapon(weapon);
++            Game.rulesManager.getRulesWeapons().reloadWeapon(weaponEntity, weapon, false);
+             ammo = (AmmoMounted) weapon.getLinked();
+             // there will be some ammo somewhere, otherwise shot will not have
+             // been fired.
+@@ -120,7 +122,7 @@
+         while (shotsNeedFiring > ammo.getUsableShotsLeft()) {
+             shotsNeedFiring -= ammo.getBaseShotsLeft();
+             ammo.setShotsLeft(0);
+-            weaponEntity.loadWeapon(weapon);
++            Game.rulesManager.getRulesWeapons().reloadWeapon(weaponEntity, weapon, false);
+             ammo = (AmmoMounted) weapon.getLinked();
+         }
+         ammo.setShotsLeft(ammo.getBaseShotsLeft() - shotsNeedFiring);
+--- a/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/UltraWeaponHandler.java
+@@ -113,7 +113,7 @@
+         // We _may_ be able to reload from another ammo source, but in case
+         // a previous attack burned through all the ammo, this attack may be SOL.
+         if (ammo.getUsableShotsLeft() == 0) {
+-            weaponEntity.loadWeapon(weapon);
++            Game.rulesManager.getRulesWeapons().reloadWeapon(weaponEntity, weapon, false);
+             ammo = (AmmoMounted) weapon.getLinked();
+         }
+     }
+--- a/megamek/src/megamek/server/ServerHelper.java
++++ b/megamek/src/megamek/server/ServerHelper.java
+@@ -49,11 +49,14 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.compute.TurretFacing;
+ import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.EquipmentActivation;
+ import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.Roll;
+@@ -611,4 +614,41 @@
+               && entity.hasRaisedShield((mounted.getLocation() == Mek.LOC_LEFT_ARM) ? Mek.LOC_RIGHT_ARM
+               : Mek.LOC_LEFT_ARM);
+     }
++
++    /**
++     * Check earlier declarations before accepting another shot of the same munition.
++     *
++     * @param game   the current game
++     * @param entity the firing unit
++     * @param attack the proposed attack
++     *
++     * @return true if no round remains for this attack
++     */
++    public static boolean isLastRoundDeclared(Game game, Entity entity, WeaponAttackAction attack) {
++        AmmoMounted bin = getDeclaredBin(entity, attack);
++        if ((bin == null) || !Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(entity)) {
++            return false;
++        }
++        int rounds = bin.getType().countUsableShots(entity.getAmmo());
++        for (EntityAction action : game.getActionsVector()) {
++            if ((action instanceof WeaponAttackAction earlier) && (earlier.getEntityId() == entity.getId())) {
++                AmmoMounted earlierBin = getDeclaredBin(entity, earlier);
++                if ((earlierBin != null) && bin.getType().isSameMunition(earlierBin.getType())) {
++                    WeaponMounted weapon = (WeaponMounted) entity.getEquipment(earlier.getWeaponId());
++                    rounds -= Math.max(1, weapon.getCurrentShots());
++                }
++            }
++        }
++        return rounds <= 0;
++    }
++
++    /** The bin an attack draws on at its declaration; a Streak launcher draws only on a hit (Core p.72). */
++    private static AmmoMounted getDeclaredBin(Entity entity, WeaponAttackAction attack) {
++        if (!(entity.getEquipment(attack.getWeaponId()) instanceof WeaponMounted weapon) || weapon.isOneShot()
++              || weapon.getType().getAmmoType().isAnyOf(AmmoType.AmmoTypeEnum.SRM_STREAK,
++              AmmoType.AmmoTypeEnum.LRM_STREAK)) {
++            return null;
++        }
++        return (entity.getEquipment(attack.getAmmoId()) instanceof AmmoMounted named) ? named : weapon.getLinkedAmmo();
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10841,6 +10841,21 @@
+                 LOGGER.error("Attack packet has wrong attacker");
+                 continue;
+             }
++            // Do not reserve one munition and fire another (Core p.190).
++            if ((ea instanceof WeaponAttackAction shot) && (weaponEntity == entity)
++                  && Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(entity)
++                  && ((shot.getAmmoCarrier() == WeaponAttackAction.UNASSIGNED)
++                  || (shot.getAmmoCarrier() == entity.getId()))
++                  && (entity.getEquipment(shot.getAmmoId()) instanceof AmmoMounted named)
++                  && (entity.getEquipment(shot.getWeaponId()) instanceof WeaponMounted gun)
++                  && (gun.getLinkedAmmo() != null) && !named.getType().isSameMunition(gun.getLinkedAmmo().getType())) {
++                continue;
++            }
++            if ((ea instanceof WeaponAttackAction shot) && ServerHelper.isLastRoundDeclared(game, entity, shot)) {
++                sendServerChat(entity.getOwnerId(), entity.getShortName() + ": no round is left for "
++                      + entity.getEquipment(shot.getWeaponId()).getName());
++                continue;
++            }
+             datasetLogger.append(game, ea, withHeader);
+             withHeader = false;
+ 
+--- a/megamek/unittests/megamek/common/weapons/handlers/MGAWeaponHandlerTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/MGAWeaponHandlerTest.java
+@@ -46,23 +46,30 @@
+ import megamek.common.CalledShot;
+ import megamek.common.Hex;
+ import megamek.common.HitData;
++import megamek.common.Player;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.enums.AimingMode;
++import megamek.common.enums.GamePhase;
++import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.BipedMek;
++import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.common.weapons.DamageType;
+ import megamek.server.totalWarfare.TWGameManager;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.DisplayName;
+@@ -216,4 +223,41 @@
+             assertEquals(10, damageCaptor.getValue(), "Damage should be unmodified when there is no building");
+         }
+     }
++
++    @Test
++    void arrayDrawsFromBothBinSizes() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            TWGameManager manager = new TWGameManager();
++            Game game = manager.getGame();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setBoard(Board.createEmptyBoard(1, 2));
++            for (int id = 1; id <= 2; id++) {
++                Player owner = new Player(id, "Player " + id);
++                game.addPlayer(id, owner);
++                Entity unit = MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++                unit.setOwner(owner);
++                unit.setId(id);
++                game.addEntity(unit);
++                unit.setPosition(new Coords(0, 2 - id));
++            }
++            game.setPhase(GamePhase.FIRING);
++            Entity mek = game.getEntity(1);
++            WeaponMounted array = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISMGA"), Mek.LOC_LEFT_ARM);
++            for (int i = 0; i < 2; i++) {
++                array.addWeaponToBay(mek.getEquipmentNum(mek.addEquipment(EquipmentType.get("ISMG"), Mek.LOC_LEFT_ARM)));
++            }
++            AmmoMounted half = (AmmoMounted) mek.addEquipment(EquipmentType.get("ISMG Ammo (100)"), Mek.LOC_LEFT_LEG);
++            AmmoMounted full = (AmmoMounted) mek.addEquipment(EquipmentType.get("ISMG Ammo (200)"), Mek.LOC_RIGHT_LEG);
++            half.setShotsLeft(1);
++            full.setShotsLeft(200);
++            array.setLinked(half);
++            WeaponAttackAction shot = new WeaponAttackAction(1, 2, mek.getEquipmentNum(array));
++            new MGAWeaponHandler(new ToHitData(2, "hit"), shot, game, manager);
++            assertEquals(0, half.getUsableShotsLeft());
++            assertEquals(199, full.getUsableShotsLeft());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

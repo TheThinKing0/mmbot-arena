@@ -112,6 +112,7 @@ import megamek.common.options.IBasicOption;
 import megamek.common.options.OptionsConstants;
 import megamek.common.planetaryConditions.PlanetaryConditions;
 import megamek.common.preference.PreferenceManager;
+import megamek.common.rules.core.CoreMines;
 import megamek.common.turns.UnloadStrandedTurn;
 import megamek.common.units.Crew;
 import megamek.common.units.DamageEditSpec;
@@ -860,19 +861,23 @@ public class Client extends AbstractClient {
     }
 
     protected void receiveDeployMinefields(Packet packet) throws InvalidPacketDataException {
-        var fields = packet.getMinefieldVector(0);
-        if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() != null) {
-            for (var f : fields) if (!getLocalPlayer().containsMinefield(f)) getLocalPlayer().addMinefield(f);
+        Vector<Minefield> fields = packet.getMinefieldVector(0);
+        if (CoreMines.enabled() && getLocalPlayer() != null) {
+            for (Minefield field : fields) {
+                if (!getLocalPlayer().containsMinefield(field)) {
+                    getLocalPlayer().addMinefield(field);
+                }
+            }
         }
         game.addMinefields(fields);
     }
 
     protected void receiveSendingMinefields(Packet packet) throws InvalidPacketDataException {
-        var fields = packet.getMinefieldVector(0);
+        Vector<Minefield> fields = packet.getMinefieldVector(0);
         // setMinefields clears every player's knowledge, including our own.
         megamek.client.bot.princess.GameLogEvents.mineNotice(game, getLocalPlayer(), null, false);
         game.setMinefields(fields);
-        if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() != null) {
+        if (CoreMines.enabled() && getLocalPlayer() != null) {
             getLocalPlayer().addMinefields(fields);
         }
     }
@@ -890,12 +895,14 @@ public class Client extends AbstractClient {
         Minefield minefield = packet.getMinefield(0);
 
         if (minefield != null) {
-            if (megamek.common.rules.core.CoreMines.enabled()) {
-                var local = getLocalPlayer();
+            if (CoreMines.enabled()) {
+                Player local = getLocalPlayer();
                 if (local != null && !local.containsMinefield(minefield)) {
                     local.addMinefield(minefield);
                 }
-                if (game.getMinefields(minefield.getCoords()).contains(minefield)) return;
+                if (game.getMinefields(minefield.getCoords()).contains(minefield)) {
+                    return;
+                }
             }
             megamek.client.bot.princess.GameLogEvents.mineNotice(game, getLocalPlayer(), minefield, true);
             game.addMinefield(minefield);
@@ -906,7 +913,7 @@ public class Client extends AbstractClient {
         Minefield minefield = packet.getMinefield(0);
 
         if (minefield != null) {
-            if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() != null) {
+            if (CoreMines.enabled() && getLocalPlayer() != null) {
                 getLocalPlayer().removeMinefield(minefield);
             }
             megamek.client.bot.princess.GameLogEvents.mineNotice(game, getLocalPlayer(), minefield, false);
@@ -916,13 +923,13 @@ public class Client extends AbstractClient {
 
     protected void receiveUpdateMinefields(Packet packet) throws InvalidPacketDataException {
         // Only update known fields. A full sync can arrive before the local seat.
-        if (megamek.common.rules.core.CoreMines.enabled() && getLocalPlayer() == null) {
+        if (CoreMines.enabled() && getLocalPlayer() == null) {
             return;
         }
         Vector<Minefield> newMines = new Vector<>();
         for (Minefield mf : packet.getMinefieldVector(0)) {
             if (getLocalPlayer().containsMinefield(mf)) {
-                if (megamek.common.rules.core.CoreMines.enabled()) {
+                if (CoreMines.enabled()) {
                     getLocalPlayer().removeMinefield(mf);
                     getLocalPlayer().addMinefield(mf);
                 }

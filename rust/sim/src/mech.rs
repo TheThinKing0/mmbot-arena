@@ -429,6 +429,8 @@ pub struct Weather {
     pub gravity: i8,
     /// Core pp.120-121. Only the host's versioned WEATHER extension sets these.
     pub core_wind: bool,
+    /// Electromagnetic interference disables active probes without changing their switches.
+    pub emi: bool,
     pub extreme: i8,
 }
 impl std::fmt::Debug for Weather {
@@ -440,6 +442,7 @@ impl std::fmt::Debug for Weather {
         d.field("cooling", &self.cooling).field("gravity", &self.gravity);
         // This is a key of the public history: without the extension it stays as it was, byte for byte.
         if self.core_wind { d.field("core_wind", &true); }
+        if self.emi { d.field("emi", &true); }
         if self.extreme != 0 { d.field("extreme", &self.extreme); }
         d.finish()
     }

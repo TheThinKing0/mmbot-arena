@@ -1,0 +1,218 @@
+--- a/megamek/src/megamek/common/board/AllowedDeploymentHelper.java
++++ b/megamek/src/megamek/common/board/AllowedDeploymentHelper.java
+@@ -50,11 +50,16 @@
+ import megamek.common.units.EntityMovementMode;
+ import megamek.common.units.EnvironmentalSealingRules;
+ import megamek.common.units.IAero;
++import megamek.common.units.Mek;
+ import megamek.common.units.Tank;
+ import megamek.common.units.Terrains;
+ import megamek.common.units.VTOL;
+ 
+-public record AllowedDeploymentHelper(Entity entity, Coords coords, Board board, Hex hex, Game game) {
++public record AllowedDeploymentHelper(Entity entity, Coords coords, Board board, Hex hex, Game game, boolean jumping) {
++
++    public AllowedDeploymentHelper(Entity entity, Coords coords, Board board, Hex hex, Game game) {
++        this(entity, coords, board, hex, game, false);
++    }
+ 
+     /**
+      * Returns a list of elevations/altitudes that the given entity can deploy to at the given coords. This can be
+@@ -90,8 +95,7 @@
+             result.addAll(allowedGroundElevations());
+         }
+         result.removeIf(o -> entity.isLocationProhibited(coords, board().getBoardId(), o.elevation()));
+-        result.removeIf(o -> Compute.stackingViolation(game, entity, o.elevation(), coords,
+-              board.getBoardId(), null, entity.climbMode(), true) != null);
++        result.removeIf(o -> isBlockedAt(o.elevation()));
+ 
+         if (entity.getMovementMode().isWiGE()) {
+             addAirborneWiGEOptions(result);
+@@ -129,8 +133,7 @@
+         } else {
+             // For facing-independent entities, all facings are valid if the position is valid
+             boolean isValid = !entity.isLocationProhibited(coords, board().getBoardId(), elevation)
+-                  && Compute.stackingViolation(game, entity, elevation, coords,
+-                  board.getBoardId(), null, entity.climbMode(), true) == null;
++                  && !isBlockedAt(elevation);
+ 
+             if (isValid) {
+                 for (int facing = 0; facing < 6; facing++) {
+@@ -140,6 +143,25 @@
+         }
+ 
+         return facingOption.hasValidFacings() ? facingOption : null;
++    }
++
++    private boolean isBlockedAt(int elevation) {
++        if (Compute.stackingViolation(game, entity, elevation, coords, board.getBoardId(), null,
++              entity.climbMode(), true) == null) {
++            return false;
++        }
++        if (!game.getPhase().isMovement() || !(entity instanceof Mek)
++              || !Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard()) {
++            return true;
++        }
++        for (Entity other : game.getEntitiesVector(coords, board.getBoardId())) {
++            if (!other.equals(entity) && !other.isMakingDfa()
++                  && Compute.passageOverlap(game, board.getBoardId(), coords, entity, elevation, other)
++                  && (jumping ? other.isHidden() && other.isEnemyOf(entity) : !Compute.canWalkPast(entity, other))) {
++                return true;
++            }
++        }
++        return false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -8418,6 +8418,24 @@
+     }
+ 
+     private Compute() {}
++
++    /**
++     * May a Mek walk through the entry hex past an overlapping unit? Core pp.48-50, 224, 240
++     *
++     * @param mover    the entering Mek
++     * @param resident a unit in its path
++     * @return whether the resident permits passage on foot
++     */
++    public static boolean canWalkPast(Entity mover, Entity resident) {
++        if (Game.rulesManager.getRulesMovement().blockedBySuperheavy(mover, resident)) {
++            return false;
++        }
++        if (resident.isEnemyOf(mover)) {
++            return (resident instanceof Mek) && resident.isImmobile()
++                  && Game.rulesManager.getRulesMovement().canMoveThroughImmobileEnemyMek();
++        }
++        return !(resident instanceof LargeSupportTank) && !(resident instanceof Dropship);
++    }
+     /** Match both units on the same board and at overlapping levels. */
+     public static boolean passageOverlap(Game game, int boardId, Coords coords, Entity mover,
+           int level, Entity resident) {
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -368,6 +368,35 @@
+         return false;
+     }
+ 
++    /**
++     * A Mek may pass through an occupied entry hex but cannot end its move there. Core pp.48-50, 224
++     *
++     * @param entryHex the deployment hex
++     * @param boardId  the board being entered
++     * @param level    the entry elevation
++     *
++     * @return {@code true} if the units in that hex do not stop the Mek from entering through it
++     */
++    private boolean passesThroughEntryHex(Coords entryHex, int boardId, int level) {
++        if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard()
++              || entryHex.equals(md.getFinalCoords())) {
++            return false;
++        }
++        for (Entity other : getGame().getEntitiesVector(entryHex, boardId)) {
++            if (other.isMakingDfa() || !Compute.passageOverlap(getGame(), boardId, entryHex, entity, level, other)) {
++                continue;
++            }
++            // Hidden enemies stop even a jump before deployment.
++            if (other.isHidden() && other.isEnemyOf(entity)) {
++                return false;
++            }
++            if (!md.isJumping() && !other.equals(entity) && !Compute.canWalkPast(entity, other)) {
++                return false;
++            }
++        }
++        return true;
++    }
++
+     void processMovement() {
+         // Do the deployment first, avoids future issues
+         // Since the step DEPLOY is only used by WoD, just process if it has it.
+@@ -417,7 +446,7 @@
+             // Under double blind the client cannot see enemy units, so it may deploy onto one (issue 9488)
+             Entity blocker = deploymentProcess.findDeploymentStackingViolation(entity, position, boardId,
+                   entityElevation, assaultDrop);
+-            if (blocker != null) {
++            if ((blocker != null) && !passesThroughEntryHex(position, boardId, entityElevation)) {
+                 deploymentRefused = true;
+                 deploymentProcess.refuseStackedDeployment(entity.getOwnerId(), entity, blocker, position,
+                       entity.getOwnerId());
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -36,6 +36,7 @@
+ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.Mockito.CALLS_REAL_METHODS;
+@@ -62,6 +63,7 @@
+ import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.actions.ProtoMekPhysicalAttackAction;
+ import megamek.common.bays.CargoBay;
++import megamek.common.board.AllowedDeploymentHelper;
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+@@ -614,6 +616,17 @@
+         assertEquals(2, path.getMpUsed());
+     }
+ 
++    @Test
++    void friendlyMekDoesNotBlockEntryPastIt() {
++        Mek mover = walkOnMek("");
++        Coords edge = mover.getPosition();
++        placeWolverine(2).setDone(true);
++        AllowedDeploymentHelper options = new AllowedDeploymentHelper(mover, edge, game.getBoard(),
++              game.getBoard().getHex(edge), game);
++        assertFalse(options.findAllowedElevations().isEmpty());
++        assertNotNull(options.findAllowedFacings(0));
++    }
++
+     private Mek placeDevastator() {
+         game.setBoard(Board.createEmptyBoard(1, 12));
+         Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/DeploymentHelper.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/DeploymentHelper.java
+@@ -63,12 +63,18 @@
+ public class DeploymentHelper {
+ 
+     private final ClientGUI clientgui;
++    private final boolean jumping;
+     private Entity currentEntity;
+ 
+     private static final MMLogger logger = MMLogger.create(DeploymentHelper.class);
+ 
+     public DeploymentHelper(ClientGUI clientGUI) {
++        this(clientGUI, false);
++    }
++
++    DeploymentHelper(ClientGUI clientGUI, boolean jumping) {
+         this.clientgui = clientGUI;
++        this.jumping = jumping;
+     }
+ 
+     public boolean checkDeployment(Board board,
+@@ -318,7 +324,7 @@
+         int finalElevation;
+         int finalFacing = entity.getFacing();
+         var deploymentHelper = new AllowedDeploymentHelper(entity, coords, board,
+-                                                           board.getHex(coords), entity.getGame());
++                                                           board.getHex(coords), entity.getGame(), jumping);
+         List<ElevationOption> elevationOptions = deploymentHelper.findAllowedElevations();
+         int FACING_ELEVATION = 0; // If we care about facing at other altitudes or elevations ever...
+         FacingOption facingOptions = deploymentHelper.findAllowedFacings(FACING_ELEVATION);
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -2938,7 +2938,8 @@
+             int boardId = boardViewEvent.getBoardId();
+             if (!currentlySelectedEntity.isDeployed() && boardViewEvent.getType() == BoardViewEvent.BOARD_HEX_DRAGGED) {
+                 int tempFacing = currentlySelectedEntity.getFacing();
+-                DeploymentHelper deploymentHelper = new DeploymentHelper(clientgui);
++                DeploymentHelper deploymentHelper = new DeploymentHelper(clientgui,
++                      (gear == GEAR_JUMP) || (gear == GEAR_DFA));
+                 if (!deploymentHelper.checkDeployment(game.getBoard(boardId),
+                                                       currentlySelectedEntity,
+                                                       coords,

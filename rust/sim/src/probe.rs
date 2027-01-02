@@ -19,6 +19,9 @@ pub(crate) fn refresh(board: &Board, mechs: &mut [Mech]) {
 
 /// Range of the working probe of `m`, 0 without one.
 pub fn range(m: &Mech) -> i32 {
+    if m.weather.emi {
+        return 0;
+    }
     if m.x6().ecm_kind == crate::mech::ECM_NOVA && !m.probe_in_suite && !m.probe_jammed && crate::ecm6::suite_works(m) {
         return 5;
     }

@@ -1,0 +1,75 @@
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -34,4 +34,9 @@
+ 
+ 
+ public abstract class RulesEnvironment {
++
++    /** Does a submerged Mek lose its air supply with a life support slot in a side torso? */
++    public boolean checksTorsoLifeSupport() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -36,4 +36,10 @@
+ import megamek.common.rules.RulesEnvironment;
+ 
+ public class CoreRulesEnvironment extends RulesEnvironment {
++
++    /** {@inheritDoc} Core pp.98, 127, 203 */
++    @Override
++    public boolean checksTorsoLifeSupport() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -18771,8 +18771,16 @@
+             boolean underWater = (entity.getElevation() < 0) && inWater;
+             boolean cannotBreathe = underWater ||
+                   game.getPlanetaryConditions().getAtmosphere().isLighterThan(Atmosphere.THIN);
+-            if (cannotBreathe &&
+-                  (entity.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_LIFE_SUPPORT, Mek.LOC_HEAD) > 0)) {
++            if (!cannotBreathe) {
++                continue;
++            }
++            int system = Mek.SYSTEM_LIFE_SUPPORT;
++            boolean lostTorsoAir = underWater && (entity instanceof Mek mek)
++                  && (mek.getCockpitType() == Mek.COCKPIT_TORSO_MOUNTED)
++                  && Game.rulesManager.getRulesEnvironment().checksTorsoLifeSupport()
++                  && ((mek.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, system, Mek.LOC_LEFT_TORSO) > 0)
++                  || (mek.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, system, Mek.LOC_RIGHT_TORSO) > 0));
++            if (lostTorsoAir || (entity.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, system, Mek.LOC_HEAD) > 0)) {
+                 addReport(new Report(6020).with(entity));
+                 addReport(damageCrew(entity, 1));
+             }
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -173,6 +173,26 @@
+     }
+ 
+     @Test
++    void submergedTorsoCockpitLosesAirWhenSideTorsoLifeSupportIsHit() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Coords pos = new Coords(0, 0);
++        game.getBoard().setHex(pos, new Hex(0, "water:2", null, pos));
++        Mek mek = new BipedMek();
++        mek.addTorsoMountedCockpit(false);
++        mek.setId(1);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        mek.setPosition(pos);
++        mek.setElevation(-2);
++        mek.setDeployed(true);
++        mek.getCritical(Mek.LOC_LEFT_TORSO, 0).setHit(true);
++
++        gameManager.checkForSuffocation();
++
++        assertEquals(1, mek.getCrew().getHits());
++    }
++
++    @Test
+     void testAddControlWithAdvAtmosphericMergesIntoOneRollAero() {
+         AeroSpaceFighter aero = new AeroSpaceFighter();
+         game.addEntity(aero);

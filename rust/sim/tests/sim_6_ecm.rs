@@ -175,6 +175,25 @@ fn streak_under_an_angel_suite() {
     assert!(hits(&streaks(Some(ECM_ANGEL), 9, true)).contains(&0), "AMS and Angel: a roll at -4");
 }
 
+#[test]
+fn a_departed_probe_has_no_hex_to_jam() {
+    let b=Board::new_flat(16,17);
+    let mut suite=unit(103,0,1);
+    fit_ecm(&mut suite,GUARDIAN,LOC_RT);
+    let mut departed=unit(204,1,-1);
+    departed.pos=Coord::new(7,-1);
+    fit_probe(&mut departed,5);
+    departed.alive=false;
+    let mut roster=[suite,departed];
+    combat::refresh_pods(&b,&mut roster);
+    assert!(!roster[1].probe_jammed);
+    assert!(!ecm6::reaches(&b,&suite,1,departed.pos));
+    roster[1].alive=true;
+    roster[1].pos=Coord::new(7,0);
+    combat::refresh_pods(&b,&mut roster);
+    assert!(roster[1].probe_jammed);
+}
+
 /// The lasers resolve first and nearly always take the suite's torso; the Streak salvo must still roll for its missiles.
 #[test]
 fn a_suite_lost_in_the_phase_works_to_its_end() {

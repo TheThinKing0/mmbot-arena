@@ -1,0 +1,81 @@
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -242,6 +242,11 @@
+     /** Whether the Watchdog carries the Clan light active probe instead of the standard Clan probe. */
+     public abstract boolean watchdogUsesLightProbe();
+ 
++    /** How far a turn without MASC or a supercharger lowers its count of consecutive turns of use. */
++    public int getBoosterIdleTurnDecrease(Entity unit, boolean usedTurnBefore) {
++        return usedTurnBefore ? 2 : 1;
++    }
++
+     /** The slots that take a failed booster's critical hits when they are held until the end of the movement. */
+     public List<CriticalSlot> pickHeldBoosterCriticalSlots(Entity entity, int location, int hits) {
+         return List.of();
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -261,6 +261,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.180 */
++    @Override
++    public int getBoosterIdleTurnDecrease(Entity unit, boolean usedTurnBefore) {
++        return (unit instanceof Mek) ? 1 : super.getBoosterIdleTurnDecrease(unit, usedTurnBefore);
++    }
++
+     /** {@inheritDoc} Core p.204 */
+     @Override
+     public List<CriticalSlot> pickHeldBoosterCriticalSlots(Entity entity, int location, int hits) {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -16548,11 +16548,9 @@
+             nMASCLevel++;
+             bMASCWentUp = true;
+         } else {
+-            nMASCLevel = Math.max(0, nMASCLevel - 1);
+-            if (bMASCWentUp) {
+-                nMASCLevel = Math.max(0, nMASCLevel - 1);
+-                bMASCWentUp = false;
+-            }
++            nMASCLevel = Math.max(0, nMASCLevel
++                  - Game.rulesManager.getRulesEquipment().getBoosterIdleTurnDecrease(this, bMASCWentUp));
++            bMASCWentUp = false;
+         }
+         usedMASC = false;
+ 
+@@ -16561,11 +16559,9 @@
+             nSuperchargerLevel++;
+             bSuperchargerWentUp = true;
+         } else {
+-            nSuperchargerLevel = Math.max(0, nSuperchargerLevel - 1);
+-            if (bSuperchargerWentUp) {
+-                nSuperchargerLevel = Math.max(0, nSuperchargerLevel - 1);
+-                bSuperchargerWentUp = false;
+-            }
++            nSuperchargerLevel = Math.max(0, nSuperchargerLevel
++                  - Game.rulesManager.getRulesEquipment().getBoosterIdleTurnDecrease(this, bSuperchargerWentUp));
++            bSuperchargerWentUp = false;
+         }
+         usedSupercharger = false;
+         failedMASC = false;
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -689,6 +689,17 @@
+         assertFalse(path.isMoveLegal());
+     }
+ 
++    @Test
++    void oneIdleTurnRemovesOneTurnOfBoosterUse() {
++        Mek mek = placeDevastator();
++        for (int round = 3; round <= 4; round++) {
++            mek.setMASCUsed(true);
++            mek.newRound(round);
++        }
++        mek.newRound(5);
++        assertEquals(1, mek.getMASCTurns());
++    }
++
+     @Test
+     void myomerStillWorksWithOneLeg() throws LocationFullException {
+         game.setBoard(Board.createEmptyBoard(1, 1));

@@ -1,0 +1,31 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4230,8 +4230,9 @@
+                 return false;
+             }
+ 
+-            // only infantry can enter an armored building
+-            if ((elevation < hex.terrainLevel(Terrains.BLDG_ELEV)) &&
++            // only infantry can enter an armored building; Core pp.130-133 know no armor of buildings
++            if ((EntryRules.type(game, entity, dest) == 0) &&
++                (elevation < hex.terrainLevel(Terrains.BLDG_ELEV)) &&
+                 (bld.getArmor(dest) > 0) &&
+                 !(entity instanceof Infantry)) {
+                 return false;
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -485,4 +485,14 @@
+         assertEquals(ToHitData.HIT_KICK, hit.getHitTable());
+         assertEquals(5, hit.getValue());
+     }
++
++    @Test
++    void mapArmorDoesNotBarEntry() {
++        board("", "building:2:0;bldg_cf:40;bldg_elev:2;bldg_armor:10", "");
++        Entity unit = mek("Wolverine WVR-6R", 0, SOUTH);
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, unit);
++        path.addStep(MoveStepType.FORWARDS);
++        assertTrue(path.isMoveLegal());
++    }
+ }

@@ -345,7 +345,7 @@ pub fn attack_open(board: &Board, mechs: &[Mech], m: &Mech, c: &MoveCandidate) -
 /// one under a bridge, whose deck is in the way.
 pub fn dfa_target(board: &Board, t: &Mech) -> bool {
     !board.has_bld() || match own_stand(board, t) {
-        INSIDE => !crate::bldsight6::hides(board, t),
+        INSIDE => !t.prone && !crate::bldsight6::hides(board, t),
         UNDER => false,
         _ => true,
     }
@@ -454,7 +454,9 @@ pub(crate) fn follow(board: &mut Board, mechs: &mut [Mech], a: usize, held: Plac
         crate::combat::immerse(board, &mut mechs[a]);
     }
     if held.1 == INSIDE {
-        if b.class == CIVILIAN || !crate::industrial::check(board, &mut mechs[a], held.0, 1, rng) && bldfall6::destroy_check(b, 0, rng) {
+        // Core p.241: a superheavy fails entry automatically. Only the building rolls.
+        if b.class == CIVILIAN || (mechs[a].is_superheavy() || !crate::industrial::check(board, &mut mechs[a], held.0, 1, rng))
+            && bldfall6::destroy_check(b, 0, rng) {
             bldfall6::collapse(board, mechs, held.0, false, rng);
         }
     } else {
@@ -688,7 +690,7 @@ pub fn push_gain(board: &Board, a: &Mech, t: &Mech) -> f32 {
     }
     let held = (t.pos, own_stand(board, t));
     let follows = held.1 != INSIDE || may_force(a, board.bld(held.0).class);
-    let roll = 1.0 - prob_2d6(i32::from(a.piloting) + a.psr_forecast_mod() + 1);
+    let roll = if a.is_superheavy() { 1.0 } else { 1.0 - prob_2d6(i32::from(a.piloting) + a.psr_forecast_mod() + 1) };
     displaced_loss(board, t, a.facing) - if follows { taking_loss(board, a, held, roll) } else { 0.0 }
 }
 

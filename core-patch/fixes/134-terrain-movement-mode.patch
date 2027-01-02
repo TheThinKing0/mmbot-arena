@@ -1,0 +1,202 @@
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -55,6 +55,7 @@
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementMode;
+ import megamek.common.units.IBuilding;
++import megamek.common.units.LargeSupportTank;
+ import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
+ 
+@@ -671,6 +672,11 @@
+         terrains.values().forEach(t -> t.applyPilotingModifier(moveMode, roll, enteringRubble));
+     }
+ 
++    /** Applies the piloting modifiers of the hex's terrain for this unit. */
++    public void applyTerrainPilotingModifiers(Entity entity, PilotingRollData roll, boolean enteringRubble) {
++        terrains.values().forEach(t -> t.applyPilotingModifier(entity.getMovementMode(), roll, enteringRubble, entity));
++    }
++
+     /**
+      * @return extra movement cost for entering the hex
+      */
+@@ -747,10 +753,18 @@
+      * this hex, then it returns TargetRoll.AUTOMATIC_SUCCESS
+      */
+     public int getBogDownModifier(EntityMovementMode moveMode, boolean largeVee) {
++        return getBogDownModifier(moveMode, largeVee, null);
++    }
++
++    public int getBogDownModifier(Entity entity) {
++        return getBogDownModifier(entity.getMovementMode(), entity instanceof LargeSupportTank, entity);
++    }
++
++    private int getBogDownModifier(EntityMovementMode moveMode, boolean largeVee, @Nullable Entity entity) {
+         int mod = TargetRoll.AUTOMATIC_SUCCESS;
+         for (final Terrain terrain : terrains.values()) {
+-            if ((terrain != null) && (mod < terrain.getBogDownModifier(moveMode, largeVee))) {
+-                mod = terrain.getBogDownModifier(moveMode, largeVee);
++            if (terrain != null) {
++                mod = Math.max(mod, terrain.getBogDownModifier(moveMode, largeVee, entity));
+             }
+         }
+         return mod;
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9649,7 +9649,7 @@
+                                          int lastElev,
+                                          boolean isPavementStep) {
+         PilotingRollData roll = getBasePilotingRoll(moveType);
+-        int bgMod = curHex.getBogDownModifier(getMovementMode(), this instanceof LargeSupportTank);
++        int bgMod = curHex.getBogDownModifier(this);
+ 
+         // we check for bog down on entering a new hex or changing altitude but not if we're jumping, above the
+         // "ground" (meaning the bottom of the lake), not susceptible to bog down as per getBogDownModifier, and not
+@@ -13690,7 +13690,7 @@
+             return;
+         }
+ 
+-        hex.applyTerrainPilotingModifiers(getMovementMode(), roll, enteringRubble);
++        hex.applyTerrainPilotingModifiers(this, roll, enteringRubble);
+         if (hex.containsTerrain(Terrains.JUNGLE) && hasAbility(OptionsConstants.PILOT_TM_FOREST_RANGER)) {
+             roll.addModifier(-1, "Forest Ranger");
+         }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1808,8 +1808,7 @@
+                 ServerHelper.checkEnteringUltraSublevel(curHex, entity.getElevation(), entity, gameManager);
+ 
+                 // jumped into swamp? maybe stuck!
+-                if (curHex.getBogDownModifier(entity.getMovementMode(),
+-                                              entity instanceof LargeSupportTank) != TargetRoll.AUTOMATIC_SUCCESS) {
++                if (curHex.getBogDownModifier(entity) != TargetRoll.AUTOMATIC_SUCCESS) {
+                     if (entity instanceof Mek) {
+                         entity.setStuck(true);
+                         report = new Report(2121);
+@@ -1821,8 +1820,7 @@
+                     } else if (!entity.hasETypeFlag(Entity.ETYPE_INFANTRY)) {
+                         rollTarget = new PilotingRollData(entity.getId(), 5, "entering boggy terrain");
+                         rollTarget.append(new PilotingRollData(entity.getId(),
+-                                                               curHex.getBogDownModifier(entity.getMovementMode(),
+-                                                                                         entity instanceof LargeSupportTank),
++                                                               curHex.getBogDownModifier(entity),
+                                                                "avoid bogging down"));
+                         if (0 < gameManager.doSkillCheckWhileMoving(entity,
+                                                                     entity.getElevation(),
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10450,7 +10450,7 @@
+         Vector<Report> vReport = new Vector<>();
+         Report report;
+         Hex destHex = game.getBoard(entity).getHex(c);
+-        int bgMod = destHex.getBogDownModifier(entity.getMovementMode(), entity instanceof LargeSupportTank);
++        int bgMod = destHex.getBogDownModifier(entity);
+         if ((bgMod != TargetRoll.AUTOMATIC_SUCCESS) && !entity.getMovementMode().isHoverOrWiGE() && (elev == 0)) {
+             PilotingRollData roll = entity.getBasePilotingRoll();
+             roll.append(new PilotingRollData(entity.getId(), bgMod, "avoid bogging down"));
+@@ -25696,8 +25696,7 @@
+         // when on a bridge or building)
+         // but avoid reporting this twice in the case of DFAs
+         if (!entity.isStuck() && (entity.getElevation() == 0)) {
+-            if (fallHex.getBogDownModifier(entity.getMovementMode(), entity instanceof LargeSupportTank) !=
+-                  TargetRoll.AUTOMATIC_SUCCESS) {
++            if (fallHex.getBogDownModifier(entity) != TargetRoll.AUTOMATIC_SUCCESS) {
+                 entity.setStuck(true);
+                 r = new Report(2081);
+                 r.subject = entity.getId();
+--- a/megamek/unittests/megamek/common/units/WaterEntryPilotingRollTest.java
++++ b/megamek/unittests/megamek/common/units/WaterEntryPilotingRollTest.java
+@@ -143,4 +143,21 @@
+         assertEquals(TargetRoll.CHECK_FALSE, mek.checkRubbleMove(step, EntityMovementType.MOVE_WALK, bottom,
+               from, to, true, false).getValue());
+     }
++
++    @Test
++    void swampDistinguishesAMekFromABipedProtoMek() {
++        Game.rulesManager = new CoreRulesManager();
++        Hex swamp = new Hex(0, "swamp:1", "");
++        MoveStep step = mock(MoveStep.class);
++        Coords from = new Coords(0, 0);
++        Coords to = new Coords(0, 1);
++        ProtoMek proto = new ProtoMek();
++        proto.setMovementMode(EntityMovementMode.BIPED);
++        proto.setGame(new Game());
++
++        assertEquals(TargetRoll.CHECK_FALSE, runningMek().checkBogDown(step, EntityMovementType.MOVE_WALK,
++              swamp, from, to, 0, false).getValue());
++        assertTrue(proto.checkBogDown(step, EntityMovementType.MOVE_WALK, swamp, from, to, 0, false)
++              .getDesc().contains("avoid bogging down"));
++    }
+ }
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -309,6 +309,18 @@
+      * @param enteringRubble if the entered terrain contains rubble
+      */
+     public void applyPilotingModifier(EntityMovementMode moveMode, PilotingRollData roll, boolean enteringRubble) {
++        applyPilotingModifier(moveMode, roll, enteringRubble, null);
++    }
++
++    /** A ProtoMek can have the same movement mode as a Mek. */
++    public void applyPilotingModifier(EntityMovementMode moveMode, PilotingRollData roll, boolean enteringRubble,
++          @Nullable Entity entity) {
++        boolean coreTerrain = Game.rulesManager.getRulesTerrain().usesCoreTerrainTable();
++        boolean mek = isWalkingMek(entity, moveMode);
++        if (mek && ((type == SWAMP) || ((type == JUNGLE) && (level < 3)) || (type == SNOW))
++              && coreTerrain) {
++            return;
++        }
+         switch (type) {
+             case JUNGLE:
+                 if (level == 3) {
+@@ -358,7 +370,7 @@
+                     break;
+                 }
+             case RUBBLE:
+-                if ((level == 6) && !Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
++                if ((level == 6) && !coreTerrain) {
+                     if (enteringRubble) {
+                         roll.addModifier(1, "entering Ultra Rubble");
+                     } else {
+@@ -366,7 +378,7 @@
+ 
+                     }
+                 }
+-                if ((level < 6) || Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
++                if ((level < 6) || coreTerrain) {
+                     if (enteringRubble) {
+                         roll.addModifier(0, "entering Rubble");
+                     } else {
+@@ -628,6 +640,12 @@
+     }
+ 
+     public int getBogDownModifier(EntityMovementMode moveMode, boolean largeVee) {
++        return getBogDownModifier(moveMode, largeVee, null);
++    }
++
++    public int getBogDownModifier(EntityMovementMode moveMode, boolean largeVee, @Nullable Entity entity) {
++        boolean coreTerrain = Game.rulesManager.getRulesTerrain().usesCoreTerrainTable();
++        boolean mek = isWalkingMek(entity, moveMode);
+         // hovercraft and WiGE don't bog down. Naval units never touch the floor and thus don't bog down.
+         if (moveMode.isHoverOrWiGE() || moveMode.isNaval()) {
+             return TargetRoll.AUTOMATIC_SUCCESS;
+@@ -635,6 +653,9 @@
+ 
+         switch (type) {
+             case SWAMP:
++                if ((level <= 1) && mek && coreTerrain) {
++                    return TargetRoll.AUTOMATIC_SUCCESS;
++                }
+                 // if this is quicksand, then you automatically fail
+                 if (level > 1) {
+                     return TargetRoll.AUTOMATIC_FAIL;
+@@ -659,6 +680,9 @@
+             case TUNDRA:
+                 return -1;
+             case SNOW:
++                if (mek && coreTerrain) {
++                    return TargetRoll.AUTOMATIC_SUCCESS;
++                }
+                 return (level == 2) ? -1 : TargetRoll.AUTOMATIC_SUCCESS;
+             case SAND:
+                 return largeVee ? 0 : TargetRoll.AUTOMATIC_SUCCESS;

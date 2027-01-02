@@ -1,0 +1,68 @@
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -138,4 +138,9 @@
+     public int getVoidSigHexes(Entity entity) {
+         return entity.delta_distance;
+     }
++
++    /** Whether damage to composite structure counts in pips towards the 20 points that force a Piloting Skill Roll. */
++    public boolean countsCompositePips() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -305,4 +305,10 @@
+     public int getVoidSigHexes(Entity entity) {
+         return ((entity.delta_distance == 0) && (entity.mpUsed > 0)) ? 1 : entity.delta_distance;
+     }
++
++    /** {@inheritDoc} Core pp.96, 111 */
++    @Override
++    public boolean countsCompositePips() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -1044,10 +1044,10 @@
+                         // Triggers a critical hit on Vehicles and Meks.
+                         mods.crits++;
+                         mods.tookInternalDamage = true;
+-                        // Composite structure doesn't affect our damage total for later PSR purposes, so use the
+-                        // previously stored value here. Reinforced structure counts only the full pips removed
+-                        // (Core p.205; TO:AUE p.155).
+-                        mek.damageThisPhase += hasCompositeStructure ? tmpDamageHold : damage;
++                        // Reinforced structure counts only the full pips removed (Core p.205; TO:AUE p.155).
++                        boolean useOriginalDamage = hasCompositeStructure
++                              && !Game.rulesManager.getRulesUnits().countsCompositePips();
++                        mek.damageThisPhase += useOriginalDamage ? tmpDamageHold : damage;
+                         damage = 0;
+                         report = new Report(6100);
+                         report.subject = entityId;
+--- a/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
+@@ -1418,4 +1418,23 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void compositeStructureCountsThePipsLost() throws EntityLoadingException {
++        RulesManager saved = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = loadMek("Atlas AS7-D.mtf");
++            mek.setStructureType(EquipmentType.T_STRUCTURE_COMPOSITE);
++            mek.setArmor(10, Mek.LOC_LEFT_TORSO);
++            try (MockedStatic<Compute> dice = mockStatic(Compute.class)) {
++                dice.when(() -> Compute.d6(2)).thenReturn(2);
++                manager.damageEntity(new DamageInfo(mek, new HitData(Mek.LOC_LEFT_TORSO), 15));
++            }
++            assertEquals(20, mek.damageThisPhase);
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }

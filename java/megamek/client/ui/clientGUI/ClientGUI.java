@@ -3465,7 +3465,7 @@ public class ClientGUI extends AbstractClientGUI
         Player localPlayer = client.getLocalPlayer();
         for (Entity entity : client.getGame().getEntitiesVector()) {
             if (!entity.getOwner().equals(localPlayer)
-                  || megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentSwitchBlockedByShutdown(entity)
+                  || megamek.common.game.Game.rulesManager.getRulesPilot().isEquipmentModeBlocked(entity)
                   || entity.hasCustomSensorChoice()
                   || entity.isDeployed()) {
                 continue;

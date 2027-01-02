@@ -1,0 +1,73 @@
+--- a/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
++++ b/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
+@@ -51,6 +51,7 @@
+ import megamek.common.planetaryConditions.Atmosphere;
+ import megamek.common.units.AbstractBuildingEntity;
+ import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementMode;
+ import megamek.common.units.IAero;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
+@@ -359,6 +360,18 @@
+     }
+ 
+     /**
++     * Can this unit, which should walk on now, never do so because of a destroyed gyro? As in {@code MoveStep}, tracks, wheels and
++     * a fighter's thrust still move it. Core pp.98, 224
++     */
++    static boolean isUnableToWalkOn(Entity entity) {
++        return !entity.isDeployed() && (entity.getPosition() == null) && entity.isGyroDestroyed() && !entity.isAero()
++              && (entity.getMovementMode() != EntityMovementMode.TRACKED)
++              && (entity.getMovementMode() != EntityMovementMode.WHEELED)
++              && Game.rulesManager.getRulesGame().canWalkOnThisRound(entity)
++              && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard();
++    }
++
++    /**
+      * An airborne unit cannot be hidden; only one grounded at the start of the scenario can (TW errata v12.0, p.260,
+      * Airborne Units). The lobby lets a VTOL or WiGE be set hidden because it may still deploy landed, so the check
+      * can only be made here, once its deployment elevation is known. A hidden unit that deploys in the air deploys
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -4718,9 +4718,19 @@
+                 return;
+             }
+ 
+-            if (DeploymentServerHelper.staysOffBoard(entity, movePath)) {
++            boolean isUnableToWalkOn = DeploymentServerHelper.isUnableToWalkOn(entity);
++            if (isUnableToWalkOn || DeploymentServerHelper.staysOffBoard(entity, movePath)) {
+                 // Otherwise the same unit can take the next walk-on turn as well.
+                 LOGGER.info("[WalkOnDeploy] {} does not walk on this round", entity.getShortName());
++                if (isUnableToWalkOn) {
++                    // The carrier has no hex in which its passengers could dismount.
++                    Vector<Report> reports = new Vector<>();
++                    for (Entity passenger : entity.getLoadedUnits()) {
++                        destroyCarriedUnit(entity, passenger, IEntityRemovalConditions.REMOVE_SALVAGEABLE, 6375, reports);
++                    }
++                    addReport(reports);
++                    addReport(destroyEntity(entity, "a destroyed gyro, unable to move onto the battlefield"));
++                }
+                 entity.setDone(true);
+                 entityUpdate(entity.getId());
+                 endCurrentTurn(entity);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -648,6 +648,18 @@
+         assertEquals(2, mek.heatFromExternal);
+     }
+ 
++    @Test
++    void destroyedGyroPreventsAnotherWalkOnTurn() {
++        Mek mek = walkOnMek("");
++        mek.setPosition(null);
++        hitGyro(mek, 2);
++        assertTrue(mek.isGyroDestroyed());
++        TWGameManager manager = spy(gameManager);
++        Mockito.doNothing().when(manager).endCurrentTurn(mek);
++        manager.handlePacket(0, new Packet(PacketCommand.ENTITY_MOVE, mek.getId(), new MovePath(game, mek)));
++        assertTrue(mek.isDoomed() || mek.isDestroyed());
++    }
++
+     private Mek placeDevastator() {
+         game.setBoard(Board.createEmptyBoard(1, 12));
+         Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);

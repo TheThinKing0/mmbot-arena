@@ -1,0 +1,275 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1016,9 +1016,17 @@
+             return game.getOptions().booleanOption(OptionsConstants.BASE_PUSH_OFF_BOARD);
+         }
+ 
++        // a Mek standing in Depth 1 does not reach above the surface of deeper water
++        final boolean testedOnArrival = (entity instanceof Mek) && (srcHex != null) && (destHex != null)
++              && !entity.getMovementMode().isBipedSwim() && !entity.getMovementMode().isQuadSwim()
++              && Game.rulesManager.getRulesMovement().useStandingHeight();
++        final boolean prohibited = testedOnArrival
++              ? entity.isLocationProhibited(dest, entity.calcElevation(srcHex, destHex))
++              : entity.isLocationProhibited(dest);
++
+         // can't be displaced into prohibited terrain
+         // unless we're displacing a tracked or wheeled vee into water
+-        if (entity.isLocationProhibited(dest)
++        if (prohibited
+               && !((entity instanceof Tank)
+               && destHex.containsTerrain(Terrains.WATER)
+               && ((entity.getMovementMode() == EntityMovementMode.TRACKED)
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -147,6 +147,14 @@
+      * @return true if moving into water is dangerous
+      */
+     public abstract boolean isMoveIntoWaterDangerous(EntityMovementType movementType, EntityMovementMode movementMode);
++
++    /**
++     * Does displacement into water force no water-entry roll? If false, the roll is added to that of the action. Core
++     * p.113
++     */
++    public boolean isDisplacementIntoWaterWithoutRoll(Entity unit) {
++        return false;
++    }
+ 
+     /**
+      * What are the criteria to allow for domino effect changes
+@@ -160,6 +168,19 @@
+      */
+     public abstract boolean dominoEffectMovementCriteria(final int direction, final Entity entity, final MovePath stepForward, final MovePath stepBackwards,
+           final Entity violation);
++
++    /**
++     * Does a unit on the bottom of a water hex fall when displaced into water whose floor is two or more levels lower?
++     * If false, it stands on the new bottom. Core pp.51, 114
++     *
++     * @param entity  the unit displaced
++     * @param srcHex  the hex it is displaced from
++     * @param destHex the hex it is displaced into
++     */
++    public boolean fallsIntoDeeperWater(Entity entity, megamek.common.Hex srcHex,
++          megamek.common.Hex destHex) {
++        return false;
++    }
+ 
+     /**
+      * This returns if a domino displacement should cost MP
+@@ -260,4 +281,11 @@
+     public int getEngagedMPBoosters(Entity entity) {
+         return (entity.isMASCUsed() ? 1 : 0) + (entity.isSuperchargerUsed() ? 1 : 0);
+     }
++    /**
++     * @return whether a charging or landing attacker checks terrain as part of its own movement
++     */
++    public boolean checksAttackTerrain() {
++        return false;
++    }
++
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -73,6 +73,20 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core pp.51, 114 */
++    @Override
++    public boolean fallsIntoDeeperWater(Entity entity, megamek.common.Hex srcHex,
++          megamek.common.Hex destHex) {
++        if (!(entity instanceof Mek) || entity.getMovementMode().isBipedSwim() || entity.getMovementMode().isQuadSwim()
++              || (srcHex == null) || (destHex == null)
++              || destHex.containsTerrain(megamek.common.units.Terrains.ICE)) {
++            return false;
++        }
++        int srcDepth = srcHex.terrainLevel(megamek.common.units.Terrains.WATER);
++        return (srcDepth > 0) && (destHex.terrainLevel(megamek.common.units.Terrains.WATER) > 0)
++              && (entity.getElevation() == -srcDepth) && ((srcHex.floor() - destHex.floor()) > 1);
++    }
++
+     /**
+      * {@inheritDoc}
+      * Can you run / flank in water? Core p.51
+@@ -183,6 +197,12 @@
+             return true;
+         }
+         return false;
++    }
++
++    /** {@inheritDoc} Core p.113 */
++    @Override
++    public boolean isDisplacementIntoWaterWithoutRoll(Entity unit) {
++        return unit instanceof Mek;
+     }
+ 
+     /**
+@@ -355,4 +375,13 @@
+         }
+         return (masc ? 1 : 0) + (supercharger ? 1 : 0);
+     }
++    /**
++     * {@inheritDoc} Check the ground entered and resolve a failed water landing from the surface (Core pp.46, 50,
++     * 78-80, 122).
++     */
++    @Override
++    public boolean checksAttackTerrain() {
++        return true;
++    }
++
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9702,6 +9702,42 @@
+     }
+ 
+     /**
++     * Only the advancing charger or landing attacker makes its own terrain checks (Core pp.45-46, 50).
++     */
++    private Entity attackerOnItsOwnMove;
++
++    /**
++     * Track the attacker across nested displacements so a unit pushed aside still uses forced movement.
++     */
++    private Vector<Report> doAttackerOwnMove(Entity attacker, Coords src, Coords dest, PilotingRollData roll) {
++        Entity outer = attackerOnItsOwnMove;
++        attackerOnItsOwnMove = attacker;
++        try {
++            return doEntityDisplacement(attacker, src, dest, roll);
++        } finally {
++            attackerOnItsOwnMove = outer;
++        }
++    }
++
++    /**
++     * A failed landing roll drops the attacker from the water surface, even after placement on the bottom (Core p.50).
++     */
++    private void doDfaAttackerWaterRollFromSurface(Entity attacker, PilotingRollData waterRoll,
++          Vector<Report> report) {
++        int landedElevation = attacker.getElevation();
++        DisplacementAttackAction attack = attacker.getDisplacementAttack();
++        attacker.setDisplacementAttack(null);
++        attacker.setElevation(0);
++        try {
++            if (doSkillCheckInPlace(attacker, waterRoll, report)) {
++                attacker.setElevation(landedElevation);
++            }
++        } finally {
++            attacker.setDisplacementAttack(attack);
++        }
++    }
++
++    /**
+      * After an accidental fall from above hits, the unit fallen on is pushed out of the hex, or destroyed if it cannot
+      * be, when the hex now breaks the stacking limits. A DropShip is never pushed; the faller is instead.
+      *
+@@ -9936,6 +9972,15 @@
+         final Hex srcHex = game.getBoard(entity).getHex(src);
+         final Hex destHex = game.getBoard(entity).getHex(dest);
+         final int direction = src.direction(dest);
++        // A death from above attacker that lands has the elevation of its new hex already, and jumps down any height
++        final boolean isLanding = (entity == attackerOnItsOwnMove) && entity.isMakingDfa() && (destHex != null)
++              && !destHex.containsTerrain(Terrains.BUILDING) && !destHex.containsTerrain(Terrains.BRIDGE);
++        if (!isLanding
++              && Game.rulesManager.getRulesMovement().fallsIntoDeeperWater(entity, srcHex, destHex)) {
++            // doEntityFallsInto measures the fall from floor to floor
++            return doEntityFallsInto(entity, entity.getElevation(), src, dest,
++                  (roll == null) ? entity.getBasePilotingRoll() : roll, true);
++        }
+ 
+         // Handle null hexes.
+         if ((srcHex == null) || (destHex == null)) {
+@@ -9944,7 +9989,7 @@
+         }
+         int bldgElev = destHex.containsTerrain(Terrains.BLDG_ELEV) ? destHex.terrainLevel(Terrains.BLDG_ELEV) : 0;
+         int fallElevation = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + bldgElev);
+-        if (fallElevation > 1) {
++        if ((fallElevation > 1) && !isLanding) {
+             if (roll == null) {
+                 roll = entity.getBasePilotingRoll();
+             }
+@@ -9961,7 +10006,9 @@
+         int oldElev = entity.getElevation();
+         // move the entity into the new location gently
+         entity.setPosition(dest);
+-        entity.setElevation(entity.calcElevation(srcHex, destHex));
++        if (!isLanding) {
++            entity.setElevation(entity.calcElevation(srcHex, destHex));
++        }
+         IBuilding bldg = game.getBoard(entity).getBuildingAt(dest);
+         if (bldg != null) {
+             if (destHex.terrainLevel(Terrains.BLDG_ELEV) > oldElev) {
+@@ -10067,11 +10114,18 @@
+               (entity.getMovementMode() != EntityMovementMode.WIGE) &&
+               (entity.getMovementMode() != EntityMovementMode.INF_UMU)) {
+             displacementReport.addAll(destroyEntity(entity, "a watery grave", false));
+-        } else if ((waterDepth > 0) && !(entity.getMovementMode() == EntityMovementMode.HOVER)) {
++        } else if ((waterDepth > 0) && !(entity.getMovementMode() == EntityMovementMode.HOVER)
++              && ((entity == attackerOnItsOwnMove)
++              || !Game.rulesManager.getRulesMovement().isDisplacementIntoWaterWithoutRoll(entity))) {
+             PilotingRollData waterRoll = entity.checkWaterMove(waterDepth, entity.moved);
+             if (waterRoll.getValue() != TargetRoll.CHECK_FALSE) {
+-                doSkillCheckInPlace(entity, waterRoll, displacementReport);
+-            }
++                if ((entity == attackerOnItsOwnMove) && entity.isMakingDfa()
++                      && Game.rulesManager.getRulesMovement().checksAttackTerrain()) {
++                    doDfaAttackerWaterRollFromSurface(entity, waterRoll, displacementReport);
++                } else {
++                    doSkillCheckInPlace(entity, waterRoll, displacementReport);
++                }
++            }
+         }
+ 
+         // Update the entity's position on the client.
+@@ -15610,7 +15664,7 @@
+             r = new Report(4215);
+             r.subject = ae.getId();
+             addReport(r);
+-            addReport(doEntityDisplacement(ae, ae.getPosition(), caa.getTargetPos(), null));
++            addReport(doAttackerOwnMove(ae, ae.getPosition(), caa.getTargetPos(), null));
+             // entity isn't charging anymore
+             ae.setDisplacementAttack(null);
+             return;
+@@ -15660,8 +15714,9 @@
+             r = new Report(4035);
+             r.subject = ae.getId();
+             addReport(r);
+-            // move attacker to side hex
+-            addReport(doEntityDisplacement(ae, src, dest, null));
++            // move attacker to side hex; one that stays in its hex makes no roll for entering it
++            addReport(dest.equals(src) ? doEntityDisplacement(ae, src, dest, null)
++                  : doAttackerOwnMove(ae, src, dest, null));
+         } else if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) { // Targeting
+             // a building.
+@@ -17445,7 +17500,7 @@
+         } else {
+             // same effect as successful DFA
+             attacker.setElevation(attacker.calcElevation(attackerHex, targetHex, 0, false));
+-            addReport(doEntityDisplacement(attacker,
++            addReport(doAttackerOwnMove(attacker,
+                   attacker.getPosition(),
+                   dfaAttack.getTargetPos(),
+                   new PilotingRollData(attacker.getId(),
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -426,6 +426,19 @@
+         }
+     }
+ 
++    @Test
++    void displacementTestsTheDestinationDepth() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Coords shallow = new Coords(0, 0);
++        Coords deep = new Coords(0, 1);
++        game.getBoard().setHex(shallow, new Hex(0, "water:1", null, shallow));
++        game.getBoard().setHex(deep, new Hex(0, "water:2", null, deep));
++        Mek mek = placeWolverine(0);
++        mek.setElevation(-1);
++
++        assertTrue(Compute.isValidDisplacement(game, mek.getId(), shallow, deep));
++    }
++
+     @Test
+     void actuatorsOnOneLegAddToOneRoll() {
+         game.setBoard(Board.createEmptyBoard(1, 1));

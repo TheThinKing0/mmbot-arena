@@ -1,0 +1,81 @@
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -216,6 +216,10 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target not at same elevation");
+         }
+ 
++        if (te.isPushing() && Game.rulesManager.getRulesPhysical().blocksPushAgainstDisplacement()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is performing a push");
++        }
++
+         // can't push mek making non-pushing displacement attack
+         if (te.hasDisplacementAttack() && !te.isPushing()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is making a charge/DFA attack");
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -124,6 +124,13 @@
+     public abstract boolean retractableBladeArmCheck(boolean toRetractableBlade);
+ 
+     /**
++     * @return whether a displacement attack prevents a push against its attacker
++     */
++    public boolean blocksPushAgainstDisplacement() {
++        return false;
++    }
++
++    /**
+      * Does a retractable blade break when used during the punch attack.
+      *
+      * @return true if the retractable blade breaks
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -180,6 +180,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Core p.83 (errata) also bars a counter-push.
++     */
++    @Override
++    public boolean blocksPushAgainstDisplacement() {
++        return true;
++    }
++
++    /**
+      * {@inheritDoc} Retractable blade breaks if it is used in a punch. Core p.195
+      */
+     @Override
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10761,6 +10761,14 @@
+         if (entityActions == null) {
+             entityActions = new Vector<>(0);
+         }
++        // Discard a stale counter-push before registering or broadcasting it.
++        if (entity instanceof Mek && game.getPhase().isPhysical()
++              && Game.rulesManager.getRulesPhysical().blocksPushAgainstDisplacement()
++              && entityActions.stream().anyMatch(PushAttackAction.class::isInstance)) {
++            entityActions = new ArrayList<>(entityActions);
++            entityActions.removeIf(action -> action instanceof PushAttackAction push
++                  && push.getTarget(game) instanceof Mek defender && defender.hasDisplacementAttack());
++        }
+         boolean withHeader = true;
+         // Not **all** actions take up the entity's turn.
+         boolean setDone = !((game.getTurn() instanceof TriggerAPPodTurn) ||
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -311,4 +311,15 @@
+         assertNotEquals(TargetRoll.IMPOSSIBLE, punch.getValue(), punch.getDesc());
+         assertEquals(ToHitData.HIT_PUNCH, punch.getHitTable());
+     }
++
++    @Test
++    void targetOfAPushCannotPushBack() {
++        placeMeks("Wolverine WVR-6R", 0);
++        PushAttackAction push = new PushAttackAction(attacker.getId(), defender.getId(), defender.getPosition());
++        assertNotEquals(TargetRoll.IMPOSSIBLE, push.toHit(game).getValue());
++        game.addDisplacementAttack(push);
++
++        ToHitData counter = PushAttackAction.toHit(game, defender.getId(), attacker);
++        assertEquals(TargetRoll.IMPOSSIBLE, counter.getValue());
++    }
+ }

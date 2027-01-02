@@ -1,0 +1,67 @@
+--- a/megamek/src/megamek/common/rules/RulesCharts.java
++++ b/megamek/src/megamek/common/rules/RulesCharts.java
+@@ -138,6 +138,14 @@
+      */
+     public int getPunchHitLocation(int roll, int side) {
+         return getPunchHitLocation(roll, side, false);
++    }
++
++    /**
++     * @param side the side struck
++     * @return whether to reverse the two entries on the quad kick table
++     */
++    public boolean reverseQuadKickTable(int side) {
++        return false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/core/CoreRulesCharts.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesCharts.java
+@@ -39,6 +39,16 @@
+ import megamek.common.units.Mek;
+ 
+ public class CoreRulesCharts extends RulesCharts {
++
++    /**
++     * {@inheritDoc}
++     * Rolls of 1-3 hit the right leg from front or rear, and the front leg from either side (Core p.239).
++     * The right side already uses that order.
++     */
++    @Override
++    public boolean reverseQuadKickTable(int side) {
++        return side != ToHitData.SIDE_RIGHT;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/units/QuadMek.java
++++ b/megamek/src/megamek/common/units/QuadMek.java
+@@ -553,6 +553,9 @@
+             }
+ 
+             boolean left = (roll <= 3);
++            if (Game.rulesManager.getRulesCharts().reverseQuadKickTable(side)) {
++                left = !left;
++            }
+             if (side == ToHitData.SIDE_FRONT) {
+                 return left ? new HitData(Mek.LOC_LEFT_ARM) : new HitData(Mek.LOC_RIGHT_ARM);
+             } else if (side == ToHitData.SIDE_REAR) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1937,6 +1937,16 @@
+     }
+ 
+     @Test
++    void lowFrontKickHitsRightFrontLegOfQuad() {
++        QuadMek quad = new QuadMek();
++        try (MockedStatic<Compute> dice = mockStatic(Compute.class)) {
++            dice.when(() -> Compute.d6(1)).thenReturn(3);
++            HitData hit = quad.rollHitLocation(ToHitData.HIT_KICK, ToHitData.SIDE_FRONT);
++            assertEquals(Mek.LOC_RIGHT_ARM, hit.getLocation());
++        }
++    }
++
++    @Test
+     void chargerChecksRubbleInTheHexItEnters() {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

@@ -1,0 +1,116 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -19143,13 +19143,29 @@
+         ae.setDisplacementAttack(null);
+     }
+ 
++    private void prepareMissedDfaFall(Entity attacker, Coords dest) {
++        Report r = new Report(4265);
++        r.subject = attacker.getId();
++        r.addDesc(attacker);
++        r.add(dest.getBoardNum(), true);
++        r.indent();
++        addReport(r);
++        attacker.setDisplacementAttack(null);
++
++        // The Mek falls onto intact ice from above, even when it jumped out of water.
++        Hex hex = game.getHex(dest, attacker.getBoardId());
++        if ((attacker instanceof Mek) && hex.containsTerrain(Terrains.ICE)
++              && !hex.containsTerrain(Terrains.BUILDING) && !hex.containsTerrain(Terrains.BRIDGE)) {
++            attacker.setElevation(0);
++        }
++    }
++
+     /**
+      * The moves of a death from above that missed: the target, if still in its hex, steps aside (with no legal hex the
+      * attacker is destroyed), and the attacker lands and falls 2 levels. Core pp.76, 80
+      */
+     private void moveAfterMissedDfa(Entity ae, Entity te, Coords dest, int direction, boolean coreInside) {
+         reportPhysicalAttackMoves(ae, te, 4198);
+-        Report r;
+         if (dest.equals(te.getPosition()) && !te.isDoomed() && !te.isDestroyed()) {
+             Coords targetDest = coreHexPastWalls(te, dest, missedDfaHex(ae, te, dest, direction, Set.of()),
+                   te.getElevation(), held -> missedDfaHex(ae, te, dest, direction, held), mainPhaseReport);
+@@ -19160,20 +19176,12 @@
+             }
+             addReport(doEntityDisplacement(te, dest, targetDest, null));
+         } else if (!dest.equals(te.getPosition())) {
+-            r = new Report(4194);
++            Report r = new Report(4194);
+             r.subject = ae.getId();
+             r.indent(2);
+             addReport(r);
+         }
+-        // attacker falls into destination hex
+-        r = new Report(4265);
+-        r.subject = ae.getId();
+-        r.addDesc(ae);
+-        r.add(dest.getBoardNum(), true);
+-        r.indent();
+-        addReport(r);
+-        // entity isn't DFA-ing anymore
+-        ae.setDisplacementAttack(null);
++        prepareMissedDfaFall(ae, dest);
+         setCoreLandingLevel(ae, dest, coreInside);
+         int slides = slideCount(ae);
+         addReport(doEntityFall(ae, dest,
+@@ -19406,15 +19414,7 @@
+             if (targetDest != null) {
+                 // move target to preferred hex
+                 addReport(doEntityDisplacement(targetEntity, dest, targetDest, null));
+-                // attacker falls into destination hex
+-                r = new Report(4265);
+-                r.subject = ae.getId();
+-                r.addDesc(ae);
+-                r.add(dest.getBoardNum(), true);
+-                r.indent();
+-                addReport(r);
+-                // entity isn't DFA-ing anymore
+-                ae.setDisplacementAttack(null);
++                prepareMissedDfaFall(ae, dest);
+                 int fallHeight = CoreWeather.windy(game.getPlanetaryConditions()) ? 3 : 2;
+                 addReport(doEntityFall(ae, dest, fallHeight, 3, ae.getBasePilotingRoll(), false, false), 1);
+                 Entity violation = Compute.stackingViolation(game, ae, dest, null, ae.climbMode(), false);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -2204,6 +2204,40 @@
+         throw new AssertionError("Missing gyro");
+     }
+ 
++    @ParameterizedTest
++    @CsvSource({ "true, 0", "true, 1", "true, 2", "false, 0", "false, 1", "false, 2" })
++    void missedDfaFallsOnIntactIce(boolean core, int depth) {
++        String rules = core ? OptionsConstants.RULES_CORE : OptionsConstants.RULES_TW;
++        CoreMeleeHarness h = new CoreMeleeHarness(rules, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            Coords launch = new Coords(0, 2);
++            Coords landing = new Coords(0, 1);
++            if (depth > 0) {
++                h.game.getBoard().setHex(launch, new Hex(0, "water:" + depth, null, launch));
++            }
++            h.game.getBoard().setHex(landing, new Hex(0, "water:1;ice:1", null, landing));
++            h.attacker.setPosition(launch);
++            h.attacker.setElevation(-depth);
++            h.target.setPosition(landing);
++            h.target.setDone(true);
++            h.attacker.moved = EntityMovementType.MOVE_JUMP;
++            h.attacker.delta_distance = 1;
++            DfaAttackAction jump = new DfaAttackAction(1, 2, landing);
++            h.attacker.setDisplacementAttack(jump);
++            h.game.addDisplacementAttack(jump);
++            h.dice.next(1, 1);
++            h.manager.resolvePhysicalAttacks();
++
++            assertEquals(landing, h.attacker.getPosition());
++            assertTrue(h.attacker.isProne());
++            assertTrue(h.game.getBoard().getHex(landing).containsTerrain(Terrains.ICE));
++            assertEquals(0, h.attacker.getElevation(), "doomed: " + h.attacker.isDoomed());
++            assertFalse(h.attacker.isDoomed());
++        } finally {
++            h.close();
++        }
++    }
++
+     @Test
+     void gyroDamageAddsALandingCheckAfterDeathFromAbove() {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");

@@ -1,0 +1,56 @@
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -43,6 +43,7 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.TargetRoll;
+@@ -527,7 +528,9 @@
+                 if (e.hasAbility(OptionsConstants.PILOT_TM_SWAMP_BEAST)) {
+                     mp -= 1;
+                 }
+-                if ((moveMode == EntityMovementMode.BIPED) || (moveMode == EntityMovementMode.QUAD)) {
++                if ((moveMode == EntityMovementMode.BIPED) || (moveMode == EntityMovementMode.QUAD)
++                      || ((moveMode == EntityMovementMode.TRIPOD)
++                            && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable())) {
+                     mp -= 1;
+                 }
+                 return Math.max(0, mp);
+--- a/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
+@@ -23,10 +23,13 @@
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ 
+ import megamek.common.Hex;
++import megamek.common.game.Game;
++import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.rules.core.CoreRulesTerrain;
+ import megamek.common.rules.totalwarfare.TWRulesTerrain;
+ import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
++import megamek.common.units.TripodMek;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -38,6 +41,18 @@
+  */
+ @DisplayName("RulesTerrain rules variants")
+ class RulesTerrainTest {
++
++    @Test
++    void tripodPaysOneExtraPointInSwamp() {
++        Terrain swamp = new Terrain(Terrains.SWAMP, 1);
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            assertEquals(1, swamp.movementCost(new TripodMek()));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ 
+     private Hex roadHex() {
+         return new Hex(0, new Terrain[] {new Terrain(Terrains.ROAD, 1)}, null);

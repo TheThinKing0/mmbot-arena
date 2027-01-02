@@ -1,0 +1,241 @@
+--- a/megamek/src/megamek/common/ECMInfo.java
++++ b/megamek/src/megamek/common/ECMInfo.java
+@@ -102,6 +102,9 @@
+      * regular ECM, except that it's the only ECM that can disrupt the Nova C3i system.
+      */
+     boolean isECMNova = false;
++
++    /** Core p.196 */
++    boolean isSubmerged = false;
+ 
+     public ECMInfo() {
+     }
+@@ -140,6 +143,7 @@
+         this.direction = other.direction;
+         this.owningEntity = other.owningEntity;
+         this.isECMNova = other.isECMNova;
++        this.isSubmerged = other.isSubmerged;
+     }
+ 
+     public boolean isAngel() {
+@@ -289,12 +293,14 @@
+               (eccmStrength == other.eccmStrength) &&
+               (angelECCMStrength == other.angelECCMStrength) &&
+               (isECMNova == other.isECMNova) &&
++              (isSubmerged == other.isSubmerged) &&
+               (range == other.range);
+     }
+ 
+     @Override
+     public int hashCode() {
+-        return Objects.hash(owner, pos, strength, angelStrength, eccmStrength, angelECCMStrength, isECMNova, range);
++        return Objects.hash(owner, pos, strength, angelStrength, eccmStrength, angelECCMStrength, isECMNova, isSubmerged,
++              range);
+     }
+ 
+     public int getRange() {
+@@ -369,6 +375,14 @@
+         this.isECMNova = isECMNova;
+     }
+ 
++    public boolean isSubmerged() {
++        return isSubmerged;
++    }
++
++    public void setSubmerged(boolean isSubmerged) {
++        this.isSubmerged = isSubmerged;
++    }
++
+     public Entity getEntity() {
+         return owningEntity;
+     }
+--- a/megamek/src/megamek/common/compute/ComputeECM.java
++++ b/megamek/src/megamek/common/compute/ComputeECM.java
+@@ -59,6 +59,8 @@
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
+ import megamek.server.SmokeCloud;
+ 
+ /**
+@@ -556,7 +558,7 @@
+             for (ECMInfo ecmInfo : allEcmInfo) {
+                 // Is the ECMInfo in range of this position?
+                 int dist = c.distance(ecmInfo.getPos());
+-                if (dist <= ecmInfo.getRange()) {
++                if ((dist <= ecmInfo.getRange()) && !isStoppedByWaterSurface(ecmInfo, ae, c)) {
+                     if (affectedInfo == null) {
+                         affectedInfo = new ECMInfo(0, 0, ae.getOwner(), c);
+                     }
+@@ -570,6 +572,35 @@
+             }
+         }
+         return worstECMEffects;
++    }
++
++    /** A hex without a Mek has no side of the surface, so the field reaches it. */
++    private static boolean isStoppedByWaterSurface(ECMInfo field, Entity ae, Coords c) {
++        if (!(field.getEntity() instanceof Mek)) {
++            return false;
++        }
++        if (c.equals(ae.getPosition())) {
++            return Game.rulesManager.getRulesUnderwater().isFieldStoppedByWaterSurface(field, ae);
++        }
++        boolean stopped = false;
++        for (Entity unit : ae.getGame().getEntitiesVector(c, ae.getBoardId())) {
++            if (unit instanceof Mek) {
++                if (!Game.rulesManager.getRulesUnderwater().isFieldStoppedByWaterSurface(field, unit)) {
++                    return false;
++                }
++                stopped = true;
++            }
++        }
++        return stopped;
++    }
++
++    private static boolean isLocationSubmerged(Entity entity, int location) {
++        if (!(entity instanceof Mek) || !entity.hasOccupiedHex()) {
++            return false;
++        }
++        return entity.isUnderwater()
++              || (entity.locationIsLeg(location) && (entity.getElevation() < 0)
++                    && entity.getOccupiedHex().containsTerrain(Terrains.WATER));
+     }
+ 
+     /**
+@@ -661,6 +692,7 @@
+             }
+             // In some type of ECM mode...
+             if (newInfo != null) {
++                newInfo.setSubmerged(isLocationSubmerged(entity, m.getLocation()));
+                 if ((bestInfo == null) || (ecmComparator.compare(newInfo, bestInfo) > 0)) {
+                     bestInfo = newInfo;
+                 }
+@@ -752,6 +784,7 @@
+             }
+             // In some type of ECCM mode...
+             if (newInfo != null) {
++                newInfo.setSubmerged(isLocationSubmerged(entity, m.getLocation()));
+                 if ((bestInfo == null) || (ecmComparator.compare(newInfo, bestInfo) > 0)) {
+                     bestInfo = newInfo;
+                 }
+--- a/megamek/src/megamek/common/compute/VirtualRealityPilotingPod.java
++++ b/megamek/src/megamek/common/compute/VirtualRealityPilotingPod.java
+@@ -237,7 +237,8 @@
+     private static boolean isHostileEcmInHex(Mek mek, Coords position, List<ECMInfo> allFields) {
+         for (ECMInfo field : allFields) {
+             boolean isHostileEcm = field.isECM() && field.isOpposed(mek.getOwner());
+-            if (isHostileEcm && (position.distance(field.getPos()) <= field.getRange())) {
++            if (isHostileEcm && (position.distance(field.getPos()) <= field.getRange())
++                  && !Game.rulesManager.getRulesUnderwater().isFieldStoppedByWaterSurface(field, mek)) {
+                 return true;
+             }
+         }
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -32,7 +32,9 @@
+  * affiliated with Microsoft.
+  */
+ 
++import megamek.common.ECMInfo;
+ import megamek.common.equipment.WeaponType;
++import megamek.common.units.Entity;
+ 
+ public abstract class RulesUnderwater {
+ 
+@@ -101,4 +103,14 @@
+      * @return true if the underwater attack can use line-of-sight range beyond its extreme range
+      */
+     public abstract boolean allowsLosRange(WeaponType weaponType);
++
++    /**
++     * @param field the ECM or ECCM field
++     * @param unit  the unit in range
++     *
++     * @return true if the water surface separates the unit from the suite
++     */
++    public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -32,8 +32,12 @@
+  * affiliated with Microsoft.
+  */
+ 
++import megamek.common.ECMInfo;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.rules.RulesUnderwater;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrains;
+ 
+ public class CoreRulesUnderwater extends RulesUnderwater {
+     /**
+@@ -143,4 +147,18 @@
+     public boolean breachOnLowRoll() {
+         return true;
+     }
++
++    /**
++     * {@inheritDoc}
++     * Core p.196. A Mek standing in depth 1 is on both sides of the surface.
++     */
++    @Override
++    public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
++        if (!(field.getEntity() instanceof Mek) || !(unit instanceof Mek)) {
++            return false;
++        }
++        boolean isWading = !unit.isUnderwater() && (unit.getElevation() < 0) && unit.hasOccupiedHex()
++              && unit.getOccupiedHex().containsTerrain(Terrains.WATER);
++        return !isWading && (field.isSubmerged() != unit.isUnderwater());
++    }
+ }
+--- a/megamek/unittests/megamek/common/ComputeECMTest.java
++++ b/megamek/unittests/megamek/common/ComputeECMTest.java
+@@ -47,6 +47,7 @@
+ import static org.mockito.Mockito.when;
+ 
+ import java.util.ArrayList;
++import java.util.List;
+ import java.util.Vector;
+ 
+ import megamek.common.battleArmor.BattleArmor;
+@@ -61,8 +62,10 @@
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.EMI;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.Aero;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+@@ -906,4 +909,23 @@
+ 
+         return entitiesVector;
+     }
++
++    @Test
++    void surfaceEcmDoesNotReachSubmergedMek() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++            Coords hex = new Coords(0, 0);
++            Mek receiver = mock(Mek.class);
++            when(receiver.getPosition()).thenReturn(hex);
++            when(receiver.getOwner()).thenReturn(new Player(1, "Receiver"));
++            ECMInfo field = new ECMInfo(6, 1, new Player(2, "Jammer"), hex);
++            field.setEntity(mock(Mek.class));
++            assertTrue(ComputeECM.isAffectedByECM(receiver, hex, hex, List.of(field)));
++            when(receiver.isUnderwater()).thenReturn(true);
++            assertFalse(ComputeECM.isAffectedByECM(receiver, hex, hex, List.of(field)));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

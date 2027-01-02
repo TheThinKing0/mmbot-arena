@@ -581,7 +581,7 @@ final class WindowOrders {
             int tn=swing.toHit(g).getValue();
             if (tn<=12) MixedUnits.add(out,t,ClubAttackAction.getDamageFor(a,club,t,false),tn,0,swing);
         }
-        if (Wire6.armBarred(a,Mek.LOC_LEFT_ARM) || Wire6.armBarred(a,Mek.LOC_RIGHT_ARM)
+        if (Wire6.limbBarred(a,Mek.LOC_LEFT_ARM) || Wire6.limbBarred(a,Mek.LOC_RIGHT_ARM)
               || t.hasDisplacementAttack() || a.hasDisplacementAttack()
               || g.getChargesVector().stream().anyMatch(q->q instanceof DisplacementAttackAction d
                     && (d.getTargetId()==t.getId() || d.getTargetId()==a.getId()))) return;

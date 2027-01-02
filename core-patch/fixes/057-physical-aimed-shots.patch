@@ -1,0 +1,296 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeAttackerToHitMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeAttackerToHitMods.java
+@@ -343,7 +343,14 @@
+                   && weaponType.hasFlag(WeaponType.F_DIRECT_FIRE)
+                   && !weaponType.hasAnyFlag(WeaponType.F_CWS, WeaponType.F_TASER)
+                   && (!usesAmmo || !(usesLBXCluster || usesHAGFlak || isSBGauss || isFlakAmmo))) {
+-                toHit.addModifier(-1, Messages.getString("WeaponAttackAction.TComp"));
++                // Core pp.70, 185, 200: a manual head aim or an aimed pulse shot gets no computer bonus
++                boolean manualAim = aimingMode.isImmobile() && (aimingAt != Entity.LOC_NONE)
++                      && (attacker instanceof Mek) && (target instanceof Mek) && target.isImmobile()
++                      && ((aimingAt == Mek.LOC_HEAD) || weaponType.hasFlag(WeaponType.F_PULSE))
++                      && Game.rulesManager.getRulesTarget().adjustsComputerAimByTarget();
++                if (!manualAim) {
++                    toHit.addModifier(-1, Messages.getString("WeaponAttackAction.TComp"));
++                }
+             }
+         }
+ 
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -644,6 +644,19 @@
+ 
+         // Collect the modifiers for the crew/pilot
+         toHit = ComputeAttackerToHitMods.compileCrewToHitMods(game, ae, toHit, weapon);
++
++        // Core pp.70, 200: the +3 for a computer-assisted aim applies against a mobile target
++        if (aimingMode.isTargetingComputer() && (aimingAt != Entity.LOC_NONE)
++              && (ae instanceof Mek) && (target instanceof Mek) && ae.hasTargComp()
++              && !isIndirect && !ae.hasActiveEiCockpit() && !ae.hasTCPAimedShotCapability()
++              && Game.rulesManager.getRulesTarget().adjustsComputerAimByTarget()) {
++            if ((aimingAt == Mek.LOC_HEAD) || !Compute.allowAimedShotWith(weapon, aimingMode)) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Location or weapon ineligible for targeting computer aim");
++            }
++            if (target.isImmobile()) {
++                aimingMode = AimingMode.IMMOBILE;
++            }
++        }
+ 
+         // Collect the modifiers for the attacker's condition/actions
+         if (ae != null) {
+@@ -755,6 +768,28 @@
+               underWater,
+               allECMInfo);
+ 
++        // Core p.70
++        if ((aimingAt != Entity.LOC_NONE) && (target instanceof Mek covered)
++              && ((covered.isImmobile() && aimingMode.isImmobile())
++                    || ((ae instanceof Mek) && ae.hasTargComp() && aimingMode.isTargetingComputer()))
++              && !isIndirect && ((ae instanceof Mek) || !underWater)
++              && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
++              && (toHit.getHitTable() == ToHitData.HIT_PARTIAL_COVER)
++              && Game.rulesManager.getRulesTarget().aimAvoidsHorizontalCover()
++              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)
++              && Compute.allowAimedShotWith(weapon, aimingMode)) {
++            if (covered.locationIsLeg(aimingAt)) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Aim location behind cover");
++            }
++            for (String key : List.of("WeaponAttackAction.AeTargetHasPartialCover",
++                  "WeaponAttackAction.AeTargetHasPartialCoverWater")) {
++                String label = java.util.regex.Pattern.quote(Messages.getString(key));
++                if (toHit.removeModifier("^" + label + "$") != null) {
++                    break;
++                }
++            }
++        }
++
+         // If this is a swarm LRM secondary attack, remove old target movement and
+         // terrain mods, then
+         // add those for new target.
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -7443,6 +7443,12 @@
+         return mountable;
+     }
+ 
++    private static boolean firesMultipleShots(WeaponMounted weapon, @Nullable AmmoType ammoType,
++          boolean singleShotAim) {
++        return (weapon.getCurrentShots() > 1) && (!singleShotAim || (ammoType == null)
++              || (weapon.getEntity().getTotalAmmoOfType(ammoType) > 1));
++    }
++
+     public static boolean allowAimedShotWith(WeaponMounted weapon, AimingMode aimingMode) {
+         WeaponType weaponType = weapon.getType();
+         boolean isWeaponInfantry = weaponType.hasFlag(WeaponType.F_INFANTRY);
+@@ -7461,11 +7467,19 @@
+             return aimingMode.isImmobile();
+         }
+ 
++        // Core pp.70, 189, 192
++        boolean singleShotAim = (weapon.getEntity() instanceof Mek)
++              && Game.rulesManager.getRulesTarget().usesSingleShotAim();
++        if (singleShotAim && (ammoType != null) && ((ammoType.getAmmoType() == AmmoTypeEnum.MPOD)
++              || ammoType.getMunitionType().contains(AmmoType.Munitions.M_FLAK))) {
++            return false;
++        }
++
+         switch (aimingMode) {
+             case NONE:
+                 return false;
+             case IMMOBILE:
+-                if (weapon.getCurrentShots() > 1) {
++                if (firesMultipleShots(weapon, ammoType, singleShotAim)) {
+                     return false;
+                 }
+ 
+@@ -7483,8 +7497,6 @@
+                          SRM_IMP,
+                          SRM_TORPEDO,
+                          MRM,
+-                         NARC,
+-                         INARC,
+                          AMS,
+                          ARROW_IV,
+                          LONG_TOM,
+@@ -7498,14 +7510,16 @@
+                          EXLRM,
+                          NLRM,
+                          NLRM_TORPEDO,
+-                         TBOLT_5,
+-                         TBOLT_10,
+-                         TBOLT_15,
+-                         TBOLT_20,
+                          HAG,
+                          MEK_MORTAR,
+                          ROCKET_LAUNCHER -> {
+                         return false;
++                    }
++                    // Core pp.187, 188: types M and S
++                    case TBOLT_5, TBOLT_10, TBOLT_15, TBOLT_20, NARC, INARC -> {
++                        if (!singleShotAim) {
++                            return false;
++                        }
+                     }
+                     default -> {
+                         // intentional fallthrough
+@@ -7533,7 +7547,7 @@
+                       || (weaponType instanceof HAGWeapon)) {
+                     return false;
+                 }
+-                if (weapon.getCurrentShots() > 1) {
++                if (firesMultipleShots(weapon, ammoType, singleShotAim)) {
+                     return false;
+                 }
+ 
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -80,6 +80,13 @@
+     public abstract boolean checkAimedLocation();
+ 
+     /**
++     * @return whether an exposed aim ignores horizontal cover and rerolls covered hits
++     */
++    public boolean aimAvoidsHorizontalCover() {
++        return false;
++    }
++
++    /**
+      * What is the secondary arc modifier.
+      *
+      * @return the secondary arc modifier
+@@ -106,6 +113,13 @@
+     public abstract int getArmActuatorHitMod(Entity attacker, int location);
+ 
+     /**
++     * @return whether the targeting computer modifier depends on the target and aim location
++     */
++    public boolean adjustsComputerAimByTarget() {
++        return false;
++    }
++
++    /**
+      * Do we reduce smoke?
+      *
+      * @param los the line of sight effects
+@@ -113,6 +127,13 @@
+      * @return the BAP smoke reduction amount
+      */
+     public abstract int getBAPSmokeReduction(LosEffects los);
++
++    /**
++     * @return whether aim depends on weapon type and the number of shots actually fired
++     */
++    public boolean usesSingleShotAim() {
++        return false;
++    }
+ 
+     /**
+      * Compute whether this specific target will get an immobile mod, and applies the mod if necessary
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -79,6 +79,12 @@
+             return true;
+         }
+         return false;
++    }
++
++    /** {@inheritDoc} Aim at an exposed location above horizontal cover (Core p.70). */
++    @Override
++    public boolean aimAvoidsHorizontalCover() {
++        return true;
+     }
+ 
+     /**
+@@ -110,6 +116,22 @@
+             return 1;
+         }
+         return 0;
++    }
++
++    /**
++     * {@inheritDoc} A single shot may be aimed unless its type is AE, C or F (Core pp.70, 182-183).
++     */
++    @Override
++    public boolean usesSingleShotAim() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc} Core pp.70, 185, 200 distinguish manual and computer-assisted aim.
++     */
++    @Override
++    public boolean adjustsComputerAimByTarget() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2762,6 +2762,16 @@
+     public HitData rollHitLocation(int table, int side, int aimedLocation, AimingMode aimingMode,
+           int cover) {
+         HitData originalHit = innerRollHitLocation(table, side, aimedLocation, aimingMode, cover);
++        if ((aimedLocation != LOC_NONE) && (table == ToHitData.HIT_PARTIAL_COVER)
++              && (cover == LosEffects.COVER_HORIZONTAL) && !locationIsLeg(aimedLocation)
++              && ((aimingMode.isImmobile() && isImmobile()) || aimingMode.isTargetingComputer())
++              && Game.rulesManager.getRulesTarget().aimAvoidsHorizontalCover()
++              && !gameOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER)) {
++            // Core p.70: a failed aim gets an ordinary location roll, never another aim die
++            while (locationIsLeg(originalHit.getLocation())) {
++                originalHit = innerRollHitLocation(table, side, LOC_NONE, AimingMode.NONE, cover);
++            }
++        }
+         return applyEdgeToHitLocation(originalHit, table, side, aimedLocation, aimingMode, cover);
+     }
+ 
+--- a/megamek/unittests/megamek/common/rules/RulesTargetTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTargetTest.java
+@@ -23,9 +23,16 @@
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import megamek.common.LosEffects;
++import megamek.common.compute.Compute;
++import megamek.common.enums.AimingMode;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreRulesTarget;
+ import megamek.common.rules.totalwarfare.TWRulesTarget;
+ import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.Test;
+ import org.mockito.Mockito;
+ 
+@@ -51,4 +58,31 @@
+         assertEquals(1, core.getSecondaryTargetModifier());
+         assertEquals(1, total.getSecondaryTargetModifier());
+     }
++
++    @Test
++    void ultraWithOneRoundLeftCanAim() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Entity mek = MMTestUtilities.getEntityForUnitTesting("Enforcer III ENF-6M", false);
++            assertNotNull(mek);
++            game.addEntity(mek);
++            WeaponMounted ultra = mek.getWeaponList().stream()
++                  .filter(w -> w.getType().getInternalName().equals("ISUltraAC10")).findFirst().orElseThrow();
++            ultra.setMode(1);
++            ultra.newRound(1);
++            assertEquals(2, ultra.getCurrentShots());
++            int rounds = 1;
++            for (AmmoMounted bin : mek.getAmmo()) {
++                if (bin.getType().getInternalName().contains("Ultra")) {
++                    bin.setShotsLeft(rounds);
++                    rounds = 0;
++                }
++            }
++            assertTrue(Compute.allowAimedShotWith(ultra, AimingMode.IMMOBILE));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

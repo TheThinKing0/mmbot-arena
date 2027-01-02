@@ -1,0 +1,119 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1222,6 +1222,7 @@
+                   && Targetable.isSameTarget(other.getSpotTarget(game), target))
+                   || isCameraSpotter || (taggedBy == other.getId()))
+                   && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
++                  && !isTooDarkToSpot(game, other, target)
+                   && !attacker.isEnemyOf(other)) {
+                 // what are this guy's mods to the attack?
+                 ToHitData mods = isCameraSpotter && ReconCameraRules.isAerospaceCamera(other)
+@@ -1249,6 +1250,20 @@
+         return spotter;
+     }
+ 
++    /** Core p.121: at night conventional infantry spots no further than its weapons reach at medium range. */
++    private static boolean isTooDarkToSpot(Game game, Entity spotter, Targetable target) {
++        if (!Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(spotter)) {
++            return false;
++        }
++        int reach = 0;
++        for (WeaponMounted weapon : spotter.getWeaponList()) {
++            WeaponType type = weapon.getType();
++            reach = Math.max(reach, ((type instanceof InfantryWeapon rifle) && !type.hasFlag(WeaponType.F_TAG))
++                  ? (2 * rifle.getInfantryRange()) : type.getMediumRange());
++        }
++        return effectiveDistance(game, spotter, target) > reach;
++    }
++
+     /**
+      * The line of sight modifiers a spotter adds to an indirect attack, impossible under double-blind when the spotter
+      * can neither see nor sense the target.
+@@ -1833,6 +1848,12 @@
+             } else {
+                 usingRange = RangeType.RANGE_EXTREME;
+             }
++        }
++
++        // Core p.121
++        if ((usingRange > RangeType.RANGE_MEDIUM) && (usingRange != RangeType.RANGE_OUT)
++              && Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(attackingEntity)) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Conventional infantry cannot attack at long range at night.");
+         }
+ 
+         // add any target stealth modifier
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -33,7 +33,14 @@
+  */
+ 
+ 
++import megamek.common.units.Entity;
++
+ public abstract class RulesEnvironment {
++
++    /** Is it too dark for this unit to attack at long range and to spot for indirect fire past its medium range? */
++    public boolean isShortSightedInTheDark(Entity unit) {
++        return false;
++    }
+ 
+     /** Does a submerged Mek lose its air supply with a life support slot in a side torso? */
+     public boolean checksTorsoLifeSupport() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -33,9 +33,19 @@
+  */
+ 
+ 
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.RulesEnvironment;
++import megamek.common.units.Entity;
+ 
+ public class CoreRulesEnvironment extends RulesEnvironment {
++
++    /** {@inheritDoc} Core p.121: conventional infantry, unless an implant sees in the dark. */
++    @Override
++    public boolean isShortSightedInTheDark(Entity unit) {
++        return unit.isConventionalInfantry() && (unit.getGame() != null)
++              && unit.getGame().getPlanetaryConditions().getLight().isFullMoonOrMoonlessOrPitchBack()
++              && !unit.hasAbility(OptionsConstants.MD_CYBER_IMP_VISUAL);
++    }
+ 
+     /** {@inheritDoc} Core pp.98, 127, 203 */
+     @Override
+--- a/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
+@@ -75,6 +75,7 @@
+ import megamek.common.options.IOption;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.options.PilotOptions;
++import megamek.common.planetaryConditions.Light;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.*;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -1303,4 +1304,25 @@
+         assertTrue(shot.getModifiers().stream().anyMatch(modifier ->
+               weaponMod.equals(modifier.description()) && (modifier.value() == -2)), shot.getDesc());
+     }
++
++    @Test
++    void infantryCannotFireItsLaserRiflesAtLongRangeAtNight() {
++        game.setBoard(Board.createEmptyBoard(1, 6));
++        Entity infantry = MMTestUtilities.getEntityForUnitTesting("Foot Platoon (DCMS) (Laser 2620+)", true);
++        infantry.setId(1);
++        infantry.setOwner(player1);
++        game.addEntity(infantry);
++        infantry.setPosition(new Coords(0, 5));
++        Mek target = createMek("Target", "TGT", "Pilot");
++        target.setId(2);
++        target.setOwner(player2);
++        game.addEntity(target);
++        target.setPosition(new Coords(0, 0));
++        int rifle = infantry.getEquipmentNum(infantry.getWeaponList().getFirst());
++
++        game.getPlanetaryConditions().setLight(Light.DAY);
++        assertTrue(WeaponAttackAction.toHit(game, 1, target, rifle, false).getValue() < TargetRoll.AUTOMATIC_FAIL);
++        game.getPlanetaryConditions().setLight(Light.FULL_MOON);
++        assertEquals(TargetRoll.IMPOSSIBLE, WeaponAttackAction.toHit(game, 1, target, rifle, false).getValue());
++    }
+ }

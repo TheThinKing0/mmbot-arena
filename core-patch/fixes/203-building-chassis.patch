@@ -1,0 +1,96 @@
+--- a/megamek/src/megamek/common/actions/WeaponAttackAction.java
++++ b/megamek/src/megamek/common/actions/WeaponAttackAction.java
+@@ -829,6 +829,7 @@
+         // "one level below the roof" half of the rule is TW p.171 only.
+         return PartialCover.canReceive(targetEntity) &&
+               targetHex.containsTerrain(Terrains.BUILDING) &&
++              !targetEntity.isProne() &&
+               (targetEntity.getHeight() > 0) &&
+               (targetEntity.relHeight() == targetHex.terrainLevel(Terrains.BLDG_ELEV));
+     }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -42,6 +42,7 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.rules.core.CoreWeather;
+ import megamek.MMConstants;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.EntryRules;
+ import megamek.common.*;
+ import megamek.common.actions.*;
+@@ -628,7 +629,8 @@
+             }
+             int thisHighStackingLevel = thisLowStackingLevel;
+             // meks only occupy one level of a building
+-            if (!Compute.isInBuilding(game, entering, coords)) {
++            if (!Compute.isInBuilding(game, entering, coords)
++                  || CoreBipedBuildings.reachesThroughRoof(game, entering, coords, thisLowStackingLevel)) {
+                 thisHighStackingLevel += entering.height();
+             }
+ 
+@@ -673,7 +675,8 @@
+                 int lowStackingLevel = inHex.getElevation();
+                 int highStackingLevel = lowStackingLevel;
+                 // units only occupy one level of a building
+-                if (!Compute.isInBuilding(game, inHex)) {
++                if (!Compute.isInBuilding(game, inHex)
++                      || CoreBipedBuildings.reachesThroughRoof(game, inHex, coords, lowStackingLevel)) {
+                     highStackingLevel += inHex.height();
+                 }
+ 
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3220,10 +3220,11 @@
+             }
+         }
+ 
+-        // super heavy meks can't climb on buildings
++        // super heavy meks can't climb on buildings; the Core building rules know no way up at all (EntryRules)
+         if ((entity instanceof Mek mek) &&
+             mek.isSuperHeavy() &&
+             climbMode &&
++            (EntryRules.structure(game, entity, curPos) == 0) &&
+             game.getBoard(boardId).getHex(curPos).containsTerrain(Terrains.BUILDING)) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -297,6 +297,22 @@
+         return full(game, attacker, target) ? 2 : (partly(game, target) ? 1 : 0);
+     }
+ 
++    /**
++     * A superheavy Mek can project through a low roof and prevent another unit standing on it (Core p.241).
++     *
++     * @param game      current game
++     * @param entity    unit below the roof
++     * @param coords    hex to check
++     * @param elevation elevation in that hex
++     *
++     * @return whether the unit occupies the roof level too
++     */
++    public static boolean reachesThroughRoof(Game game, Entity entity, Coords coords, int elevation) {
++        return (entity instanceof Mek mek) && mek.isSuperHeavy() && biped(entity) && (elevation == 0) && active(game)
++              && (kind(game, coords, entity.getBoardId()) != 0)
++              && (game.getHex(coords, entity.getBoardId()).terrainLevel(Terrains.BLDG_ELEV) < (entity.height() + 1));
++    }
++
+     /**
+      * Identify the adjacent civilian building that would otherwise give the target partial cover (Core p.135).
+      *
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -324,4 +324,13 @@
+         path.addStep(MoveStepType.FORWARDS);
+         assertEquals(3, path.getMpUsed());
+     }
++
++    @Test
++    void aSuperheavyReachesThroughATwoLevelRoof() {
++        board("", HEAVY, "");
++        Entity below = mek("Atlas AS7-D", 0, SITE);
++        below.setWeight(150);
++        Entity arriving = mek("Wolverine WVR-6R", 1, NORTH);
++        assertEquals(below, Compute.stackingViolation(game, arriving, SITE, 2, SITE, null, true, false));
++    }
+ }

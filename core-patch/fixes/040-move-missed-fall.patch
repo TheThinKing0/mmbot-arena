@@ -1,0 +1,49 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9889,11 +9889,16 @@
+                 // Off the board there is no hex to fall into: the unit is forced from the field
+                 vPhaseReport.addAll(doEntityDisplacement(entity, dest, targetDest, null));
+             } else if (targetDest != null) {
++                // Core pp.116, 117
++                PilotingRollData missedFallRoll = ((entity instanceof Mek)
++                      && (Game.rulesManager instanceof CoreRulesManager))
++                      ? new PilotingRollData(entity.getId(), 0, "fall after a missed fall from above")
++                      : new PilotingRollData(entity.getId(), TargetRoll.IMPOSSIBLE, "pushed off a cliff");
+                 vPhaseReport.addAll(doEntityFallsInto(entity,
+                       entitySrcElevation,
+                       src,
+                       targetDest,
+-                      new PilotingRollData(entity.getId(), TargetRoll.IMPOSSIBLE, "pushed off a cliff"),
++                      missedFallRoll,
+                       false));
+                 // Update the entity's position on the client.
+                 entityUpdate(entity.getId());
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -457,6 +457,26 @@
+         }
+     }
+ 
++    @Test
++    void missingTheMekBelowStillAllowsAnInjuryRoll() {
++        game.setBoard(Board.createEmptyBoard(1, 3));
++        game.getBoard().getHex(new Coords(0, 0)).setLevel(2);
++        Mek target = placeWolverine(1);
++        Mek faller = placeWolverine(0);
++        game.setPhase(GamePhase.PHYSICAL);
++        MMRandom dice = mock(MMRandom.class, CALLS_REAL_METHODS);
++        when(dice.randomInt(6)).thenReturn(0, 0, 3);
++        Compute.setRNG(dice);
++        try {
++            gameManager.doEntityFallsInto(faller, 0, faller.getPosition(), target.getPosition(),
++                  new PilotingRollData(faller.getId(), 0, BASE_ROLL), true);
++            assertEquals(new Coords(0, 2), faller.getPosition());
++            assertEquals(0, faller.getCrew().getHits());
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
++        }
++    }
++
+     @Test
+     void actuatorsOnOneLegAddToOneRoll() {
+         game.setBoard(Board.createEmptyBoard(1, 1));

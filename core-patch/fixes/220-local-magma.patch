@@ -1,0 +1,263 @@
+--- a/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/unitDisplay/WeaponPanel.java
+@@ -959,6 +959,7 @@
+         int outside = en.heatFromExternal;
+         int currentHeatBuildup = (en.heat // heat from last round
+               + en.getEngineCritHeat() // heat engine crits will add
++              + en.heatFromMagma
+               + en.heatBuildup) // heat we're building up this round
+               - Math.min(9, en.coolFromExternal); // cooling from external
+ 
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -137,6 +137,18 @@
+         return getMaxElevationChangeAllowed(srcHex, destHex, maxElevationChange);
+     }
+ 
++    /** Whether magma follows Tactical Operations: Advanced Rules p.34 to the letter: no piloting modifier, heat above the
++     * cap of outside heat, damage to the rear torsos of a prone Mek. */
++    public boolean isMagmaAsPrinted() {
++        return false;
++    }
++
++    /** Whether a Mek that fell in liquid magma needs three rolls to get out: free from the prone hold, stand up, free
++     * from the hex. Tactical Operations: Advanced Rules p.60. */
++    public boolean isThreeRollsOutOfMagmaWhenProne() {
++        return false;
++    }
++
+     /** Whether movement costs and piloting rolls use the Core terrain table, including terrain under water. */
+     public boolean usesCoreTerrainTable() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -133,6 +133,18 @@
+         return getRoadElevationCostDifference(srcHex, destHex, deltaElevation);
+     }
+ 
++    /** {@inheritDoc} Core pp.202, 231 leave magma to other books */
++    @Override
++    public boolean isMagmaAsPrinted() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core pp.202, 231 leave magma to other books */
++    @Override
++    public boolean isThreeRollsOutOfMagmaWhenProne() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.47–48, 122–127. */
+     @Override
+     public boolean usesCoreTerrainTable() {
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -469,6 +469,8 @@
+     protected boolean eiShutdown = false;
+     protected boolean stuckInSwamp = false;
+     protected boolean canUnstickByJumping = false;
++    /** Fell in liquid magma: once free and on its feet it is stuck again (TO:AR p.60). */
++    private boolean heldAgainOnStanding = false;
+     /** Passed the sensor check against Low Visibility this turn (Core p.121). */
+     private boolean ignoringLowVisibility = false;
+     protected int taggedBy = -1;
+@@ -490,6 +492,8 @@
+     public int heat = 0;
+     public int heatBuildup = 0;
+     public int heatFromExternal = 0;
++    /** Outside heat from magma, which has no cap (TO:AR p.35). */
++    public int heatFromMagma = 0;
+     public int coolFromExternal = 0;
+     /**
+      * Itemized record of this turn's heat buildup and dissipation, used to give the Heat Phase report a breakdown
+@@ -13053,6 +13057,14 @@
+     /**
+      * Is the Entity stuck in a swamp?
+      */
++    public boolean isHeldAgainOnStanding() {
++        return heldAgainOnStanding;
++    }
++
++    public void setHeldAgainOnStanding(boolean heldAgainOnStanding) {
++        this.heldAgainOnStanding = heldAgainOnStanding;
++    }
++
+     public boolean isIgnoringLowVisibility() {
+         return ignoringLowVisibility;
+     }
+@@ -14435,7 +14447,9 @@
+         setProne(false);
+         setHullDown(false);
+         setStuck(false);
++        setHeldAgainOnStanding(false);
+         setIgnoringLowVisibility(false);
++        heatFromMagma = 0;
+         setConversionMode(0);
+         setHidden(false);
+         // Without this a unit that fled the last battle still reports the edge it left by
+@@ -18271,6 +18285,22 @@
+         return addOutsideHeat(heat, LOC_NONE, false);
+     }
+ 
++    /**
++     * Adds the heat of magma, which stays apart from other outside heat where it has no cap.
++     *
++     * @return the heat added
++     */
++    public int addMagmaHeat(int heat) {
++        if (!Game.rulesManager.getRulesTerrain().isMagmaAsPrinted()) {
++            return addOutsideHeat(heat);
++        }
++        int added = (heat > 0)
++              ? Game.rulesManager.getRulesArmor().heatAfterDissipatingArmor(this, heat, LOC_NONE, false)
++              : 0;
++        heatFromMagma += added;
++        return added;
++    }
++
+     private int addOutsideHeat(int heat, int location, boolean rear) {
+         int added = (heat > 0)
+               ? Game.rulesManager.getRulesArmor().heatAfterDissipatingArmor(this, heat, location, rear)
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -335,6 +335,9 @@
+                 }
+                 break;
+             case MAGMA:
++                if (Game.rulesManager.getRulesTerrain().isMagmaAsPrinted()) {
++                    break;
++                }
+                 if (level == 2) {
+                     roll.addModifier(4, "Liquid Magma");
+                 }
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -285,6 +285,7 @@
+                 entity.heat = 0;
+                 entity.heatBuildup = 0;
+                 entity.heatFromExternal = 0;
++                entity.heatFromMagma = 0;
+                 entity.coolFromExternal = 0;
+ 
+                 if (entity.infernos.isStillBurning()) {
+@@ -414,7 +415,7 @@
+             if (entityHex != null) {
+                 int magma = entityHex.terrainLevel(Terrains.MAGMA);
+                 if ((magma > 0) && (entity.getElevation() == 0)) {
+-                    int heatToAdd = entity.addOutsideHeat(5 * magma);
++                    int heatToAdd = entity.addMagmaHeat(5 * magma);
+                     report = new Report(5032);
+                     report.subject = entity.getId();
+                     report.add(heatToAdd);
+@@ -468,6 +469,9 @@
+             entity.changeHeatBuildup(Math.min(max_ext_heat, entity.heatFromExternal),
+                   Messages.getString("HeatBreakdown.externalHeat"));
+             entity.heatFromExternal = 0;
++            // No cap on magma (TO:AR p.35)
++            entity.changeHeatBuildup(entity.heatFromMagma, Messages.getString("HeatBreakdown.externalHeat"));
++            entity.heatFromMagma = 0;
+             // remove heat we cooled down
+             entity.changeHeatBuildup(-Math.min(9, entity.coolFromExternal), Messages.getString("HeatBreakdown.cooling"));
+             entity.coolFromExternal = 0;
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -110,6 +110,8 @@
+ 
+     private boolean sideslipped = false;
+     private Coords lastPos;
++    /** Where the unit stood when this movement began. */
++    private Coords hexOfStart;
+     private Coords curPos;
+     private int curBoardId;
+     private int curFacing;
+@@ -1262,6 +1264,8 @@
+             return;
+         }
+ 
++        hexOfStart = entity.getPosition();
++
+         // check for starting in liquid magma
+         if ((startingHex.terrainLevel(Terrains.MAGMA) == 2) && (entity.getElevation() == 0)) {
+             gameManager.doMagmaDamage(entity, false);
+@@ -3401,6 +3405,20 @@
+                 }
+             } else if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+                 entity.setHullDown(false);
++                if (entity.isHeldAgainOnStanding()) {
++                    // On its feet, but not yet out of the magma: its movement ends
++                    entity.setHeldAgainOnStanding(false);
++                    entity.setStuck(true);
++                    report = new Report(2081);
++                    report.add(entity.getDisplayName());
++                    report.subject = entity.getId();
++                    addReport(report);
++                    moveType = stepMoveType;
++                    curFacing = entity.getFacing();
++                    curPos = entity.getPosition();
++                    mpUsed = step.getMpUsed();
++                    break;
++                }
+             }
+ 
+             if (unjamDeclared && (step.getType() == MoveStepType.UNJAM_RAC)) {
+@@ -4375,16 +4393,17 @@
+                                                                                 // the difference will always be 0 on the "first step" of a jump,
+                                                                                 // and >0 on a step in the midst of a jump
+                                                                                 || (0 == (step.getMpUsed() - step.getMp())))) {
+-                    int heat = 0;
+-                    if (lastHex.containsTerrain(Terrains.FIRE) && !fireHeatOnEntry) {
+-                        heat += 2;
+-                    }
+-                    if (lastHex.terrainLevel(Terrains.MAGMA) == 1) {
+-                        heat += 2;
+-                    } else if (lastHex.terrainLevel(Terrains.MAGMA) == 2) {
+-                        heat += 5;
+-                    }
+-                    int addedHeat = entity.addOutsideHeat(heat);
++                    int fireHeat = (lastHex.containsTerrain(Terrains.FIRE) && !fireHeatOnEntry) ? 2 : 0;
++                    // Only for a hex entered in this move (TO:AR p.34)
++                    boolean isHexOfStart = lastPos.equals(hexOfStart)
++                          && Game.rulesManager.getRulesTerrain().isMagmaAsPrinted();
++                    int magmaHeat = isHexOfStart ? 0 : switch (lastHex.terrainLevel(Terrains.MAGMA)) {
++                        case 1 -> 2;
++                        case 2 -> 5;
++                        default -> 0;
++                    };
++                    int heat = fireHeat + magmaHeat;
++                    int addedHeat = entity.addOutsideHeat(fireHeat) + entity.addMagmaHeat(magmaHeat);
+                     report = new Report(2115);
+                     report.subject = entity.getId();
+                     report.addDesc(entity);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10822,6 +10822,7 @@
+         // unstick the entity if it was stuck in swamp
+         boolean wasStuck = entity.isStuck();
+         entity.setStuck(false);
++        entity.setHeldAgainOnStanding(false);
+         int oldElev = entity.getElevation();
+         final boolean wasRubble = destHex.containsTerrain(Terrains.RUBBLE);
+         // move the entity into the new location gently
+@@ -27661,6 +27662,11 @@
+             vPhaseReport.addAll(doSetLocationsExposure(entity, fallHex, false, newElevation));
+         }
+ 
++        if ((entity instanceof Mek) && (entity.getElevation() == 0) && (fallHex.terrainLevel(Terrains.MAGMA) == 2)
++              && Game.rulesManager.getRulesTerrain().isThreeRollsOutOfMagmaWhenProne()) {
++            entity.setHeldAgainOnStanding(true);
++        }
++
+         // if falling into a bog-down hex, the entity automatically gets stuck (except
+         // when on a bridge or building)
+         // but avoid reporting this twice in the case of DFAs
+@@ -35358,6 +35364,10 @@
+                 if (eruption || en.locationIsLeg(i) || en.isProne()) {
+                     h = new HitData(i);
+                     addReport(damageEntity(en, h, Compute.d6(2)));
++                    // The rear torsos are exposed too
++                    if (((Mek) en).hasRearArmor(i) && Game.rulesManager.getRulesTerrain().isMagmaAsPrinted()) {
++                        addReport(damageEntity(en, new HitData(i, true), Compute.d6(2)));
++                    }
+                 }
+             }
+         } else {

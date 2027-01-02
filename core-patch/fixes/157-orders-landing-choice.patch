@@ -1,0 +1,501 @@
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -1213,6 +1213,8 @@
+ CFRDomino.Forward=Step forward ({0} MP)
+ CFRDomino.Backward=Step backwards ({0} MP)
+ CFRDomino.NoAction=No Action
++CFRDisplacement.title=Choose a hex
++CFRDisplacement.message={0} is displaced by a death from above. Into which hex?
+ CFRSightLine.title=Choose the line of sight
+ CFRSightLine.message={0} has a line of sight to {1} along a hex border. Which hex does it pass through?
+ #Manual AMS/APDS Target Assignment
+--- a/megamek/src/megamek/client/Client.java
++++ b/megamek/src/megamek/client/Client.java
+@@ -1492,6 +1492,12 @@
+                                 cfrEvt.setTAGTargets(packet.getIntList(1));
+                                 cfrEvt.setTAGTargetTypes(packet.getIntList(2));
+                                 break;
++                            case CFR_DISPLACEMENT:
++                                cfrEvt.setEntityId(packet.getIntValue(1));
++                                cfrEvt.setDisplacementHexes(((List<?>) packet.getObject(2)).stream()
++                                      .map(Coords.class::cast).toList());
++                                cfrEvt.setAnswerMillis(packet.getIntValue(3));
++                                break;
+                             case CFR_SIGHT_LINE:
+                                 cfrEvt.setSightLine(SplitSightLine.open(game, packet.getIntValue(2),
+                                       packet.getIntValue(3)));
+@@ -1659,6 +1665,12 @@
+         send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_TAG_TARGET, index));
+     }
+ 
++    /** Core p.80: the hex that a unit of this player is displaced into by a death from above */
++    public void sendDisplacementCFRResponse(int entityId, Coords hex) {
++        send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_DISPLACEMENT, entityId, hex));
++        flushConn();
++    }
++
+     /** @param hexes one hex for each border of the line, or an empty list for the automatic side */
+     public void sendSightLineCFRResponse(SplitSightLine sightLine, List<Coords> hexes) {
+         sendSightLineCFRResponse(sightLine.round(), sightLine.attackerId(), sightLine.targetId(), hexes);
+--- a/megamek/src/megamek/client/bot/BotClient.java
++++ b/megamek/src/megamek/client/bot/BotClient.java
+@@ -503,6 +503,10 @@
+                         break;
+                     case CFR_TAG_TARGET:
+                         sendTAGTargetCFRResponse(pickTagTarget(evt));
++                        break;
++                    case CFR_DISPLACEMENT:
++                        sendDisplacementCFRResponse(evt.getEntityId(),
++                              evt.getDisplacementHexes().getFirst());
+                         break;
+                     case CFR_SIGHT_LINE:
+                         sendSightLineCFRResponse(evt.getSightLine(), List.of());
+--- a/megamek/src/megamek/client/ui/clientGUI/ClientGUI.java
++++ b/megamek/src/megamek/client/ui/clientGUI/ClientGUI.java
+@@ -4099,6 +4099,15 @@
+                         client.sendTAGTargetCFRResponse(0);
+                     }
+                     break;
++                case CFR_DISPLACEMENT:
++                    Entity displaced = client.getGame().getEntity(gameCFREvent.getEntityId());
++                    if (!(client instanceof BotClient) && (displaced != null)) {
++                        bingForDecision(gameCFREvent.getCFRType());
++                        client.sendDisplacementCFRResponse(displaced.getId(),
++                              DisplacementDialog.choose(frame, displaced, gameCFREvent.getDisplacementHexes(),
++                                    gameCFREvent.getAnswerMillis()));
++                    }
++                    break;
+                 case CFR_SIGHT_LINE:
+                     if (!(client instanceof BotClient)) {
+                         bingForDecision(gameCFREvent.getCFRType());
+--- /dev/null
++++ b/megamek/src/megamek/client/ui/clientGUI/DisplacementDialog.java
+@@ -0,0 +1,72 @@
++package megamek.client.ui.clientGUI;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.awt.Component;
++import java.util.List;
++import javax.swing.BoxLayout;
++import javax.swing.JComboBox;
++import javax.swing.JDialog;
++import javax.swing.JLabel;
++import javax.swing.JOptionPane;
++import javax.swing.JPanel;
++import javax.swing.Timer;
++
++import megamek.client.ui.Messages;
++import megamek.common.board.Coords;
++import megamek.common.units.Entity;
++
++/** Asks for the hex that the target of a death from above is displaced into (Core p.80) */
++final class DisplacementDialog {
++
++    private DisplacementDialog() {}
++
++    /** @return the chosen hex, or the first one if the dialog closes without confirmation */
++    static Coords choose(Component parent, Entity unit, List<Coords> hexes, int answerMillis) {
++        JPanel panel = new JPanel();
++        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
++        panel.add(new JLabel(Messages.getString("CFRDisplacement.message", unit.getDisplayName())));
++        JComboBox<String> box = new JComboBox<>(hexes.stream().map(Coords::getBoardNum).toArray(String[]::new));
++        panel.add(box);
++        JOptionPane pane = new JOptionPane(panel, JOptionPane.QUESTION_MESSAGE, JOptionPane.DEFAULT_OPTION);
++        JDialog dialog = pane.createDialog(parent, Messages.getString("CFRDisplacement.title"));
++        Timer timer = new Timer(answerMillis, event -> dialog.dispose());
++        timer.setRepeats(false);
++        timer.start();
++        dialog.setVisible(true);
++        timer.stop();
++        dialog.dispose();
++        return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue())
++              ? hexes.get(box.getSelectedIndex()) : hexes.getFirst();
++    }
++}
+--- a/megamek/src/megamek/common/event/GameCFREvent.java
++++ b/megamek/src/megamek/common/event/GameCFREvent.java
+@@ -43,6 +43,7 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.SplitSightLine;
+ import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
+ import megamek.common.net.enums.PacketCommand;
+ 
+ /**
+@@ -103,6 +104,8 @@
+ 
+     private int answerMillis;
+ 
++    private List<Coords> displacementHexes = List.of();
++
+     /**
+      * Construct game event
+      */
+@@ -147,6 +150,9 @@
+             case CFR_SIGHT_LINE:
+                 evtName += " choosing the sight line " + sightLine;
+                 break;
++            case CFR_DISPLACEMENT:
++                evtName += " choosing a hex for unit " + eId + ": " + displacementHexes;
++                break;
+             default:
+                 break;
+         }
+@@ -248,6 +254,15 @@
+         this.sightLine = sightLine;
+     }
+ 
++    /** @return the hexes a unit may be displaced into; the first is taken without an answer */
++    public List<Coords> getDisplacementHexes() {
++        return displacementHexes;
++    }
++
++    public void setDisplacementHexes(List<Coords> displacementHexes) {
++        this.displacementHexes = List.copyOf(displacementHexes);
++    }
++
+     /** @return the time the server waits for the answer, in milliseconds */
+     public int getAnswerMillis() {
+         return answerMillis;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -296,6 +296,7 @@
+     private final DeploymentProcessor deploymentProcessor = new DeploymentProcessor(this);
+     final HeatResolver heatResolver = new HeatResolver(this);
+     final SightLineChoices sightLineChoices = new SightLineChoices(this);
++    final DisplacementChoices displacementChoices = new DisplacementChoices(this);
+     private final MinefieldManager minefieldManager = new MinefieldManager(this);
+ 
+     /**
+@@ -1150,9 +1151,19 @@
+         sightLineChoices.answerMillis = timeoutMillis;
+     }
+ 
++    /**
++     * Core p.80: lets the controller of the target of a death from above choose its hex. Off unless the host calls
++     * this; without it MegaMek chooses.
++     *
++     * @param timeoutMillis the time to answer; 0 switches the question off
++     */
++    void enableCoreDisplacementFeedback(int timeoutMillis) {
++        displacementChoices.answerMillis = timeoutMillis;
++    }
++
+     @Override
+     public void handleCfrPacket(Server.ReceivedPacket receivedPacket) {
+-        if (sightLineChoices.receive(receivedPacket)) {
++        if (sightLineChoices.receive(receivedPacket) || displacementChoices.receive(receivedPacket)) {
+             return;
+         }
+         synchronized (cfrPacketQueue) {
+@@ -10370,6 +10381,21 @@
+         // Update the entity's position on the client.
+         entityUpdate(entity.getId());
+ 
++        displacementReport.addAll(resolveDominoEffect(entity, violation, dest, direction));
++        return displacementReport;
++    }
++
++    /**
++     * @param entity    the unit that came into the hex
++     * @param violation the unit that was already in the hex, or {@code null}
++     * @param dest      the hex both units are in
++     * @param direction the direction in which the entering unit came into the hex
++     */
++    private Vector<Report> resolveDominoEffect(Entity entity, @Nullable Entity violation, Coords dest,
++          int direction) {
++        Vector<Report> displacementReport = new Vector<>();
++        Report r;
++
+         if (violation != null) {
+             // Can the violating unit move out of the way?
+             MovePath stepForward = new MovePath(game, violation);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerCFRPacketQueueTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerCFRPacketQueueTest.java
+@@ -43,8 +43,13 @@
+ import java.util.concurrent.atomic.AtomicReference;
+ import java.util.function.Predicate;
+ 
++import megamek.common.Player;
++import megamek.common.SplitSightLine;
++import megamek.common.board.Coords;
+ import megamek.common.net.enums.PacketCommand;
+ import megamek.common.net.packets.Packet;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
+ import megamek.server.Server;
+ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.Timeout;
+@@ -192,4 +197,26 @@
+         assertNull(result.get(), "An interrupted wait must return null");
+         assertTrue(interruptFlagRestored.get(), "The interrupt flag must be restored after the InterruptedException");
+     }
++
++    @Test
++    void onlyTheDisplacedUnitsControllerCanChooseItsHex() {
++        Coords first = new Coords(0, 0);
++        Coords second = new Coords(0, 1);
++        TWGameManager manager = new TWGameManager() {
++            @Override
++            public void send(int connectionId, Packet packet) {
++                assertEquals(2, connectionId);
++                assertEquals(PacketCommand.CFR_DISPLACEMENT, packet.getObject(0));
++                handleCfrPacket(new Server.ReceivedPacket(1, new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST,
++                      PacketCommand.CFR_DISPLACEMENT, 7, first)));
++                handleCfrPacket(new Server.ReceivedPacket(2, new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST,
++                      PacketCommand.CFR_DISPLACEMENT, 7, second)));
++            }
++        };
++        manager.enableCoreDisplacementFeedback(1000);
++        Mek target = new BipedMek();
++        target.setId(7);
++        target.setOwner(new Player(2, "Defender"));
++        assertEquals(second, manager.displacementChoices.choose(target, List.of(first, second)));
++    }
+ }
+--- a/megamek/src/megamek/common/net/enums/PacketCommand.java
++++ b/megamek/src/megamek/common/net/enums/PacketCommand.java
+@@ -338,7 +338,12 @@
+     /** A Client to Server packet asking for the line of sight between two units: the ids of attacker and target. */
+     SIGHT_LINE_CHECK,
+     /** A Server to Client packet with a chosen line of sight: the turn, the ids of attacker and target, the hexes. */
+-    SIGHT_LINE_CHOSEN;
++    SIGHT_LINE_CHOSEN,
++    /**
++     * Client feedback on the hex a unit is displaced into by a death from above (Core p.80). The server sends the id of the
++     * unit, the hexes to choose from and the time to answer in milliseconds; the client returns the id and one hex.
++     */
++    CFR_DISPLACEMENT;
+     //endregion Enum Declarations
+ 
+     //region Boolean Comparison Methods
+@@ -378,7 +383,8 @@
+ 
+     public boolean isCFR() {
+         return isCFRDominoEffect() || isCFRAMSAssign() || isCFRAPDSAssign() || isCFRHiddenPBS()
+-              || isCFRTeleguidedTarget() || isCFRTagTarget() || (this == CFR_SIGHT_LINE);
++              || isCFRTeleguidedTarget() || isCFRTagTarget() || (this == CFR_SIGHT_LINE)
++              || (this == CFR_DISPLACEMENT);
+     }
+     //endregion Boolean Comparison Methods
+ }
+--- /dev/null
++++ b/megamek/src/megamek/server/totalWarfare/DisplacementChoices.java
+@@ -0,0 +1,114 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.units.Entity;
++import megamek.server.Server;
++
++/** Core p.80: the controller of the target of a death from above chooses the hex it is displaced into */
++final class DisplacementChoices {
++    /** The time to answer. 0, the default: nobody is asked, and MegaMek chooses */
++    int answerMillis = 0;
++
++    private final TWGameManager gameManager;
++    private Entity asked;
++    private List<Coords> offered;
++    private Coords answer;
++
++    DisplacementChoices(TWGameManager gameManager) {
++        this.gameManager = gameManager;
++    }
++
++    boolean isAsking() {
++        return answerMillis > 0;
++    }
++
++    /**
++     * @param unit  the unit that is displaced
++     * @param hexes the hexes it may be displaced into; the first is taken if its controller does not answer
++     */
++    Coords choose(Entity unit, List<Coords> hexes) {
++        Player controller = unit.getOwner();
++        if (!isAsking() || (hexes.size() < 2) || (controller == null) || controller.isGhost()
++              || controller.isObserver()) {
++            return hexes.getFirst();
++        }
++        synchronized (this) {
++            asked = unit;
++            offered = List.copyOf(hexes);
++            answer = null;
++        }
++        gameManager.send(controller.getId(), new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST,
++              PacketCommand.CFR_DISPLACEMENT, unit.getId(), new ArrayList<>(hexes), answerMillis));
++        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(answerMillis);
++        synchronized (this) {
++            try {
++                for (long left = answerMillis; (answer == null) && (left > 0);
++                      left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())) {
++                    wait(left);
++                }
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++            }
++            asked = null;
++            return (answer == null) ? hexes.getFirst() : answer;
++        }
++    }
++
++    /**
++     * Called on the thread of the connection, while the game waits in {@link #choose}.
++     *
++     * @return whether the packet answers a question about a displacement, valid or not
++     */
++    synchronized boolean receive(Server.ReceivedPacket received) {
++        Packet packet = received.getPacket();
++        if (packet.getObject(0) != PacketCommand.CFR_DISPLACEMENT) {
++            return false;
++        }
++        if ((asked != null) && (answer == null) && (received.getConnectionId() == asked.getOwnerId())
++              && Integer.valueOf(asked.getId()).equals(packet.getObject(1))
++              && (packet.getObject(2) instanceof Coords hex) && offered.contains(hex)) {
++            answer = hex;
++            notifyAll();
++        }
++        return true;
++    }
++}
+--- /dev/null
++++ b/megamek/unittests/megamek/client/ui/clientGUI/DisplacementDialogTest.java
+@@ -0,0 +1,69 @@
++package megamek.client.ui.clientGUI;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.mockConstruction;
++import static org.mockito.Mockito.when;
++
++import java.awt.Component;
++import java.util.List;
++import javax.swing.JComboBox;
++import javax.swing.JDialog;
++import javax.swing.JOptionPane;
++import javax.swing.JPanel;
++
++import megamek.common.board.Coords;
++import megamek.common.units.Entity;
++import org.junit.jupiter.api.Test;
++import org.mockito.MockedConstruction;
++
++class DisplacementDialogTest {
++    @Test
++    void onlyOkConfirmsTheChangedSelection() {
++        List<Coords> hexes = List.of(new Coords(1, 1), new Coords(2, 1));
++        Entity unit = mock(Entity.class);
++        try (MockedConstruction<JOptionPane> panes = mockConstruction(JOptionPane.class, (pane, context) -> {
++            JPanel panel = (JPanel) context.arguments().getFirst();
++            ((JComboBox<?>) panel.getComponent(1)).setSelectedIndex(1);
++            when(pane.createDialog(any(Component.class), any())).thenReturn(mock(JDialog.class));
++            when(pane.getValue()).thenReturn(context.getCount() == 1 ? null : Integer.valueOf(JOptionPane.OK_OPTION));
++        })) {
++            Component parent = new JPanel();
++            assertEquals(hexes.getFirst(), DisplacementDialog.choose(parent, unit, hexes, 10000));
++            assertEquals(hexes.getLast(), DisplacementDialog.choose(parent, unit, hexes, 10000));
++        }
++    }
++}

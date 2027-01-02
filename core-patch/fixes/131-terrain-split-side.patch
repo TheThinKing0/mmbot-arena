@@ -1,0 +1,122 @@
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1478,6 +1478,26 @@
+         int lVal = totalLeftLos.losModifiers(game).getValue();
+         int rVal = totalRightLos.losModifiers(game).getValue();
+         boolean useLeftPath = (lVal > rVal) || ((lVal == rVal) && totalLeftLos.isAttackerCover());
++        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude && !ai.underWaterCombat) {
++            Entity shooter = game.getEntity(ai.attackerId);
++            Entity defender = game.getEntity(ai.targetId);
++            if ((shooter != null) && (defender != null)
++                  && Game.rulesManager.getRulesTarget().usesConsistentSplitLine(shooter, defender)
++                  && ai.attackPos.equals(shooter.getPosition()) && ai.targetPos.equals(defender.getPosition())
++                  && (ai.boardId == shooter.getBoardId()) && (ai.boardId == defender.getBoardId())) {
++                // The lower ID breaks a tie in opposite directions on return fire, keeping the same hexes.
++                long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
++                long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
++                useLeftPath = (left > right) || ((left == right) && (ai.attackerId < ai.targetId));
++                for (int i = 1; i < in.size() - 2; i += 3) {
++                    if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
++                        useLeftPath = false;
++                    } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
++                        useLeftPath = true;
++                    }
++                }
++            }
++        }
+         if (useLeftPath) {
+             los.add(totalLeftLos);
+         } else {
+--- a/megamek/src/megamek/common/compute/ComputeSideTable.java
++++ b/megamek/src/megamek/common/compute/ComputeSideTable.java
+@@ -34,6 +34,7 @@
+ package megamek.common.compute;
+ 
+ import megamek.common.CalledShot;
++import megamek.common.LosEffects;
+ import megamek.common.ToHitData;
+ import megamek.common.board.Coords;
+ import megamek.common.board.CrossBoardAttackHelper;
+@@ -128,6 +129,18 @@
+             }
+         }
+ 
++        // Core pp.56, 73: the shot enters the target from the last hex of the selected route
++        if ((calledShotType == CalledShot.CALLED_NONE) && !usePrior
++              && (attackPos != null) && (effectiveTargetPosition != null)
++              && ((attackPos.degree(effectiveTargetPosition) % 60) == 30)
++              && Game.rulesManager.getRulesTarget().usesConsistentSplitLine(attacker, target)
++              && game.onTheSameBoard(attacker, target)) {
++            LosEffects los = LosEffects.calculateLOS(game, attacker, target);
++            if (!los.getSelectedSplitHexes().isEmpty()) {
++                attackPos = los.getSelectedSplitHexes().getLast();
++            }
++        }
++
+         if (calledShotType == CalledShot.CALLED_LEFT) {
+             return target.sideTable(attackPos, usePrior, (target.getFacing() + 5) % 6, effectiveTargetPosition);
+ 
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -55,6 +55,14 @@
+ 
+     /** Whether a prone quad with a lost leg or a hip hit props itself up with any leg and fires no leg weapon. */
+     public boolean isProneQuadProppedByAnyLeg() {
++        return false;
++    }
++
++    /**
++     * Does a split sight line between these units use one consistent route for cover and hit side? If false, cover and
++     * hit side are worked out separately. Core pp.56, 73
++     */
++    public boolean usesConsistentSplitLine(Entity attacker, Entity target) {
+         return false;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -70,6 +70,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.56, 73 */
++    @Override
++    public boolean usesConsistentSplitLine(Entity attacker, Entity target) {
++        return (attacker instanceof Mek) && (target instanceof Mek);
++    }
++
+     /**
+      * {@inheritDoc}
+      * Large targets get a -1 modifier to hit them. Superheavy meks are large targets Core rules page 64, 240
+--- a/megamek/unittests/megamek/common/LosEffectsTest.java
++++ b/megamek/unittests/megamek/common/LosEffectsTest.java
+@@ -1145,4 +1145,29 @@
+             assertTrue(lineOfSight.isShotBlockedByWater(), "Core p.62: attacks cannot cross the water line");
+         }
+     }
++
++    @Test
++    void returnFireFollowsTheSameSplitLineOnATie() {
++        game.setBoard(Board.createEmptyBoard(16, 17));
++        Mek first = new BipedMek();
++        Mek second = new BipedMek();
++        first.setPosition(new Coords(11, 6));
++        second.setPosition(new Coords(7, 6));
++        first.setId(1);
++        second.setId(2);
++        for (Mek mek : java.util.List.of(first, second)) {
++            mek.setOwner(player);
++            game.addEntity(mek);
++        }
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            LosEffects forward = LosEffects.calculateLOS(game, first, second);
++            LosEffects reverse = LosEffects.calculateLOS(game, second, first);
++            assertEquals(2, forward.getSelectedSplitHexes().size());
++            assertEquals(forward.getSelectedSplitHexes().reversed(), reverse.getSelectedSplitHexes());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

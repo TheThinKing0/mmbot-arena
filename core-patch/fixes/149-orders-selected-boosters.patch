@@ -1,0 +1,380 @@
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -4194,6 +4194,12 @@
+ MovementDisplay.moveNext=Next Unit
+ MovementDisplay.moveForwardIni=Next Player
+ MovementDisplay.moveUnjam=Unjam RAC
++MovementDisplay.moveBoosters=Boosters: By Distance
++MovementDisplay.moveBoosters.NONE=Boosters: None
++MovementDisplay.moveBoosters.MASC_ONLY=Boosters: MASC
++MovementDisplay.moveBoosters.SUPERCHARGER_ONLY=Boosters: Supercharger
++MovementDisplay.moveBoosters.MASC_AND_SUPERCHARGER=Boosters: Both
++MovementDisplay.moveBoostersTip=<html>Choose which boosters to activate this turn (Core Rulebook p.204).<br>Each one rolls before the Mek moves, however far it goes, and the Mek runs.</html>
+ MovementDisplay.MoveRam=Ram
+ MovementDisplay.MoveRecover=Recover
+ MovementDisplay.moveReckless=Reckless
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -99,6 +99,7 @@
+ import megamek.common.board.ElevationOption;
+ import megamek.common.compute.Compute;
+ import megamek.common.compute.ComputeArc;
++import megamek.common.enums.MPBoosters;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.DockingCollar;
+ import megamek.common.equipment.EquipmentMode;
+@@ -994,6 +995,7 @@
+ 
+         updateProneButtons();
+         updateRACButton();
++        updateBoosterButton();
+         updateSearchlightButton();
+         updateLoadButtons();
+         updateElevationButtons();
+@@ -1933,6 +1935,7 @@
+         setAbandonEnabled(false);
+         setLaunchEscapePodEnabled(false);
+         setUnjamEnabled(false);
++        getBtn(MoveCommand.MOVE_BOOSTERS).setEnabled(false);
+         setSearchlightEnabled(false, false);
+         setGetUpEnabled(false);
+         setGoProneEnabled(false);
+@@ -2104,6 +2107,7 @@
+         updateDonePanel();
+         updateProneButtons();
+         updateRACButton();
++        updateBoosterButton();
+         updateSearchlightButton();
+         updateElevationButtons();
+         updateElevatorButtons();
+@@ -2976,8 +2980,7 @@
+                     currentlySelectedEntity.setFacing(facing);
+                     currentlySelectedEntity.setSecondaryFacing(facing);
+                     currentlySelectedEntity.setDeployed(true);
+-                    cmd = new MovePath(game, currentlySelectedEntity);
+-                    addDeploymentToMovePath();
++                    rebuildWalkOnPath(currentlySelectedEntity);
+                     deployTrain(currentlySelectedEntity);
+                 } else {
+                     String msg = Messages.getString("DeploymentDisplay.cantDeployInto",
+@@ -3424,6 +3427,7 @@
+     private void refreshButtons() {
+         updateProneButtons();
+         updateRACButton();
++        updateBoosterButton();
+         updateSearchlightButton();
+         updateElevationButtons();
+         updateElevatorButtons();
+@@ -3565,6 +3569,39 @@
+                           (cmd.getMpUsed() > 0) &&
+                           (currentEntity instanceof Tank) &&
+                           (currentEntity.getCrew().getSize() < 2)));
++    }
++
++    /** Core p.204: MASC and a supercharger are activated by choice, before the Mek moves. */
++    private void updateBoosterButton() {
++        Entity entity = currentEntity();
++        if (entity == null) {
++            return;
++        }
++        getBtn(MoveCommand.MOVE_BOOSTERS).setEnabled((entity instanceof Mek) && (cmd != null) && !cmd.isJumping()
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++              && !entity.getArmedMPBoosters().isNone()
++              && !Game.rulesManager.getRulesMovement().isMovementModeHeld(entity));
++        MPBoosters declared = (cmd == null) ? null : cmd.getDeclaredBoosters();
++        getBtn(MoveCommand.MOVE_BOOSTERS).setText(Messages.getString("MovementDisplay.moveBoosters"
++              + ((declared == null) ? "" : "." + declared.name())));
++        getBtn(MoveCommand.MOVE_BOOSTERS).setToolTipText(Messages.getString("MovementDisplay.moveBoostersTip"));
++    }
++
++    /** @return the choice after this one: by distance (null), none, then each device and both, as far as armed */
++    static @Nullable MPBoosters nextBoosters(@Nullable MPBoosters current, MPBoosters armed) {
++        List<MPBoosters> choices = new ArrayList<>();
++        choices.add(null);
++        choices.add(MPBoosters.NONE);
++        if (armed.hasMASC()) {
++            choices.add(MPBoosters.MASC_ONLY);
++        }
++        if (armed.hasSupercharger()) {
++            choices.add(MPBoosters.SUPERCHARGER_ONLY);
++        }
++        if (armed.isMASCAndSupercharger()) {
++            choices.add(MPBoosters.MASC_AND_SUPERCHARGER);
++        }
++        return choices.get((choices.indexOf(current) + 1) % choices.size());
+     }
+ 
+     private void updateSearchlightButton() {
+@@ -7085,6 +7122,9 @@
+         }
+ 
+         MovePath movePath = new MovePath(game, entity);
++        if ((entity instanceof Mek) && (cmd != null) && (entity == currentEntity())) {
++            movePath.setDeclaredBoosters(cmd.getDeclaredBoosters());
++        }
+         // If we are using WoD, clone the deployment step and possible jump steps.
+         if (cmd.contains(MoveStepType.DEPLOY)) {
+             if (cmd.getStep(0).getType() == MoveStepType.START_JUMP) {
+@@ -7190,6 +7230,9 @@
+         int maxMP = getMaxMP(currentEntity);
+         MoveStepType stepType = (gear == GEAR_BACKUP) ? MoveStepType.BACKWARDS : MoveStepType.FORWARDS;
+         MovePath movePath = new MovePath(game, currentEntity);
++        if (currentEntity instanceof Mek) {
++            movePath.setDeclaredBoosters((cmd == null) ? null : cmd.getDeclaredBoosters());
++        }
+         if (gear == GEAR_JUMP) {
+             movePath.addStep(MoveStepType.START_JUMP);
+             if (jumpSubGear == GEAR_SUB_MEK_BOOSTERS) {
+@@ -7254,6 +7297,10 @@
+     public synchronized void actionPerformed(ActionEvent ev) {
+         final Entity entity = currentEntity();
+         final String actionCmd = ev.getActionCommand();
++        if (actionCmd.equals(MoveCommand.MOVE_BOOSTERS.getCmd())
++              && (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving())) {
++            return;
++        }
+         if (actionCmd.equals(MoveCommand.MOVE_NEXT.getCmd())) {
+             selectEntity(clientgui.getClient().getNextEntityNum(currentEntity));
+         }
+@@ -7309,6 +7356,12 @@
+                     cmd.removeLastStep();
+                 }
+             }
++        } else if (actionCmd.equals(MoveCommand.MOVE_BOOSTERS.getCmd())) {
++            cmd.setDeclaredBoosters(nextBoosters(cmd.getDeclaredBoosters(), entity.getArmedMPBoosters()));
++            updateBoosterButton();
++            updateMove();
++            updateDonePanel();
++            computeMovementEnvelope(entity);
+         } else if (actionCmd.equals(MoveCommand.MOVE_SEARCHLIGHT.getCmd())) {
+             addStepToMovePath(MoveStepType.SEARCHLIGHT);
+         } else if (actionCmd.equals(MoveCommand.MOVE_WALK.getCmd())) {
+@@ -9654,12 +9707,22 @@
+         clearTrain(entity);
+         // redeploy the train and refresh the UI
+         deployTrain(entity);
+-        cmd = new MovePath(game, entity);
+-        addDeploymentToMovePath();
++        rebuildWalkOnPath(entity);
+         computeMovementEnvelope(entity);
+         clientgui.boardViews().forEach(bv -> ((BoardView) bv).redrawEntity(entity));
+         clientgui.updateFiringArc(entity);
+         clientgui.showSensorRanges(entity);
++    }
++
++    /** Core p.204. Placement and re-facing rebuild the path without cancelling a declared booster. */
++    void rebuildWalkOnPath(Entity unit) {
++        MovePath previous = cmd;
++        cmd = new MovePath(game, unit);
++        if ((unit instanceof Mek) && (previous != null) && (previous.getEntity() == unit)
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()) {
++            cmd.setDeclaredBoosters(previous.getDeclaredBoosters());
++        }
++        addDeploymentToMovePath();
+     }
+ 
+     private boolean pathZeroOrDeploy() {
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/commands/MoveCommand.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/commands/MoveCommand.java
+@@ -38,6 +38,7 @@
+ import megamek.client.ui.panels.phaseDisplay.MovementDisplay;
+ import megamek.client.ui.panels.phaseDisplay.StatusBarPhaseDisplay;
+ import megamek.client.ui.util.KeyCommandBind;
++import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
+ import megamek.common.options.OptionsConstants;
+ 
+@@ -98,6 +99,7 @@
+     MOVE_MODE_VEE("moveModeVee", MovementDisplay.CMD_NO_BUTTON),
+     MOVE_MODE_AIR("moveModeAir", MovementDisplay.CMD_NO_BUTTON),
+     MOVE_RECKLESS("moveReckless", MovementDisplay.CMD_MEK | MovementDisplay.CMD_TANK | MovementDisplay.CMD_VTOL),
++    MOVE_BOOSTERS("moveBoosters", MovementDisplay.CMD_MEK),
+     MOVE_CAREFUL_STAND("moveCarefulStand", MovementDisplay.CMD_NONE),
+     MOVE_EVADE("MoveEvade", MovementDisplay.CMD_MEK | MovementDisplay.CMD_TANK | MovementDisplay.CMD_VTOL),
+     MOVE_BOOTLEGGER("moveBootlegger", MovementDisplay.CMD_TANK | MovementDisplay.CMD_VTOL),
+@@ -276,6 +278,10 @@
+ 
+         ArrayList<MoveCommand> flaggedCommands = new ArrayList<>();
+         for (MoveCommand command : MoveCommand.values()) {
++            if ((command == MOVE_BOOSTERS) && !Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()) {
++                continue;
++            }
++
+             // Check for movements that with disabled game options
+             if ((command == MOVE_SELF_DESTRUCT) && !selfDestruct) {
+                 continue;
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -44,6 +44,7 @@
+ import megamek.common.board.BoardLocation;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.enums.MPBoosters;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.Minefield;
+ import megamek.common.game.Game;
+@@ -107,6 +108,7 @@
+     private boolean careful = true;
+     /** Set before the first step. Core pp.44, 51 */
+     private boolean declaredRun = false;
++    private MPBoosters declaredBoosters = null;
+     private boolean gravityConcern = false;
+     private final float gravity;
+ 
+@@ -369,13 +371,14 @@
+                 step.setMovementType(EntityMovementType.MOVE_ILLEGAL);
+             }
+             // Core pp.44, 45, 51: a declared run holds from the first step, and a running Mek may not move backward
+-            if (declaredRun && (getEntity() instanceof Mek)
++            if ((declaredRun || step.isDeclaringBooster()) && (getEntity() instanceof Mek)
+                   && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
+                   && ((step.getMovementType(false) == EntityMovementType.MOVE_WALK)
+                   || (step.getMovementType(false) == EntityMovementType.MOVE_RUN))) {
+                 step.setMovementType((step.isThisStepBackwards() || !step.isRunAllowed())
+                       ? EntityMovementType.MOVE_ILLEGAL : EntityMovementType.MOVE_RUN);
+             }
++            step.useDeclaredBoosters();
+         }
+ 
+         // jumping into heavy woods is danger
+@@ -1780,6 +1783,7 @@
+         copy.steps = new Vector<>(steps);
+         copy.careful = careful;
+         copy.declaredRun = declaredRun;
++        copy.declaredBoosters = declaredBoosters;
+         copy.containedStepTypes = new HashSet<>(containedStepTypes);
+         // copy.fliesOverEnemy = fliesOverEnemy;
+         copy.cachedEntityState = cachedEntityState; // intentional pointer copy
+@@ -2017,6 +2021,19 @@
+     public void setDeclaredRun(boolean declaredRun) {
+         boolean changed = this.declaredRun != declaredRun;
+         this.declaredRun = declaredRun;
++        if (changed && !steps.isEmpty() && (getGame() != null) && (getEntity() != null)) {
++            compile(getGame(), getEntity(), false);
++        }
++    }
++
++    public @Nullable MPBoosters getDeclaredBoosters() {
++        return declaredBoosters;
++    }
++
++    /** Core p.204. {@link MPBoosters#NONE} activates none; null lets the distance decide. */
++    public void setDeclaredBoosters(@Nullable MPBoosters declaredBoosters) {
++        boolean changed = this.declaredBoosters != declaredBoosters;
++        this.declaredBoosters = declaredBoosters;
+         if (changed && !steps.isEmpty() && (getGame() != null) && (getEntity() != null)) {
+             compile(getGame(), getEntity(), false);
+         }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -164,6 +164,7 @@
+     private boolean isUsingMASC;
+     private int targetNumberMASC; // psr
+     private boolean isUsingSupercharger;
++    private MPBoosters declaredBoosters = null;
+     private boolean isWalkOnPath = false;
+     private int targetNumberSupercharger; // psr
+     private boolean firstStep; // check if no previous
+@@ -277,6 +278,7 @@
+             isJumpingPath = path.isJumping();
+             isUsingMekJumpBooster = path.contains(MoveStepType.JUMP_MEK_MECHANICAL_BOOSTER);
+             isCarefulPath = path.isCareful();
++            declaredBoosters = path.getDeclaredBoosters();
+             isWalkOnPath = (type == MoveStepType.DEPLOY) || path.contains(MoveStepType.DEPLOY);
+             boardId = path.getFinalBoardId();
+         }
+@@ -2396,6 +2398,18 @@
+             }
+         }
+ 
++        if (isBoosterDeclarationValid()) {
++            boolean masc = isDeclaringMASC();
++            boolean supercharger = isDeclaringSupercharger();
++            if (masc != supercharger) {
++                runMPMax = runMPSingleBoost;
++                sprintMPMax = sprintMPSingleBoost;
++            } else if (!masc) {
++                runMPMax = runMPSingleBoost = runMPNoBoost;
++                sprintMPMax = sprintMPSingleBoost = sprintMPNoBoost;
++            }
++        }
++
+         final boolean hasPoorPerformance = entity.hasQuirk(OptionsConstants.QUIRK_NEG_POOR_PERFORMANCE);
+ 
+         // WiGEs, AirMeks, and glider ProtoMeks have different MP for ground and
+@@ -3340,6 +3354,44 @@
+                 setUsingSupercharger(true);
+                 setTargetNumberSupercharger(entity.getSuperchargerTarget());
+             }
++        }
++    }
++
++    private boolean isBoosterDeclarationValid() {
++        return (declaredBoosters != null) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++              && (entity.mpUsed == 0) && !entity.isMASCUsed() && !entity.isSuperchargerUsed();
++    }
++
++    private boolean isDeclaringMASC() {
++        return isBoosterDeclarationValid() && declaredBoosters.hasMASC() && entity.getArmedMPBoosters().hasMASC();
++    }
++
++    private boolean isDeclaringSupercharger() {
++        return isBoosterDeclarationValid() && declaredBoosters.hasSupercharger()
++              && entity.getArmedMPBoosters().hasSupercharger();
++    }
++
++    boolean isDeclaringBooster() {
++        return isDeclaringMASC() || isDeclaringSupercharger();
++    }
++
++    void useDeclaredBoosters() {
++        if (!isBoosterDeclarationValid() || ((movementType != EntityMovementType.MOVE_RUN)
++              && (movementType != EntityMovementType.MOVE_SPRINT))) {
++            return;
++        }
++        if (isEvading && isDeclaringBooster()) {
++            movementType = EntityMovementType.MOVE_ILLEGAL;
++            return;
++        }
++        setUsingMASC(isDeclaringMASC());
++        if (isUsingMASC) {
++            setTargetNumberMASC(entity.getMASCTarget());
++        }
++        setUsingSupercharger(isDeclaringSupercharger());
++        if (isUsingSupercharger) {
++            setTargetNumberSupercharger(entity.getSuperchargerTarget());
+         }
+     }
+ 
+--- a/megamek/unittests/megamek/client/ui/panels/phaseDisplay/MovementDisplayTest.java
++++ b/megamek/unittests/megamek/client/ui/panels/phaseDisplay/MovementDisplayTest.java
+@@ -36,6 +36,7 @@
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.ArgumentMatchers.anyInt;
+@@ -59,6 +60,7 @@
+ import megamek.common.Hex;
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
++import megamek.common.enums.MPBoosters;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+@@ -428,4 +430,12 @@
+         field.setAccessible(true);
+         return field.get(target);
+     }
++
++    @Test
++    void boosterButtonOffersOnlyTheArmedDevice() {
++        MPBoosters armed = MPBoosters.SUPERCHARGER_ONLY;
++        assertEquals(MPBoosters.NONE, MovementDisplay.nextBoosters(null, armed));
++        assertEquals(armed, MovementDisplay.nextBoosters(MPBoosters.NONE, armed));
++        assertNull(MovementDisplay.nextBoosters(armed, armed));
++    }
+ }

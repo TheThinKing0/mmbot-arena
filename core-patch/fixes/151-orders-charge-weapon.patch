@@ -1,0 +1,402 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/MovementDisplay.java
+@@ -3227,6 +3227,7 @@
+                                                                    toAttacker))) {
+                         // if they answer yes, charge the target.
+                         cmd.getLastStep().setTarget(target);
++                        declareChargeWeapon(currentlySelectedEntity);
+                         if (currentlySelectedEntity.hasShield()) {
+                             boolean hasLance = false;
+                             for (MiscMounted getClub : currentlySelectedEntity.getClubs()) {
+@@ -7061,6 +7062,23 @@
+     }
+ 
+ 
++    /** Core p.78: a lance or spikes, not both, and named when the charge is declared */
++    private void declareChargeWeapon(Entity charger) {
++        if (!Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()) {
++            return;
++        }
++        String weapon = ChargeAttackAction.NO_WEAPON;
++        if (ChargeAttackAction.hasLance(charger)
++              && clientgui.doYesNoDialog("Weapon of the charge", "Strike with the lance in this charge?")) {
++            weapon = ChargeAttackAction.LANCE;
++        } else if ((ChargeAttackAction.spikeClusters(charger) > 0)
++              && clientgui.doYesNoDialog("Weapon of the charge",
++              "Strike with the torso spikes in this charge? They may break.")) {
++            weapon = ChargeAttackAction.SPIKES;
++        }
++        cmd.setChargeWeapon(weapon);
++    }
++
+     /**
+      * Computes all the possible moves for an {@link Entity}. The {@link Entity} can either be a suggested
+      * {@link Entity} or the currently selected one.
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -38,6 +38,7 @@
+ import java.util.ListIterator;
+ import java.util.OptionalInt;
+ 
++import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+@@ -76,6 +77,27 @@
+     public boolean wasTargetProneAtDeclaration() {
+         return targetProneAtDeclaration;
+     }
++
++    /** What a charge strikes with beside the Mek itself (Core p.78); null leaves the choice to MegaMek */
++    public static final String NO_WEAPON = "NONE";
++    public static final String LANCE = "LANCE";
++    public static final String SPIKES = "SPIKES";
++
++    private String weapon;
++
++    public @Nullable String getWeapon() {
++        return weapon;
++    }
++
++    public void setWeapon(@Nullable String weapon) {
++        this.weapon = weapon;
++    }
++
++    public static boolean hasLance(Entity entity) {
++        return entity.getClubs().stream()
++              .anyMatch(club -> club.getType().hasFlag(MiscTypeFlag.S_LANCE) && !club.isInoperable());
++    }
++
+     /** Does the unit have working spikes in this location? Core p.196: a hull breach does not matter. */
+     public static boolean hasSpikes(Entity entity, int location) {
+         return entity.hasWorkingMisc(MiscType.F_SPIKES, null, location)
+@@ -84,6 +106,17 @@
+               (spikes.getLocation() == location) && !spikes.isDestroyed() && !spikes.isMissing()));
+     }
+ 
++    /** @return the torso locations with working spikes */
++    public static int spikeClusters(Entity entity) {
++        int clusters = 0;
++        for (int location = 0; location < entity.locations(); location++) {
++            if ((entity instanceof Mek mek) && mek.locationIsTorso(location)
++                  && hasSpikes(entity, location)) {
++                clusters++;
++            }
++        }
++        return clusters;
++    }
+ 
+     public ChargeAttackAction(Entity attacker, Targetable target) {
+         this(attacker.getId(), target.getTargetType(), target.getId(),
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -109,6 +109,7 @@
+     /** Set before the first step. Core pp.44, 51 */
+     private boolean declaredRun = false;
+     private MPBoosters declaredBoosters = null;
++    private String chargeWeapon;
+     private boolean gravityConcern = false;
+     private final float gravity;
+ 
+@@ -1507,6 +1508,15 @@
+         }
+     }
+ 
++    /** @return the weapon declared for a charge (Core p.78), or null */
++    public @Nullable String getChargeWeapon() {
++        return chargeWeapon;
++    }
++
++    public void setChargeWeapon(@Nullable String chargeWeapon) {
++        this.chargeWeapon = chargeWeapon;
++    }
++
+     public boolean isMoveLegal() {
+         // Moves which end up off of the board are not legal.
+         if (!getGame().getBoard(getFinalBoardId()).contains(getFinalCoords())) {
+@@ -1784,6 +1794,7 @@
+         copy.careful = careful;
+         copy.declaredRun = declaredRun;
+         copy.declaredBoosters = declaredBoosters;
++        copy.chargeWeapon = chargeWeapon;
+         copy.containedStepTypes = new HashSet<>(containedStepTypes);
+         // copy.fliesOverEnemy = fliesOverEnemy;
+         copy.cachedEntityState = cachedEntityState; // intentional pointer copy
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -454,6 +454,13 @@
+     }
+ 
+     /**
++     * @return whether the attacker declares the weapon or blade to use with each physical attack
++     */
++    public boolean declaresPhysicalWeapons() {
++        return false;
++    }
++
++    /**
+      * @return whether an arm that fired TAG can still make a physical attack
+      */
+     public boolean isArmFreeAfterTag() {
+@@ -500,6 +507,16 @@
+         return hit;
+     }
+ 
++    /** Armor remaining for physical damage comparisons, including partial pips under Core. */
++    public int remainingPhysicalArmor(Entity target, HitData hit) {
++        return target.getArmor(hit);
++    }
++
++    /** Structure remaining for physical damage comparisons, including partial pips under Core. */
++    public int remainingPhysicalStructure(Entity target, HitData hit) {
++        return target.getInternal(hit);
++    }
++
+     /** Does the shield exclusion for a fall follow the damage inward? Core pp.89, 195. */
+     public boolean isFallDamageKeptOnTransfer() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -568,6 +568,14 @@
+         return true;
+     }
+ 
++    /**
++     * {@inheritDoc} Core pp.78, 82, 194-196
++     */
++    @Override
++    public boolean declaresPhysicalWeapons() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core p.200 permits an attack with the arm that fired TAG. */
+     @Override
+     public boolean isArmFreeAfterTag() {
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3412,6 +3412,7 @@
+                                                                         target.getTargetType(),
+                                                                         target.getId(),
+                                                                         target.getPosition());
++                        caa.setWeapon(md.getChargeWeapon());
+                         entity.setDisplacementAttack(caa);
+                         gameManager.declareChargeOrDfa(entity, caa);
+                         charge = caa;
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -3315,8 +3315,8 @@
+         if ((hit.getEffect() & HitData.EFFECT_VEHICLE_MOVE_DAMAGED) == HitData.EFFECT_VEHICLE_MOVE_DAMAGED) {
+             reportVec.addAll(manager.vehicleMotiveDamage((Tank) entity, hit.getMotiveMod()));
+         }
+-        // Damage from any source can break spikes
+-        if (entity.hasWorkingMisc(MiscType.F_SPIKES, null, hit.getLocation())) {
++        // Core limits break checks to the charger using spikes.
++        if (ChargeAttackAction.hasSpikes(entity, hit.getLocation()) && manager.canSpikesBreak(entity, hit)) {
+             reportVec.add(manager.checkBreakSpikes(entity, hit.getLocation()));
+         }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -303,6 +303,10 @@
+      * </p>
+      */
+     final ConcurrentLinkedQueue<Server.ReceivedPacket> cfrPacketQueue = new ConcurrentLinkedQueue<>();
++
++    private int strikesWithSpikes = Entity.NONE;
++    private int pointsBeforeSpikes;
++    private HitData spikeHit;
+ 
+     public TWGameManager() {
+         EquipmentType.initializeTypes();
+@@ -13098,7 +13102,7 @@
+                       hit.getLocation(),
+                       damage,
+                       ae,
+-                      (paa.getArm() == PunchAttackAction.LEFT) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM);
++                      spikedArm(ae, (paa.getArm() == PunchAttackAction.LEFT) ? Mek.LOC_LEFT_ARM : Mek.LOC_RIGHT_ARM));
+                 DamageType damageType = DamageType.NONE;
+ 
+                 addReport(damageEntity(te, hit, damage, false, damageType, false, false, throughFront));
+@@ -15424,8 +15428,10 @@
+             ((Mek) te).setCheckForCrit(true);
+         }
+ 
++        Entity table = (te instanceof Mek) && Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons() ? te : ae;
++        HitData contact = table.rollHitLocation(ToHitData.HIT_PUNCH, ComputeSideTable.sideTable(ae, te));
+         checkForSpikes(te,
+-              ae.rollHitLocation(ToHitData.HIT_PUNCH, ComputeSideTable.sideTable(ae, te)).getLocation(),
++              Game.rulesManager.getRulesPhysical().physicalHit(te, contact).getLocation(),
+               0,
+               ae,
+               Mek.LOC_LEFT_ARM,
+@@ -16022,7 +16028,7 @@
+             // TODO : What if the building collapses?
+         } else {
+             // Resolve the damage.
+-            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, false);
++            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, false, caa.getWeapon());
+         }
+         // entity isn't charging anymore
+         ae.setDisplacementAttack(null);
+@@ -16194,7 +16200,7 @@
+             // TODO : What if the building collapses?
+         } else {
+             // Resolve the damage.
+-            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, true);
++            resolveChargeDamage(ae, te, toHit, direction, glancing, throughFront, true, null);
+         }
+     }
+ 
+@@ -16535,11 +16541,20 @@
+      * Handle a charge's damage
+      */
+     void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction) {
+-        resolveChargeDamage(ae, te, toHit, direction, false, true, false);
++        resolveChargeDamage(ae, te, toHit, direction, null);
++    }
++
++    void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction,
++          @Nullable String weapon) {
++        resolveChargeDamage(ae, te, toHit, direction, false, true, false, weapon);
+     }
+ 
+     private void resolveChargeDamage(Entity ae, Entity te, ToHitData toHit, int direction, boolean glancing,
+-          boolean throughFront, boolean airMekRam) {
++          boolean throughFront, boolean airMekRam, @Nullable String declared) {
++        // Core p.78: one weapon for the charge
++        final boolean oneWeapon = Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons();
++        final String weapon = (declared != null) ? declared
++              : (ChargeAttackAction.hasLance(ae) ? ChargeAttackAction.LANCE : ChargeAttackAction.SPIKES);
+         // we hit...
+ 
+         PilotingRollData chargePSR = null;
+@@ -16651,7 +16666,13 @@
+             }
+             damageTaken -= cluster;
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+-            cluster = checkForSpikes(ae, hit.getLocation(), cluster, te, Mek.LOC_CENTER_TORSO);
++            // Core pp.78, 195: the raised shield assigns the group to its arm before spikes reduce it.
++            boolean shieldFirst = (ae instanceof Mek) && (te instanceof Mek)
++                  && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm();
++            if (!shieldFirst) {
++                cluster = checkForSpikes(ae, hit.getLocation(), cluster, te,
++                      oneWeapon ? Entity.LOC_NONE : Mek.LOC_CENTER_TORSO);
++            }
+ 
+             if (ae.hasShield()) {
+                 HitData hitShield = Game.rulesManager.getRulesPhysical().shieldChargeDamage(ae);
+@@ -16663,11 +16684,26 @@
+                     hit = hitShield;
+                 }
+             }
+-            addReport(damageEntity(ae, hit, cluster, false, DamageType.NONE, false, false, throughFront));
++            if (shieldFirst) {
++                hit = Game.rulesManager.getRulesPhysical().physicalHit(ae, hit);
++                hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
++                cluster = checkForSpikes(ae, hit.getLocation(), cluster, te, Entity.LOC_NONE);
++            }
++            if (ChargeAttackAction.SPIKES.equals(weapon)) {
++                strikesWithSpikes = ae.getId();
++                spikeHit = hit;
++                pointsBeforeSpikes = pointsAtSpikes(ae, hit);
++            }
++            try {
++                addReport(damageEntity(ae, hit, cluster, false, DamageType.NONE, false, false, throughFront));
++            } finally {
++                strikesWithSpikes = Entity.NONE;
++                spikeHit = null;
++            }
+         }
+ 
+         // Damage to target
+-        if (ae instanceof Mek) {
++        if ((ae instanceof Mek) && (!oneWeapon || (ChargeAttackAction.SPIKES.equals(weapon)))) {
+             int spikeDamage = 0;
+             for (int loc = 0; loc < ae.locations(); loc++) {
+                 if (((Mek) ae).locationIsTorso(loc) && ChargeAttackAction.hasSpikes(ae, loc)) {
+@@ -16762,7 +16798,8 @@
+ 
+                 final boolean shielded = isBehindShield(te, hit);
+                 addReport(damageEntity(te, hit, cluster, false, DamageType.NONE, false, false, throughFront));
+-                if (firstCluster && !shielded && Game.rulesManager.getRulesPhysical().isLanceCharging()) {
++                if (firstCluster && !shielded && Game.rulesManager.getRulesPhysical().isLanceCharging()
++                      && (!oneWeapon || (ChargeAttackAction.LANCE.equals(weapon)))) {
+                     checkChargingLances(ae, te, hit, throughFront);
+                 }
+                 firstCluster = false;
+@@ -16841,6 +16878,12 @@
+               && (mek.getGuardingShieldArm(hit.getLocation(), hit.isRear()) != Entity.LOC_NONE);
+     }
+ 
++    /** @return the arm that takes the points of the spikes it strikes; Core p.196: not one with a claw */
++    private static int spikedArm(Entity attacker, int arm) {
++        return Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons() && (attacker instanceof Mek mek)
++              && mek.hasClaw(arm) ? Entity.LOC_NONE : arm;
++    }
++
+     /** Core p.194: each lance of a charge makes its check where the first group struck, if armor is left there. */
+     private void checkChargingLances(Entity attacker, Entity target, HitData hit, boolean throughFront) {
+         if ((target.getArmor(hit) <= 0)
+@@ -16934,7 +16977,8 @@
+             // a push
+             if (attackerLocation != Entity.LOC_NONE) {
+                 // Spikes also protect from retaliatory spike damage
+-                if (attacker.hasWorkingMisc(MiscType.F_SPIKES, null, attackerLocation)) {
++                if (attacker.hasWorkingMisc(MiscType.F_SPIKES, null, attackerLocation)
++                      && !Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()) {
+                     r = new Report(4332);
+                     r.indent(2);
+                     r.subject = attacker.getId();
+@@ -33624,6 +33668,28 @@
+         addReport(r);
+     }
+ 
++    private static int pointsAtSpikes(Entity entity, HitData hit) {
++        megamek.common.rules.RulesPhysical physical = Game.rulesManager.getRulesPhysical();
++        if ((entity instanceof Mek) && physical.declaresPhysicalWeapons()) {
++            return physical.remainingPhysicalArmor(entity, hit) + physical.remainingPhysicalStructure(entity, hit);
++        }
++        return entity.getTotalArmor() + entity.getTotalInternal();
++    }
++
++    /** Core p.196: only the charger's own group can break its spikes, once, where it landed. */
++    boolean canSpikesBreak(Entity entity, HitData hit) {
++        if (!Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()) {
++            return true;
++        }
++        if ((strikesWithSpikes != entity.getId()) || (entity instanceof Mek && spikeHit != hit)
++              || (pointsAtSpikes(entity, hit) >= pointsBeforeSpikes)) {
++            return false;
++        }
++        return !(entity instanceof Mek) || entity.getMiscEquipment(MiscType.F_SPIKES).stream()
++              .anyMatch(m -> (m.getLocation() == hit.getLocation()) && !m.isHit()
++                    && !m.isDestroyed() && !m.isMissing());
++    }
++
+     /**
+      * Check if spikes get broken in the given location
+      *
+--- a/megamek/unittests/megamek/common/actions/ChargeAttackActionTest.java
++++ b/megamek/unittests/megamek/common/actions/ChargeAttackActionTest.java
+@@ -44,6 +44,7 @@
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.moves.MovePath;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.RulesManager;
+ import megamek.common.units.Dropship;
+@@ -278,4 +279,13 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void replotKeepsTheSelectedChargeWeapon() {
++        MovePath path = new MovePath(new Game(), mock(Mek.class));
++        path.setChargeWeapon(ChargeAttackAction.SPIKES);
++        MovePath copy = path.clone();
++        path.setChargeWeapon(ChargeAttackAction.NO_WEAPON);
++        assertEquals(ChargeAttackAction.SPIKES, copy.getChargeWeapon());
++    }
+ }

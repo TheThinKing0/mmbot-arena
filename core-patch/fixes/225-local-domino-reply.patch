@@ -1,0 +1,33 @@
+--- a/megamek/src/megamek/client/bot/BotClient.java
++++ b/megamek/src/megamek/client/bot/BotClient.java
+@@ -448,10 +448,14 @@
+ 
+                 switch (evt.getCFRType()) {
+                     case CFR_DOMINO_EFFECT:
+-                        // This will always send a "no action" response.
+-                        // In effect, it works the way it did before. However..
+-                        // TODO: Bots should figure out how to step out of a domino effect
+-                        sendDominoCFRResponse(null);
++                        MovePath dodge = null;
++                        try {
++                            dodge = chooseDominoStep(evt.getEntityId(), evt.getDirection());
++                        } catch (RuntimeException | LinkageError failure) {
++                            // The server waits for one answer. Declining is always legal.
++                            LOGGER.warn("Domino decision failed", failure);
++                        }
++                        sendDominoCFRResponse(dodge);
+                         break;
+                     case CFR_AMS_ASSIGN:
+                         // Picks the WAA with the highest expected damage,
+@@ -1745,6 +1749,11 @@
+         this.clientGUI = clientGUI;
+     }
+ 
++    /** Core p.114. A client may choose an offered step or accept displacement. */
++    protected MovePath chooseDominoStep(int entityId, int direction) {
++        return null;
++    }
++
+     public void endOfTurnProcessing() {
+         // Do nothing;
+     }

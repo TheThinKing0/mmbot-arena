@@ -194,6 +194,20 @@ fn cannon_clan_aliases_and_no_field_pieces() {
 }
 
 #[test]
+fn indirect_cannon_uses_an_earlier_spot_for_this_hex() {
+    let mut b=Board::new_flat(20,20);
+    b.get_mut(Coord::new(6,12)).elevation=5;
+    let mut a=gun(SniperCannon);
+    a.gunnery=4;
+    let ms=[a,unit(1,0,7)];
+    let mut h=hex(10);
+    let orders=[(1,h.target())];
+    let tn=fire_smoke::declare_hex(&mut b,&ms,&[Shot::hold(0)],&[],&orders,&mut h,&mut Rng::new(1));
+    assert_eq!(tn,Ok(5));
+    assert_eq!(h.x6().spotter,2);
+}
+
+#[test]
 fn cannon_indirect_hex_requires_the_declared_spotter() {
     let mut b=Board::new_flat(20,20);
     let mut a=gun(SniperCannon);

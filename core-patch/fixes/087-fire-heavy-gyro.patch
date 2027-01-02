@@ -1,0 +1,16 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -22621,10 +22621,9 @@
+     private void handleGyroCriticalHit(Entity en, int loc, Vector<Report> reports) {
+         int actualGyroHits = en.getHitCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_GYRO, loc);
+ 
+-        // Special case: LandAirMek crashes when airborne with gyro destroyed (3+ hits for HD, 2+ for standard)
+-        boolean isGyroDestroyed = (en.getGyroType() == Mek.GYRO_HEAVY_DUTY)
+-              ? (actualGyroHits >= 3)
+-              : (actualGyroHits >= 2);
++        // Special case: LandAirMek crashes when airborne with gyro destroyed
++        boolean isGyroDestroyed = actualGyroHits
++              >= Game.rulesManager.getRulesEquipment().hitsToDestroyGyro(en.getGyroType());
+ 
+         if (isGyroDestroyed && en instanceof LandAirMek && en.isAirborneVTOLorWIGE()) {
+             crashAirMek(en,

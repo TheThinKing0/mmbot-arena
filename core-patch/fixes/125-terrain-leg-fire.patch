@@ -1,0 +1,63 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -43,6 +43,7 @@
+ import static megamek.common.ToHitData.SIDE_RIGHT;
+ 
+ import java.util.List;
++import java.util.regex.Pattern;
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
+@@ -274,6 +275,9 @@
+                     boolean isTorpedo = (weaponType != null) && weaponType.getAmmoType().isTorpedo();
+                     toHit.setHitTable(isTorpedo ? ToHitData.HIT_NORMAL : ToHitData.HIT_KICK);
+                     toHit.setCover(LosEffects.COVER_NONE);
++                    // The neighboring ground gives no additional cover against the submerged shot.
++                    toHit.removeModifier("^" + Pattern.quote(
++                          Messages.getString("WeaponAttackAction.AeTargetHasPartialCover")) + "$");
+                 } else {
+                     toHit.setHitTable(HIT_PARTIAL_COVER);
+                     toHit.setCover(LosEffects.COVER_UPPER);
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -530,6 +530,13 @@
+               evenIfAlreadyFired);
+         if (reasonImpossible != null) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, reasonImpossible);
++        }
++
++        // Core pp.62, 127
++        if (underWater && !isIndirect && (ae instanceof Mek) && (target instanceof Mek)
++              && (los.getMinimumWaterDepth() < 1)
++              && Game.rulesManager.getRulesUnderwater().usesCoreUnderwaterFire()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Underwater attack through a hex without Depth 1");
+         }
+ 
+         // Check to see if this attack is automatically successful and return the reason code
+@@ -778,6 +785,13 @@
+               underWater,
+               allECMInfo);
+ 
++        // Core pp.67, 70, 127: submerged fire reaches only the legs of a Mek standing in Depth 1
++        if ((aimingAt != Entity.LOC_NONE) && !aimingMode.isNone() && underWater && (target instanceof Mek wading)
++              && (toHit.getHitTable() == ToHitData.HIT_KICK) && !wading.locationIsLeg(aimingAt)
++              && Game.rulesManager.getRulesUnderwater().usesCoreUnderwaterFire()) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Aim location above the water");
++        }
++
+         // Core p.70
+         if ((aimingAt != Entity.LOC_NONE) && (target instanceof Mek covered)
+               && ((covered.isImmobile() && aimingMode.isImmobile())
+--- a/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/ComputeToHitTest.java
+@@ -1289,4 +1289,10 @@
+         assertEquals(ToHitData.HIT_KICK, shot.getHitTable(), shot.getDesc());
+         assertEquals(LosEffects.COVER_NONE, shot.getCover());
+     }
++
++    @Test
++    void submergedLaserCannotFireAcrossAFord() throws LocationFullException {
++        ToHitData shot = submergedShot("ISMediumLaser", 0);
++        assertEquals(TargetRoll.IMPOSSIBLE, shot.getValue(), shot.getDesc());
++    }
+ }

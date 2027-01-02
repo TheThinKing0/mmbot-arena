@@ -1,0 +1,156 @@
+--- a/megamek/src/megamek/common/compute/TurretFacing.java
++++ b/megamek/src/megamek/common/compute/TurretFacing.java
+@@ -36,7 +36,9 @@
+ 
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Tank;
+ 
+ /**
+@@ -62,6 +64,15 @@
+     public static int weaponFacing(Entity attacker, int weaponId) {
+         int facing = attacker.isSecondaryArcWeapon(weaponId) ? attacker.getSecondaryFacing() : attacker.getFacing();
+         Mounted<?> weapon = attacker.getEquipment(weaponId);
++
++        if (Game.rulesManager.getRulesUnits().usesTripodLegArcs(attacker)
++              && !weapon.isMekTurretMounted() && !weapon.hasDirectionalTorsoMount()) {
++            facing = switch (weapon.getLocation()) {
++                case Mek.LOC_LEFT_LEG -> (facing + 4) % 6;
++                case Mek.LOC_RIGHT_LEG -> (facing + 2) % 6;
++                default -> facing;
++            };
++        }
+ 
+         if ((attacker instanceof Tank tank) && (weapon.getLocation() == tank.getLocTurret2())) {
+             facing = tank.getDualTurretFacing();
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2704,6 +2704,10 @@
+         if (mounted.isRearMounted()) {
+             return Compute.ARC_REAR;
+         }
++        // Core p.236. Side legs use the same forward arc with a different facing.
++        if ((mounted.getLocation() == LOC_CENTER_LEG) && Game.rulesManager.getRulesUnits().usesTripodLegArcs(this)) {
++            return Compute.ARC_FORWARD;
++        }
+         // front mounted
+         return switch (mounted.getLocation()) {
+             case LOC_HEAD, LOC_CENTER_TORSO, LOC_RIGHT_TORSO, LOC_LEFT_TORSO, LOC_RIGHT_LEG, LOC_LEFT_LEG ->
+@@ -2740,6 +2744,10 @@
+      */
+     @Override
+     public boolean isSecondaryArcWeapon(int weaponId) {
++        if (Game.rulesManager.getRulesUnits().usesTripodLegArcs(this)
++              && (getEquipment(weaponId).getLocation() == LOC_CENTER_LEG)) {
++            return false;
++        }
+         // leg-mounted weapons fire into the primary arc, always
+         return (getEquipment(weaponId).getLocation() != LOC_RIGHT_LEG) && (getEquipment(weaponId).getLocation()
+               != LOC_LEFT_LEG);
+@@ -4941,6 +4949,10 @@
+ 
+     @Override
+     public boolean removePartialCoverHits(int location, int cover, int side) {
++        if ((location == LOC_CENTER_LEG) && (cover == LosEffects.COVER_HORIZONTAL)
++              && Game.rulesManager.getRulesUnits().usesTripodLegArcs(this)) {
++            return true;
++        }
+         // left and right cover are from attacker's POV.
+         // if hitting front arc, need to swap them
+ 
+--- a/megamek/unittests/megamek/common/actions/TripodPhysicalAttackArcTest.java
++++ b/megamek/unittests/megamek/common/actions/TripodPhysicalAttackArcTest.java
+@@ -33,8 +33,16 @@
+ package megamek.common.actions;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ 
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Mek;
++import megamek.common.units.TripodMek;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Nested;
+ import org.junit.jupiter.api.Test;
+@@ -112,4 +120,22 @@
+             assertEquals(2, PunchAttackAction.RIGHT, "RIGHT should be 2");
+         }
+     }
++
++    @Test
++    void tripodCenterLegFiresInPrimaryArc() throws Exception {
++        RulesManager saved = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            EquipmentType.initializeTypes();
++            Mek tripod = new TripodMek();
++            Mounted<?> laser = tripod.addEquipment(EquipmentType.get("ISMediumLaser"), Mek.LOC_CENTER_LEG);
++            int id = tripod.getEquipmentNum(laser);
++            assertEquals(Compute.ARC_FORWARD, tripod.getWeaponArc(id));
++            assertFalse(tripod.isSecondaryArcWeapon(id));
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -47,6 +47,12 @@
+     public int proneMekHeight(Mek mek) {
+         return 0;
+     }
++
++    /**
++     * @param unit the firing unit or the target behind cover
++     * @return whether all three legs have their own arcs and count for horizontal cover
++     */
++    public abstract boolean usesTripodLegArcs(Entity unit);
+ 
+     /**
+      * Any modifier for a mule kick.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -50,6 +50,15 @@
+     @Override
+     public int proneMekHeight(Mek mek) {
+         return mek.isSuperHeavy() ? 1 : 0;
++    }
++
++    /**
++     * {@inheritDoc}
++     * A tripod uses its primary facing for all three legs (Core p.236).
++     */
++    @Override
++    public boolean usesTripodLegArcs(Entity unit) {
++        return unit.isTripodMek();
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesUnits.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesUnits.java
+@@ -41,6 +41,15 @@
+ import megamek.common.units.Mek;
+ 
+ public class TWRulesUnits extends RulesUnits {
++    /**
++     * {@inheritDoc}
++     * Use the standard Mek arcs and cover locations for tripods (IO:AE p.158).
++     */
++    @Override
++    public boolean usesTripodLegArcs(Entity unit) {
++        return false;
++    }
++
+     /**
+      * Mule kicks are +1 to hit
+      *

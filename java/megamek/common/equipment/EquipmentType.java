@@ -53,6 +53,7 @@ import megamek.common.equipment.enums.BombType;
 import megamek.common.game.Game;
 import megamek.common.interfaces.ITechnology;
 import megamek.common.units.Entity;
+import megamek.common.units.Mek;
 import megamek.common.util.RoundWeight;
 import megamek.common.util.YamlEncDec;
 import megamek.common.weapons.autoCannons.HVACWeapon;
@@ -454,7 +455,7 @@ public class EquipmentType implements ITechnology {
 
         // Core p.127: a flooded component does not explode; ammunition does
         if (!ignoreCharge && mounted.isBreached() && !(mounted.getType() instanceof AmmoType)
-              && (mounted.getEntity() instanceof megamek.common.units.Mek)
+              && (mounted.getEntity() instanceof Mek)
               && Game.rulesManager.getRulesExplosions().isBreachedComponentInert()) {
             return false;
         }

@@ -1,0 +1,81 @@
+--- a/megamek/src/megamek/common/actions/FindClubAction.java
++++ b/megamek/src/megamek/common/actions/FindClubAction.java
+@@ -96,4 +96,9 @@
+               && (hex.terrainLevel(Terrains.LEGS) < 1)) {
+             return false;
+         }
++
++        // Missing actuators can pass hasWorkingSystem() after an arm is blown off (Core p.79).
++        if (entity.isLocationBad(Mek.LOC_RIGHT_ARM) || entity.isLocationBad(Mek.LOC_LEFT_ARM)) {
++            return false;
++        }
+ 
+--- /dev/null
++++ b/megamek/unittests/megamek/common/actions/FindClubActionTest.java
+@@ -0,0 +1,66 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.actions;
++
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.units.Mek;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.Test;
++
++class FindClubActionTest {
++
++    @Test
++    void missingArmPreventsClubSearch() {
++        Game game = new Game(Board.createEmptyBoard(1, 1));
++        Coords woods = new Coords(0, 0);
++        game.getBoard().getHex(woods).addTerrain(new Terrain(Terrains.WOODS, 1));
++        Player player = new Player(1, "Seat");
++        game.addPlayer(1, player);
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        mek.setOwner(player);
++        game.addEntity(mek);
++        mek.setPosition(woods);
++        assertTrue(FindClubAction.canMekFindClub(game, mek.getId()));
++        mek.destroyLocation(Mek.LOC_LEFT_ARM, true);
++        mek.applyDamage();
++        assertFalse(FindClubAction.canMekFindClub(game, mek.getId()));
++    }
++}

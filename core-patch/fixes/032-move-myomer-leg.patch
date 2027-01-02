@@ -1,0 +1,87 @@
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -36,6 +36,7 @@
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
++import megamek.common.units.QuadMek;
+ 
+ public abstract class RulesUnits {
+     /**
+@@ -109,4 +110,9 @@
+ 
+     /** Whether the second pip of a point of composite structure damage transfers to the next location. */
+     public abstract boolean transfersCompositePip(Mek mek, HitData hit, boolean ammoExplosion);
++
++    /** The number of destroyed legs from which triple-strength myomer adds no MP. */
++    public int getDestroyedLegsWithoutTSMBonus(Mek mek) {
++        return (mek instanceof QuadMek) ? 2 : 1;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -275,4 +275,10 @@
+         return loc >= 0 && mek.getInternal(next) > 0 && mek.hasCompositeStructure(loc)
+               && (ammoExplosion || mek.getArmor(next) <= 0);
+     }
++
++    /** {@inheritDoc} Core pp.90, 238 */
++    @Override
++    public int getDestroyedLegsWithoutTSMBonus(Mek mek) {
++        return (mek instanceof QuadMek) ? 4 : 2;
++    }
+ }
+--- a/megamek/src/megamek/common/units/BipedMek.java
++++ b/megamek/src/megamek/common/units/BipedMek.java
+@@ -191,7 +191,7 @@
+         // TSM negates some heat, but provides no benefit when using tracks.
+         if (((heat >= 9) || mpCalculationSetting.forceTSM()) &&
+               hasTSM(false) &&
+-              (legsDestroyed == 0) &&
++              (legsDestroyed < Game.rulesManager.getRulesUnits().getDestroyedLegsWithoutTSMBonus(this)) &&
+               !movementMode.isTracked()) {
+             if (mpCalculationSetting.forceTSM() && mpCalculationSetting.ignoreHeat()) {
+                 // When forcing TSM but ignoring heat we must assume heat to be 9 to activate TSM, this adds -1 MP!
+--- a/megamek/src/megamek/common/units/QuadMek.java
++++ b/megamek/src/megamek/common/units/QuadMek.java
+@@ -201,7 +201,7 @@
+         // TSM negates some heat, but provides no benefit when using tracks.
+         if (((heat >= 9) || mpCalculationSetting.forceTSM()) &&
+               hasTSM(false) &&
+-              (legsDestroyed < 2) &&
++              (legsDestroyed < Game.rulesManager.getRulesUnits().getDestroyedLegsWithoutTSMBonus(this)) &&
+               !movementMode.isTracked() &&
+               !movementMode.isWheeled()) {
+             if (mpCalculationSetting.forceTSM() && mpCalculationSetting.ignoreHeat()) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -456,6 +456,16 @@
+         assertFalse(path.isMoveLegal());
+     }
+ 
++    @Test
++    void myomerStillWorksWithOneLeg() throws LocationFullException {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Mek mek = placeWolverine(0);
++        mek.addEquipment(EquipmentType.get("IS TSM"), Entity.LOC_NONE);
++        mek.heat = 9;
++        mek.setInternal(IArmorState.ARMOR_DESTROYED, Mek.LOC_LEFT_LEG);
++        assertEquals(2, mek.getWalkMP());
++    }
++
+     /**
+      * Test that standard gyro first hit triggers PSR with +3 modifier. Per TotalWarfare rules (BMM pg 48), first gyro
+      * hit on standard gyro requires PSR at +3.
+--- a/megamek/src/megamek/common/units/TripodMek.java
++++ b/megamek/src/megamek/common/units/TripodMek.java
+@@ -227,7 +227,9 @@
+                 mp -= (heat / 5);
+             }
+             // TSM negates some heat
+-            if ((heat >= 9) && hasTSM(false) && legsDestroyed == 0 && movementMode != EntityMovementMode.TRACKED) {
++            if ((heat >= 9) && hasTSM(false)
++                  && (legsDestroyed < Game.rulesManager.getRulesUnits().getDestroyedLegsWithoutTSMBonus(this))
++                  && (movementMode != EntityMovementMode.TRACKED)) {
+                 mp += 2;
+             }
+         }

@@ -23,7 +23,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from build_unix_bots import BOTS, TARGETS  # noqa: E402
+from build_unix_bots import BOTS, TARGETS, RUST_TREE, tree_sha256  # noqa: E402
 from check_program import check_program  # noqa: E402
 from names import ARCHIVE, ARCHIVE_ROOT, JAR, KIT_TOOLS, SOURCE_ARCHIVE, fill, product  # noqa: E402
 
@@ -31,7 +31,12 @@ SCRIPTS = ("install.sh", "play.sh", "common.sh")
 PACKAGE = "megamek/client/bot/princess/"
 CLASSES = ("LeagueSeat", "UnifiedNativeBot", "GameLogCapture")
 WINDOWS_LICENCES = {"gcc-runtime-exception.txt", "mingw-w64-runtime-12.txt", "winpthreads-12.txt"}
-DOWNLOAD_MB = {"8780a2d67bca66c4dde64255a7fc6b241eb67795": 541, "09e533ba8696a7ab031ae510250f4f455b52d620": 541}  # .tar.gz; the first measured, the second by the size of git archive; GitHub does not announce the size
+# Approximate .tar.gz sizes in MiB. GitHub does not announce a size.
+DOWNLOAD_MB = {
+    "8780a2d67bca66c4dde64255a7fc6b241eb67795": 541,
+    "09e533ba8696a7ab031ae510250f4f455b52d620": 541,
+    "611d880e2cca14405c64be92f08261b85564150e": 541,
+}
 
 
 def sha256(data: bytes) -> str:
@@ -187,6 +192,8 @@ def main() -> None:
     manifest = json.loads((kit / "manifest.json").read_text(encoding="utf-8"))
     receipt = json.loads((args.bots / "receipt.json").read_text(encoding="utf-8"))
 
+    if manifest["version"] != product.VERSION or receipt["source_sha256"] != tree_sha256(RUST_TREE):
+        raise ValueError("kit version or Unix bot sources differ from this release")
     entries: dict[str, bytes] = {}
     pins: dict[str, list[str]] = {bot: [] for bot in BOTS}
     for folder in TARGETS:

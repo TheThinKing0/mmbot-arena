@@ -1,0 +1,210 @@
+--- a/megamek/src/megamek/common/rules/RulesArmor.java
++++ b/megamek/src/megamek/common/rules/RulesArmor.java
+@@ -137,6 +137,13 @@
+      * @return true if TAC is blocked
+      */
+     public abstract boolean blockTAC(int armorType);
++
++    /**
++     * @return whether critical hits from destroying a location stop there even if no slot remains (Core pp.91, 95)
++     */
++    public boolean stopsCritsAtLocationLoss() {
++        return false;
++    }
+ 
+     /** Modifier from hardened armor for this critical check. */
+     public abstract int hardenedLocationCriticalModifier(HitData hit);
+@@ -233,6 +240,19 @@
+     /** Whether ablation armor on the struck facing negates a taser effect at impact. */
+     public abstract boolean blocksAblationTaserEffect();
+ 
++    /**
++     * Does a through-armor critical on an already destroyed side torso travel inward with the damage? If false, the
++     * critical is lost. Core p.91 (errata)
++     */
++    public boolean transfersThroughArmorCrit() {
++        return false;
++    }
++
++    /** Whether a critical hit leaves a location in which only reactive armor could take it. */
++    public boolean transfersReactiveArmorCrit(Entity entity) {
++        return false;
++    }
++
+     /** Whether an armored hip or shoulder can prevent a Limb Blown Off result (Core p.207). */
+     public boolean canJointSaveLimb(Entity entity, CriticalSlot joint) {
+         return joint.isArmored();
+--- a/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesArmor.java
+@@ -160,6 +160,12 @@
+     @Override
+     public boolean blockTAC(int armorType) {
+         return (armorType == ArmorType.T_ARMOR_ANTI_PENETRATIVE_ABLATION);
++    }
++
++    /** {@inheritDoc} Core pp.91, 95 */
++    @Override
++    public boolean stopsCritsAtLocationLoss() {
++        return true;
+     }
+ 
+     @Override
+@@ -271,6 +277,18 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.91 (errata) */
++    @Override
++    public boolean transfersThroughArmorCrit() {
++        return true;
++    }
++
++    /** {@inheritDoc} Core p.202 */
++    @Override
++    public boolean transfersReactiveArmorCrit(Entity entity) {
++        return entity instanceof Mek;
++    }
++
+     /**
+      * {@inheritDoc}
+      * A damaged shoulder or hip cannot save the limb a second time (Core p.207).
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -63,6 +63,7 @@
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesArmor;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.units.*;
+ import megamek.common.weapons.DamageType;
+@@ -808,6 +809,11 @@
+         // Allocate the damage
+         while (damage > 0) {
+             boolean destroyedBeforeThisDamage = mek.getInternal(hit) <= 0;
++            // Core p.91 (errata): the critical travels inward with the damage
++            boolean carryTac = destroyedBeforeThisDamage && hit.isThroughArmorCritical()
++                  && !ammoExplosion && !damageIS && !hit.getSpecCrit()
++                  && ((hit.getLocation() == Mek.LOC_LEFT_TORSO) || (hit.getLocation() == Mek.LOC_RIGHT_TORSO))
++                  && Game.rulesManager.getRulesArmor().transfersThroughArmorCrit();
+ 
+             // damage some cargo if we're taking damage
+             // maybe move past "exterior passenger" check
+@@ -871,7 +877,7 @@
+             }
+ 
+             // was the section destroyed earlier this phase?
+-            if (mek.getInternal(hit) == IArmorState.ARMOR_DOOMED) {
++            if ((mek.getInternal(hit) == IArmorState.ARMOR_DOOMED) && !carryTac) {
+                 // cannot transfer a through armor crit if so
+                 mods.clearCriticalChecks();
+             }
+@@ -1268,7 +1274,9 @@
+             reportVec.addAll(manager.breachCheck(mek, hit.getLocation(), null, underWater));
+ 
+             // Deal special effect damage and crits
+-            dealSpecialCritEffects(mek, reportVec, hit, mods, damageType);
++            if (!carryTac) {
++                dealSpecialCritEffects(mek, reportVec, hit, mods, damageType);
++            }
+ 
+             if (mods.isHeadHit) {
+                 if (mek.hasAbility(OptionsConstants.MD_DERMAL_ARMOR)
+@@ -1340,6 +1348,23 @@
+             if (damage > 0) {
+                 hit = nextHit;
+                 updateArmorTypeMap(mods, mek, hit);
++                if (carryTac && (mods.locationCrits > 0)) {
++                    // the critical meets the armor of the location it is carried to
++                    mods.locationCritModifier = 0;
++                    RulesArmor armor = Game.rulesManager.getRulesArmor();
++                    if ((mek.getArmor(hit) > 0) && armor.criticalProtectionsApplyAgainst(hit.getGeneralDamageType())) {
++                        if (armor.blockTAC(mek.getArmorType(hit.getLocation()))) {
++                            mods.crits -= mods.locationCrits;
++                            mods.locationCrits = 0;
++                            Report blocked = new Report(6266);
++                            blocked.subject = entityId;
++                            blocked.indent(2);
++                            reportVec.addElement(blocked);
++                        } else if (mods.hardenedArmor) {
++                            mods.locationCritModifier = armor.hardenedLocationCriticalModifier(hit);
++                        }
++                    }
++                }
+             }
+             if (damageIS) {
+                 mods.wasDamageIS = true;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23874,7 +23874,9 @@
+         possibleReactiveCrit &= locContainsReactiveArmor;
+ 
+         // transfer criticalSlots, if needed
+-        while ((en.canTransferCriticalSlots(loc) && !possibleReactiveCrit) &&
++        boolean destroyedHere = (en instanceof Mek) && (en.getInternal(loc) <= 0)
++              && Game.rulesManager.getRulesArmor().stopsCritsAtLocationLoss();
++        while ((en.canTransferCriticalSlots(loc) && !possibleReactiveCrit && !destroyedHere) &&
+               (en.getTransferLocation(loc) != Entity.LOC_DESTROYED) &&
+               (en.getTransferLocation(loc) != Entity.LOC_NONE)) {
+             loc = en.getTransferLocation(loc);
+@@ -23993,6 +23995,10 @@
+                             }
+                             if (allHittableCritsReactive) {
+                                 hits--;
++                                if (!destroyedHere
++                                      && Game.rulesManager.getRulesArmor().transfersReactiveArmorCrit(en)) {
++                                    vDesc.addAll(transferCriticalHit(en, loc, isRear, isCapital, damage, damageType));
++                                }
+                             }
+                             continue;
+                         }
+@@ -24009,6 +24015,23 @@
+             pending.markRemainingSlotsHit();
+         }
+ 
++        return vDesc;
++    }
++
++    /** Applies one critical hit to the next location inward. */
++    private Vector<Report> transferCriticalHit(Entity en, int loc, boolean isRear, boolean isCapital, int damage,
++          DamageType damageType) {
++        Vector<Report> vDesc = new Vector<>();
++        int inward = en.getTransferLocation(loc);
++        if ((inward == Entity.LOC_DESTROYED) || (inward == Entity.LOC_NONE)) {
++            return vDesc;
++        }
++        Report r = new Report(6335);
++        r.subject = en.getId();
++        r.indent(3);
++        r.add(en.getLocationAbbr(inward));
++        vDesc.addElement(r);
++        vDesc.addAll(criticalEntity(en, inward, isRear, 0, false, isCapital, damage, damageType));
+         return vDesc;
+     }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
+@@ -1399,4 +1399,23 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void criticalInDestroyedTorsoDoesNotTransfer() throws EntityLoadingException {
++        RulesManager saved = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = loadMek("Atlas AS7-D.mtf");
++            int torso = Mek.LOC_LEFT_TORSO;
++            mek.setInternal(0, torso);
++            for (int i = 0; i < mek.getNumberOfCriticalSlots(torso); i++) {
++                mek.setCritical(torso, i, null);
++            }
++            Vector<Report> reports = gameMan.oneCriticalEntity(mek, torso, false, 1);
++            assertFalse(reports.stream().anyMatch(report -> report.messageId == 6335));
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }

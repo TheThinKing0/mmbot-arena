@@ -16,6 +16,24 @@ fn dice(rolls: &[u8]) -> Rng {
 }
 
 #[test]
+fn missed_dfa_from_water_lands_on_ice() {
+    crate::game_rules::set_all_off(false);
+    for depth in [0, 1, 2] {
+        let mut b = Board::new_flat(12, 12);
+        let mut ms = [unit(0, 8), unit(1, 7)];
+        let th = ms[1].pos;
+        b.get_mut(ms[0].pos).water = depth;
+        b.get_mut(th).ice = Some(1);
+        let miss = CdDisplacement::DfaMiss { a: 0, t: 1, dir: 0, th, stand: crate::bld6::GROUND };
+        displace_cd(&mut b, &mut ms, miss, &mut Rng::new(1));
+        assert_eq!(ms[0].pos, th);
+        assert!(ms[0].alive && ms[0].prone);
+        assert_eq!(crate::bldsight6::water(&b, &ms[0]), 0);
+        assert_eq!(b.get(th).ice, Some(1));
+    }
+}
+
+#[test]
 fn successful_dfa_gravity_roll_is_separate_and_takes_plus_two() {
     crate::game_rules::set_all_off(false);
     let mut b = Board::new_flat(12, 12);
@@ -57,6 +75,44 @@ fn floating_tac_rerolls_location_once_and_skips_partial_cover() {
     assert_eq!(roll_on_with_cover(&b, &victim, Arc::Rear, true, &mut rolls), (LOC_HD, true, true));
     assert_eq!(roll_on_with_cover(&b, &victim, Arc::Front, true, &mut dice(&[5, 12])), (LOC_RL, false, false),
         "an ordinary shot can still strike cover");
+}
+
+#[test]
+fn floating_critical_follows_excess_damage_after_the_arm_loss_check() {
+    let mut b = Board::new_flat(12, 12);
+    b.floating_crits = true;
+    for explosive in [false, true] {
+        let mut m = unit(1, 7);
+        m.armor[LOC_LA] = 0;
+        m.internal[LOC_LA] = 1;
+        if explosive { m.add_ammo(WeaponType::SRM6, LOC_LA, 1); }
+        m.push_crit(LOC_LT, CritSlot::HeatSink);
+        let mut rng = if explosive { dice(&[2, 10, 7, 8]) } else { dice(&[2, 10, 8]) };
+        let (loc, rear, tac) = roll_on(&b, &m, Arc::Front, &mut rng);
+        assert_eq!(loc, LOC_LA);
+        apply_damage(&b, &mut m, loc, rear, 2, tac, false, false, &mut rng);
+        assert_eq!(m.armor[LOC_LT], 19);
+        assert!(m.crit_hit[LOC_LT][0]);
+    }
+    let mut m = unit(1, 7);
+    m.x6_mut().entity_kind = crate::big_meks::TRIPOD;
+    m.x6_mut().center_leg[1] = 1;
+    m.push_crit(LOC_CT, CritSlot::HeatSink);
+    apply_damage(&b, &mut m, crate::big_meks::CL, false, 2, true, false, false, &mut dice(&[8, 7]));
+    assert!(m.crit_hit[LOC_CT][0]);
+}
+
+#[test]
+fn inferno_iv_explosion_at_ten_heat_adds_two_per_missile() {
+    let b = Board::new_flat(12, 12);
+    let mut ms = [unit(1, 7)];
+    ms[0].add_ammo(WeaponType::ArrowIV, LOC_LA, 1);
+    ms[0].ammo[0].munition = crate::mech::Munition::InfernoIv;
+    ms[0].ammo[0].shots = 1;
+    ms[0].heat = 10;
+    crate::munition6::inferno_rolls(&mut crate::terrain6::Land::shown(&b), &mut ms, 0, 0, false, &mut dice(&[2]));
+    assert!(ms[0].ammo[0].destroyed);
+    assert_eq!(ms[0].heat, 12);
 }
 
 #[test]

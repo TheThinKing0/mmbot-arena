@@ -23,7 +23,7 @@ final class M1Actions {
         // The server takes a limb first.
         if (h.terrainLevel(Terrains.ARMS) > 0 || h.terrainLevel(Terrains.LEGS) > 0) return "LIMB";
         var rules = Game.rulesManager.getRulesPhysical();
-        if (rules.isGirderClubFoundInRubbleWithoutRoll()
+        if (rules.usesCoreClubSearch()
               && h.terrainLevel(Terrains.RUBBLE) >= rules.getClubFindInRubble()) return "GIRDER";
         check(h.terrainLevel(Terrains.WOODS) > 0 || h.terrainLevel(Terrains.JUNGLE) > 0, "no tree");
         return "TREE";

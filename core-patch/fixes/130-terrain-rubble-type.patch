@@ -1,0 +1,73 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9609,7 +9609,8 @@
+             isOnGroundOf(curHex, step.getElevation()) &&
+             canFall()) {
+             adjustDifficultTerrainPSRModifier(roll);
+-            if (curHex.terrainLevel(Terrains.RUBBLE) > 5) {
++            if ((curHex.terrainLevel(Terrains.RUBBLE) > 5)
++                  && !Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
+                 // Ultra-rubble (destroyed Castle Brian / fortress) is exceptionally hard to navigate (TacOps:AR p.37).
+                 roll.addModifier(1, "ultra-rubble");
+             }
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -358,7 +358,7 @@
+                     break;
+                 }
+             case RUBBLE:
+-                if (level == 6) {
++                if ((level == 6) && !Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
+                     if (enteringRubble) {
+                         roll.addModifier(1, "entering Ultra Rubble");
+                     } else {
+@@ -366,7 +366,7 @@
+ 
+                     }
+                 }
+-                if (level < 6) {
++                if ((level < 6) || Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
+                     if (enteringRubble) {
+                         roll.addModifier(0, "entering Rubble");
+                     } else {
+@@ -419,7 +419,7 @@
+                 boolean allowRubbleHoverTracked = ((moveMode == EntityMovementMode.HOVER) || (moveMode
+                       == EntityMovementMode.TRACKED)) && (level == 6);
+ 
+-                if (level == 6) {
++                if ((level == 6) && !Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
+                     mp = 2;
+                 } else {
+                     mp = 1;
+--- a/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
+@@ -26,7 +26,9 @@
+ import megamek.common.game.Game;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.rules.core.CoreRulesTerrain;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.common.rules.totalwarfare.TWRulesTerrain;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
+ import megamek.common.units.TripodMek;
+@@ -80,4 +82,19 @@
+         assertEquals(3, totalWarfare.getMaxElevationChangeAllowed(roadA, roadB, 3),
+                 "Total Warfare keeps the normal elevation cap even on roads.");
+     }
++
++    @Test
++    void ultraRubbleCostsOneExtraPointOnlyUnderCoreRules() {
++        BipedMek mek = new BipedMek();
++        Terrain rubble = new Terrain(Terrains.RUBBLE, 6);
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            assertEquals(1, rubble.movementCost(mek));
++            Game.rulesManager = new TWRulesManager();
++            assertEquals(2, rubble.movementCost(mek));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

@@ -1,0 +1,121 @@
+--- a/megamek/src/megamek/common/actions/FindClubAction.java
++++ b/megamek/src/megamek/common/actions/FindClubAction.java
+@@ -91,8 +91,9 @@
+ 
+         final Hex hex = game.getHex(entity.getBoardLocation());
+         // The hex must contain woods or rubble from a medium, heavy, or hardened building, or a blown off limb
+-        if ((hex.terrainLevel(Terrains.WOODS) < 1)
+-              && (hex.terrainLevel(Terrains.JUNGLE) < 1)
++        boolean hasTrees = hex.hasVegetation() && ((hex.terrainLevel(Terrains.FOLIAGE_ELEV) != 1)
++              || !Game.rulesManager.getRulesPhysical().usesCoreClubSearch());
++        if (!hasTrees
+               && (hex.terrainLevel(Terrains.RUBBLE) < Game.rulesManager.getRulesPhysical().getClubFindInRubble())
+               && (hex.terrainLevel(Terrains.ARMS) < 1)
+               && (hex.terrainLevel(Terrains.LEGS) < 1)) {
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3584,6 +3584,14 @@
+                 (moveMode != EntityMovementMode.QUAD_SWIM) &&
+                 getClearance() == 0) {
+                 mp += destHex.movementCost(getEntity());
++            } else if ((elevation < 0) && getEntity().isOnGroundOf(destHex, elevation)) {
++                // Only terrain on the bottom adds to the cost of wading (Core pp.47–48).
++                for (int terrain : new int[] { Terrains.SWAMP, Terrains.ROUGH, Terrains.RUBBLE,
++                                               Terrains.WOODS, Terrains.JUNGLE }) {
++                    if (destHex.containsTerrain(terrain)) {
++                        mp += destHex.getTerrain(terrain).movementCost(getEntity());
++                    }
++                }
+             }
+ 
+             // if this is an amphibious unit crossing water, increment movement cost by 1
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -482,6 +482,13 @@
+     }
+ 
+     /**
++     * @return whether club searches require full trees and always find a girder in rubble
++     */
++    public boolean usesCoreClubSearch() {
++        return false;
++    }
++
++    /**
+      * Do shields and spikes work in a breached location, and do mines ignore shields? Core pp.195-196
+      */
+     public boolean isShieldAndSpikesUnaffectedByBreach() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -597,6 +597,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.79, 122 */
++    @Override
++    public boolean usesCoreClubSearch() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.195-196 */
+     @Override
+     public boolean isShieldAndSpikesUnaffectedByBreach() {
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -403,6 +403,7 @@
+      * @return The additional movement cost for this terrain
+      */
+     public int movementCost(Entity e) {
++        boolean coreTerrain = Game.rulesManager.getRulesTerrain().usesCoreTerrainTable();
+         EntityMovementMode moveMode = e.getMovementMode();
+         int mp;
+         boolean isCrossCountry = e.hasAbility(OptionsConstants.PILOT_CROSS_COUNTRY);
+@@ -419,7 +420,7 @@
+                 boolean allowRubbleHoverTracked = ((moveMode == EntityMovementMode.HOVER) || (moveMode
+                       == EntityMovementMode.TRACKED)) && (level == 6);
+ 
+-                if ((level == 6) && !Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
++                if ((level == 6) && !coreTerrain) {
+                     mp = 2;
+                 } else {
+                     mp = 1;
+@@ -475,6 +476,9 @@
+                 return Math.max(0, mp);
+             case JUNGLE:
+                 mp = level + 1;
++                if ((level < 3) && isWalkingMek(e, moveMode) && coreTerrain) {
++                    mp = level;
++                }
+                 if (isCrossCountry && e.isGround() && e.isCombatVehicle()) {
+                     mp *= 2;
+                 }
+@@ -616,6 +620,10 @@
+         };
+     }
+ 
++    private static boolean isWalkingMek(@Nullable Entity entity, EntityMovementMode mode) {
++        return (entity instanceof Mek) && (mode.isBiped() || mode.isTripod() || mode.isQuad());
++    }
++
+     public int getBogDownModifier(EntityMovementMode moveMode, boolean largeVee) {
+         // hovercraft and WiGE don't bog down. Naval units never touch the floor and thus don't bog down.
+         if (moveMode.isHoverOrWiGE() || moveMode.isNaval()) {
+--- a/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
+@@ -97,4 +97,16 @@
+             Game.rulesManager = previous;
+         }
+     }
++
++    @Test
++    void heavyJungleMovementCostForABipedMek() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            Terrain terrain = new Terrain(Terrains.JUNGLE, 2);
++            assertEquals(2, terrain.movementCost(new BipedMek()));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

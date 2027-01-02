@@ -339,9 +339,13 @@ public class LosEffects {
     }
 
     public int getInterveningSmokeWithin(Coords position, int range) {
-        return interveningSmoke.entrySet().stream()
-              .filter(smoke -> position.distance(smoke.getKey()) <= range)
-              .mapToInt(Map.Entry::getValue).sum();
+        int modifier = 0;
+        for (Map.Entry<Coords, Integer> smoke : interveningSmoke.entrySet()) {
+            if (position.distance(smoke.getKey()) <= range) {
+                modifier += smoke.getValue();
+            }
+        }
+        return modifier;
     }
 
     public int getScreen() {
@@ -758,10 +762,10 @@ public class LosEffects {
         ai.targetIsMek = target instanceof Mek;
         ai.anonymousHex = target.getTargetType() == Targetable.TYPE_HEX_CLEAR
               || target.getTargetType() == Targetable.TYPE_HEX_IGNITE;
-        ai.noAttackerCover = attacker instanceof Mek a && a.isProne()
-              && Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0;
-        ai.noTargetCover = target instanceof Mek t && t.isProne()
-              && Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0;
+        ai.noAttackerCover = (attacker instanceof Mek a) && a.isProne()
+              && (Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0);
+        ai.noTargetCover = (target instanceof Mek t) && t.isProne()
+              && (Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0);
         ai.targetIsCoreStructure = ai.attackerIsMek && CoreBuildingAttacks.isStructureTarget(game, target);
         if (ai.targetEntity) {
             ai.targetId = target.getId();
@@ -929,10 +933,10 @@ public class LosEffects {
         ai.targetIsMek = target instanceof Mek;
         ai.anonymousHex = target.getTargetType() == Targetable.TYPE_HEX_CLEAR
               || target.getTargetType() == Targetable.TYPE_HEX_IGNITE;
-        ai.noAttackerCover = attacker instanceof Mek a && a.isProne()
-              && Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0;
-        ai.noTargetCover = target instanceof Mek t && t.isProne()
-              && Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0;
+        ai.noAttackerCover = (attacker instanceof Mek a) && a.isProne()
+              && (Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0);
+        ai.noTargetCover = (target instanceof Mek t) && t.isProne()
+              && (Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0);
         ai.targetIsCoreStructure = ai.attackerIsMek && CoreBuildingAttacks.isStructureTarget(game, target);
         if (ai.targetEntity) {
             ai.targetId = target.getId();
@@ -1470,7 +1474,7 @@ public class LosEffects {
         if (from.equals(at) || (from.degree(at) % 60 != 30)) {
             return 0;
         }
-        var path = Coords.intervening(from, at, true);
+        List<Coords> path = Coords.intervening(from, at, true);
         for (int i = 1; i < path.size() - 2; i += 3) {
             if (!game.hasBoardLocation(path.get(i), board) || !game.hasBoardLocation(path.get(i + 1), board)) {
                 return 0;
@@ -1705,7 +1709,7 @@ public class LosEffects {
                     los.selectedSplitHexes = chosen;
                     return los;
                 }
-                // left and right swap when the direction of fire reverses
+                // The lower ID breaks a tie in opposite directions on return fire, keeping the same hexes.
                 long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
                 long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
                 useLeftPath = (left > right) || ((left == right) && (ai.attackerId < ai.targetId));
@@ -1990,7 +1994,7 @@ public class LosEffects {
                   ? Terrain.LEVEL_NONE : Compute.smokeLevelForSight(hex);
             int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, coords, ai.boardId);
             if (fireSmokeLevels > 0) {
-                smokeLevel = CoreBuildingAttacks.addLightSmoke(smokeLevel);
+                smokeLevel = CoreBuildingAttacks.addLightSmoke(hex.terrainLevel(Terrains.SMOKE));
             }
             boolean hasFoliage = (woodsLevel != Terrain.LEVEL_NONE) || (jungleLevel != Terrain.LEVEL_NONE);
 
@@ -2048,16 +2052,14 @@ public class LosEffects {
                 int smokeModifier = 0;
                 if (affectsLos) {
                     // Core p.124
-                    boolean smokeCap = Game.rulesManager.getRulesTarget().isSmokeCappedWithWoods();
+                    boolean smokeCap = Game.rulesManager.getRulesTarget().usesCoreSmoke();
                     if (smokeCap && (foliageElev > 1)) {
                         woodsPointsHere = ((woodsLevel == 1) || (jungleLevel == 1)) ? 1
                               : (((woodsLevel == 2) || (jungleLevel == 2)) ? 2 : woodsPointsHere);
                     }
                     int smokeRoom = smokeCap ? Math.max(0, 2 - woodsPointsHere) : 2;
                     // smoke and woods stack for LOS so check them both
-                    switch (smokeRoom == 0 ? Terrain.LEVEL_NONE
-                          : ((smokeRoom == 1) && (smokeLevel == SmokeCloud.SMOKE_HEAVY))
-                          ? SmokeCloud.SMOKE_LIGHT : smokeLevel) {
+                    switch (Compute.getSmokeLevelForCover(smokeLevel, smokeRoom)) {
                         case SmokeCloud.SMOKE_LIGHT:
                         case SmokeCloud.SMOKE_LI_LIGHT:
                         case SmokeCloud.SMOKE_LI_HEAVY:
@@ -2143,7 +2145,8 @@ public class LosEffects {
         boolean coreCivilianOnly = (bldg != null) && (bldgEl > 0) && CoreBipedBuildings.active(game)
               && (CoreBipedBuildings.kind(game, coords, ai.boardId) == CoreBuildings.CIVILIAN);
         // check for target partial cover
-        if (targetAdjacent && ai.targetIsMek && !ai.noTargetCover && !(coreCivilianOnly && (hexEl < ai.targetAbsHeight))) {
+        if (targetAdjacent && ai.targetIsMek && !ai.noTargetCover
+              && !(coreCivilianOnly && (hexEl < ai.targetAbsHeight))) {
             if (los.blocked && partialCover) {
                 los.targetCover = COVER_FULL;
                 potentialCover = true;
@@ -2155,7 +2158,8 @@ public class LosEffects {
             }
         }
         // check for attacker partial (horizontal) cover
-        if (attackerAdjacent && ai.attackerIsMek && !ai.noAttackerCover && !(coreCivilianOnly && (hexEl < ai.attackAbsHeight))) {
+        if (attackerAdjacent && ai.attackerIsMek && !ai.noAttackerCover
+              && !(coreCivilianOnly && (hexEl < ai.attackAbsHeight))) {
             if (los.blocked && partialCover) {
                 los.attackerCover = COVER_FULL;
                 potentialCover = true;
@@ -2186,7 +2190,14 @@ public class LosEffects {
         return los;
     }
 
-    /** @return the part of the smoke modifier of this hex that the attacker's active probe ignores */
+    /**
+     * @param game          current game
+     * @param ai            attack being checked
+     * @param coords        smoke hex
+     * @param smokeModifier smoke penalty in this hex
+     *
+     * @return the part of the smoke penalty ignored by the active probe
+     */
     private static int probeSmokeReduction(Game game, AttackInfo ai, Coords coords, int smokeModifier) {
         Entity attacker = game.getEntity(ai.attackerId);
         return (attacker != null) && attacker.hasBAP(true)

@@ -126,8 +126,9 @@ fn stock_designs_include_equipment() {
         assert!(seen.insert(row[0]), "{line}");
         if row[1] == "-" && row[2] == "-" { accepted.insert(row[0].to_owned()); }
     }
-    assert_eq!(seen.len(), 4305);
-    assert_eq!(accepted.len(), 4258);
+    let extra = usize::from(seen.contains("unofficial/Black Hawk (Nova) Phelan.mtf"));
+    assert_eq!(seen.len(), 4305 + extra);
+    assert_eq!(accepted.len(), 4258 + extra);
     assert!(accepted.contains("3085u/Phoenix/Goliath GOL-6M.mtf"));
 }
 

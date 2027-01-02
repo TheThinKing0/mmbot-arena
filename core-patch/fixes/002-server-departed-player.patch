@@ -1,0 +1,82 @@
+--- a/megamek/src/megamek/server/AbstractGameManager.java
++++ b/megamek/src/megamek/server/AbstractGameManager.java
+@@ -177,7 +177,12 @@
+      * Sends out the player ready stats for all players to all connections
+      */
+     protected void transmitAllPlayerDones() {
+-        getGame().getPlayersList().forEach(player -> send(packetHelper.createPlayerDonePacket(player.getId())));
++        for (Player player : getGame().getPlayersList()) {
++            // Sending the previous packet may have disconnected this player.
++            if (getGame().getPlayer(player.getId()) != null) {
++                send(packetHelper.createPlayerDonePacket(player.getId()));
++            }
++        }
+     }
+ 
+     /**
+--- /dev/null
++++ b/megamek/unittests/megamek/server/ReadyBroadcastTest.java
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import megamek.common.Player;
++import megamek.common.net.packets.Packet;
++import megamek.server.totalWarfare.TWGameManager;
++import org.junit.jupiter.api.Test;
++
++class ReadyBroadcastTest {
++
++    @Test
++    void skipDisconnectedPlayer() {
++        class Host extends TWGameManager {
++            int sent;
++
++            @Override
++            public void send(Packet packet) {
++                sent++;
++                if (sent == 1) {
++                    getGame().removePlayer(getGame().getPlayersList().getLast().getId());
++                }
++            }
++        }
++        Host host = new Host();
++        host.getGame().addPlayer(1, new Player(1, "One"));
++        host.getGame().addPlayer(2, new Player(2, "Two"));
++        host.transmitAllPlayerDones();
++        assertEquals(1, host.sent);
++    }
++}

@@ -1,0 +1,29 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -3793,7 +3793,8 @@
+ 
+             if ((moveMode != EntityMovementMode.BIPED_SWIM) &&
+                 (moveMode != EntityMovementMode.QUAD_SWIM) &&
+-                getClearance() == 0) {
++                (getClearance() == 0 || (elevation == 0 && EntryRules.type(game, en, getPosition()) > 0))) {
++                // Core pp.47, 132. Inside, clearance is negative relative to the roof.
+                 mp += destHex.movementCost(getEntity());
+             } else if ((elevation < 0) && getEntity().isOnGroundOf(destHex, elevation)) {
+                 // Only terrain on the bottom adds to the cost of wading (Core pp.47–48).
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -314,4 +314,14 @@
+         unit.setElevation(2);
+         assertEquals(2, unit.getHeatCapacityWithWater() - unit.getHeatCapacity());
+     }
++
++    @Test
++    void enteringABuildingAlsoCostsTheRoughGround() {
++        board("", "rough:1;building:1:0;bldg_cf:15;bldg_elev:2", "");
++        Entity unit = mek("Wolverine WVR-6R", 0, SOUTH);
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, unit);
++        path.addStep(MoveStepType.FORWARDS);
++        assertEquals(3, path.getMpUsed());
++    }
+ }

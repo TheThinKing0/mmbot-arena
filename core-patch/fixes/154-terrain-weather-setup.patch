@@ -1,0 +1,465 @@
+--- /dev/null
++++ b/megamek/src/megamek/common/rules/core/CoreWeather.java
+@@ -0,0 +1,161 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import megamek.common.Hex;
++import megamek.common.board.Board;
++import megamek.common.game.Game;
++import megamek.common.planetaryConditions.Fog;
++import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.planetaryConditions.Weather;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++
++/**
++ * Weather conditions used by the Core rules (pp.120–125).
++ * Other presets retain their normal effects.
++ */
++public final class CoreWeather {
++    private CoreWeather() {
++    }
++
++    public static boolean enabled() {
++        return Game.rulesManager.getRulesEnvironment().usesCoreWeather();
++    }
++
++    public static boolean rain(Weather weather) {
++        return enabled() && (weather.isLightRain() || weather.isModerateRain()
++              || weather.isHeavyRainOrGustingRainOrDownpour());
++    }
++
++    public static boolean snow(Weather weather) {
++        return enabled() && (weather.isLightSnow() || weather.isModerateSnowOrHeavySnowOrSnowFlurries());
++    }
++
++    public static boolean precipitation(Weather weather) {
++        return rain(weather) || snow(weather);
++    }
++
++    public static boolean windy(PlanetaryConditions sky) {
++        return enabled() && (sky != null)
++              && (sky.getWind().isLightGaleOrModerateGale() || sky.getWind().isStrongGaleOrStorm());
++    }
++
++    /** First ten degrees, or fraction, beyond the existing normal band is level one. */
++    public static int level(PlanetaryConditions sky) {
++        return level(sky.getWeather(), sky.getTemperature());
++    }
++
++    /**
++     * @param weather the selected precipitation
++     * @param degrees temperature in degrees Celsius
++     * @return the extreme temperature level, negative for cold and positive for heat
++     */
++    public static int level(Weather weather, int degrees) {
++        if (!enabled() || rain(weather)) {
++            return 0;
++        }
++        if (degrees < -30) {
++            return -Math.min(3, (-30 - degrees + 9) / 10);
++        }
++        if ((degrees > 50) && !snow(weather)) {
++            return Math.min(3, (degrees - 50 + 9) / 10);
++        }
++        return 0;
++    }
++
++    /** Core level, Wind, precipitation. The board already carries mud, snow and ice. */
++    public static int[] effects(PlanetaryConditions sky) {
++        if (!enabled()) {
++            return new int[0];
++        }
++        return new int[] { level(sky), windy(sky) ? 1 : 0, precipitation(sky.getWeather()) ? 1 : 0 };
++    }
++
++    /**
++     * Applies the starting conditions to a new ground board.
++     *
++     * @param sky   the scenario or map settings
++     * @param board the board being prepared for deployment
++     * @return true if Core weather replaces the normal terrain conversion
++     */
++    public static boolean setup(PlanetaryConditions sky, Board board) {
++        if (!enabled() || !board.isGround()) {
++            return false;
++        }
++        boolean rain = rain(sky.getWeather());
++        boolean snow = snow(sky.getWeather());
++        boolean wind = windy(sky);
++        int level = level(sky);
++        if (!rain && !snow && !wind && (level == 0)) {
++            return false;
++        }
++        if (wind) {
++            sky.setFog(Fog.FOG_NONE);
++        }
++        for (int y = 0; y < board.getHeight(); y++) {
++            for (int x = 0; x < board.getWidth(); x++) {
++                Hex hex = board.getHex(x, y);
++                if (hex == null) {
++                    continue;
++                }
++                int depth = Math.max(0, hex.terrainLevel(Terrains.WATER));
++                if (wind) {
++                    hex.removeTerrain(Terrains.SMOKE);
++                }
++                if (rain || snow) {
++                    hex.removeTerrain(Terrains.FIRE);
++                }
++                if (rain && (depth == 0) && !hex.containsTerrain(Terrains.ROAD)
++                      && !hex.containsTerrain(Terrains.PAVEMENT) && !hex.containsTerrain(Terrains.BUILDING)) {
++                    hex.addTerrain(new Terrain(Terrains.MUD, 1));
++                }
++                if (snow && (depth == 0) && !hex.containsTerrain(Terrains.SNOW)) {
++                    hex.addTerrain(new Terrain(Terrains.SNOW, 1));
++                }
++                if ((level < 0) && hex.containsTerrain(Terrains.WATER)) {
++                    hex.addTerrain(new Terrain(Terrains.ICE, 1));
++                } else if (level > 0) {
++                    hex.setLevel(hex.getLevel() - depth);
++                    hex.removeTerrain(Terrains.WATER);
++                    hex.removeTerrain(Terrains.SWAMP);
++                    hex.removeTerrain(Terrains.RAPIDS);
++                    hex.removeTerrain(Terrains.ICE);
++                    hex.removeTerrain(Terrains.BLACK_ICE);
++                    hex.removeTerrain(Terrains.SNOW);
++                }
++            }
++        }
++        return true;
++    }
++}
+--- a/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
++++ b/megamek/src/megamek/common/planetaryConditions/PlanetaryConditions.java
+@@ -43,6 +43,7 @@
+ 
+ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+ import jakarta.annotation.Nullable;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.Messages;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Board;
+@@ -1048,6 +1049,9 @@
+     }
+ 
+     public static int setTempFromWeather(Weather weather, int temperature) {
++        if (CoreWeather.snow(weather)) {
++            return temperature;
++        }
+         return switch (weather) {
+             case SLEET, LIGHT_SNOW, LIGHT_HAIL, HEAVY_HAIL -> -40;
+             case MOD_SNOW, SNOW_FLURRIES, HEAVY_SNOW -> -50;
+@@ -1061,6 +1065,9 @@
+     }
+ 
+     public static Wind setWindFromWeather(Weather weather, Wind wind) {
++        if (CoreWeather.precipitation(weather)) {
++            return wind;
++        }
+         return switch (weather) {
+             case ICE_STORM, SNOW_FLURRIES, LIGHTNING_STORM -> Wind.MOD_GALE;
+             case GUSTING_RAIN -> Wind.STRONG_GALE;
+--- a/megamek/unittests/megamek/common/PlanetaryConditionsTest.java
++++ b/megamek/unittests/megamek/common/PlanetaryConditionsTest.java
+@@ -55,8 +55,12 @@
+ import megamek.common.game.Game;
+ import megamek.common.planetaryConditions.Atmosphere;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.planetaryConditions.Weather;
+ import megamek.common.planetaryConditions.Wind;
+ import megamek.common.planetaryConditions.WindDirection;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementMode;
+ import megamek.common.units.Infantry;
+@@ -230,6 +234,22 @@
+     }
+ 
+     @Test
++    void snowFlurriesKeepTheSelectedTemperatureAndWindUnderCoreRules() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            assertEquals(5, PlanetaryConditions.setTempFromWeather(Weather.SNOW_FLURRIES, 5));
++            assertEquals(Wind.CALM, PlanetaryConditions.setWindFromWeather(Weather.SNOW_FLURRIES, Wind.CALM));
++
++            Game.rulesManager = new TWRulesManager();
++            assertEquals(-50, PlanetaryConditions.setTempFromWeather(Weather.SNOW_FLURRIES, 5));
++            assertEquals(Wind.MOD_GALE, PlanetaryConditions.setWindFromWeather(Weather.SNOW_FLURRIES, Wind.CALM));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
++
++    @Test
+     void testIsExtremeTemperature() {
+         // Extreme temperature - Heat
+         PlanetaryConditions planetaryConditions = new PlanetaryConditions();
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -4570,6 +4570,9 @@
+ PlanetaryConditionsDialog.labGrav=Gravity (g)
+ PlanetaryConditionsDialog.labLight=Light
+ PlanetaryConditionsDialog.labTemp=Temperature (deg C)
++PlanetaryConditionsDialog.temperatureNormal=Normal
++PlanetaryConditionsDialog.temperatureCold=Cold {0}
++PlanetaryConditionsDialog.temperatureHeat=Heat {0}
+ PlanetaryConditionsDialog.labWeather=Weather
+ PlanetaryConditionsDialog.labWind=Wind
+ PlanetaryConditionsDialog.labMinWind=between
+--- a/megamek/src/megamek/client/ui/dialogs/clientDialogs/PlanetaryConditionsDialog.java
++++ b/megamek/src/megamek/client/ui/dialogs/clientDialogs/PlanetaryConditionsDialog.java
+@@ -50,7 +50,10 @@
+ import java.io.File;
+ import javax.swing.*;
+ import javax.swing.border.EmptyBorder;
+-
++import javax.swing.event.DocumentEvent;
++import javax.swing.event.DocumentListener;
++
++import megamek.common.rules.core.CoreWeather;
+ import megamek.client.ui.Messages;
+ import megamek.client.ui.buttons.DialogButton;
+ import megamek.client.ui.clientGUI.CancelAction;
+@@ -152,6 +155,8 @@
+     private final JCheckBox chkShiftWindStr = new JCheckBox();
+     private final JTextField fldTemp = new JTextField(4);
+     private final JLabel labTemp = new TipLabel(Messages.getString(PCD + "labTemp"), SwingConstants.RIGHT);
++    /** Core pp.120-121: the level that the temperature stands for. */
++    private final JLabel labTempLevel = new JLabel();
+     private final JTextField fldGrav = new JTextField(4);
+     private final JLabel labGrav = new TipLabel(Messages.getString(PCD + "labGrav"), SwingConstants.RIGHT);
+     private final JLabel labEMI = new JLabel(Messages.getString(PCD + "EMI"), SwingConstants.RIGHT);
+@@ -207,7 +212,31 @@
+         Content panContent = new Content(new GridLayout(7, 2, 10, 5));
+         result.add(panContent);
+         panContent.add(labTemp);
+-        panContent.add(fldTemp);
++        JPanel temperature = new JPanel(new BorderLayout(8, 0));
++        temperature.setOpaque(false);
++        temperature.add(fldTemp, BorderLayout.CENTER);
++        temperature.add(labTempLevel, BorderLayout.LINE_END);
++        labTempLevel.setText(temperatureLevel(-3)); // room for the longest text
++        labTempLevel.setPreferredSize(labTempLevel.getPreferredSize());
++        labTempLevel.setVisible(CoreWeather.enabled());
++        panContent.add(temperature);
++        fldTemp.getDocument().addDocumentListener(new DocumentListener() {
++            @Override
++            public void insertUpdate(DocumentEvent e) {
++                refreshTemperatureLevel();
++            }
++
++            @Override
++            public void removeUpdate(DocumentEvent e) {
++                refreshTemperatureLevel();
++            }
++
++            @Override
++            public void changedUpdate(DocumentEvent e) {
++                refreshTemperatureLevel();
++            }
++        });
++        comWeather.addActionListener(e -> refreshTemperatureLevel());
+         panContent.add(labGrav);
+         panContent.add(fldGrav);
+         panContent.add(labLight);
+@@ -221,6 +250,20 @@
+         panContent.add(labTerrainAffected);
+         panContent.add(chkTerrainAffected);
+         return result;
++    }
++
++    private void refreshTemperatureLevel() {
++        Weather weather = comWeather.getItemAt(comWeather.getSelectedIndex());
++        // An empty or half-typed field counts as setConditions reads it.
++        labTempLevel.setText(temperatureLevel(CoreWeather.level(weather, StringUtil.toInt(fldTemp.getText(), 25))));
++    }
++
++    /** "Normal", "Cold 1" to "Cold 3" or "Heat 1" to "Heat 3" */
++    static String temperatureLevel(int level) {
++        if (level == 0) {
++            return Messages.getString(PCD + "temperatureNormal");
++        }
++        return Messages.getString(PCD + (level < 0 ? "temperatureCold" : "temperatureHeat"), Math.abs(level));
+     }
+ 
+     private JPanel weatherSection() {
+@@ -385,12 +428,12 @@
+         }
+ 
+         // The following temperature checks are not exactly what the rules demand, but see the comment above.
+-        if (weather.isLightSnowOrSleetOrLightHailOrHeavyHail() && (temp > -40)) {
++        if (!CoreWeather.snow(weather) && weather.isLightSnowOrSleetOrLightHailOrHeavyHail() && (temp > -40)) {
+             tempTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.lightSnowTemp"));
+             weatherTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.lightSnowTemp"));
+         }
+ 
+-        if (weather.isModerateSnowOrHeavySnowOrSnowFlurries() && (temp > -50)) {
++        if (!CoreWeather.snow(weather) && weather.isModerateSnowOrHeavySnowOrSnowFlurries() && (temp > -50)) {
+             tempTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.modSnowTemp"));
+             weatherTip.append(Messages.getString("PlanetaryConditionsDialog.invalid.modSnowTemp"));
+         }
+@@ -462,7 +505,9 @@
+             // There is no air in a vacuum for a taint to be carried in.
+             comAtmosphericTaint.setSelectedItem(AtmosphericTaint.BREATHABLE);
+         }
+-        if (weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm()) {
++        boolean fixedWind = weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm()
++              && !CoreWeather.precipitation(weather);
++        if (fixedWind) {
+             chkShiftWindStr.setSelected(false);
+             switch (weather) {
+                 case LIGHTNING_STORM:
+@@ -482,14 +527,14 @@
+         comFog.setEnabled(isDense);
+         labAtmosphericTaint.setEnabled(!isVacuum);
+         comAtmosphericTaint.setEnabled(!isVacuum);
+-        labWind.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
+-        comWind.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
++        labWind.setEnabled(!isVacuum && !fixedWind);
++        comWind.setEnabled(!isVacuum && !fixedWind);
+         labBlowingSands.setEnabled(!isVacuum);
+         chkBlowingSands.setEnabled(!isVacuum);
+         labShiftWindDir.setEnabled(!isVacuum);
+         chkShiftWindDir.setEnabled(!isVacuum);
+-        labShiftWindStr.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
+-        chkShiftWindStr.setEnabled(!isVacuum && !weather.isGustingRainOrSnowFlurriesOrIceStormOrLightningStorm());
++        labShiftWindStr.setEnabled(!isVacuum && !fixedWind);
++        chkShiftWindStr.setEnabled(!isVacuum && !fixedWind);
+         comWindDirection.setEnabled(!isVacuum);
+         labWindDirection.setEnabled(!isVacuum);
+         refreshWindShift();
+@@ -497,6 +542,9 @@
+ 
+     /** Sets the temperature to at most -40, -50 or -60 for snow conditions. */
+     private void adaptTemperature() {
++        if (CoreWeather.snow(comWeather.getItemAt(comWeather.getSelectedIndex()))) {
++            return;
++        }
+         Weather weather = comWeather.getItemAt(comWeather.getSelectedIndex());
+         int maxTemp = switch (weather) {
+             case LIGHT_SNOW, SLEET, LIGHT_HAIL, HEAVY_HAIL -> -40;
+--- a/megamek/src/megamek/common/board/postprocess/TWBoardTransformer.java
++++ b/megamek/src/megamek/common/board/postprocess/TWBoardTransformer.java
+@@ -34,6 +34,7 @@
+ 
+ package megamek.common.board.postprocess;
+ 
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.Configuration;
+ import megamek.common.board.Board;
+ import megamek.common.loaders.MapSettings;
+@@ -97,7 +98,7 @@
+     }
+ 
+     private static void setupPlanetaryConditions(PlanetaryConditions planetaryConditions, Board newBoard) {
+-        if (planetaryConditions.isTerrainAffected()) {
++        if (!CoreWeather.setup(planetaryConditions, newBoard) && planetaryConditions.isTerrainAffected()) {
+             BoardUtilities.addWeatherConditions(newBoard, planetaryConditions.getWeather(),
+                   planetaryConditions.getWind());
+         }
+--- a/megamek/src/megamek/common/rules/RulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/RulesEnvironment.java
+@@ -42,6 +42,13 @@
+         return false;
+     }
+ 
++    /**
++     * @return whether rain, snow, wind and temperature use the Core weather rules
++     */
++    public boolean usesCoreWeather() {
++        return false;
++    }
++
+     /** Does a submerged Mek lose its air supply with a life support slot in a side torso? */
+     public boolean checksTorsoLifeSupport() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEnvironment.java
+@@ -47,6 +47,12 @@
+               && !unit.hasAbility(OptionsConstants.MD_CYBER_IMP_VISUAL);
+     }
+ 
++    /** {@inheritDoc} Core pp.120–125. */
++    @Override
++    public boolean usesCoreWeather() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.98, 127, 203 */
+     @Override
+     public boolean checksTorsoLifeSupport() {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -37,6 +37,7 @@
+ import static megamek.common.game.Game.TEAM_HAS_NO_INITIATIVE_APTITUDE;
+ import static megamek.common.options.OptionsConstants.INIT_INITIATIVE_STREAK_COMPENSATION;
+ import static megamek.common.options.OptionsConstants.RPG_INDIVIDUAL_INITIATIVE;
++import static megamek.common.rules.core.CoreWeather.setup;
+ import static megamek.common.weapons.handlers.AreaEffectHelper.calculateDamageFallOff;
+ 
+ import java.io.File;
+@@ -1535,6 +1536,18 @@
+         }
+     }
+ 
++    /** Core pp.120-125. Only STARTING_SCENARIO bypasses the normal board build. */
++    void prepareScenarioWeather() {
++        boolean changed = false;
++        for (Board board : game.getBoards().values()) {
++            changed |= setup(game.getPlanetaryConditions(), board);
++        }
++        if (changed) {
++            send(packetHelper.createPlanetaryConditionsPacket());
++            send(packetHelper.createBoardsPacket());
++        }
++    }
++
+     void checkScenarioDeployments() {
+         conditionsHandler.checkScenarioDeployments();
+     }
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -80,6 +80,7 @@
+                 // scenario units placed with at: skip deployment, which is where a building is written into
+                 // its hexes; without this the building fights as a unit on what the map shows as open ground
+                 new ScenarioBuildingPlacementHandler(gameManager).placePreDeployedBuildings();
++                gameManager.prepareScenarioWeather();
+                 gameManager.checkScenarioDeployments();
+                 gameManager.placeLobbyObjectives();
+                 // deliberately not cleared afterwards: nothing reports again until the first initiative

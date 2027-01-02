@@ -1,0 +1,162 @@
+--- a/megamek/src/megamek/common/equipment/EquipmentType.java
++++ b/megamek/src/megamek/common/equipment/EquipmentType.java
+@@ -53,6 +53,7 @@
+ import megamek.common.game.Game;
+ import megamek.common.interfaces.ITechnology;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.util.RoundWeight;
+ import megamek.common.util.YamlEncDec;
+ import megamek.common.weapons.autoCannons.HVACWeapon;
+@@ -452,6 +453,13 @@
+             return explosive;
+         }
+ 
++        // Core p.127: a flooded component does not explode; ammunition does
++        if (!ignoreCharge && mounted.isBreached() && !(mounted.getType() instanceof AmmoType)
++              && (mounted.getEntity() instanceof Mek)
++              && Game.rulesManager.getRulesExplosions().isBreachedComponentInert()) {
++            return false;
++        }
++
+         // Special case: discharged M- and B-pods shouldn't explode.
+         if ((this instanceof MPodWeapon) || (this instanceof BPodWeapon)) {
+             boolean explosivePods =
+--- a/megamek/src/megamek/common/equipment/Mounted.java
++++ b/megamek/src/megamek/common/equipment/Mounted.java
+@@ -89,6 +89,7 @@
+     private boolean jammed = false;
+     private boolean jammedThisPhase = false;
+     private boolean useless = false;
++    private boolean breachedThisPhase = false;
+     private boolean fired = false; // Only true for used OS stuff and TSEMP.
+     private boolean tsempDowntime = false; // Needed for "every other turn" TSEMP.
+     private boolean rapidFire = false; // MGs in rapid-fire mode
+@@ -817,6 +818,16 @@
+         useless = breached;
+     }
+ 
++    /** Marks a breach that takes effect with the damage of this phase. */
++    public void setBreachedThisPhase() {
++        breachedThisPhase = true;
++    }
++
++    public void applyBreach() {
++        useless |= breachedThisPhase;
++        breachedThisPhase = false;
++    }
++
+     public boolean isDestroyed() {
+         return destroyed;
+     }
+@@ -1093,6 +1104,7 @@
+         m_bDumping = false;
+         // A TSEMP fired at the end of the last game is ready again
+         tsempDowntime = false;
++        breachedThisPhase = false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -126,6 +126,13 @@
+     }
+ 
+     /**
++     * @return whether flooding prevents a Mek component other than ammunition from exploding (Core p.127)
++     */
++    public boolean isBreachedComponentInert() {
++        return false;
++    }
++
++    /**
+      * @param ammoType the ammunition in a Mek's bin
+      * @param damage   the normal damage of one round
+      *
+--- a/megamek/src/megamek/common/rules/RulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/RulesUnderwater.java
+@@ -113,4 +113,9 @@
+     public boolean isFieldStoppedByWaterSurface(ECMInfo field, Entity unit) {
+         return false;
+     }
++
++    /** Whether equipment in a location breached by an attack goes on working until the phase ends. */
++    public boolean delaysAttackBreach() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -278,6 +278,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.127 */
++    @Override
++    public boolean isBreachedComponentInert() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Core pp.184, 208. Heavy flamer rounds do five damage each and unused coolant pods do two.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnderwater.java
+@@ -161,4 +161,10 @@
+               && unit.getOccupiedHex().containsTerrain(Terrains.WATER);
+         return !isWading && (field.isSubmerged() != unit.isUnderwater());
+     }
++
++    /** {@inheritDoc} Core pp.86, 127 */
++    @Override
++    public boolean delaysAttackBreach() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -8382,6 +8382,7 @@
+             if (mounted.isHit()) {
+                 mounted.setDestroyed(true);
+             }
++            mounted.applyBreach();
+         }
+ 
+         // destroy critical slots that were hit last phase
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -24342,9 +24342,15 @@
+             // equipment and crits will be marked in applyDamage?
+ 
+             // equipment marked missing
++            boolean atPhaseEnd = (game.getPhase().isFiring() || game.getPhase().isPhysical())
++                  && Game.rulesManager.getRulesUnderwater().delaysAttackBreach();
+             for (Mounted<?> mounted : entity.getEquipment()) {
+                 if (mounted.getLocation() == loc) {
+-                    mounted.setBreached(true);
++                    if (atPhaseEnd) {
++                        mounted.setBreachedThisPhase();
++                    } else {
++                        mounted.setBreached(true);
++                    }
+                 }
+             }
+             // all critical slots set as useless
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1773,6 +1773,15 @@
+     }
+ 
+     @Test
++    void breachedGaussRifleCannotExplode() throws Exception {
++        Mek mek = new BipedMek();
++        Mounted<?> gauss = mek.addEquipment(EquipmentType.get("ISGaussRifle"), Mek.LOC_RIGHT_TORSO);
++        assertTrue(gauss.getType().isExplosive(gauss));
++        gauss.setBreached(true);
++        assertFalse(gauss.getType().isExplosive(gauss));
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

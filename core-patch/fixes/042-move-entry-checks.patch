@@ -1,0 +1,247 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -316,8 +316,9 @@
+ 
+             // check if we've moved into rubble
+             boolean isLastStep = md.getLastStep().equals(step);
++            Coords enteredFrom = md.getHexEnteredFrom(step, lastPos);
+             rollTarget = entity.checkRubbleMove(step, overallMoveType, curHex,
+-                  lastPos, curPos, isLastStep, isPavementStep);
++                  enteredFrom, curPos, isLastStep, isPavementStep);
+             checkNag(rollTarget, nagReport, psrList);
+ 
+             // check if we are moving recklessly
+@@ -339,7 +340,7 @@
+ 
+             // check if we've moved into water
+             rollTarget = entity.checkWaterMove(step, overallMoveType, curHex,
+-                  lastPos, curPos, isPavementStep);
++                  enteredFrom, curPos, isPavementStep);
+             checkNag(rollTarget, nagReport, psrList);
+ 
+             // check for non-heat tracking entering a fire
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -2216,4 +2216,31 @@
+     public BoardLocation getFlightPathHex() {
+         return flightPathHex;
+     }
++
++    /**
++     * A jump enters the landing hex even when the last step is a turn. Core p.50
++     *
++     * @param step    a step of this path
++     * @param lastPos the position before the step
++     * @return the position to use for the entry check
++     */
++    public Coords getHexEnteredFrom(MoveStep step, Coords lastPos) {
++        if (!Game.rulesManager.getRulesPSR().rollInEnteredHex(getEntity())) {
++            return lastPos;
++        }
++        // The client already placed the Mek on its edge hex. Core p.224
++        if ((step.getType() == MoveStepType.DEPLOY) && !isJumping()) {
++            return step.getPosition().translated((step.getFacing() + 3) % 6);
++        }
++        if (isJumping() && step.equals(getLastStep())) {
++            if (contains(MoveStepType.DEPLOY)) {
++                return step.getPosition().translated((step.getFacing() + 3) % 6);
++            }
++            Coords start = getStartCoords();
++            if ((start != null) && lastPos.equals(step.getPosition())) {
++                return start;
++            }
++        }
++        return lastPos;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -60,6 +60,12 @@
+     public abstract boolean skidEnabled();
+ 
+     /**
++     * Does a Mek that walks onto the board enter its first hex as from a bare hex of the same level just off the board?
++     * If false, the elevation is measured from the entry hex itself, so it stays on the surface of water. Core p.224
++     */
++    public abstract boolean isWalkOnEnteredFromOffTheBoard();
++
++    /**
+      * Can a unit use run / flank MP in water.
+      *
+      * @param movementMode the movement mode of the unit
+--- a/megamek/src/megamek/common/rules/RulesPSR.java
++++ b/megamek/src/megamek/common/rules/RulesPSR.java
+@@ -194,6 +194,16 @@
+     public abstract boolean psrForWaterEntry(EntityMovementType overallMoveType);
+ 
+     /**
++     * Resolve a failed rubble or running water check in the hex just entered.
++     *
++     * @param entity the moving unit
++     * @return whether the fall starts at the new position and elevation
++     */
++    public boolean rollInEnteredHex(Entity entity) {
++        return false;
++    }
++
++    /**
+      * What is the PSR mod for a successful DFA.
+      *
+      * @return the modifier for successful Death from Above
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
+@@ -323,6 +323,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Core pp.50-51, 113, 115
++     */
++    @Override
++    public boolean rollInEnteredHex(Entity entity) {
++        return entity instanceof Mek;
++    }
++
++    /**
+      * {@inheritDoc}
+      * Successful DFA is PSR+2 Core p.80
+      */
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2423,6 +2423,26 @@
+         return false;
+     }
+ 
++    /** A completed ground step into water, distinct from a fall from above the surface. */
++    private boolean hasCompletedWaterEntry(MoveStep step, Hex lastHex, Hex curHex) {
++        if ((overallMoveType != EntityMovementType.MOVE_RUN)
++              || !Game.rulesManager.getRulesPSR().rollInEnteredHex(entity)) {
++            return false;
++        }
++        if (lastHex.getLevel() + lastElevation <= curHex.getLevel()) {
++            return true;
++        }
++
++        // a normal two-level step from dry ground one level above the surface into Depth 1
++        return (step.getType() == MoveStepType.FORWARDS) && (lastElevation == 0) && (lastHex.depth(false) == 0)
++              && (lastHex.getLevel() == curHex.getLevel() + 1)
++              && (curHex.terrainLevel(Terrains.WATER) == 1) && (step.getElevation() == -1)
++              && !lastHex.containsTerrain(Terrains.ICE) && !curHex.containsTerrain(Terrains.ICE)
++              && !lastHex.containsTerrain(Terrains.BRIDGE) && !curHex.containsTerrain(Terrains.BRIDGE)
++              && !lastHex.containsTerrain(Terrains.BUILDING) && !curHex.containsTerrain(Terrains.BUILDING)
++              && getGame().getEntitiesVector(curPos, curBoardId).stream().noneMatch(other -> other != entity);
++    }
++
+     /**
+      * Iterate through the steps of the movement path and handle each step.
+      */
+@@ -4000,10 +4020,15 @@
+ 
+             // check if we've moved into rubble
+             boolean isLastStep = step.equals(md.getLastStep());
++            // Core p.224: a walk-on moves into its entry hex, though the Mek already stands there
++            boolean isWalkOnEntry = (step.getType() == MoveStepType.DEPLOY) && (entity instanceof Mek)
++                  && (!md.isJumping() || isLastStep)
++                  && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard();
++            Coords enteredFrom = md.getHexEnteredFrom(step, lastPos);
+             rollTarget = entity.checkRubbleMove(step,
+                                                 overallMoveType,
+                                                 curHex,
+-                                                lastPos,
++                                                enteredFrom,
+                                                 curPos,
+                                                 isLastStep,
+                                                 isPavementStep);
+@@ -4011,7 +4036,11 @@
+             boolean isLandingUnderWater = (overallMoveType == EntityMovementType.MOVE_JUMP)
+                   && (step.getElevation() < 0);
+             if ((rollTarget.getValue() != TargetRoll.CHECK_FALSE) && !isLandingUnderWater) {
+-                gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
++                if (Game.rulesManager.getRulesPSR().rollInEnteredHex(entity)) {
++                    gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
++                } else {
++                    gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
++                }
+             }
+ 
+             // check if we are using reckless movement
+@@ -4323,7 +4352,7 @@
+             }
+ 
+             // check if we've moved into water
+-            rollTarget = entity.checkWaterMove(step, lastStepMoveType, curHex, lastPos, curPos, isPavementStep);
++            rollTarget = entity.checkWaterMove(step, lastStepMoveType, curHex, enteredFrom, curPos, isPavementStep);
+             if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
+                 // Swarmers need special handling.
+                 final int swarmerId = entity.getSwarmAttackerId();
+@@ -4336,7 +4365,11 @@
+ 
+                 // Now do the skill check.
+                 entity.setFacing(curFacing);
+-                gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
++                if (isWalkOnEntry || hasCompletedWaterEntry(step, lastHex, curHex)) {
++                    gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
++                } else {
++                    gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
++                }
+ 
+                 // Swarming infantry platoons may drown.
+                 if (curHex.terrainLevel(Terrains.WATER) > 1) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -73,6 +73,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.224 */
++    @Override
++    public boolean isWalkOnEnteredFromOffTheBoard() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.51, 114 */
+     @Override
+     public boolean fallsIntoDeeperWater(Entity entity, megamek.common.Hex srcHex,
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -56,6 +56,12 @@
+     @Override
+     public boolean skidEnabled() {
+         return true;
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isWalkOnEnteredFromOffTheBoard() {
++        return false;
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -51,6 +51,7 @@
+ import java.util.List;
+ import java.util.Vector;
+ 
++import megamek.client.ui.SharedUtility;
+ import megamek.common.CriticalSlot;
+ import megamek.common.GameBoardTestCase;
+ import megamek.common.Hex;
+@@ -477,6 +478,18 @@
+         }
+     }
+ 
++    @Test
++    void landingTurnStillChecksRubble() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Coords landing = new Coords(0, 0);
++        game.getBoard().setHex(landing, new Hex(0, "rubble:1", null, landing));
++        MovePath path = new MovePath(game, placeWolverine(1));
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.TURN_RIGHT);
++        assertEquals(1, SharedUtility.getPSRList(path).size());
++    }
++
+     @Test
+     void actuatorsOnOneLegAddToOneRoll() {
+         game.setBoard(Board.createEmptyBoard(1, 1));

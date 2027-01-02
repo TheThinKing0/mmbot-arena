@@ -590,7 +590,7 @@ impl Charges {
         let mut after = Aftermath::default();
         for (mut unit, order) in self.pending {
             let k = order.victim;
-            if !mechs[k].alive || mechs[k].pos != order.target_hex {
+            if !mechs[k].alive {
                 continue;
             }
             match order.action {
@@ -604,7 +604,10 @@ impl Charges {
                     unit.mobility.hexes_moved = u16::from(steps);
                     unit.mobility.mp_spent = u16::from(steps);
                     unit.mobility.moved = true;
-                    if i32::from(rng.roll_2d6()) >= tn {
+                    if mechs[k].pos != order.target_hex {
+                        // Stock vehicle charges advance into the vacated hex. Core p.78 applies to Meks.
+                        unit.pose.hex = Some(order.target_hex);
+                    } else if i32::from(rng.roll_2d6()) >= tn {
                         // TWGameManager.resolveChargeDamage tests motive even if no self-hit group rolls it.
                         if let Body::Ground(d, v) = &mut unit.body {
                             let effective = board
@@ -670,7 +673,7 @@ impl Charges {
                         }
                     }
                 }
-                Action::Attach { points, .. } => {
+                Action::Attach { points, .. } if mechs[k].pos == order.target_hex => {
                     unit.pose.hex = Some(order.target_hex);
                     if !mechs[k].prone {
                         after.links.push(Attachment {

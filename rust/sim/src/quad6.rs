@@ -239,10 +239,10 @@ pub fn leg_hit_frac(t: &Mech, arc: Arc) -> f32 {
     }
 }
 
-/// Core p.238: a quad standing in Depth 1 has cover against physical attacks from above the water, the Punch
+/// Core pp.238, 240: a wading quad has cover against physical attacks from above the water, the Punch
 /// Location Table included. Not on a deck or a roof above that water.
 pub fn water_cover(board: &Board, t: &Mech) -> bool {
-    t.is_quad() && !t.prone && crate::bldsight6::water(board, t) == 1
+    t.is_quad() && t.water_cover(crate::bldsight6::water(board, t))
 }
 
 /// Core p.238: prone with four legs and four hips it fires as if standing.

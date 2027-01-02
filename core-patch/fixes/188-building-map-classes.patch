@@ -1,0 +1,75 @@
+--- a/megamek/src/megamek/common/units/Terrains.java
++++ b/megamek/src/megamek/common/units/Terrains.java
+@@ -207,6 +207,9 @@
+      * terrain; it serializes with the hex (surviving save games) and is removed when the bridge is destroyed.
+      */
+     public static final int BRIDGE_REPAIRED = 60;
++
++    /** Core p.131 class without a MegaMek building type: 1 civilian, 2 Castle Brian */
++    public static final int BLDG_CORE_CLASS = 62;
+ 
+     /**
+      * Keeps track of the different type of terrains that can have exits.
+@@ -229,7 +232,7 @@
+                                             "incline_top", "incline_bottom", "incline_high_top", "incline_high_bottom",
+                                             "foliage_elev", "black_ice", "sky",
+                                             "deployment_zone", "hazardous_liquid", "ultra_sublevel",
+-                                            "bridge_repaired", "industrial_elevator" };
++                                            "bridge_repaired", "industrial_elevator", "bldg_core_class" };
+ 
+     /** Terrains in this set are hidden in the Editor, not saved to board files and handled internally. */
+     public static final HashSet<Integer> AUTOMATIC = new HashSet<>(Arrays.asList(
+@@ -519,6 +522,12 @@
+                 return "Solaris Elevator";
+             case INDUSTRIAL_ELEVATOR:
+                 return "Industrial Elevator";
++            case BLDG_CORE_CLASS:
++                return switch (level) {
++                    case 1 -> "Civilian building (Core)";
++                    case 2 -> "Castle Brian (Core)";
++                    default -> null;
++                };
+             case METAL_CONTENT:
+                 if (level < 1) {
+                     return "No metal content";
+--- a/megamek/src/megamek/common/board/Board.java
++++ b/megamek/src/megamek/common/board/Board.java
+@@ -1684,6 +1684,7 @@
+         curHex.removeTerrain(Terrains.BUILDING);
+         curHex.removeTerrain(Terrains.BLDG_CF);
+         curHex.removeTerrain(Terrains.BLDG_ELEV);
++        curHex.removeTerrain(Terrains.BLDG_CORE_CLASS);
+         curHex.removeTerrain(Terrains.BLDG_CLASS);
+         curHex.removeTerrain(Terrains.BLDG_ARMOR);
+         curHex.removeTerrain(Terrains.FUEL_TANK);
+@@ -1759,6 +1760,7 @@
+             curHex.removeTerrain(Terrains.BLDG_CF);
+             curHex.removeTerrain(Terrains.BLDG_ELEV);
+             curHex.removeTerrain(Terrains.BLDG_CLASS);
++            curHex.removeTerrain(Terrains.BLDG_CORE_CLASS);
+             curHex.removeTerrain(Terrains.BLDG_ARMOR);
+             curHex.removeTerrain(Terrains.BLDG_BASEMENT_TYPE);
+         }
+--- a/megamek/unittests/megamek/common/BuildingTest.java
++++ b/megamek/unittests/megamek/common/BuildingTest.java
+@@ -46,6 +46,7 @@
+ import megamek.common.enums.BuildingType;
+ import megamek.common.units.Building;
+ import megamek.common.units.IBuilding;
++import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
+ import megamek.utils.BoardLoader;
+ import org.junit.jupiter.api.Test;
+@@ -58,6 +59,12 @@
+  * Tests for {@link Building}
+  */
+ public class BuildingTest {
++
++    @Test
++    void civilianClassSurvivesTerrainSerialization() {
++        String marker = "bldg_core_class:1";
++        assertEquals(marker, new Terrain(marker).toString());
++    }
+ 
+     // ========== Test Data Providers ==========
+ 

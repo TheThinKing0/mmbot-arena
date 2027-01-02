@@ -1,0 +1,111 @@
+--- a/megamek/src/megamek/client/bot/BotClient.java
++++ b/megamek/src/megamek/client/bot/BotClient.java
+@@ -510,10 +510,10 @@
+                         break;
+                     case CFR_DISPLACEMENT:
+                         sendDisplacementCFRResponse(evt.getEntityId(),
+-                              evt.getDisplacementHexes().getFirst());
++                              pickDisplacement(evt.getEntityId(), evt.getDisplacementHexes()));
+                         break;
+                     case CFR_SIGHT_LINE:
+-                        sendSightLineCFRResponse(evt.getSightLine(), List.of());
++                        sendSightLineCFRResponse(evt.getSightLine(), pickSightLine(evt.getSightLine()));
+                         break;
+                     default:
+                         break;
+@@ -525,6 +525,25 @@
+     @Override
+     public boolean isBot() {
+         return true;
++    }
++
++    /**
++     * Chooses the hex that a unit of this bot is displaced into by a death from above (Core p.80).
++     *
++     * @param entityId the id of the unit
++     * @param hexes    the hexes to choose from; the first is the one MegaMek prefers
++     */
++    protected Coords pickDisplacement(int entityId, List<Coords> hexes) {
++        return hexes.getFirst();
++    }
++
++    /**
++     * Chooses the side of a line of sight along a hex border for a unit of this bot that is the target (Core p.56).
++     *
++     * @return one hex for each border of the line, or an empty list for the automatic side
++     */
++    protected List<Coords> pickSightLine(SplitSightLine sightLine) {
++        return List.of();
+     }
+ 
+     BotConfiguration config = new BotConfiguration();
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -87,6 +87,19 @@
+               && !containsTerrain(Terrains.ICE) && !containsTerrain(Terrains.BLACK_ICE)
+               && !containsTerrain(Terrains.MUD) && !containsTerrain(Terrains.SNOW)
+               && !containsTerrain(Terrains.SWAMP));
++    }
++
++    public int getCoreSmokeIV() { return smokeIVEnds; }
++
++    public int getCoreBaseSmoke() {
++        return smokeIVEnds == 0 ? Math.clamp(terrainLevel(Terrains.SMOKE), 0, 2)
++              : underlyingLightSmoke ? 1 : 0;
++    }
++
++    // Core p.190, E27. Expiration is checked before incrementing fireTurn.
++    public int getCoreInfernoIV() {
++        return terrainLevel(Terrains.FIRE) == Terrains.FIRE_LVL_INFERNO_IV && !coreFlammableHex()
++              ? Math.max(0, 3 - fireTurn) : 0;
+     }
+ 
+     public boolean strikeSmokeIV() {
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1299,7 +1299,7 @@
+     }
+ 
+     /** Core p.56. One keyed bit shared by preview, clients, saves and server. 0 means no choice. */
+-    private static int anonymousSide(Game game, int actor, int board, Coords from, Coords at) {
++    public static int anonymousSide(Game game, int actor, int board, Coords from, Coords at) {
+         if (from.equals(at) || (from.degree(at) % 60 != 30)) {
+             return 0;
+         }
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -2082,6 +2082,14 @@
+     }
+ 
+     /**
++     * @return true if the path is declared a run, {@link
++     * megamek.common.rules.RulesMovement#isMovementModeDeclaredBeforeMoving()}
++     */
++    public boolean isDeclaredRun() {
++        return declaredRun;
++    }
++
++    /**
+      * Declares the path a run. Core pp.44, 51. Ignored where the rules infer the mode from the MP spent. Steps already
+      * added are compiled again.
+      */
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -1228,7 +1228,7 @@
+      *
+      * @param timeoutMillis the time to answer; 0 switches the question off
+      */
+-    void enableCoreSightFeedback(int timeoutMillis) {
++    public void enableCoreSightFeedback(int timeoutMillis) {
+         sightLineChoices.answerMillis = timeoutMillis;
+     }
+ 
+@@ -1238,7 +1238,7 @@
+      *
+      * @param timeoutMillis the time to answer; 0 switches the question off
+      */
+-    void enableCoreDisplacementFeedback(int timeoutMillis) {
++    public void enableCoreDisplacementFeedback(int timeoutMillis) {
+         displacementChoices.answerMillis = timeoutMillis;
+     }
+ 

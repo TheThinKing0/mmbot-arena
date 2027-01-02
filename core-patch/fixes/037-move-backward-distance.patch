@@ -1,0 +1,124 @@
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -45,6 +45,13 @@
+ import megamek.common.units.Mek;
+ 
+ public abstract class RulesMovement {
++
++    /**
++     * @return whether backward movement and displacement compare standing heights, including water depth
++     */
++    public boolean useStandingHeight() {
++        return false;
++    }
+     /**
+      * Can units skid?
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -55,6 +55,14 @@
+ import megamek.common.units.QuadVee;
+ 
+ public class CoreRulesMovement extends RulesMovement {
++
++    /**
++     * {@inheritDoc} A Mek can stand below the surface. Core pp.46, 51, 63, 113, 115
++     */
++    @Override
++    public boolean useStandingHeight() {
++        return true;
++    }
+     /**
+      * {@inheritDoc}
+      * Core removed skidding: pavement forces no PSR (Core p.122), nor does entering ice (Core p.124; errata v0.2), and
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3286,6 +3286,8 @@
+                 }
+             }
+ 
++            // a reversal starts a new distance segment only if the unit enters the hex
++            int distanceBeforeStep = distance;
+             // set most step parameters
+             moveType = stepMoveType;
+             distance = step.getDistance();
+@@ -4838,21 +4840,28 @@
+                 // it falls into the lower hex. The caveat is if it already fell from some other
+                 // PSR in this
+                 // invocation of processMovement, then it can't fall again.
+-                if ((entity instanceof Mek) && (curHex.getLevel() < getGame().getBoard(curBoardId)
+-                                                                             .getHex(lastPos)
+-                                                                             .getLevel()) && !entity.isProne()) {
++                // Where the rules say so, a water floor counts as the lower hex
++                boolean byStandingHeight = Game.rulesManager.getRulesMovement().useStandingHeight();
++                Hex backedFromHex = getGame().getBoard(curBoardId).getHex(lastPos);
++                boolean intoLowerHex = byStandingHeight
++                      ? ((curHex.getLevel() + step.getElevation()) < (backedFromHex.getLevel() + lastElevation))
++                      : (curHex.getLevel() < backedFromHex.getLevel());
++                if (intoLowerHex && !entity.isProne()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity,
+-                                                        entity.getElevation(),
++                                                        byStandingHeight ? step.getElevation() : entity.getElevation(),
+                                                         curPos,
+                                                         curPos,
+                                                         rollTarget,
+                                                         true);
+-                } else if ((entity instanceof Mek) && !entity.isProne()) {
++                } else if (!entity.isProne()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
++                    if (byStandingHeight && entity.isProne()) {
++                        distance = distanceBeforeStep;
++                    }
+                 }
+             }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -54,6 +54,7 @@
+ import megamek.common.CriticalSlot;
+ import megamek.common.GameBoardTestCase;
+ import megamek.common.Hex;
++import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.Report;
+ import megamek.common.actions.ActivateBloodStalkerAction;
+@@ -393,6 +394,35 @@
+             doReturn(new Vector<Report>()).when(manager).doEntityFall(mek, mek.getPosition(), 0, 3, roll, false, false);
+             manager.doEntityFallsInto(mek, mek.getPosition(), roll, false);
+             Mockito.verify(manager).doEntityFall(mek, mek.getPosition(), 0, 3, roll, false, false);
++        }
++    }
++
++    @Test
++    void failedReverseClimbKeepsForwardDistance() {
++        game.setBoard(Board.createEmptyBoard(1, 4));
++        game.getBoard().getHex(new Coords(0, 1)).setLevel(1);
++        game.getBoard().getHex(new Coords(0, 2)).setLevel(1);
++        Mek mek = placeWolverine(1);
++        mek.setFacing(3);
++        mek.setSecondaryFacing(3);
++        mek.getCrew().setPiloting(8, 0);
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0)));
++        game.setTurnIndex(0, 0);
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.BACKWARDS);
++        assertTrue(path.isMoveLegal());
++        MMRandom dice = mock(MMRandom.class, CALLS_REAL_METHODS);
++        when(dice.randomInt(6)).thenReturn(1);
++        Compute.setRNG(dice);
++        try {
++            new MovePathHandler(gameManager, mek, path, null).processMovement();
++            assertTrue(mek.isProne());
++            assertEquals(2, mek.delta_distance);
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
+         }
+     }
+ 

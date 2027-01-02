@@ -1,0 +1,130 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -55,4 +55,9 @@
+      * @return the adjusted maximum elevation change allowed
+      */
+     public abstract int getMaxElevationChangeAllowed(Hex srcHex, Hex destHex, int maxElevationChange);
++
++    /** Whether movement costs and piloting rolls use the Core terrain table, including terrain under water. */
++    public boolean usesCoreTerrainTable() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -62,4 +62,10 @@
+         }
+         return maxElevationChange;
+     }
++
++    /** {@inheritDoc} Core pp.47–48, 122–127. */
++    @Override
++    public boolean usesCoreTerrainTable() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9576,7 +9576,7 @@
+             ((moveType != EntityMovementType.MOVE_JUMP) || isLastStep) &&
+             (curHex.terrainLevel(Terrains.RUBBLE) > 0) &&
+             !isPavementStep &&
+-            (step.getElevation() == 0) &&
++            isOnGroundOf(curHex, step.getElevation()) &&
+             canFall()) {
+             adjustDifficultTerrainPSRModifier(roll);
+             if (curHex.terrainLevel(Terrains.RUBBLE) > 5) {
+@@ -9591,6 +9591,19 @@
+         }
+ 
+         return roll;
++    }
++
++    /**
++     * A Mek walking on the bottom encounters the terrain there (Core pp.47, 123).
++     *
++     * @param hex       the hex entered
++     * @param elevation the unit's elevation relative to the hex
++     * @return whether ground terrain applies at this elevation
++     */
++    public boolean isOnGroundOf(Hex hex, int elevation) {
++        return (elevation == 0) || ((elevation < 0) && (elevation == -hex.depth()) && (this instanceof Mek)
++              && !getMovementMode().isBipedSwim() && !getMovementMode().isQuadSwim()
++              && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable());
+     }
+ 
+     /**
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1708,6 +1708,16 @@
+                         entity.setElevation(currElevation);
+                     }
+                 }
++                // Check rubble after water. Deployment counts as entry even at the start coordinates.
++                // checkRubbleMove only needs a different origin to distinguish entry from a jump in place.
++                if ((prevStep.getElevation() < 0)
++                      && (!curPos.equals(md.getStartCoords()) || md.contains(MoveStepType.DEPLOY))) {
++                    rollTarget = entity.checkRubbleMove(prevStep, overallMoveType, curHex, curPos.translated(0), curPos,
++                          true, false);
++                    if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++                        gameManager.doSkillCheckInPlace(entity, rollTarget);
++                    }
++                }
+                 if (waterLevel > 1) {
+                     // Any swarming infantry will be destroyed.
+                     gameManager.drownSwarmer(entity, curPos);
+@@ -3978,7 +3988,10 @@
+                                                 curPos,
+                                                 isLastStep,
+                                                 isPavementStep);
+-            if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++            // Landing in water: the roll for the water comes first, at the end of the move
++            boolean isLandingUnderWater = (overallMoveType == EntityMovementType.MOVE_JUMP)
++                  && (step.getElevation() < 0);
++            if ((rollTarget.getValue() != TargetRoll.CHECK_FALSE) && !isLandingUnderWater) {
+                 gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
+             }
+ 
+--- a/megamek/unittests/megamek/common/units/WaterEntryPilotingRollTest.java
++++ b/megamek/unittests/megamek/common/units/WaterEntryPilotingRollTest.java
+@@ -35,11 +35,18 @@
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
+ 
++import megamek.common.Hex;
++import megamek.common.board.Coords;
+ import megamek.common.equipment.Engine;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.game.Game;
++import megamek.common.moves.MoveStep;
++import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.rules.totalwarfare.TWRulesManager;
+ import org.junit.jupiter.api.AfterEach;
+@@ -119,4 +126,21 @@
+         }
+         return count;
+     }
++
++    @Test
++    void rubbleOnTheBottomRequiresAPilotingRoll() {
++        BipedMek mek = runningMek();
++        Hex bottom = new Hex(0, "water:1;rubble:1", "");
++        MoveStep step = mock(MoveStep.class);
++        when(step.getElevation()).thenReturn(-1);
++        Coords from = new Coords(0, 0);
++        Coords to = new Coords(0, 1);
++
++        Game.rulesManager = new CoreRulesManager();
++        assertNotEquals(TargetRoll.CHECK_FALSE, mek.checkRubbleMove(step, EntityMovementType.MOVE_WALK,
++              bottom, from, to, true, false).getValue());
++        Game.rulesManager = new TWRulesManager();
++        assertEquals(TargetRoll.CHECK_FALSE, mek.checkRubbleMove(step, EntityMovementType.MOVE_WALK, bottom,
++              from, to, true, false).getValue());
++    }
+ }

@@ -30,7 +30,7 @@ diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/
 -            toHitData.addModifier((smokeLevel % 2) + 1, TH_SMOKE);
 +            // Only SMOKE_HEAVY gives +2. Core caps smoke and woods together at 2 (p. 124).
 +            int smokeModifier = (smokeLevel == SmokeCloud.SMOKE_HEAVY) ? 2 : 1;
-+            if (Game.rulesManager.getRulesTarget().isSmokeCappedWithWoods()) {
++            if (Game.rulesManager.getRulesTarget().usesCoreSmoke()) {
 +                smokeModifier = Math.min(smokeModifier, 2 - Math.clamp(woodsLevel, 0, 2));
 +            }
 +            if (smokeModifier > 0) {
@@ -81,7 +81,7 @@ diff --git a/megamek/src/megamek/client/bot/princess/FireControl.java b/megamek/
 diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 --- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 +++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
-@@ -2993,7 +2993,7 @@
+@@ -2998,7 +2998,7 @@
          when(mockAmmoType.countsAsFlak()).thenReturn(false);
          when(mockAmmoType.getMunitionType()).thenReturn(EnumSet.of(AmmoType.Munitions.M_STANDARD));
  
@@ -90,7 +90,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          Mounted<?> mockApollo = mock(Mounted.class);
          MiscType mockApolloType = mock(MiscType.class);
          when(mockApolloType.hasFlag(MiscType.F_APOLLO)).thenReturn(true);
-@@ -3005,7 +3005,10 @@
+@@ -3010,7 +3010,10 @@
  
          ToHitData expected = new ToHitData(mockShooter.getCrew().getGunnery(), FireControl.TH_GUNNERY);
          expected.addModifier(FireControl.TH_MEDIUM_RANGE);

@@ -1,0 +1,64 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4301,6 +4301,12 @@
+                         continue;
+                     }
+ 
++                    if (!src.equals(entity.getPosition()) && !inHex.isMakingDfa()
++                          && Game.rulesManager.getRulesMovement().blockedBySuperheavy(entity, inHex)
++                          && Compute.passageOverlap(game, boardId, src, entity, srcEl, inHex)) {
++                        return false;
++                    }
++
+                     // TW p.57
+                     if ((inHex instanceof LargeSupportTank)
+                         || ((inHex instanceof Dropship dropship) && dropship.isAeroLandedOnGroundMap())) {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -53,6 +53,7 @@
+ import megamek.common.units.EntityMovementType;
+ import megamek.common.units.Mek;
+ import megamek.common.units.QuadVee;
++import megamek.common.units.Tank;
+ 
+ public class CoreRulesMovement extends RulesMovement {
+ 
+@@ -225,6 +226,19 @@
+ 
+     /**
+      * {@inheritDoc}
++     * Core pp.49, 240. An immobile enemy Mek normally allows passage.
++     */
++    @Override
++    public boolean blockedBySuperheavy(Entity mover, Entity resident) {
++        if (resident instanceof Mek && resident.isSuperHeavy()) {
++            return mover instanceof Mek || mover instanceof Tank;
++        }
++        return mover instanceof Mek && mover.isSuperHeavy() && !resident.isEnemyOf(mover)
++              && (resident instanceof Mek || resident instanceof Tank);
++    }
++
++    /**
++     * {@inheritDoc}
+      * Core rules p.114
+      */
+     @Override
+--- a/megamek/unittests/megamek/common/rules/RulesMovementTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesMovementTest.java
+@@ -178,6 +178,16 @@
+     }
+ 
+     @Test
++    void superheavyMekBlocksPassageInCore() {
++        Mek mover = Mockito.mock(Mek.class);
++        Mek resident = Mockito.mock(Mek.class);
++        Mockito.when(resident.isSuperHeavy()).thenReturn(true);
++
++        assertTrue(new CoreRulesMovement().blockedBySuperheavy(mover, resident));
++        assertFalse(new TWRulesMovement().blockedBySuperheavy(mover, resident));
++    }
++
++    @Test
+     void usingMascCommitsTheRunBeforeTheFirstStep() {
+         Mek mek = Mockito.mock(Mek.class);
+         Mockito.when(mek.isMASCUsed()).thenReturn(true);

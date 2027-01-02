@@ -1,0 +1,166 @@
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -48,6 +48,15 @@
+ 
+ public abstract class RulesEquipment {
+     /**
++     * @param defender the unit carrying the AMS or APDS
++     *
++     * @return true if the unit uses Core point defense rules
++     */
++    public boolean usesCorePointDefense(Entity defender) {
++        return false;
++    }
++
++    /**
+      * Does AMS allow for multiple shots.
+      *
+      * @return true if AMS allows multiple shots
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -65,6 +65,14 @@
+               && super.isBAPActive(checkECM, type, entity, position);
+     }
+ 
++    /**
++     * {@inheritDoc}
++     * Core pp.72, 95, 206.
++     */
++    @Override
++    public boolean usesCorePointDefense(Entity defender) {
++        return defender instanceof Mek;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -500,7 +500,26 @@
+         return 0;
+     }
+ 
++    // A non-null modifier means the round and heat have already been spent.
++    private Integer allottedAMSHitsMod;
++    private Vector<Report> allottedAMSReports;
++
++    /**
++     * Resolve counter-fire now and report it once, when the missile attack is resolved.
++     */
++    public void spendAllottedAntiMissileRound() {
++        if (allottedAMSHitsMod == null) {
++            allottedAMSReports = new Vector<>();
++            allottedAMSHitsMod = getAMSHitsMod(allottedAMSReports);
++        }
++    }
++
+     protected int getAMSHitsMod(Vector<Report> vPhaseReport) {
++        if (allottedAMSHitsMod != null) {
++            vPhaseReport.addAll(allottedAMSReports);
++            allottedAMSReports.clear();
++            return allottedAMSHitsMod;
++        }
+         if ((target == null)
+               || (target.getTargetType() != Targetable.TYPE_ENTITY)
+               || CounterAV > 0) {
+@@ -555,6 +574,13 @@
+                     continue;
+                 }
+ 
++                // A laser AMS needs a conscious crew too (Core pp.72, 206).
++                boolean checkCrew = isAMS && !isAPDS && !isAMSBay && (pdEnt == entityTarget)
++                      && Game.rulesManager.getRulesEquipment().usesCorePointDefense(pdEnt);
++                if (checkCrew && (pdEnt.getCrew() != null) && pdEnt.getCrew().isUnconscious()) {
++                    continue;
++                }
++
+                 // If we're an AMSBay, heat and ammo must be calculated differently
+                 if (isAMSBay) {
+                     for (WeaponMounted bayW : counter.getBayWeapons()) {
+@@ -588,6 +614,17 @@
+                         amsEngaged = true;
+                     }
+                 } else {
++                    // A previous interception may have emptied the bin after assignment.
++                    if (checkCrew && (counter.getType().getAmmoType() == AmmoTypeEnum.AMS)) {
++                        AmmoMounted bin = counter.getLinkedAmmo();
++                        if ((bin == null) || !bin.isAmmoUsable()) {
++                            pdEnt.loadWeaponWithSameAmmo(counter);
++                            bin = counter.getLinkedAmmo();
++                        }
++                        if ((bin == null) || !bin.isAmmoUsable()) {
++                            continue;
++                        }
++                    }
+                     // build up some heat
+                     if (counter.getType().hasFlag(WeaponType.F_HEAT_AS_DICE)) {
+                         pdEnt.heatBuildup += Compute.d6(counter.getCurrentHeat());
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -139,11 +139,13 @@
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+ import megamek.common.weapons.handlers.AttackHandler;
+ import megamek.common.weapons.handlers.DamageFalloff;
++import megamek.common.weapons.handlers.MissileWeaponHandler;
+ import megamek.common.weapons.handlers.NukeStats;
+ import megamek.common.weapons.handlers.TAGHandler;
+ import megamek.common.weapons.handlers.WeaponHandler;
+ import megamek.common.weapons.handlers.artillery.ArtilleryBayWeaponDistantHomingHandler;
+ import megamek.common.weapons.handlers.capitalMissile.CapitalMissileBearingsOnlyHandler;
++import megamek.common.weapons.handlers.mrm.MRMSaturationHandler;
+ import megamek.common.weapons.infantry.InfantryWeapon;
+ import megamek.logging.MMLogger;
+ import megamek.server.*;
+@@ -11249,6 +11251,23 @@
+             }
+         }
+ 
++        // Spend the allotted round after both AMS and APDS assignments (Core p.95).
++        for (Vector<WeaponHandler> vAttacks : htAttacks.values()) {
++            for (WeaponHandler wh : vAttacks) {
++                if (!(wh instanceof MissileWeaponHandler missileHandler) || (wh instanceof MRMSaturationHandler)
++                      || (wh.roll.getIntValue() < wh.toHit.getValue())
++                      || (wh.weaponAttackAction.getCounterEquipment() == null)) {
++                    continue;
++                }
++                for (WeaponMounted counter : wh.weaponAttackAction.getCounterEquipment()) {
++                    if (!counter.isAPDS() && Game.rulesManager.getRulesEquipment()
++                                .usesCorePointDefense(counter.getEntity())) {
++                        missileHandler.spendAllottedAntiMissileRound();
++                        break;
++                    }
++                }
++            }
++        }
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/common/weapons/handlers/MissileWeaponsHandlerTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/MissileWeaponsHandlerTest.java
+@@ -254,4 +254,27 @@
+         ToHitData diverted = weaponAttack.toHit(game);
+         assertNotEquals(TargetRoll.IMPOSSIBLE, diverted.getValue(), diverted.getDesc());
+     }
++
++    @Test
++    void lastAmsRoundStopsOnlyOneSalvo() throws Exception {
++        attacker = createAttackerEntity();
++        target = createTargetEntity();
++        game.addEntity(attacker);
++        game.addEntity(target);
++        attacker.setPosition(new Coords(1, 1));
++        target.setPosition(new Coords(1, 8));
++        target.setFacing(3);
++        amsMount.getLinkedAmmo().setShotsLeft(1);
++        Mounted<?> ammo = attacker.addEquipment(EquipmentType.get("ISLRM20 Ammo"), Mek.LOC_LEFT_ARM);
++        lrmOne.setLinked(ammo);
++        lrmTwo.setLinked(ammo);
++
++        for (Mounted<?> launcher : new Mounted<?>[] { lrmOne, lrmTwo }) {
++            weaponAttack = new WeaponAttackAction(attacker.getId(), target.getId(), attacker.getEquipmentNum(launcher));
++            weaponAttack.addCounterEquipment(amsMount);
++            MissileWeaponHandler handler = new MissileWeaponHandler(new ToHitData(), weaponAttack, game, gameManager);
++            assertEquals(launcher == lrmOne ? -4 : 0, handler.getAMSHitsMod(new Vector<>()));
++        }
++        assertEquals(1, target.heatBuildup);
++    }
+ }

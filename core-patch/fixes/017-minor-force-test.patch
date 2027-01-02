@@ -1,0 +1,17 @@
+--- a/megamek/unittests/megamek/client/ratgenerator/ForceStringRefreshTest.java
++++ b/megamek/unittests/megamek/client/ratgenerator/ForceStringRefreshTest.java
+@@ -73,7 +73,13 @@
+     }
+ 
+     private static ForceDescriptor formation(String name) {
+-        ForceDescriptor descriptor = new ForceDescriptor();
++        // The fixture has explicit names and no faction or echelon.
++        ForceDescriptor descriptor = new ForceDescriptor() {
++            @Override
++            public String findEschelonName() {
++                return null;
++            }
++        };
+         descriptor.setName(name);
+         return descriptor;
+     }

@@ -1,0 +1,189 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
+@@ -1392,6 +1392,13 @@
+         club(club);
+     }
+ 
++    private boolean activateVibroblade(MiscMounted club) {
++        return club.getType().isVibroblade()
++              && (Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()
++              ? clientgui.doYesNoDialog("Activate Vibroblade?", "Activate the " + club.getName() + " for this attack?")
++              : club.curMode().equals("Active"));
++    }
++
+     /**
+      * Club that target!
+      */
+@@ -1417,6 +1424,8 @@
+             return;
+         }
+ 
++        final boolean isVibrobladeActive = activateVibroblade(club);
++
+         final ToHitData toHit = ClubAttackAction.toHit(clientgui.getClient().getGame(),
+               currentEntity,
+               target,
+@@ -1424,7 +1433,8 @@
+               calledBlowTable,
+               false);
+         final double clubOdds = Compute.oddsAbove(toHit.getValue(), isAptPiloting);
+-        final int clubDamage = ClubAttackAction.getDamageFor(attacker, club, target.isConventionalInfantry(), false);
++        final int clubDamage = ClubAttackAction.getDamageFor(attacker, club, target, false,
++              isVibrobladeActive);
+         // Need to do this outside getDamageFor, as it only returns int
+         String damageString = String.valueOf(clubDamage);
+         if ((club.getType().hasAnyFlag(MiscTypeFlag.S_COMBINE, MiscTypeFlag.S_CHAINSAW, MiscTypeFlag.S_DUAL_SAW))
+@@ -1454,7 +1464,8 @@
+                             toHitZwei.getValueAsString(),
+                             Compute.oddsAbove(toHit.getValue(), isAptPiloting),
+                             toHitZwei.getDesc(),
+-                            ClubAttackAction.getDamageFor(attacker, club, target.isConventionalInfantry(), true),
++                            ClubAttackAction.getDamageFor(attacker, club, target, true,
++                                  isVibrobladeActive),
+                             toHitZwei.getTableDesc()));
+             }
+ 
+@@ -1464,20 +1475,24 @@
+                 doSearchlight();
+             }
+ 
+-            addAttack(new ClubAttackAction(currentEntity,
++            ClubAttackAction clubAttack = new ClubAttackAction(currentEntity,
+                   target.getTargetType(),
+                   target.getId(),
+                   club,
+                   calledBlowTable,
+-                  zweihandering));
++                  zweihandering);
++            clubAttack.setVibrobladeActive(isVibrobladeActive);
++            addAttack(clubAttack);
+             if (isMeleeMaster && !zweihandering) {
+                 // hit 'em again!
+-                addAttack(new ClubAttackAction(currentEntity,
++                ClubAttackAction secondAttack = new ClubAttackAction(currentEntity,
+                       target.getTargetType(),
+                       target.getId(),
+                       club,
+                       calledBlowTable,
+-                      zweihandering));
++                      zweihandering);
++                secondAttack.setVibrobladeActive(activateVibroblade(club));
++                addAttack(secondAttack);
+             }
+             ready();
+         }
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -72,6 +72,7 @@
+     private MiscMounted club;
+     private final int aiming;
+     private boolean zweihandering;
++    private boolean isVibrobladeActive;
+ 
+     /**
+      * Creates new ClubAttackAction
+@@ -81,6 +82,7 @@
+         super(entityId, targetId);
+         this.club = club;
+         aiming = aimTable;
++        isVibrobladeActive = isInActiveMode(club);
+     }
+ 
+     /**
+@@ -98,11 +100,21 @@
+         this.club = club;
+         aiming = aimTable;
+         this.zweihandering = zweihandering;
+-
++        isVibrobladeActive = isInActiveMode(club);
+     }
+ 
+     private static boolean isInActiveMode(MiscMounted club) {
+         return (club != null) && club.getType().isVibroblade() && club.curMode().equals("Active");
++    }
++
++    public void setVibrobladeActive(boolean isActive) {
++        isVibrobladeActive = isActive;
++    }
++
++    /** With this attack under Core Rules (p.196), otherwise by the blade's mode. */
++    public boolean isVibrobladeActive() {
++        return Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()
++              ? isVibrobladeActive : isInActiveMode(club);
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -12186,7 +12186,7 @@
+ 
+         // Issue with Vibroblades only being turned on/off during Physical phase
+         // -- Torren
+-        if (hasVibroblades()) {
++        if (hasVibroblades() && !Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()) {
+             return true;
+         }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -422,7 +422,7 @@
+ 
+             // Check the mek for vibroblades if so then check to see if any
+             // are active and what heat they will produce.
+-            if (entity.hasVibroblades()) {
++            if (entity.hasVibroblades() && !Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()) {
+                 int vibroHeat;
+ 
+                 vibroHeat = entity.getActiveVibrobladeHeat(Mek.LOC_RIGHT_ARM);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -14804,6 +14804,11 @@
+         // restore club attack
+         caa.getClub().restore();
+ 
++        if (Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons() && caa.isVibrobladeActive()) {
++            ae.changeHeatBuildup(ae.getActiveVibrobladeHeat(caa.getClub().getLocation(), true),
++                  Messages.getString("HeatBreakdown.vibroblades"));
++        }
++
+         if (lastEntityId != caa.getEntityId()) {
+             // who is making the attacks
+             r = new Report(4005);
+@@ -30575,8 +30580,9 @@
+                 toHit = caa.toHit(game);
+                 damage = ClubAttackAction.getDamageFor(attackingEntity,
+                       caa.getClub(),
+-                      caa.getTarget(game).isConventionalInfantry(),
+-                      caa.isZweihandering());
++                      caa.getTarget(game),
++                      caa.isZweihandering(),
++                      caa.isVibrobladeActive());
+                 if (caa.getTargetType() == Targetable.TYPE_BUILDING) {
+                     EquipmentType clubType = caa.getClub().getType();
+                     if (clubType.hasAnyFlag(MiscTypeFlag.S_BACKHOE,
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerClubPsrTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerClubPsrTest.java
+@@ -33,6 +33,7 @@
+ package megamek.server.totalWarfare;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.ArgumentMatchers.any;
+@@ -240,4 +241,15 @@
+ 
+         assertEquals(1, countClubbedPsrs(), "A club attack that hits must make the target roll once");
+     }
++
++    @Test
++    void activatingABladeForOneAttackLeavesTheNextOneInactive() throws LocationFullException {
++        Entity attacker = game.getEntity(ATTACKER_ID);
++        MiscMounted blade = (MiscMounted) attacker.addEquipment(EquipmentType.get("ISMediumVibroblade"), Entity.LOC_NONE);
++        blade.setModeImmediately("Inactive");
++        ClubAttackAction first = new ClubAttackAction(ATTACKER_ID, TARGET_ID, blade, ToHitData.HIT_NORMAL);
++        first.setVibrobladeActive(true);
++        assertTrue(first.isVibrobladeActive());
++        assertFalse(new ClubAttackAction(ATTACKER_ID, TARGET_ID, blade, ToHitData.HIT_NORMAL).isVibrobladeActive());
++    }
+ }

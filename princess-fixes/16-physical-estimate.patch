@@ -140,7 +140,7 @@ diff --git a/megamek/src/megamek/client/bot/princess/PhysicalInfo.java b/megamek
 diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 --- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 +++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
-@@ -1705,6 +1705,8 @@
+@@ -1710,6 +1710,8 @@
  
      @Test
      void testGuessToHitModifierPhysical() {
@@ -149,7 +149,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
  
          // guessToHitModifierHelperForAnyAttack being tested elsewhere.
          doReturn(new ToHitData()).when(testFireControl)
-@@ -1734,6 +1736,9 @@
+@@ -1739,6 +1741,9 @@
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(true);
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(true);
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, Mek.LOC_LEFT_LEG)).thenReturn(true);
@@ -159,7 +159,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
  
          final Hex mockTargetHex = mock(Hex.class);
          when(mockTargetHex.getLevel()).thenReturn(0);
-@@ -1743,7 +1748,7 @@
+@@ -1748,7 +1753,7 @@
  
          // Test a regular kick.
          ToHitData expected = new ToHitData();
@@ -168,7 +168,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
                      mockShooterState,
-@@ -1755,7 +1760,7 @@
+@@ -1760,7 +1765,7 @@
          // Test a superheavy mek attempting a kick.
          when(((Mek) mockShooter).getCockpitType()).thenReturn(Mek.COCKPIT_SUPERHEAVY);
          expected = new ToHitData();
@@ -177,7 +177,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_SUPER);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1770,7 +1775,7 @@
+@@ -1775,7 +1780,7 @@
          when(mockGameOptions.booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_TAC_OPS_PHYSICAL_ATTACK_PSR)).thenReturn(
                true);
          expected = new ToHitData();
@@ -186,7 +186,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_LIGHT);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1781,7 +1786,7 @@
+@@ -1786,7 +1791,7 @@
                      mockGame));
          when(mockShooter.getWeightClass()).thenReturn(EntityWeightClass.WEIGHT_MEDIUM);
          expected = new ToHitData();
@@ -195,7 +195,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_MEDIUM);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1792,7 +1797,7 @@
+@@ -1797,7 +1802,7 @@
                      mockGame));
          when(mockShooter.getWeightClass()).thenReturn(EntityWeightClass.WEIGHT_HEAVY);
          expected = new ToHitData();
@@ -204,7 +204,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
                      mockShooterState,
-@@ -1818,7 +1823,7 @@
+@@ -1823,7 +1828,7 @@
                      mockGame));
          when(mockTargetState.getPosition()).thenReturn(new Coords(0, 0)); // Move them into my hex.
          expected = new ToHitData();
@@ -213,7 +213,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_K_INF);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1832,7 +1837,7 @@
+@@ -1837,7 +1842,7 @@
          // Test kicking with a busted foot.
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_FOOT, Mek.LOC_LEFT_LEG)).thenReturn(false);
          expected = new ToHitData();
@@ -222,7 +222,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_K_FOOT);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1846,7 +1851,7 @@
+@@ -1851,7 +1856,7 @@
          // Test kicking with a bad lower leg actuator.
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(false);
          expected = new ToHitData();
@@ -231,7 +231,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_K_LOWER_LEG);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1860,7 +1865,7 @@
+@@ -1865,7 +1870,7 @@
          // Test kicking with a bad upper leg actuator.
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_LEG, Mek.LOC_LEFT_LEG)).thenReturn(false);
          expected = new ToHitData();
@@ -240,7 +240,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_K_UPPER_LEG);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1869,7 +1874,7 @@
+@@ -1874,7 +1879,7 @@
                      mockTargetState,
                      PhysicalAttackType.LEFT_KICK,
                      mockGame));
@@ -249,7 +249,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
  
          // Test kicking with a busted hip.
          when(mockShooter.hasHipCrit()).thenReturn(true);
-@@ -1897,7 +1902,7 @@
+@@ -1902,7 +1907,7 @@
  
          // Test a regular punch.
          expected = new ToHitData();
@@ -258,7 +258,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
                      mockShooterState,
-@@ -1909,7 +1914,7 @@
+@@ -1914,7 +1919,7 @@
          // Test having the 'easy to pilot' quirk.
          when(mockShooter.hasQuirk(OptionsConstants.QUIRK_POS_EASY_PILOT)).thenReturn(true);
          expected = new ToHitData();
@@ -267,7 +267,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_EASY_PILOT);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1920,7 +1925,7 @@
+@@ -1925,7 +1930,7 @@
                      mockGame));
          when(mockCrew.getPiloting()).thenReturn(2); // Pilot too good to use the quirk.
          expected = new ToHitData();
@@ -276,7 +276,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
                      mockShooterState,
-@@ -1934,7 +1939,7 @@
+@@ -1939,7 +1944,7 @@
          /// Test having a damaged/missing hand.
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_HAND, Mek.LOC_LEFT_ARM)).thenReturn(false);
          expected = new ToHitData();
@@ -285,7 +285,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_P_HAND);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1948,7 +1953,7 @@
+@@ -1953,7 +1958,7 @@
          /// Test having a damaged/missing upper arm.
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM, Mek.LOC_LEFT_ARM)).thenReturn(false);
          expected = new ToHitData();
@@ -294,7 +294,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java 
          expected.addModifier(FireControl.TH_PHY_P_UPPER_ARM);
          assertToHitDataEquals(expected,
                testFireControl.guessToHitModifierPhysical(mockShooter,
-@@ -1962,7 +1967,7 @@
+@@ -1967,7 +1972,7 @@
          /// Test having a damaged/missing lower arm.
          when(mockShooter.hasWorkingSystem(Mek.ACTUATOR_LOWER_ARM, Mek.LOC_LEFT_ARM)).thenReturn(false);
          expected = new ToHitData();

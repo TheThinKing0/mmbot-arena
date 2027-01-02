@@ -1,0 +1,190 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -34,6 +34,7 @@
+  */
+ 
+ import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.HashMap;
+ import java.util.LinkedList;
+ import java.util.List;
+@@ -43,6 +44,7 @@
+ import megamek.common.Report;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Sensor;
+ import megamek.common.game.Game;
+ import megamek.common.rolls.Roll;
+@@ -212,10 +214,14 @@
+             return;
+         }
+         List<CriticalSlot> intact = intactSlots(entity, leg);
+-        List<CriticalSlot> counted = new LinkedList<>();
+-        for (CriticalSlot slot : intact) {
+-            if (counted.size() < hits) {
+-                counted.add(slot);
++        List<CriticalSlot> counted = new LinkedList<>(intact.subList(0, Math.min(hits, intact.size())));
++        // Core p.202: a hit can also strike reactive armor, whose slots are not intact ones
++        for (int index = 0; (index < entity.getNumberOfCriticalSlots(leg)) && (counted.size() < hits); index++) {
++            CriticalSlot slot = entity.getCritical(leg, index);
++            if ((slot != null) && !slot.isDamaged() && !slot.isMissing() && (slot.getMount() != null)
++                  && slot.getMount().getType().hasFlag(MiscType.F_REACTIVE)) {
++                counted.addAll(Collections.nCopies(hits - counted.size(), slot));
++                break;
+             }
+         }
+         vCriticalSlots.put(leg, counted);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -6887,6 +6887,11 @@
+         }
+         for (Map.Entry<Integer, Integer> location : held.entrySet()) {
+             int hits = location.getValue();
++            while ((hits > 0) && (location.getKey() != Mek.LOC_CENTER_TORSO)
++                  && isReactiveArmorThere(entity, location.getKey())) {
++                addReport(applyBoosterHitBesideReactiveArmor(entity, location.getKey()));
++                hits--;
++            }
+             for (CriticalSlot slot : Game.rulesManager.getRulesEquipment().pickHeldBoosterCriticalSlots(entity,
+                   location.getKey(), hits)) {
+                 addReport(applyCriticalHit(entity, location.getKey(), slot, true, 0, false));
+@@ -6894,6 +6899,82 @@
+         }
+         addReport(resolvePilotingRolls(entity));
+         game.resetPSRs(entity);
++    }
++
++    private static boolean isReactiveArmorSlot(@Nullable CriticalSlot slot) {
++        return (slot != null) && !slot.isDamaged() && !slot.isMissing()
++              && (slot.getType() == CriticalSlot.TYPE_EQUIPMENT) && (slot.getMount() != null)
++              && slot.getMount().getType().hasFlag(MiscType.F_REACTIVE);
++    }
++
++    /** Whether reactive armor in this location can still be struck by a critical hit */
++    private static boolean isReactiveArmorThere(Entity entity, int location) {
++        if ((entity.getArmor(location) <= 0) || (entity.getArmorType(location) != EquipmentType.T_ARMOR_REACTIVE)) {
++            return false;
++        }
++        for (int index = 0; index < entity.getNumberOfCriticalSlots(location); index++) {
++            if (isReactiveArmorSlot(entity.getCritical(location, index))) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * One critical hit of a failed MASC in a leg with reactive armor. On a slot of the armor a second 2D6 is rolled: a 2 sets
++     * the armor off, any other result rerolls the location slot. It never transfers. Core pp.202, 204
++     */
++    private Vector<Report> applyBoosterHitBesideReactiveArmor(Entity entity, int location) {
++        Vector<Report> reports = new Vector<>();
++        List<CriticalSlot> slots = new ArrayList<>();
++        boolean isAnotherSlotLeft = false;
++        for (int index = 0; index < entity.getNumberOfCriticalSlots(location); index++) {
++            CriticalSlot slot = entity.getCritical(location, index);
++            if ((slot != null) && (slot.isHittable() || isReactiveArmorSlot(slot))) {
++                slots.add(slot);
++                isAnotherSlotLeft |= slot.isHittable();
++            }
++        }
++        while (true) {
++            CriticalSlot slot = slots.get(Compute.randomInt(slots.size()));
++            if (slot.isHittable()) {
++                reports.addAll(applyCriticalHit(entity, location, slot, true, 0, false));
++                return reports;
++            }
++            Roll diceRoll = Compute.rollD6(2);
++            Report r = new Report(6082);
++            r.subject = entity.getId();
++            r.indent(3);
++            r.add(diceRoll);
++            reports.addElement(r);
++            if (diceRoll.getIntValue() == 2) {
++                reports.addAll(setOffReactiveArmor(entity, location));
++                reports.addAll(applyCriticalHit(entity, location, slot, true, 0, false));
++                return reports;
++            }
++            if (!isAnotherSlotLeft) {
++                return reports;
++            }
++        }
++    }
++
++    /** All armor of the location, front and rear, is destroyed, and its structure takes 1 point. Core p.202 */
++    private Vector<Report> setOffReactiveArmor(Entity entity, int location) {
++        Vector<Report> reports = new Vector<>();
++        Report r = new Report(6083);
++        r.subject = entity.getId();
++        r.indent(4);
++        reports.addElement(r);
++        Vector<Report> damage = new Vector<>(damageEntity(entity, new HitData(location), entity.getArmor(location)));
++        if (entity.hasRearArmor(location)) {
++            damage.addAll(damageEntity(entity, new HitData(location, true), entity.getArmor(location, true)));
++        }
++        damage.addAll(damageEntity(entity, new HitData(location), 1));
++        for (Report report : damage) {
++            report.indent(4);
++        }
++        reports.addAll(damage);
++        return reports;
+     }
+ 
+     /**
+@@ -23626,21 +23707,7 @@
+ 
+                         // big budda boom
+                         if (diceRoll.getIntValue() == 2) {
+-                            r = new Report(6083);
+-                            r.subject = en.getId();
+-                            r.indent(4);
+-                            vDesc.addElement(r);
+-                            Vector<Report> newReports = new Vector<>(damageEntity(en,
+-                                  new HitData(loc),
+-                                  en.getArmor(loc)));
+-                            if (en.hasRearArmor(loc)) {
+-                                newReports.addAll(damageEntity(en, new HitData(loc, true), en.getArmor(loc, true)));
+-                            }
+-                            newReports.addAll(damageEntity(en, new HitData(loc), 1));
+-                            for (Report rep : newReports) {
+-                                rep.indent(4);
+-                            }
+-                            vDesc.addAll(newReports);
++                            vDesc.addAll(setOffReactiveArmor(en, loc));
+                         } else {
+                             // If only hittable crits are reactive,
+                             // this crit is absorbed
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -49,6 +49,7 @@
+ import java.io.IOException;
+ import java.lang.reflect.Method;
+ import java.util.Collections;
++import java.util.HashMap;
+ import java.util.List;
+ import java.util.Vector;
+ 
+@@ -700,6 +701,22 @@
+         assertEquals(1, mek.getMASCTurns());
+     }
+ 
++    @Test
++    void mascCanStillHitReactiveArmorWithoutActuators() throws LocationFullException {
++        Mek mek = placeDevastator();
++        mek.setArmorType(EquipmentType.T_ARMOR_REACTIVE);
++        Mounted<?> armor = mek.addEquipment(EquipmentType.get("IS Reactive"), Entity.LOC_NONE);
++        for (int leg : List.of(Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_LEG)) {
++            for (int slot = 0; slot < 4; slot++) {
++                mek.getCritical(leg, slot).setDestroyed(true);
++            }
++            mek.setCritical(leg, 4, new CriticalSlot(armor));
++        }
++        HashMap<Integer, List<CriticalSlot>> hits = new HashMap<>();
++        Game.rulesManager.getRulesEquipment().doMascFailureCrits(mek, hits, 1);
++        assertEquals(1, hits.values().iterator().next().size());
++    }
++
+     @Test
+     void myomerStillWorksWithOneLeg() throws LocationFullException {
+         game.setBoard(Board.createEmptyBoard(1, 1));

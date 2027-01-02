@@ -1,0 +1,185 @@
+--- a/megamek/src/megamek/common/HitData.java
++++ b/megamek/src/megamek/common/HitData.java
+@@ -77,6 +77,7 @@
+     // in case of usage of Edge it is document what the previous location was
+     private HitData undoneLocation = null;
+     private boolean fallDamage = false; // did the damage come from a fall?
++    private boolean mineDamage = false; // did the damage come from a mine?
+     private HitDamageType generalDamageType;
+     private boolean capital = false;
+     private boolean damageInStandardScale;
+@@ -257,6 +258,14 @@
+         generalDamageType = HitDamageType.DAMAGE_PHYSICAL;
+     }
+ 
++    public void makeMineDamage() {
++        mineDamage = true;
++    }
++
++    public boolean isMineDamage() {
++        return mineDamage;
++    }
++
+     public boolean isFallDamage() {
+         return fallDamage;
+     }
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -76,6 +76,14 @@
+     public boolean wasTargetProneAtDeclaration() {
+         return targetProneAtDeclaration;
+     }
++    /** Does the unit have working spikes in this location? Core p.196: a hull breach does not matter. */
++    public static boolean hasSpikes(Entity entity, int location) {
++        return entity.hasWorkingMisc(MiscType.F_SPIKES, null, location)
++              || (Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach()
++              && entity.getMiscEquipment(MiscType.F_SPIKES).stream().anyMatch(spikes ->
++              (spikes.getLocation() == location) && !spikes.isDestroyed() && !spikes.isMissing()));
++    }
++
+ 
+     public ChargeAttackAction(Entity attacker, Targetable target) {
+         this(attacker.getId(), target.getTargetType(), target.getId(),
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -398,4 +398,11 @@
+     public boolean canTorsoTwistInPhysicalPhase() {
+         return false;
+     }
++
++    /**
++     * Do shields and spikes work in a breached location, and do mines ignore shields? Core pp.195-196
++     */
++    public boolean isShieldAndSpikesUnaffectedByBreach() {
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -523,4 +523,10 @@
+     public boolean canTorsoTwistInPhysicalPhase() {
+         return true;
+     }
++
++    /** {@inheritDoc} Core pp.195-196 */
++    @Override
++    public boolean isShieldAndSpikesUnaffectedByBreach() {
++        return true;
++    }
+ }
+--- a/megamek/src/megamek/common/units/MekWithArms.java
++++ b/megamek/src/megamek/common/units/MekWithArms.java
+@@ -127,7 +127,8 @@
+             MiscType type = m.getType();
+             if (((m.getLocation() == Mek.LOC_LEFT_ARM) || (m.getLocation() == Mek.LOC_RIGHT_ARM))
+                   && type.hasFlag(MiscType.F_SHIELD)
+-                  && !m.isInoperable()
++                  && !(Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach()
++                  ? (m.isDestroyed() || m.isMissing()) : m.isInoperable())
+                   && (getInternal(m.getLocation()) > 0)) {
+                 for (int slot = 0; slot < getNumberOfCriticalSlots(m.getLocation()); slot++) {
+                     CriticalSlot cs = getCritical(m.getLocation(), slot);
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -46,6 +46,7 @@
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
++import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.actions.SuicideImplantsAttackAction;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.board.Coords;
+@@ -880,6 +881,8 @@
+             // or falls.
+             if (!ammoExplosion &&
+                   !hit.isFallDamage() &&
++                  !(hit.isMineDamage()
++                        && Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach()) &&
+                   !damageIS &&
+                   mek.hasShield() &&
+                   ((hit.getEffect() & HitData.EFFECT_NO_CRITICAL_SLOTS) != HitData.EFFECT_NO_CRITICAL_SLOTS)) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -8453,6 +8453,7 @@
+                     } else { // Minesweepers cause mines to hit minesweeper loc
+                         hit = new HitData(minesweeper.getLocation());
+                     }
++                    hit.makeMineDamage();
+                     vMineReport.addAll(damageEntity(entity, hit, cur_damage));
+                 }
+ 
+@@ -8595,6 +8596,7 @@
+                         int cur_damage = Math.min(5, damage);
+                         damage = damage - cur_damage;
+                         HitData hit = victim.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
++                        hit.makeMineDamage();
+                         vClearReport.addAll(damageEntity(victim, hit, cur_damage));
+                     }
+                 }
+@@ -8785,6 +8787,7 @@
+                     int cur_damage = Math.min(5, damage);
+                     damage = damage - cur_damage;
+                     HitData hit = entity.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
++                    hit.makeMineDamage();
+                     vMineReport.addAll(damageEntity(entity, hit, cur_damage));
+                 }
+                 vMineReport.addAll(resolvePilotingRolls(entity, true, lastPos, curPos));
+@@ -9047,6 +9050,7 @@
+                 int cur_damage = Math.min(5, damage);
+                 damage = damage - cur_damage;
+                 HitData hit = entity.rollHitLocation(Minefield.TO_HIT_TABLE, Minefield.TO_HIT_SIDE);
++                hit.makeMineDamage();
+                 vBoomReport.addAll(damageEntity(entity, hit, cur_damage));
+             }
+             Report.addNewline(vBoomReport);
+@@ -16520,7 +16524,7 @@
+         if (ae instanceof Mek) {
+             int spikeDamage = 0;
+             for (int loc = 0; loc < ae.locations(); loc++) {
+-                if (((Mek) ae).locationIsTorso(loc) && ae.hasWorkingMisc(MiscType.F_SPIKES, null, loc)) {
++                if (((Mek) ae).locationIsTorso(loc) && ChargeAttackAction.hasSpikes(ae, loc)) {
+                     spikeDamage += 2;
+                 }
+             }
+@@ -16735,7 +16739,7 @@
+      */
+     private int checkForSpikes(Entity target, int targetLocation, int damage, Entity attacker, int attackerLocation,
+           int attackerLocation2) {
+-        if (target.hasWorkingMisc(MiscType.F_SPIKES, null, targetLocation)) {
++        if (ChargeAttackAction.hasSpikes(target, targetLocation)) {
+             Report r;
+             if (damage == 0) {
+                 // Only show damage to attacker (push attack)
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -57,6 +57,7 @@
+ import megamek.common.CriticalSlot;
+ import megamek.common.GameBoardTestCase;
+ import megamek.common.Hex;
++import megamek.common.HitData;
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.Report;
+@@ -1731,6 +1732,22 @@
+             h.close();
+         }
+     }
++
++    @Test
++    void breachDoesNotDisableAShield() throws Exception {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            for (int slot = 4; slot < h.target.getNumberOfCriticalSlots(Mek.LOC_LEFT_ARM); slot++) {
++                h.target.setCritical(Mek.LOC_LEFT_ARM, slot, null);
++            }
++            h.target.addEquipment(EquipmentType.get("ISMediumShield"), Mek.LOC_LEFT_ARM).setBreached(true);
++            int before = CoreMeleeHarness.points(h.target);
++            h.manager.damageEntity(h.target, new HitData(Mek.LOC_LEFT_ARM), 9);
++            assertEquals(4, before - CoreMeleeHarness.points(h.target));
++        } finally {
++            h.close();
++        }
++    }
+ 
+     @Test
+     void jumpAfterGroundMovementIsNotAMekCheckForInfantry() throws ReflectiveOperationException {

@@ -1,0 +1,135 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -706,6 +706,7 @@
+         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
+ 
+         // done!
++        applyBuildingCover(toHit, game, ae, target);
+         return deferCover ? applyWaterCover(toHit, ae, target, club.getLocation()) : toHit;
+     }
+ 
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -457,6 +457,7 @@
+         }
+ 
+         // done!
++        applyBuildingCover(toHit, game, attackingEntity, target);
+         return deferCover ? applyWaterCover(toHit, attackingEntity, target, kickingLeg) : toHit;
+     }
+ 
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -196,7 +196,7 @@
+     }
+ 
+     protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target) {
+-        setCommonModifiers(toHit, game, ae, target, false);
++        setCommonModifiers(toHit, game, ae, target, false, false);
+     }
+ 
+     static void addDisplacementModifier(ToHitData toHit, Entity attacker, Targetable target) {
+@@ -247,6 +247,21 @@
+     protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target,
+           boolean deferWaterCover) {
+         setCommonModifiers(toHit, game, ae, target, deferWaterCover, true);
++    }
++
++    /**
++     * Use the final hit table to decide whether the building covers a possible hit location (Core p.66).
++     *
++     * @param toHit    attack roll to modify
++     * @param game     current game
++     * @param attacker attacking unit
++     * @param target   intended target
++     */
++    protected static void applyBuildingCover(ToHitData toHit, Game game, Entity attacker, Targetable target) {
++        if (target instanceof Mek defender && (CoreBipedBuildings.cover(game, attacker, defender) == 1)
++              && (defender.isQuadMek() || toHit.getHitTable() != ToHitData.HIT_PUNCH)) {
++            toHit.addModifier(1, "target in building");
++        }
+     }
+ 
+     private static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target,
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -444,6 +444,7 @@
+         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
+ 
+         // done!
++        applyBuildingCover(toHit, game, ae, target);
+         return deferCover ? applyWaterCover(toHit, ae, target, armLoc) : toHit;
+     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -14378,6 +14378,11 @@
+ 
+         if (te != null) {
+             hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
++            if (coreInterior && CoreBipedBuildings.partly(game, te)
++                  && (bldg != null) && te.locationIsLeg(hit.getLocation())) {
++                addReport(damageBuilding(bldg, damage, target.getPosition()));
++                return;
++            }
+             // Core p.238
+             if (te.isQuadMek() && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
+                   && te.locationIsLeg(hit.getLocation())) {
+@@ -14685,6 +14690,11 @@
+ 
+         if (te != null) {
+             HitData hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
++            if (coreInterior && CoreBipedBuildings.partly(game, te)
++                  && (bldg != null) && te.locationIsLeg(hit.getLocation())) {
++                addReport(damageBuilding(bldg, damage, target.getPosition()));
++                return;
++            }
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+             r = new Report(4045);
+             r.subject = ae.getId();
+@@ -19483,6 +19493,14 @@
+                         hit.makeDirectBlow(toHit.getMoS() / 3);
+                     }
+                     damage -= cluster;
++                    // Core pp.80, 136, 239: DFA ignores terrain modifiers. A rolled leg still hits the building.
++                    if (targetEntity.isQuadMek() && targetEntity.locationIsLeg(hit.getLocation())
++                          && CoreBipedBuildings.inside(game, ae, targetEntity)
++                          && CoreBipedBuildings.partly(game, targetEntity)) {
++                        addReport(damageBuilding(game.getBoard(targetEntity).getBuildingAt(targetEntity.getPosition()),
++                              cluster, targetEntity.getPosition()));
++                        continue;
++                    }
+                     // Core p.238
+                     if (isQuadLegUnderWater(targetEntity, hit.getLocation())) {
+                         reportCoveredLeg(ae, targetEntity, hit);
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -44,8 +44,10 @@
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.Report;
++import megamek.common.ToHitData;
+ import megamek.common.actions.DfaAttackAction;
+ import megamek.common.actions.KickAttackAction;
++import megamek.common.actions.PunchAttackAction;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.board.AllowedDeploymentHelper;
+ import megamek.common.board.Coords;
+@@ -470,4 +472,17 @@
+         game.getBoard().getHex(SITE).addTerrain(new Terrain(Terrains.FIRE, Terrains.FIRE_LVL_NORMAL));
+         assertEquals(5, new WeaponAttackAction(attacker.getId(), target.getId(), weapon).toHit(game).getValue());
+     }
++
++    @Test
++    void aPunchFromBelowCanHitCoveredLegs() {
++        board("", "building:1:0;bldg_cf:15;bldg_elev:1", "", "");
++        game.getBoard().getHex(SITE).setLevel(1);
++        Entity attacker = mek("Wolverine WVR-6R", 0, SOUTH);
++        Entity target = mek("Atlas AS7-D", 1, SITE);
++        target.setFacing(3);
++        game.setPhase(GamePhase.PHYSICAL);
++        ToHitData hit = PunchAttackAction.toHit(game, attacker.getId(), target, PunchAttackAction.LEFT, false);
++        assertEquals(ToHitData.HIT_KICK, hit.getHitTable());
++        assertEquals(5, hit.getValue());
++    }
+ }

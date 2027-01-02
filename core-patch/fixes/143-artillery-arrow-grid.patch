@@ -1,0 +1,154 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -1859,7 +1859,7 @@
+             if (visibleTargets != null) {
+                 // Set last target ID, so next/prev target behaves correctly
+                 for (int i = 0; i < visibleTargets.length; i++) {
+-                    if (visibleTargets[i].getId() == target.getId()) {
++                    if (Targetable.isSameTarget(visibleTargets[i], target)) {
+                         lastTargetID = i;
+                         break;
+                     }
+@@ -2201,7 +2201,8 @@
+                         List<EntityAction> actions = game.getActionsVector();
+                         for (EntityAction action : actions) {
+                             if (action instanceof AttackAction aa) {
+-                                if ((action.getEntityId() == currentEntity) && (aa.getTargetId() == entTarg.getId())) {
++                                if ((action.getEntityId() == currentEntity) && aa.getTargetType() == Targetable.TYPE_ENTITY
++                                      && (aa.getTargetId() == entTarg.getId())) {
+                                     alreadyShotAt = true;
+                                 }
+                             }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -68,6 +68,7 @@
+ import megamek.common.units.*;
+ import megamek.common.weapons.TeleMissile;
+ import megamek.common.weapons.Weapon;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.artillery.ArtilleryCannonWeapon;
+ import megamek.common.weapons.attacks.DiveBombAttack;
+ import megamek.common.weapons.attacks.InfantryAttack;
+@@ -1250,6 +1251,19 @@
+         return spotter;
+     }
+ 
++    public static boolean hasCannon(Game game) {
++        if (game == null) {
++            return false;
++        }
++        for (Entity entity : game.getEntitiesVector()) {
++            if ((entity instanceof Mek) && entity.getWeaponList().stream()
++                  .anyMatch(weapon -> weapon.getType() instanceof ArtilleryCannonWeapon)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     /** Core p.121: at night conventional infantry spots no further than its weapons reach at medium range. */
+     private static boolean isTooDarkToSpot(Game game, Entity spotter, Targetable target) {
+         if (!Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(spotter)) {
+@@ -2831,10 +2845,17 @@
+             return null;
+         }
+ 
+-        int primaryTarget = Entity.NONE;
++        // Core pp.62,64. Hex IDs include the board, but not the kind.
++        record Key(int type, int id) { }
++        boolean typed = attacker instanceof Mek
++              && Game.rulesManager.getRulesArtillery().usesCoreArtillery()
++              && (hasCannon(game) || attacker.getWeaponList().stream().anyMatch(w ->
++                    w.getType() instanceof ArrowIV));
++        Key current = new Key(typed ? target.getTargetType() : 0, target.getId());
++        Key primaryTarget = null;
+         boolean primaryInFrontArc = false;
+         // Track # of targets, for secondary modifiers w/ multi-crew vehicles
+-        Set<Integer> targIds = new HashSet<>();
++        Set<Key> targIds = new HashSet<>();
+         for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
+             Object o = i.nextElement();
+             if (!(o instanceof WeaponAttackAction prevAttack)) {
+@@ -2842,8 +2863,9 @@
+             }
+             if (prevAttack.getEntityId() == attacker.getId()) {
+                 // Don't add id of current target, as it gets counted elsewhere
+-                if (prevAttack.getTargetId() != target.getId()) {
+-                    targIds.add(prevAttack.getTargetId());
++                Key previous = new Key(typed ? prevAttack.getTargetType() : 0, prevAttack.getTargetId());
++                if (!previous.equals(current)) {
++                    targIds.add(previous);
+                 }
+                 // first front arc target is our primary.
+                 // if first target is non-front, and either a later target or
+@@ -2858,15 +2880,15 @@
+                     }
+ 
+                     // Determine primary target
+-                    if ((primaryTarget == Entity.NONE || !primaryInFrontArc)
++                    if ((primaryTarget == null || !primaryInFrontArc)
+                           && ComputeArc.isInPrimaryArc(attacker, pte)) {
+-                        primaryTarget = prevAttack.getTargetId();
++                        primaryTarget = previous;
+                         primaryInFrontArc = true;
+-                    } else if ((primaryTarget == Entity.NONE) && !curInFrontArc) {
+-                        primaryTarget = prevAttack.getTargetId();
++                    } else if ((primaryTarget == null) && !curInFrontArc) {
++                        primaryTarget = previous;
+                     }
+-                } else if (primaryTarget == Entity.NONE) {
+-                    primaryTarget = prevAttack.getTargetId();
++                } else if (primaryTarget == null) {
++                    primaryTarget = previous;
+                 }
+             }
+         }
+@@ -2898,7 +2920,7 @@
+             return null; // no modifier
+         }
+ 
+-        if ((primaryTarget == Entity.NONE) || (primaryTarget == target.getId())) {
++        if ((primaryTarget == null) || (current.equals(primaryTarget))) {
+             // current target is primary target
+             return null; // no modifier
+         }
+--- a/megamek/unittests/megamek/common/compute/ComputeSecondaryTargetModTest.java
++++ b/megamek/unittests/megamek/common/compute/ComputeSecondaryTargetModTest.java
+@@ -43,6 +43,7 @@
+ import java.util.ArrayList;
+ import java.util.List;
+ 
++import megamek.common.HexTarget;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.board.Coords;
+@@ -56,6 +57,7 @@
+ import megamek.common.units.CrewType;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+@@ -157,4 +159,21 @@
+         ToHitData toHit = Compute.getSecondaryTargetMod(testGame, gameEntities.get(0), gameEntities.get(3));
+         assertEquals(2, toHit.getValue());
+     }
++
++    @Test
++    void gridAndUnitWithTheSameIdAreSeparateTargets() throws Exception {
++        testGame.initializeRulesManager(OptionsConstants.RULES_CORE);
++        testGame.clearActions();
++        attacker.setFacing(0);
++        attacker.setSecondaryFacing(0, false);
++        Entity enemy = testGame.getEntity(2);
++        enemy.setPosition(new Coords(0, 1));
++        HexTarget grid = new HexTarget(new Coords(2, 0), 0, Targetable.TYPE_HEX_ARTILLERY);
++        assertEquals(enemy.getId(), grid.getId());
++        attacker.addEquipment(EquipmentType.get("CLArrowIV"), Mek.LOC_RIGHT_TORSO);
++        testGame.addAction(new WeaponAttackAction(attacker.getId(), grid.getTargetType(), grid.getId(), 0));
++        ToHitData modifier = Compute.getSecondaryTargetMod(testGame, attacker, enemy);
++        assertNotNull(modifier);
++        assertEquals(1, modifier.getValue());
++    }
+ }

@@ -102,6 +102,9 @@ pub(crate) fn reaches_unit(board: &Board, m: &Mech, side: u8, receiver: &Mech) -
 pub(crate) fn reaches_at(board: &Board, m: &Mech, side: u8, pos: Coord, depth: impl FnOnce() -> u8) -> bool {
     // The distance comes first: most suites are too far away, and the rest costs more to ask.
     m.has_ecm && m.team != side && m.walk_on == 0 && m.pos.distance(pos) <= radius(m) && suite_works(m)
+        // A GONE row can retain the exit coordinate after displacement.
+        // Neither end of a field outside this map has a water depth here.
+        && board.in_bounds(pos) && board.in_bounds(m.pos)
         && (m.x6_empty() || !crate::stealth6::silences(m))
         && suite_place(board, m).is_some_and(|under| match depth() {
             0 => !under,

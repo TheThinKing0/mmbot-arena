@@ -1,0 +1,47 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -43,6 +43,7 @@
+ import megamek.MMConstants;
+ import megamek.client.ui.Messages;
+ import megamek.client.ui.panels.phaseDisplay.MovementDisplay;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CoreBuildingAttacks;
+ import megamek.common.EntryRules;
+ import megamek.common.Hex;
+@@ -4401,7 +4402,11 @@
+                   && (md.getHexesMoved() == 0);
+             if (fireHeatOnEntry && entity.tracksHeat() && !entity.isAirborne()
+                   && (isWalkOnEntry || !lastPos.equals(curPos) || landsInPlace)
+-                  && (enteredHex != null) && enteredHex.containsTerrain(Terrains.FIRE) && (step.getElevation() <= 1)
++                  && (enteredHex != null) && enteredHex.containsTerrain(Terrains.FIRE)
++                  // Core p.136: a burning building burns on its roof too
++                  && ((step.getElevation() <= 1)
++                  || EntryRules.onRoof(getGame(), entity, curPos, step.getElevation())
++                  || (CoreBipedBuildings.bridgeKind(getGame(), entity, curPos, step.getElevation()) > 0))
+                   && ((stepMoveType != EntityMovementType.MOVE_JUMP) || curPos.equals(md.getFinalCoords()))) {
+                 int addedHeat = entity.addOutsideHeat(2);
+                 report = new Report(2115);
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -428,4 +428,21 @@
+         game.setPhase(GamePhase.PHYSICAL);
+         assertFalse(Compute.canPhysicalTarget(game, unit.getId(), new BuildingTarget(SITE, game.getBoard(), false)));
+     }
++
++    @Test
++    void crossingABurningRoofAddsHeat() {
++        board(HEAVY, HEAVY, HEAVY);
++        game.getBoard().getHex(SITE).addTerrain(new Terrain(Terrains.FIRE, Terrains.FIRE_LVL_NORMAL));
++        Entity unit = mek("Wolverine WVR-6R", 0, SOUTH);
++        unit.setElevation(2);
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, unit);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        game.setTurnVector(List.of(new GameTurn(unit.getOwnerId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        new MovePathHandler(manager, unit, path, null).processMovement();
++        assertEquals(2, unit.heatFromExternal);
++    }
+ }

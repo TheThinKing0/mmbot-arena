@@ -29,6 +29,84 @@ fn unit(id: u8, y: i16) -> Mech {
 }
 
 #[test]
+fn charge_from_ice_or_water_uses_the_standing_attackers_height() {
+    use bot_sim::movement::{enumerate_moves, with_scratch};
+    let mut board = Board::from_megamek_board_str(
+        "size 1 3\nhex 0101 1 \"water:3\" \"\"\nhex 0102 0 \"water:2;ice:1\" \"\"\nhex 0103 0 \"\" \"\"\nend",
+    ).unwrap();
+    let mut ms = [unit(0, 2), unit(1, 0)];
+    ms[1].tonnage = 125;
+    ms[1].x6_mut().big_version = 1;
+    ms[1].moved_this_turn = true;
+    let offered = |b: &Board, units: &[Mech]| {
+        let mut moves = vec![];
+        with_scratch(|s| enumerate_moves(b, units, 0, s, &mut moves));
+        moves.iter().any(|c| c.run_path.attack() == Some((charge_dfa::CHARGE, 1)))
+    };
+    assert!(!offered(&board, &ms));
+    let approach = board.get_mut(Coord::new(0, 1));
+    approach.water = approach.ice.take().unwrap();
+    ms[0].base_walk = 8;
+    assert!(offered(&board, &ms));
+    ms[0].tonnage = 125;
+    ms[0].x6_mut().big_version = 1;
+    assert!(!offered(&board, &ms), "a standing superheavy is still above water at depth two");
+}
+
+#[test]
+fn superheavy_in_depth_two_has_cover_against_a_hatchet_and_push() {
+    let mut board = Board::new_flat(1, 3);
+    let mut a = unit(0, 2);
+    let mut t = unit(1, 1);
+    t.tonnage = 150;
+    t.x6_mut().big_version = 1;
+    board.get_mut(a.pos).elevation = -1;
+    board.get_mut(t.pos).elevation = 1;
+    board.get_mut(t.pos).water = 2;
+    a.melee_weapon[0] = MeleeWeapon::Hatchet;
+    assert_eq!(melee_to_hit(&board, &a, &t, 0, 0), Some(4));
+    assert_eq!(bot_sim::displace::push_to_hit(&board, &a, &t), Some(4));
+}
+
+#[test]
+fn superheavy_quad_in_depth_two_is_covered_against_dfa() {
+    let mut board = Board::new_flat(1, 3);
+    let mut t = unit(1, 0);
+    t.tonnage = 150;
+    t.x6_mut().big_version = 1;
+    t.x6_mut().entity_kind = QUAD;
+    board.get_mut(t.pos).water = 2;
+    assert!(bot_sim::quad6::water_cover(&board, &t));
+    board.get_mut(t.pos).water = 1;
+    assert!(!bot_sim::quad6::water_cover(&board, &t));
+}
+
+#[test]
+fn submerged_laser_hits_only_the_legs_of_a_superheavy_in_depth_two() {
+    let mut b = Board::new_flat(1, 3);
+    b.hexes.iter_mut().for_each(|h| h.water = 2);
+    let mut ms = [unit(0, 2), unit(1, 0)];
+    ms[0].add_weapon(WeaponType::ERMediumLaser, LOC_CT, false);
+    ms[1].tonnage = 150;
+    ms[1].x6_mut().big_version = 1;
+    ms[1].shutdown = true;
+    ms[1].facing = 3;
+    let (_, cover, indirect) = weapon_to_hit_full(&b, &ms, 0, 1, 0, 0, false).unwrap();
+    let aim = |loc| aim_legal(&b, &ms[0], &ms[1], 0, loc, 1, cover, indirect);
+    assert!(!cover && !aim(LOC_LT) && aim(LOC_LL));
+    // A torpedo rerolls a dry torso (7) to the right leg (5). A laser uses one kick die.
+    let dice = |faces: &[u8]| (0..).map(Rng::new).find(|r| {
+        let mut r = *r;
+        faces.iter().all(|&n| r.d6() == n)
+    }).unwrap();
+    let hit = bot_sim::table6::cluster_location(&b, &ms[1], true, los::Arc::Front, false, &mut dice(&[3, 4, 2, 3]));
+    assert_eq!(hit.0, LOC_RL);
+    let d = WeaponDeclaration { target_idx: 1, weapon_mask: 1, ..WeaponDeclaration::hold(0) };
+    resolve_weapon_phase(&mut b, &mut ms, &[d], &mut dice(&[6, 6, 3, 4]));
+    assert_eq!(ms[1].armor[LOC_RL], 25);
+}
+
+#[test]
 fn transfer_only_loses_a_split_weapon_in_the_destroyed_location() {
     // Core pp.88-89, 184. One point through either side into CT armour, no critical hit.
     let board = Board::new_flat(1, 3);

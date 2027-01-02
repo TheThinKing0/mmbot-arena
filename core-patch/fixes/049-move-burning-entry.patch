@@ -1,0 +1,100 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -36,6 +36,14 @@
+ import megamek.common.units.Entity;
+ 
+ public abstract class RulesTerrain {
++
++    /**
++     * Does fire heat a moving unit for each burning hex it enters, rather than for those it leaves? If false, it heats
++     * the unit for the burning hexes it leaves. Core pp.102, 124
++     */
++    public boolean isFireHeatForHexesEntered() {
++        return false;
++    }
+ 
+     /**
+      * Do we change the road elevation cost.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -39,6 +39,12 @@
+ import megamek.common.units.Terrains;
+ 
+ public class CoreRulesTerrain extends RulesTerrain {
++
++    /** {@inheritDoc} Core pp.102, 124 */
++    @Override
++    public boolean isFireHeatForHexesEntered() {
++        return true;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4215,8 +4215,11 @@
+ 
+             // check to see if we are a mek and we've moved OUT of fire
+             Hex lastHex = getGame().getBoard(curBoardId).getHex(lastPos);
++            boolean fireHeatOnEntry = (entity instanceof Mek)
++                  && Game.rulesManager.getRulesTerrain().isFireHeatForHexesEntered();
+             if (entity.tracksHeat() && !entity.isAirborne()) {
+-                if (!lastPos.equals(curPos) && (prevStep != null) && ((lastHex.containsTerrain(Terrains.FIRE) && (
++                if (!lastPos.equals(curPos) && (prevStep != null) && ((lastHex.containsTerrain(Terrains.FIRE)
++                      && !fireHeatOnEntry && (
+                         prevStep.getElevation()
+                         <= 1)) || (lastHex.containsTerrain(
+                         Terrains.MAGMA) && (prevStep.getElevation() == 0))) && ((stepMoveType
+@@ -4228,7 +4231,7 @@
+                                                                                 // and >0 on a step in the midst of a jump
+                                                                                 || (0 == (step.getMpUsed() - step.getMp())))) {
+                     int heat = 0;
+-                    if (lastHex.containsTerrain(Terrains.FIRE)) {
++                    if (lastHex.containsTerrain(Terrains.FIRE) && !fireHeatOnEntry) {
+                         heat += 2;
+                     }
+                     if (lastHex.terrainLevel(Terrains.MAGMA) == 1) {
+@@ -4245,6 +4248,25 @@
+                     if (addedHeat < heat) {
+                         addReport(new Report(5550));
+                     }
++                }
++            }
++
++            // Core pp.50, 102, 124: a jump in place lands once, at the path's last step
++            Hex enteredHex = getGame().getBoard(curBoardId).getHex(curPos);
++            boolean landsInPlace = (stepMoveType == EntityMovementType.MOVE_JUMP) && (step == md.getLastStep())
++                  && (md.getHexesMoved() == 0);
++            if (fireHeatOnEntry && entity.tracksHeat() && !entity.isAirborne()
++                  && (isWalkOnEntry || !lastPos.equals(curPos) || landsInPlace)
++                  && (enteredHex != null) && enteredHex.containsTerrain(Terrains.FIRE) && (step.getElevation() <= 1)
++                  && ((stepMoveType != EntityMovementType.MOVE_JUMP) || curPos.equals(md.getFinalCoords()))) {
++                int addedHeat = entity.addOutsideHeat(2);
++                report = new Report(2115);
++                report.subject = entity.getId();
++                report.addDesc(entity);
++                report.add(addedHeat);
++                addReport(report);
++                if (addedHeat < 2) {
++                    addReport(new Report(5550));
+                 }
+             }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -639,6 +639,15 @@
+         assertFalse(path.isMoveLegal());
+     }
+ 
++    @Test
++    void walkingIntoFireAtTheEdgeAddsHeat() {
++        Mek mek = walkOnMek("fire:1");
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.DEPLOY);
++        new MovePathHandler(gameManager, mek, path, null).processMovement();
++        assertEquals(2, mek.heatFromExternal);
++    }
++
+     private Mek placeDevastator() {
+         game.setBoard(Board.createEmptyBoard(1, 12));
+         Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);

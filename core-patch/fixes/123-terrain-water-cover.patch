@@ -1,0 +1,685 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -101,6 +101,10 @@
+ 
+     }
+ 
++    private static boolean isInActiveMode(MiscMounted club) {
++        return (club != null) && club.getType().isVibroblade() && club.curMode().equals("Active");
++    }
++
+     /**
+      * Damage for the club attack
+      *
+@@ -112,6 +116,28 @@
+      * @return an integer of the damage dealt
+      */
+     public static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry, boolean zweihandering) {
++        return getDamageFor(entity, club, targetInfantry, zweihandering, isInActiveMode(club));
++    }
++
++    public static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry, boolean zweihandering,
++          boolean isVibrobladeActive) {
++        return getDamageFor(entity, club, targetInfantry, zweihandering, isVibrobladeActive,
++              !targetInfantry && Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation());
++    }
++
++    public static int getDamageFor(Entity entity, MiscMounted club, Targetable target, boolean zweihandering) {
++        return getDamageFor(entity, club, target, zweihandering, isInActiveMode(club));
++    }
++
++    public static int getDamageFor(Entity entity, MiscMounted club, Targetable target,
++          boolean zweihandering, boolean isVibrobladeActive) {
++        return getDamageFor(entity, club, target.isConventionalInfantry(), zweihandering,
++              isVibrobladeActive,
++              Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation(target));
++    }
++
++    private static int getDamageFor(Entity entity, MiscMounted club, boolean targetInfantry,
++          boolean zweihandering, boolean isVibrobladeActive, boolean byLocation) {
+         MiscType mType = club.getType();
+         int nDamage = (int) Math.floor(entity.getWeight() / 5.0);
+         if (mType.hasFlag(MiscTypeFlag.S_SWORD)) {
+@@ -155,7 +181,7 @@
+         } else if (mType.isVibroblade()) {
+             int activeDamage = mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE) ? 14
+                   : (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM) ? 10 : 7);
+-            if (club.curMode().equals("Active")) {
++            if (isVibrobladeActive) {
+                 nDamage = activeDamage;
+             } else {
+                 // when not active a vibro blade does normal sword damage
+@@ -188,7 +214,7 @@
+               || mType.hasFlag(MiscTypeFlag.S_PILE_DRIVER)
+               || mType.hasFlag(MiscTypeFlag.S_WRECKING_BALL)
+               || mType.hasFlag(MiscTypeFlag.S_FLAIL)
+-              || (mType.isVibroblade() && club.curMode().equals("Active"))
++              || (mType.isVibroblade() && isVibrobladeActive)
+               || mType.hasFlag(MiscTypeFlag.S_BUZZSAW)
+               || mType.hasFlag(MiscTypeFlag.S_MINING_DRILL)
+               || mType.hasFlag(MiscTypeFlag.S_ROCK_CUTTER)
+@@ -202,7 +228,7 @@
+             clubLocation = Mek.LOC_RIGHT_ARM;
+         }
+ 
+-        if (entity.getLocationStatus(clubLocation) == ILocationExposureStatus.WET) {
++        if ((entity.getLocationStatus(clubLocation) == ILocationExposureStatus.WET) && !byLocation) {
+             nDamage /= 2;
+         }
+ 
+@@ -562,7 +588,8 @@
+         toHit = new ToHitData(base, "base");
+         toHit.addModifier(getHitModFor(clubType), clubType.getName());
+ 
+-        PhysicalAttackAction.setCommonModifiers(toHit, game, ae, target);
++        boolean deferCover = deferWaterCover(game, ae, target);
++        setCommonModifiers(toHit, game, ae, target, deferCover);
+ 
+         // damaged or missing actuators
+         if (bothArms) {
+@@ -667,7 +694,7 @@
+         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
+ 
+         // done!
+-        return toHit;
++        return deferCover ? applyWaterCover(toHit, ae, target, club.getLocation()) : toHit;
+     }
+ 
+     /** Core p.81, the weapons marked "Option" */
+--- a/megamek/src/megamek/common/actions/KickAttackAction.java
++++ b/megamek/src/megamek/common/actions/KickAttackAction.java
+@@ -116,6 +116,16 @@
+      */
+     public static int getDamageFor(Entity entity, int leg,
+           boolean targetInfantry) {
++        return getDamageFor(entity, leg, targetInfantry,
++              !targetInfantry && Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation());
++    }
++
++    public static int getDamageFor(Entity entity, int leg, Targetable target) {
++        return getDamageFor(entity, leg, target.isConventionalInfantry(),
++              Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation(target));
++    }
++
++    private static int getDamageFor(Entity entity, int leg, boolean targetInfantry, boolean byLocation) {
+         if (!(entity instanceof Mek)) {
+             return 0; // Non-'Meks can't kick, so can't deal damage this way.
+         }
+@@ -182,7 +192,7 @@
+         }
+ 
+         // Core p.77 confirms this is round down (floor)
+-        if (entity.getLocationStatus(kickingLeg) == ILocationExposureStatus.WET) {
++        if ((entity.getLocationStatus(kickingLeg) == ILocationExposureStatus.WET) && !byLocation) {
+             damage = (int) Math.floor(damage * 0.5f);
+         }
+         if (targetInfantry) {
+@@ -376,7 +386,8 @@
+ 
+         toHit.addModifier(Game.rulesManager.getRulesPhysical().getKickModifier(), "Kick");
+ 
+-        PhysicalAttackAction.setCommonModifiers(toHit, game, attackingEntity, target);
++        boolean deferCover = deferWaterCover(game, attackingEntity, target);
++        setCommonModifiers(toHit, game, attackingEntity, target, deferCover);
+ 
+         // +3 modifier for kicking infantry in same hex
+         // see bug 1749177
+@@ -446,7 +457,7 @@
+         }
+ 
+         // done!
+-        return toHit;
++        return deferCover ? applyWaterCover(toHit, attackingEntity, target, kickingLeg) : toHit;
+     }
+ 
+     @Override
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -42,12 +42,15 @@
+ import megamek.client.ui.Messages;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
++import megamek.common.LosEffects;
++import megamek.common.PartialCover;
+ import megamek.common.Player;
+ import megamek.common.RangeType;
+ import megamek.common.ToHitData;
+ import megamek.common.battleArmor.BattleArmor;
+ import megamek.common.compute.Compute;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.totalwarfare.TWRulesManager;
+@@ -185,6 +188,10 @@
+         return null;
+     }
+ 
++    protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target) {
++        setCommonModifiers(toHit, game, ae, target, false);
++    }
++
+     static void addDisplacementModifier(ToHitData toHit, Entity attacker, Targetable target) {
+         int modifier = bigMekDisplacementModifier(attacker, target);
+         if (modifier != 0) {
+@@ -192,7 +199,46 @@
+         }
+     }
+ 
+-    protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target) {
++    /** Core p.240: water covers a standing superheavy in Depth 2. */
++    static boolean hasWaterCover(Entity target, Hex hex) {
++        if ((target instanceof Mek) && target.isSuperHeavy()
++              && Game.rulesManager.getRulesPhysical().isWaterCoverByPhysicalHitTable()) {
++            return !target.isProne() && PartialCover.isInPartialWater(target, hex, target.relHeight());
++        }
++        return (target.height() > 0) && (target.getElevation() == -1)
++              && (hex.terrainLevel(Terrains.WATER) == target.height());
++    }
++
++    /** Punches, kicks and clubs can use different location tables depending on relative elevation. */
++    protected static boolean deferWaterCover(Game game, Entity attacker, Targetable target) {
++        if (!(attacker instanceof Mek) || !(target instanceof Mek defender) || defender.getElevation() >= 0
++              || !Game.rulesManager.getRulesPhysical().isWaterCoverByPhysicalHitTable()) {
++            return false;
++        }
++        Hex hex = game.getHexOf(defender);
++        return hex != null && (defender.isUnderwater() || (!defender.isProne() && hasWaterCover(defender, hex)));
++    }
++
++    /** Applies water cover after the final hit table has been selected. Core pp.77, 127 */
++    protected static ToHitData applyWaterCover(ToHitData toHit, Entity attacker, Targetable target, int location) {
++        int origin = location == Entity.LOC_NONE ? Mek.LOC_RIGHT_ARM : location;
++        boolean wet = attacker.getLocationStatus(origin) == ILocationExposureStatus.WET;
++        if (target.relHeight() < 0) {
++            return wet ? toHit : new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++        }
++        if ((wet && toHit.getHitTable() == ToHitData.HIT_KICK)
++              || (!wet && toHit.getHitTable() == ToHitData.HIT_PUNCH && !target.isQuadMek())) {
++            return toHit;
++        }
++        toHit.addModifier(1, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
++        if (toHit.getHitTable() != ToHitData.HIT_KICK) {
++            toHit.setCover(LosEffects.COVER_HORIZONTAL);
++        }
++        return toHit;
++    }
++
++    protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target,
++          boolean deferWaterCover) {
+         boolean inSameBuilding = Compute.isInSameBuilding(game, ae, target);
+         int attackerId = ae.getId();
+         int targetId = target.getId();
+@@ -312,8 +358,7 @@
+ 
+             Hex targHex = game.getHexOf(te);
+             // water partial cover?
+-            if ((te.height() > 0) && (te.getElevation() == -1)
+-                  && (targHex.terrainLevel(Terrains.WATER) == te.height())) {
++            if (!deferWaterCover && hasWaterCover(te, targHex)) {
+                 toHit.addModifier(1, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
+             }
+ 
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -308,7 +308,8 @@
+             toHit.addModifier(Game.rulesManager.getRulesPhysical().getPunchModifier(), "Punch");
+         }
+ 
+-        PhysicalAttackAction.setCommonModifiers(toHit, game, ae, target);
++        boolean deferCover = deferWaterCover(game, ae, target);
++        setCommonModifiers(toHit, game, ae, target, deferCover);
+ 
+         // Prone Meks can only punch vehicles in the same hex.
+         if (ae.isProne()) {
+@@ -426,7 +427,7 @@
+         toHit.setSideTable(ComputeSideTable.sideTable(ae, target));
+ 
+         // done!
+-        return toHit;
++        return deferCover ? applyWaterCover(toHit, ae, target, armLoc) : toHit;
+     }
+ 
+     /**
+@@ -434,6 +435,17 @@
+      */
+     public static int getDamageFor(Entity entity, int arm,
+           boolean targetInfantry, boolean zweihandering) {
++        return getDamageFor(entity, arm, targetInfantry, zweihandering,
++              !targetInfantry && Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation());
++    }
++
++    public static int getDamageFor(Entity entity, int arm, Targetable target, boolean zweihandering) {
++        return getDamageFor(entity, arm, target.isConventionalInfantry(), zweihandering,
++              Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation(target));
++    }
++
++    static int getDamageFor(Entity entity, int arm, boolean targetInfantry,
++          boolean zweihandering, boolean byLocation) {
+         final int armLoc = (arm == PunchAttackAction.RIGHT) ? Mek.LOC_RIGHT_ARM
+               : Mek.LOC_LEFT_ARM;
+ 
+@@ -478,7 +490,7 @@
+         }
+ 
+         // underwater damage is half, round down Core p.77
+-        if (entity.getLocationStatus(armLoc) == ILocationExposureStatus.WET) {
++        if ((entity.getLocationStatus(armLoc) == ILocationExposureStatus.WET) && !byLocation) {
+             damage = (int) Math.floor(damage / 2.0f);
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -51,7 +51,6 @@
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+-import megamek.common.units.Terrains;
+ 
+ /**
+  * The attacker pushes the target.
+@@ -345,9 +344,9 @@
+         }
+ 
+         // water partial cover?
+-        if ((te.height() > 0) && (te.getElevation() == -1)
+-              && (targHex.terrainLevel(Terrains.WATER) == te.height())) {
+-            toHit.addModifier(3, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
++        if (PhysicalAttackAction.hasWaterCover(te, targHex)) {
++            toHit.addModifier(Game.rulesManager.getRulesPhysical().getPushWaterCoverModifier(),
++                  Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
+         }
+ 
+         // target immobile
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -241,6 +241,11 @@
+      */
+     public abstract int getPunchModifier();
+ 
++    /** The to-hit modifier of a push against a Mek standing in Depth 1 water. Core pp.66, 77 */
++    public int getPushWaterCoverModifier() {
++        return 3;
++    }
++
+     /**
+      * What is the damage of the charge.
+      *
+@@ -268,6 +273,19 @@
+           int distance);
+ 
+     /**
++     * Is physical damage halved by the struck location being under water, rather than the attacker's limb or torso? If
++     * false, the attacker's limb or torso decides. Core pp.77, 127
++     */
++    public boolean isPhysicalDamageHalvedByStruckLocation() {
++        return false;
++    }
++
++    /** Only Mek targets have the underwater location check in the damage resolver (Core pp.77, 127). */
++    public boolean isPhysicalDamageHalvedByStruckLocation(Targetable target) {
++        return (!(target instanceof Entity) || (target instanceof Mek)) && isPhysicalDamageHalvedByStruckLocation();
++    }
++
++    /**
+      * Is a Mek destroyed by a charge or a death from above left in place, while the attacker advances or lands in its
+      * hex? If false, it is displaced like any other target. Core pp.78, 80, 114
+      */
+@@ -309,6 +327,14 @@
+     public abstract int getPilotDiffModifier(int attackerPiloting, int targetPiloting, boolean immobile);
+ 
+     /**
++     * Do the hit table and the attacking limb determine water cover against physical attacks? If false, the +1 applies
++     * whatever the table. Core pp.77, 127
++     */
++    public boolean isWaterCoverByPhysicalHitTable() {
++        return false;
++    }
++
++    /**
+      * Can a charge be cancelled.
+      *
+      * @return true if a charge can be cancelled
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -336,6 +336,12 @@
+         return -1;
+     }
+ 
++    /** {@inheritDoc} Core pp.66, 77 */
++    @Override
++    public int getPushWaterCoverModifier() {
++        return 1;
++    }
++
+     /**
+      * {@inheritDoc} Punches are -1 to hit. Core p.82
+      */
+@@ -344,15 +350,27 @@
+         return -1;
+     }
+ 
+-    /**
+-     * {@inheritDoc} Charges deal different damage Core p.78
+-     */
++    /** {@inheritDoc} Core pp.77, 127 */
++    @Override
++    public boolean isPhysicalDamageHalvedByStruckLocation() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.78, 80, 114 */
+     @Override
+     public boolean isDestroyedMekTargetLeftInPlace() {
+         return true;
+     }
+ 
++    /**
++     * A Mek's charge, and a charge at a Mek, is halved per damage group in the damage code (Core p.77). Between other
++     * units the whole charge is halved.
++     */
++    private static double submergedChargerFactor(Entity entity) {
++        return (!(entity instanceof Mek) && (entity.getLocationStatus(1) == ILocationExposureStatus.WET)) ? 0.5 : 1;
++    }
++
++    /** {@inheritDoc} Charges deal different damage Core p.78 */
+     @Override
+     public int getChargeDamage(Entity entity,
+                                Entity target,
+@@ -362,7 +380,7 @@
+         return (int) Math
+                 .ceil((entity.getWeight() / 5.0)
+                       * (Compute.getTargetMovementModifier(hexesMoved, false, false, entity.getGame()).getValue() + 1)
+-                      * (entity.getLocationStatus(1) == ILocationExposureStatus.WET ? 0.5 : 1));
++                      * ((target instanceof Mek) ? 1 : submergedChargerFactor(entity)));
+     }
+ 
+     /**
+@@ -374,8 +392,7 @@
+                                       boolean tacOps,
+                                       int distance) {
+         return (int) Math
+-                .ceil((effectiveTargetWeight / 10.0)
+-                      * (entity.getLocationStatus(1) == ILocationExposureStatus.WET ? 0.5 : 1));
++                .ceil((effectiveTargetWeight / 10.0) * submergedChargerFactor(entity));
+     }
+ 
+     /**
+@@ -412,6 +429,12 @@
+             return attackerPiloting - 4;
+         }
+         return attackerPiloting - targetPiloting;
++    }
++
++    /** {@inheritDoc} Core pp.77, 127 */
++    @Override
++    public boolean isWaterCoverByPhysicalHitTable() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -147,6 +147,18 @@
+         );
+     }
+ 
++    /** Core p.127: the legs in Depth 1; the whole Mek when prone or in Depth 2 or deeper. */
++    private boolean isLocationUnderwater(Entity entity, int location) {
++        if (!(entity instanceof Mek) || (entity.getPosition() == null) || (location < 0)) {
++            return false;
++        }
++        Hex hex = game.getHexOf(entity);
++        if ((hex == null) || (hex.terrainLevel(Terrains.WATER) <= 0) || (entity.getElevation() >= 0)) {
++            return false;
++        }
++        return (entity.relHeight() < 0) || entity.locationIsLeg(location);
++    }
++
+     /**
+      * Top-level damage function; calls specialized functions to deal with damage to specific unit types.
+      *
+@@ -170,6 +182,14 @@
+ 
+         Report report;
+         int entityId = entity.getId();
++
++        // Core p.77: rounded down. Falls have their own water rule (p.115)
++        if ((hit.getGeneralDamageType() == HitDamageType.DAMAGE_PHYSICAL) && !hit.isFallDamage()
++              && game.getPhase().isPhysical()
++              && Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation()
++              && isLocationUnderwater(entity, hit.getLocation())) {
++            damage /= 2;
++        }
+ 
+         // A bulldozer is destroyed on a 2D6 roll of 2 each time damage is dealt to the location mounting it (TacOps).
+         if ((damage > 0) && (entity instanceof Tank bulldozerTank)) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -12991,6 +12991,12 @@
+ 
+         if (te != null) {
+             hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
++            // Core p.238
++            if (te.isQuadMek() && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
++                  && te.locationIsLeg(hit.getLocation())) {
++                reportCoveredLeg(ae, te, hit);
++                return;
++            }
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+             r = new Report(4045);
+             r.subject = ae.getId();
+@@ -14960,6 +14966,14 @@
+         if (te != null) {
+             boolean damagedOnlyArmor = false;
+             HitData hit = te.rollHitLocation(toHit.getHitTable(), toHit.getSideTable());
++            // A kick from below the surface can reach a covered leg (Core p.77).
++            if ((ae instanceof Mek) && (te instanceof Mek) && (toHit.getCover() == LosEffects.COVER_HORIZONTAL)
++                  && (toHit.getHitTable() != ToHitData.HIT_KICK) && te.locationIsLeg(hit.getLocation())
++                  && Game.rulesManager.getRulesPhysical().isWaterCoverByPhysicalHitTable()
++                  && PartialCover.isInPartialWater(te, game.getHexOf(te), te.relHeight())) {
++                reportCoveredLeg(ae, te, hit);
++                return;
++            }
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+             r = new Report(4045);
+             r.subject = ae.getId();
+@@ -16809,6 +16823,22 @@
+                 addReport(damageEntity(target, pierced, 1, false, DamageType.NONE, true, false, throughFront));
+             }
+         }
++    }
++
++    private void reportCoveredLeg(Entity attacker, Entity target, HitData hit) {
++        Report report = new Report(3460);
++        report.subject = attacker.getId();
++        report.add(target.getShortName());
++        report.add(target.getLocationAbbr(hit));
++        report.indent(2);
++        addReport(report);
++    }
++
++    /** Core pp.238, 240: water cover protects all four legs against attacks from above the water. */
++    private boolean isQuadLegUnderWater(Entity target, int location) {
++        return target.isQuadMek() && !target.isProne() && target.locationIsLeg(location)
++              && Game.rulesManager.getRulesPhysical().isWaterCoverByPhysicalHitTable()
++              && PartialCover.isInPartialWater(target, game.getHexOf(target), target.relHeight());
+     }
+ 
+     /**
+@@ -17425,7 +17455,9 @@
+             // be at ANY elevation underwater, and VTOLs can be well above the surface.
+             targetEntity = (Entity) target;
+             Hex hex = board.getHex(targetEntity.getPosition());
+-            if (hex.containsTerrain(Terrains.WATER)) {
++            // halved per damage group in the damage code where the rules say so
++            if (hex.containsTerrain(Terrains.WATER)
++                  && !Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation(targetEntity)) {
+                 if (targetEntity.relHeight() < 0) {
+                     damage = (int) Math.ceil(damage * 0.5f);
+                 }
+@@ -17620,6 +17652,11 @@
+                         hit.makeDirectBlow(toHit.getMoS() / 3);
+                     }
+                     damage -= cluster;
++                    // Core p.238
++                    if (isQuadLegUnderWater(targetEntity, hit.getLocation())) {
++                        reportCoveredLeg(ae, targetEntity, hit);
++                        continue;
++                    }
+                     if (ae instanceof Mek) {
+                         hit = Game.rulesManager.getRulesPhysical().physicalHit(targetEntity, hit);
+                     }
+@@ -30406,14 +30443,19 @@
+                       aaa.getEntityId(),
+                       aaa.getTarget(game),
+                       BrushOffAttackAction.RIGHT);
+-                damage = BrushOffAttackAction.getDamageFor(attackingEntity, BrushOffAttackAction.LEFT);
+-                physicalResult.damageRight = BrushOffAttackAction.getDamageFor(attackingEntity, BrushOffAttackAction.RIGHT);
+                 baa.setArm(arm);
+                 if (attackingEntity.getCrew() != null) {
+                     physicalResult.rollRight = attackingEntity.getCrew().rollPilotingSkill();
+                 } else {
+                     physicalResult.rollRight = Compute.rollD6(2);
+                 }
++                // A missed brush-off hits the Mek itself, so the struck location can matter again.
++                Targetable target = aaa.getTarget(game);
++                damage = BrushOffAttackAction.getDamageFor(attackingEntity, BrushOffAttackAction.LEFT,
++                      physicalResult.roll.getIntValue() < toHit.getValue() ? attackingEntity : target);
++                physicalResult.damageRight = BrushOffAttackAction.getDamageFor(attackingEntity,
++                      BrushOffAttackAction.RIGHT, physicalResult.rollRight.getIntValue()
++                      < physicalResult.toHitRight.getValue() ? attackingEntity : target);
+             }
+             case ChargeAttackAction caa -> {
+                 toHit = caa.toHit(game);
+@@ -30470,7 +30512,7 @@
+             }
+             case KickAttackAction kaa -> {
+                 toHit = kaa.toHit(game);
+-                damage = KickAttackAction.getDamageFor(attackingEntity, kaa.getLeg(), kaa.getTarget(game).isConventionalInfantry());
++                damage = KickAttackAction.getDamageFor(attackingEntity, kaa.getLeg(), kaa.getTarget(game));
+             }
+             case ProtoMekPhysicalAttackAction paa -> {
+                 toHit = paa.toHit(game);
+@@ -30485,11 +30527,11 @@
+                 ToHitData toHitRight = punchAttackAction.toHit(game);
+                 damage = PunchAttackAction.getDamageFor(attackingEntity,
+                       PunchAttackAction.LEFT,
+-                      punchAttackAction.getTarget(game).isConventionalInfantry(),
++                      punchAttackAction.getTarget(game),
+                       punchAttackAction.isZweihandering());
+                 damageRight = PunchAttackAction.getDamageFor(attackingEntity,
+                       PunchAttackAction.RIGHT,
+-                      punchAttackAction.getTarget(game).isConventionalInfantry(),
++                      punchAttackAction.getTarget(game),
+                       punchAttackAction.isZweihandering());
+                 punchAttackAction.setArm(arm);
+                 // If we're punching while prone (at a Tank,
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -42,6 +42,7 @@
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.moves.MovePath;
+ import megamek.common.options.GameOptions;
+ import megamek.common.options.OptionsConstants;
+@@ -120,6 +121,16 @@
+     }
+ 
+     @Test
++    void wetLegDoesNotHalveKickDamageBeforeTheHitLocationIsKnown() {
++        Mek attacker = createAttacker();
++        when(attacker.getLocationStatus(Mek.LOC_LEFT_LEG)).thenReturn(ILocationExposureStatus.WET);
++
++        assertEquals(10, KickAttackAction.getDamageFor(attacker, KickAttackAction.LEFT, false));
++        Game.rulesManager = new TWRulesManager();
++        assertEquals(5, KickAttackAction.getDamageFor(attacker, KickAttackAction.LEFT, false));
++    }
++
++    @Test
+     void kickDamageIsReducedByLegActuators() {
+         Mek attacker = createAttacker();
+ 
+--- a/megamek/src/megamek/common/actions/BrushOffAttackAction.java
++++ b/megamek/src/megamek/common/actions/BrushOffAttackAction.java
+@@ -93,6 +93,12 @@
+      */
+     public static int getDamageFor(Entity entity, int arm) {
+         return PunchAttackAction.getDamageFor(entity, arm, false, false);
++    }
++
++    /** A brush-off uses punch damage without the conventional infantry reduction. */
++    public static int getDamageFor(Entity entity, int arm, Targetable recipient) {
++        return PunchAttackAction.getDamageFor(entity, arm, false, false,
++              Game.rulesManager.getRulesPhysical().isPhysicalDamageHalvedByStruckLocation(recipient));
+     }
+ 
+     /**
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PhysicalDisplay.java
+@@ -750,13 +750,13 @@
+         final double punchOddsRight = Compute.oddsAbove(rightArm.getValue(), isAptPiloting);
+         final int punchDmgRight = PunchAttackAction.getDamageFor(en,
+               PunchAttackAction.RIGHT,
+-              target.isConventionalInfantry(),
++              target,
+               false);
+ 
+         final double punchOddsLeft = Compute.oddsAbove(leftArm.getValue(), isAptPiloting);
+         final int punchDmgLeft = PunchAttackAction.getDamageFor(en,
+               PunchAttackAction.LEFT,
+-              target.isConventionalInfantry(),
++              target,
+               false);
+ 
+         String title = Messages.getString("PhysicalDisplay.PunchDialog.title", target.getDisplayName());
+@@ -810,9 +810,9 @@
+                 ToHitData rightArmZwei = PunchAttackAction.toHit(game,
+                       currentEntity, target, PunchAttackAction.RIGHT, true);
+                 int damageRightZwei = PunchAttackAction.getDamageFor(en, PunchAttackAction.RIGHT,
+-                      target.isConventionalInfantry(), true);
++                      target, true);
+                 int damageLeftZwei = PunchAttackAction.getDamageFor(en, PunchAttackAction.LEFT,
+-                      target.isConventionalInfantry(), true);
++                      target, true);
+                 double oddsLeft = Compute.oddsAbove(leftArmZwei.getValue(), isAptPiloting);
+                 double oddsRight = Compute.oddsAbove(rightArmZwei.getValue(), isAptPiloting);
+                 ToHitData toHitZwei = rightArmZwei;
+@@ -983,7 +983,7 @@
+         }
+ 
+         final double kickOdds = Compute.oddsAbove(attackLeg.getValue(), isAptPiloting);
+-        final int kickDmg = KickAttackAction.getDamageFor(en, attackSide, target.isConventionalInfantry());
++        final int kickDmg = KickAttackAction.getDamageFor(en, attackSide, target);
+ 
+         String title = Messages.getString("PhysicalDisplay.KickDialog.title", target.getDisplayName());
+         String message = Messages.getString("PhysicalDisplay.KickDialog.message",
+@@ -1353,7 +1353,7 @@
+                 final ToHitData toHit = ClubAttackAction.toHit(game, currentEntity,
+                       target, club, ToHitData.HIT_NORMAL, false);
+                 final int dmg = ClubAttackAction.getDamageFor(currentEntity(), club,
+-                      target.isConventionalInfantry(), false);
++                      target, false);
+                 // Need to do this outside getDamageFor, as it only returns int
+                 String dmgString = String.valueOf(dmg);
+                 if ((club.getType().hasAnyFlag(MiscTypeFlag.S_COMBINE, MiscTypeFlag.S_CHAINSAW,
+@@ -1692,7 +1692,7 @@
+         // If we can hit with the left arm, get
+         // the damage and construct the string.
+         if (canHitLeft) {
+-            damageLeft = BrushOffAttackAction.getDamageFor(currentEntity(), BrushOffAttackAction.LEFT);
++            damageLeft = BrushOffAttackAction.getDamageFor(currentEntity(), BrushOffAttackAction.LEFT, target);
+             left = Messages.getString("PhysicalDisplay.LAHit",
+                   toHitLeft.getValueAsString(),
+                   Compute.oddsAbove(toHitLeft.getValue(),
+@@ -1703,7 +1703,7 @@
+         // If we can hit with the right arm, get
+         // the damage and construct the string.
+         if (canHitRight) {
+-            damageRight = BrushOffAttackAction.getDamageFor(currentEntity(), BrushOffAttackAction.RIGHT);
++            damageRight = BrushOffAttackAction.getDamageFor(currentEntity(), BrushOffAttackAction.RIGHT, target);
+             right = Messages.getString("PhysicalDisplay.RAHit",
+                   toHitRight.getValueAsString(),
+                   Compute.oddsAbove(toHitRight.getValue(),

@@ -1,0 +1,325 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -333,6 +333,7 @@
+                   && (step.getElevation() == 0)
+                   && (moveType != EntityMovementType.MOVE_JUMP)
+                   && !(entity instanceof Infantry)
++                  && !Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()
+                   && !(isPavementStep && curHex
+                   .containsTerrain(Terrains.BRIDGE))) {
+                 nagReport.append(Messages.getString("MovementDisplay.IceMoving"));
+@@ -635,7 +636,8 @@
+             }
+             int waterLevel = hex.terrainLevel(Terrains.WATER);
+             if (hex.containsTerrain(Terrains.ICE) && (waterLevel > 0)) {
+-                if (!(entity instanceof Infantry)) {
++                if (!(entity instanceof Infantry)
++                      && !Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()) {
+                     nagReport.append(Messages.getString("MovementDisplay.IceLanding"));
+                 }
+             } else if (prevStep != null && !(prevStep.climbMode() && hex.containsTerrain(Terrains.BRIDGE))) {
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -50,12 +50,14 @@
+ import megamek.common.board.Coords;
+ import megamek.common.enums.BasementType;
+ import megamek.common.equipment.Minefield;
++import megamek.common.game.Game;
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementMode;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.LargeSupportTank;
++import megamek.common.units.Mek;
+ import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
+ 
+@@ -681,7 +683,15 @@
+ 
+     /** Applies the piloting modifiers of the hex's terrain for this unit. */
+     public void applyTerrainPilotingModifiers(Entity entity, PilotingRollData roll, boolean enteringRubble) {
+-        terrains.values().forEach(t -> t.applyPilotingModifier(entity.getMovementMode(), roll, enteringRubble, entity));
++        boolean ordinaryIce = containsTerrain(Terrains.ICE) && Mek.isInMekMode(entity)
++              && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable();
++        for (Terrain terrain : terrains.values()) {
++            if (ordinaryIce && (terrain.getType() == Terrains.ICE)) {
++                roll.addModifier(1, "Ice");
++            } else {
++                terrain.applyPilotingModifier(entity.getMovementMode(), roll, enteringRubble, entity);
++            }
++        }
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -1878,6 +1878,15 @@
+ 
+         // guilty until proven innocent
+         movementType = EntityMovementType.MOVE_ILLEGAL;
++
++        // Core pp.51, 124, 127 and E14. A prone Mek may fit under intact ice
++        // after displacement without having enough room to stand up there.
++        if ((stepType == MoveStepType.GET_UP || stepType == MoveStepType.CAREFUL_STAND)
++              && entity instanceof Mek && prev.getElevation() == -1
++              && Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent()
++              && game.getBoard(entity).getHex(lastPos).containsTerrain(Terrains.ICE)) {
++            return;
++        }
+ 
+         // Core p.45: a running Mek may not move backward
+         if ((entity instanceof Mek) && isThisStepBackwards()
+@@ -3789,8 +3798,10 @@
+                         mp += Game.rulesManager.getRulesMovement().getUnderwaterMPCost();
+                     }
+                 }
+-                // if using non-careful movement on ice then reduce cost
+-                if (destHex.containsTerrain(Terrains.ICE) && !isCareful() && (nDestEl == destHex.getLevel())) {
++                // if using non-careful movement on ice then reduce cost, if the unit pays the surcharge
++                if (destHex.containsTerrain(Terrains.ICE) && !isCareful() && (nDestEl == destHex.getLevel())
++                      && !(Mek.isInMekMode(entity)
++                      && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable())) {
+                     mp--;
+                 }
+ 
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -80,6 +80,13 @@
+     }
+ 
+     /**
++     * Does ordinary ice remain intact during movement and terrain damage? If false, it can break or melt. Core p.124
++     */
++    public boolean isOrdinaryIcePermanent() {
++        return false;
++    }
++
++    /**
+      * Do we change the road elevation cost.
+      *
+      * @param srcHex the source hexagon
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -70,6 +70,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.124 */
++    @Override
++    public boolean isOrdinaryIcePermanent() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Road to road elevation change is -1 MP
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9362,7 +9362,8 @@
+         else if (conditions.isRecklessConditions() && !lastPos.equals(curPos) && moved) {
+             roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
+             // ice conditions
+-        } else if (curHex.containsTerrain(Terrains.ICE)) {
++        } else if (curHex.containsTerrain(Terrains.ICE)
++              && !(Mek.isInMekMode(this) && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable())) {
+             roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
+         } else if (curHex.containsTerrain(Terrains.BLACK_ICE)) {
+             roll.append(new PilotingRollData(getId(), 0, "moving recklessly"));
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -555,6 +555,9 @@
+                 return Math.max(0, mp);
+             case ICE:
+             case BLACK_ICE:
++                if ((type == ICE) && Mek.isInMekMode(e) && coreTerrain) {
++                    return 0;
++                }
+                 if ((moveMode == EntityMovementMode.HOVER) || (moveMode == EntityMovementMode.WIGE)) {
+                     return 0;
+                 }
+--- a/megamek/src/megamek/server/totalWarfare/AirborneVehicleCrashHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/AirborneVehicleCrashHandler.java
+@@ -643,7 +643,9 @@
+                 reports.addElement(report);
+             } else if (newElevation <= 0) {
+                 boolean waterFall = fallHex.containsTerrain(Terrains.WATER);
+-                if (waterFall && fallHex.containsTerrain(Terrains.ICE)) {
++                if (waterFall && fallHex.containsTerrain(Terrains.ICE) && gameManager.isIcePermanent()) {
++                    waterFall = false; // Core p.124
++                } else if (waterFall && fallHex.containsTerrain(Terrains.ICE)) {
+                     Roll diceRoll = Compute.rollD6(1);
+                     report = new Report(2119);
+                     report.subject = tank.getId();
+@@ -652,7 +654,7 @@
+                     report.subject = tank.getId();
+                     reports.add(report);
+                     if (diceRoll.getIntValue() > 3) {
+-                        reports.addAll(gameManager.resolveIceBroken(crashPos));
++                        reports.addAll(gameManager.removeBrokenIce(crashPos, 0));
+                     } else {
+                         waterFall = false; // saved by ice
+                     }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -1714,7 +1714,7 @@
+             // jumped into water?
+             int waterLevel = curHex.terrainLevel(Terrains.WATER);
+             if (curHex.containsTerrain(Terrains.ICE) && (waterLevel > 0)) {
+-                if (!(entity instanceof Infantry)) {
++                if (!(entity instanceof Infantry) && !gameManager.isIcePermanent()) {
+                     // check for breaking ice
+                     Roll diceRoll = Compute.rollD6(1);
+                     report = new Report(2122);
+@@ -1726,7 +1726,7 @@
+                     if (diceRoll.getIntValue() >= 4) {
+                         // oops!
+                         entity.setPosition(curPos);
+-                        addReport(gameManager.resolveIceBroken(curPos));
++                        addReport(gameManager.removeBrokenIce(curPos, 0));
+                         curPos = entity.getPosition();
+                     } else {
+                         // TacOps: immediate PSR with +4 for terrain. If you
+@@ -1745,7 +1745,7 @@
+ 
+                             if (diceRoll2.getIntValue() == 6) {
+                                 entity.setPosition(curPos);
+-                                addReport(gameManager.resolveIceBroken(curPos));
++                                addReport(gameManager.removeBrokenIce(curPos, 0));
+                                 curPos = entity.getPosition();
+                             }
+                         }
+@@ -4553,6 +4553,7 @@
+ 
+             // check for breaking ice by breaking through from below
+             if ((lastElevation < 0)
++                && !gameManager.isIcePermanent()
+                 && (step.getElevation() == 0)
+                 && lastHex.containsTerrain(Terrains.ICE)
+                 && lastHex.containsTerrain(
+@@ -4565,15 +4566,15 @@
+                 report = new Report(2410);
+                 report.addDesc(entity);
+                 addReport(report);
+-                addReport(gameManager.resolveIceBroken(lastPos));
++                addReport(gameManager.removeBrokenIce(lastPos, 0));
+                 // ok now set back
+                 entity.setPosition(lastPos);
+             }
+             // check for breaking ice by stepping on it
+-            if (curHex.containsTerrain(Terrains.ICE) && curHex.containsTerrain(Terrains.WATER) && (stepMoveType
+-                                                                                                   != EntityMovementType.MOVE_JUMP) && !lastPos.equals(
+-                    curPos) && !(entity instanceof Infantry) && !(isPavementStep
+-                                                                  && curHex.containsTerrain(Terrains.BRIDGE))) {
++            if (curHex.containsTerrain(Terrains.ICE) && curHex.containsTerrain(Terrains.WATER)
++                  && (stepMoveType != EntityMovementType.MOVE_JUMP) && !lastPos.equals(curPos)
++                  && !(entity instanceof Infantry) && !(isPavementStep && curHex.containsTerrain(Terrains.BRIDGE))
++                  && !gameManager.isIcePermanent()) {
+                 if (step.getElevation() == 0) {
+                     Roll diceRoll = Compute.rollD6(1);
+                     report = new Report(2118);
+@@ -4584,7 +4585,7 @@
+ 
+                     if (diceRoll.getIntValue() == 6) {
+                         entity.setPosition(curPos);
+-                        addReport(gameManager.resolveIceBroken(curPos));
++                        addReport(gameManager.removeBrokenIce(curPos, 0));
+                         curPos = entity.getPosition();
+                     }
+                 }
+@@ -4593,7 +4594,7 @@
+                     report = new Report(2410);
+                     report.addDesc(entity);
+                     addReport(report);
+-                    addReport(gameManager.resolveIceBroken(curPos));
++                    addReport(gameManager.removeBrokenIce(curPos, 0));
+                 }
+             }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10496,7 +10496,7 @@
+         int waterDepth = destHex.terrainLevel(Terrains.WATER);
+ 
+         if (destHex.containsTerrain(Terrains.ICE) && destHex.containsTerrain(Terrains.WATER)) {
+-            if (!(entity instanceof Infantry)) {
++            if (!(entity instanceof Infantry) && !isIcePermanent()) {
+                 Roll diceRoll = Compute.rollD6(1);
+                 r = new Report(2118);
+                 r.addDesc(entity);
+@@ -10505,7 +10505,7 @@
+                 displacementReport.add(r);
+ 
+                 if (diceRoll.getIntValue() == 6) {
+-                    displacementReport.addAll(resolveIceBroken(dest));
++                    displacementReport.addAll(removeBrokenIce(dest, 0));
+                 }
+             }
+         }
+@@ -13305,14 +13305,14 @@
+             }
+             jungle.setTerrainFactor(tf);
+         }
+-        if (ice != null) {
++        if ((ice != null) && !isIcePermanent()) {
+             int tf = ice.getTerrainFactor() - nDamage;
+             if (tf <= 0) {
+                 // ice melted
+                 r = new Report(3092, reportType);
+                 r.subject = entityId;
+                 vPhaseReport.add(r);
+-                vPhaseReport.addAll(resolveIceBroken(c));
++                vPhaseReport.addAll(removeBrokenIce(c, 0));
+             } else {
+                 ice.setTerrainFactor(tf);
+             }
+@@ -33397,6 +33397,16 @@
+      * @return a <code>Vector<Report></code> for the phase report
+      */
+     Vector<Report> resolveIceBroken(Coords c, int boardId) {
++        return isIcePermanent() ? new Vector<>() : removeBrokenIce(c, boardId);
++    }
++
++    /** Core p.124: no unit and no terrain effect breaks or melts ordinary ice. */
++    boolean isIcePermanent() {
++        return Game.rulesManager.getRulesTerrain().isOrdinaryIcePermanent();
++    }
++
++    /** Removes the ice after a permitted breakage. */
++    Vector<Report> removeBrokenIce(Coords c, int boardId) {
+         Vector<Report> vPhaseReport = new Vector<>();
+         Hex hex = game.getBoard(boardId).getHex(c);
+         hex.removeTerrain(Terrains.ICE);
+@@ -33445,8 +33455,8 @@
+             hex.removeTerrain(Terrains.SNOW);
+             sendChangedHex(c, boardId);
+         }
+-        if (hex.containsTerrain(Terrains.ICE)) {
+-            vDesc.addAll(resolveIceBroken(c, boardId));
++        if (hex.containsTerrain(Terrains.ICE) && !isIcePermanent()) {
++            vDesc.addAll(removeBrokenIce(c, boardId));
+         }
+         // if we were not in water, then add mud
+         if (!hex.containsTerrain(Terrains.MUD) && !hex.containsTerrain(Terrains.WATER)) {
+--- a/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
+@@ -121,4 +121,19 @@
+             Game.rulesManager = previous;
+         }
+     }
++
++    @Test
++    void iceCostsNoExtraMovementForAMekUnderCoreRules() {
++        Terrain terrain = new Terrain(Terrains.ICE, 1);
++        BipedMek mek = new BipedMek();
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            assertEquals(0, terrain.movementCost(mek));
++            Game.rulesManager = new TWRulesManager();
++            assertEquals(1, terrain.movementCost(mek));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

@@ -250,10 +250,6 @@ fn record(buf:&mut Vec<u8>,s:&PublicState,legal:&[MoveCandidate],chosen:i32,outc
     }
     for x in unit.iter().chain(&cand).chain(&rel){buf.extend_from_slice(&x.to_le_bytes())}
 }
-fn outcome_code(s:&PublicState,unsupported:bool)->i32{
-    if unsupported{return 3}
-    match result(s){"north"=>0,"south"=>1,"draw"=>2,_=>3}
-}
 
 struct PlayoutConfig{r:u32,d:u32,policy:u8,extra:usize,margin:f64,fire:u8}
 thread_local!{static IDLE:std::cell::Cell<u32>=std::cell::Cell::new(0);}
@@ -682,7 +678,6 @@ fn a_failed_playout_says_nothing_about_its_candidate(){
     assert_eq!(without_failures(vec![f,f,Ok(0.5),f],2),Ok(vec![0.5,0.5,0.5,0.5]));
     assert_eq!(without_failures(vec![f,f],1),Err("why"));
 }
-fn fire_choose(s:&PublicState,team:u8,seed:u64)->Vec<WeaponDeclaration>{fire_pick(fire_candidates(s,team),s,team,seed)}
 // Settings of Council.
 // BOT_COUNCIL_FIRE_ROUNDS: rounds of a fire playout.
 // BOT_COUNCIL_FIRE_LEAF=1: score an unresolved fire playout with `wide_leaf`.
@@ -1327,24 +1322,6 @@ thread_local!{static GAME_VOID:std::cell::Cell<bool>=const{std::cell::Cell::new(
 /// FNV-1a of the trace and the final state.
 thread_local!{static TRACE_HASH:std::cell::Cell<u64>=std::cell::Cell::new(0);}
 fn fnv64(b:&[u8])->u64{b.iter().fold(0xcbf2_9ce4_8422_2325u64,|h,&x|(h^u64::from(x)).wrapping_mul(0x0000_0100_0000_01b3))}
-/// Counts of declarations: [at an immobile primary target, with an aimed shot, with a head shot, with an Ultra AC,
-/// with an Ultra AC at one shot].
-thread_local!{static FIRE_COUNTS:std::cell::Cell<[u32;5]>=std::cell::Cell::new([0;5]);}
-fn fire_stats(s:&PublicState,decl:&[WeaponDeclaration]){
-    let mut v=FIRE_COUNTS.with(|x|x.get());
-    for d in decl{
-        let mask=d.weapon_mask|d.secondary_weapon_mask;
-        if mask==0{continue}
-        let a=&s.mechs[d.attacker_idx];
-        let rapid=(0..a.num_weapons as usize).filter(|&w|mask&(1<<w)!=0&&bot_sim::combat::is_rapid_fire(&a.weapons[w].wtype.spec())).fold(0u32,|m,w|m|1<<w);
-        v[0]+=u32::from(d.weapon_mask!=0&&s.mechs[d.target_idx].is_immobile());
-        v[1]+=u32::from(d.aim.iter().any(|&l|l!=bot_sim::combat::AIM_NONE));
-        v[2]+=u32::from(d.aim.iter().any(|&l|l as usize==bot_sim::mech::LOC_HD));
-        v[3]+=u32::from(rapid!=0);
-        v[4]+=u32::from(rapid&d.single_mask!=0);
-    }
-    FIRE_COUNTS.with(|x|x.set(v));
-}
 /// Policy for one movement decision. Model 3 asks an external program over stdin/stdout.
 fn decide(s:&PublicState,role:u8,seed:u64,legal:&[MoveCandidate],round:u32,io:&mut Option<(io::StdinLock,io::StdoutLock)>)->MoveCandidate{
     assert_ne!(role,17,"use council_move::try_decide");
@@ -6693,20 +6670,6 @@ fn fire_line(s: &Snap, a: &Mech, i: usize, d: &WeaponDeclaration, map: &[Option<
     Ok(out)
 }
 
-/// The side's declarations as resolved, and attacker `i`'s spotters (spotter, target, modifier).
-fn side_spotters(b: &Board, mechs: &[Mech], all: Vec<WeaponDeclaration>, i: usize) -> R<(Vec<WeaponDeclaration>, Vec<(usize, usize, i32)>)> {
-    let (all, named) = assign_spotters(b, mechs, all);
-    if !named {
-        let spots = planned_spotters(b, mechs, &all, i)?;
-        return Ok((all, spots));
-    }
-    let spots = all.iter().filter(|d| d.attacker_idx == i).flat_map(|d| {
-        let k = named_spotter(d);
-        indirect_targets(b, mechs, d).into_iter().filter_map(move |t| k.map(|k| (k, t, 0)))
-    }).collect();
-    Ok((all, spots))
-}
-
 /// "SINGLE eq,...": rapid-fire weapons firing one shot (Core p.182). "AIM eq:loc,...": aimed shots (Core p.70), loc
 /// in the order H CT LT RT LA RA LL RL.
 fn shot_fields(d: &WeaponDeclaration, a: &Mech, eq: impl Fn(usize) -> Option<String>) -> String {
@@ -6733,66 +6696,6 @@ fn shot_fields(d: &WeaponDeclaration, a: &Mech, eq: impl Fn(usize) -> Option<Str
         o += &format!("\tAIM\t{}", aim.join(","));
     }
     o
-}
-
-/// The spotter of each of attacker `i`'s indirect volleys (Core p.62): (spotter, target, modifier). Must agree with
-/// `combat::plan_spotters`.
-fn planned_spotters(b: &Board, mechs: &[Mech], decls: &[WeaponDeclaration], i: usize) -> R<Vec<(usize, usize, i32)>> {
-    let attacking: Vec<bool> = (0..mechs.len())
-        .map(|k| decls.iter().any(|d| d.attacker_idx == k && (d.weapon_mask | d.secondary_weapon_mask) != 0))
-        .collect();
-    let mut spots: Vec<Option<usize>> = vec![None; mechs.len()];
-    let mut pairs: Vec<(usize, usize, i32, usize)> = vec![];
-    for d in decls {
-        let a = &mechs[d.attacker_idx];
-        if !a.alive || a.shutdown || a.pilot_unconscious || a.charge.is_some() {
-            continue;
-        }
-        let sec_mask = d.secondary_weapon_mask & !d.weapon_mask;
-        let second = match d.secondary_target_idx {
-            Some(s) if s != d.target_idx => (s, sec_mask),
-            _ => (d.target_idx, 0),
-        };
-        let more: Vec<_> = if d.has_more() { d.groups(mechs).into_iter().map(|g| (g.0, g.1)).collect() } else { vec![(d.target_idx, d.weapon_mask), second] };
-        for (t, mask) in more {
-            if mask == 0 || pairs.iter().any(|p| p.0 == d.attacker_idx && p.1 == t) {
-                continue;
-            }
-            let lrm = (0..a.num_weapons as usize).any(|w| mask & (1u32 << w) != 0 && a.weapons[w].wtype.spec().is_lrm);
-            let tgt = &mechs[t];
-            if !lrm || !tgt.alive || bot_sim::los::combat_los(b, a, tgt).has_los {
-                continue;
-            }
-            let mut best: Option<(i32, usize)> = None;
-            for (k, m) in mechs.iter().enumerate() {
-                if k == d.attacker_idx || !m.alive || m.team != a.team || m.shutdown || m.pilot_unconscious
-                    || m.charge.is_some() || spots[k].is_some_and(|x| x != t)
-                {
-                    continue;
-                }
-                let los = bot_sim::los::combat_los(b, m, tgt);
-                if !los.has_los {
-                    continue;
-                }
-                let cost = m.spotter_move_mod() + los.modifier - i32::from(los.target_woods) - i32::from(los.partial_cover)
-                    - bot_sim::probe::spotter_relief(b, a, m, tgt)
-                    + i32::from(attacking[k]);
-                if best.map_or(true, |x| cost < x.0) {
-                    best = Some((cost, k));
-                }
-            }
-            if let Some((cost, k)) = best {
-                spots[k] = Some(t);
-                pairs.push((d.attacker_idx, t, cost, k));
-            }
-        }
-    }
-    let plan = bot_sim::combat::plan_spotters(b, mechs, decls);
-    let mine: Vec<(usize, usize, i32)> = pairs.iter().map(|p| (p.0, p.1, p.2)).collect();
-    if mine != plan.pairs || (0..mechs.len()).any(|k| spots[k].map(bot_sim::target6::Target::Unit) != plan.spots[k]) {
-        return Err("the spotter plan differs from the simulator's".into());
-    }
-    Ok(pairs.iter().filter(|p| p.0 == i).map(|p| (p.3, p.1, p.2)).collect())
 }
 
 /// "SPOT spotter@target:modifier,..."; empty when no volley is indirect.
@@ -6852,61 +6755,6 @@ fn physical(s: &Snap) -> R<String> {
         k => return Err(format!("unsupported physical {k:?}")),
     };
     Ok(format!("PHYS\t{}\t{}\t{kind}\t{}{note}", s.ids[i], s.ids[d.target_idx], d.physical_twist))
-}
-
-fn greedy_jump_routes(units: &[Mech], i: usize, mv: &MoveCandidate) -> Vec<String> {
-    let m = &units[i];
-    let mut out: Vec<String> = vec![];
-    for pref in [0u8, 1] {
-        let (mut pos, mut f, mut s) = (m.pos, m.facing, String::from("J"));
-        while pos != mv.dest {
-            let d = pos.distance(mv.dest);
-            let mut best: Vec<u8> = (0..6u8).filter(|&k| pos.neighbor(k).distance(mv.dest) < d).collect();
-            best.sort_by_key(|&k| (k != f, if pref == 0 { k } else { 5 - k }));
-            let k = best[0];
-            s += &turns(f, k);
-            s.push('F');
-            f = k;
-            pos = pos.neighbor(k);
-        }
-        s += &turns(f, mv.facing);
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    }
-    out
-}
-
-/// Every jump destination of every standing unit, with its routes: "R id x y facing mp route".
-fn jump_table(s: &Snap) -> R<String> {
-    let mut out = vec![];
-    for k in 0..s.units.len() {
-        let m = &s.units[k];
-        if !m.alive || m.prone || m.effective_jump_mp() == 0 {
-            continue;
-        }
-        let mut units = s.units.clone();
-        units[k].moved_this_turn = false;
-        units[k].mwin = None;
-        let st = PublicState { board: s.b.clone(), mechs: units.clone(), order: vec![k], focus: [None; 2] };
-        let mut seen = HashSet::new();
-        for mv in st.legal().into_iter().filter(|c| c.mode == MoveMode::Jump) {
-            if !seen.insert(mv.dest) {
-                continue;
-            }
-            let r = jump_routes(&s.b, &units, k, &mv, 3);
-            if r.is_empty() {
-                out.push(format!("R\t{}\t{}\t{}\t{}\t{}\t-", s.ids[k], mv.dest.x, mv.dest.y, mv.facing, mv.mp_spent));
-            }
-            for route in r {
-                out.push(format!("R\t{}\t{}\t{}\t{}\t{}\t{route}", s.ids[k], mv.dest.x, mv.dest.y, mv.facing, mv.mp_spent));
-            }
-            for route in greedy_jump_routes(&units, k, &mv) {
-                out.push(format!("O\t{}\t{}\t{}\t{}\t{}\t{route}", s.ids[k], mv.dest.x, mv.dest.y, mv.facing, mv.mp_spent));
-            }
-        }
-    }
-    Ok(out.join("\n"))
 }
 
 /// Each side's focus target, asked once at the start of the Movement Phase.
@@ -7286,20 +7134,8 @@ fn import_check(ids: &[i32], units: &[Mech], views: &[Option<Mech>], meta: &[Vec
     }
 }
 
-fn declare_role_bins(m: &[Mech], d: &mut WeaponDeclaration, role: u8) {
-    let named = d.bin;
-    bot_sim::equipment_rules::declare_bins(m, d, super::bin_policy(role));
-    bot_sim::fire6::keep_munitions(&m[d.attacker_idx], d, &named);
-}
 fn named_bin(d: &WeaponDeclaration, w: usize) -> Option<u8> {
     (d.bin[w] != bot_sim::combat::BIN_AUTO).then_some(d.bin[w])
-}
-fn assign_spotters(b: &Board, m: &[Mech], decls: Vec<WeaponDeclaration>) -> (Vec<WeaponDeclaration>, bool) {
-    if bot_sim::game_rules::on(bot_sim::game_rules::SPOTTER_CHOICE) {
-        (bot_sim::spotter_plan::assign_sides(b, m, &decls), true)
-    } else {
-        (decls, false)
-    }
 }
 fn named_spotter(d: &WeaponDeclaration) -> Option<usize> {
     bot_sim::spotter_plan::named(d)
@@ -7311,18 +7147,6 @@ fn indirect_targets(b: &Board, m: &[Mech], d: &WeaponDeclaration) -> Vec<usize> 
 // Declarations alternate unit by unit in the turn order of movement, each public at once.
 fn turns_alternate() -> bool {
     bot_sim::alternating_turns::on()
-}
-fn declared_view(b: &Board, m: &[Mech], d: &[WeaponDeclaration], team: u8) -> (Vec<Mech>, Vec<(usize, u8, bool)>) {
-    bot_sim::alternating_turns::view(b, m, d, team)
-}
-fn restore_declared(made: &[WeaponDeclaration]) {
-    bot_sim::alternating_turns::clear();
-    for d in made {
-        bot_sim::alternating_turns::declare(*d);
-    }
-}
-fn next_shooter(b: &Board, m: &[Mech], plan: &[WeaponDeclaration], pool: &[usize]) -> usize {
-    bot_sim::alternating_turns::pick_next(b, m, plan, pool)
 }
 fn next_attacker(c: &[PhysicalDeclaration]) -> usize {
     bot_sim::alternating_turns::pick_physical(c)
@@ -7338,35 +7162,6 @@ fn put_hex_fire(h: &mut Hex, fire: u8, smoke: u8) {
     h.fire = fire.min(2);
     h.smoke = smoke.min(2);
     bot_sim::fire_smoke::set_haze(h);
-}
-fn hex_fire_of(h: &Hex) -> (u8, u8) {
-    (h.fire, h.smoke)
-}
-fn shooting_turns(m: &[Mech], l: u8, w: u8) -> Vec<u8> {
-    bot_sim::alternating_turns::fire_turns(m, l, w)
-}
-fn shooters_left(m: &[Mech], t: u8, d: &[WeaponDeclaration]) -> Vec<usize> {
-    bot_sim::alternating_turns::fire_pool(m, t, d)
-}
-fn attacking_turns(b: &Board, m: &[Mech], l: u8, w: u8) -> Vec<u8> {
-    bot_sim::alternating_turns::physical_turns(b, m, l, w)
-}
-fn attackers_left(b: &Board, m: &[Mech], t: u8, a: &[PhysicalDeclaration]) -> Vec<usize> {
-    bot_sim::alternating_turns::physical_pool(b, m, t, a)
-}
-/// Hexes dealt 4 heat catch fire at the end of the Ranged Attack Phase.
-fn finish_ranged_phase(b: &mut Board) {
-    if !bot_sim::game_rules::all_off() {
-        let lit = bot_sim::fire_smoke::end_ranged_phase(b);
-        if !lit.is_empty() || b.has_bld() {
-            bot_sim::los::set_model_board(Some(b));
-        }
-    }
-}
-fn finish_turn(b: &mut Board) {
-    if !bot_sim::game_rules::all_off() {
-        bot_sim::fire_smoke::end_turn(b);
-    }
 }
 
 struct PhysicalFrame {
@@ -7745,7 +7540,7 @@ pub mod play {
 fn main() {
     if kit_capabilities::start() { return; }
     if std::env::args().len() == 2 && std::env::args().nth(1).as_deref() == Some("--identity") {
-        println!("Queen v0.3");
+        println!("Queen v0.4");
         return;
     }
     if std::env::var_os("BOT_THREADS").is_some_and(|v| !(1..=MAX_THREADS).any(|n| v == *n.to_string())) {

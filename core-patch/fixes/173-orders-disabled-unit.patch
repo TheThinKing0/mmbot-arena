@@ -1,0 +1,84 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -1626,6 +1626,44 @@
+     }
+ 
+     /**
++     * Core pp.49, 99. A leg lost in this phase can still be marked doomed. An anti-missile system cannot fire
++     * at another unit.
++     */
++    private static boolean isDisarmedAndImmobile(Entity entity) {
++        if (!(entity instanceof Mek) || !entity.isDeployed() || (entity.getPosition() == null)
++              || entity.isDoomed() || entity.isDestroyed()) {
++            return false;
++        }
++        if (!entity.isImmobile() && !allLegsLost(entity)
++              && ((entity.getWalkMP(MPCalculationSetting.PERM_IMMOBILIZED) != 0)
++              || (entity.getRunMP(MPCalculationSetting.PERM_IMMOBILIZED) != 0)
++              || (entity.getJumpMP(MPCalculationSetting.PERM_IMMOBILIZED) != 0))) {
++            return false;
++        }
++        for (WeaponMounted weapon : entity.getWeaponList()) {
++            if (!weapon.isDestroyed() && !weapon.isHit() && !weapon.isMissing()
++                  && !weapon.getType().hasFlag(WeaponType.F_AMS)) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** True if every leg of the unit is destroyed or doomed. */
++    private static boolean allLegsLost(Entity entity) {
++        boolean anyLeg = false;
++        for (int location = 0; location < entity.locations(); location++) {
++            if (entity.locationIsLeg(location)) {
++                anyLeg = true;
++                if (!entity.isLocationBad(location) && !entity.isLocationDoomed(location)) {
++                    return false;
++                }
++            }
++        }
++        return anyLeg;
++    }
++
++    /**
+      * Called at the beginning of each phase. Sets and resets any entity parameters that need to be reset.
+      */
+     void resetEntityPhase(GamePhase phase) {
+@@ -1638,6 +1676,9 @@
+ 
+         for (Entity entity : game.getEntitiesVector()) {
+             entity.newPhase(phase);
++            if ((Game.rulesManager instanceof CoreRulesManager) && isDisarmedAndImmobile(entity)) {
++                addReport(destroyEntity(entity, "all ranged weapons destroyed and immobile"));
++            }
+             if (entity.isDoomed()) {
+                 entity.setDestroyed(true);
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -414,6 +414,24 @@
+     }
+ 
+     @Test
++    void leglessMekLosingItsLastWeaponIsRemovedAtPhaseEnd() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Atlas AS7-D", false);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 0));
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        mek.destroyLocation(Mek.LOC_LEFT_LEG);
++        mek.destroyLocation(Mek.LOC_RIGHT_LEG);
++        mek.getWeaponList().forEach(weapon -> weapon.setHit(true));
++
++        gameManager.resetEntityPhase(GamePhase.PHYSICAL);
++
++        assertNull(game.getEntity(mek.getId()));
++    }
++
++    @Test
+     @DisplayName("#9654: a squadron fighter's avionics critical keeps its +1 (SO:AAR p.30)")
+     void testAddControlWithAdvAtmosphericKeepsTheTriggerModifier() {
+         AeroSpaceFighter aero = new AeroSpaceFighter();

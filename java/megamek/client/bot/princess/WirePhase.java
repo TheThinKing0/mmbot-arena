@@ -60,8 +60,10 @@ final class WirePhase {
               .append(phase[2]).append('\t').append(phase[3]).append('\n');
         b.append("USED\t").append(phase[4]).append('\t').append(phase[5]).append('\n');
         for (var tag : g.getTagInfo()) {
-            if (!tag.missed && tag.target instanceof megamek.common.units.Mek && g.getEntity(tag.attackerId) instanceof megamek.common.units.Mek by
-                  && MixedUnits.publicMek(g, by, actor) && MixedUnits.publicMek(g, (Entity) tag.target, actor) && !Sides.among(actor, by, (Entity) tag.target)) {
+            if (!tag.missed && tag.target instanceof megamek.common.units.Mek
+                  && g.getEntity(tag.attackerId) instanceof megamek.common.units.Mek by
+                  && MixedUnits.publicMek(g, by, actor) && MixedUnits.publicMek(g, (Entity) tag.target, actor)
+                  && !Sides.among(actor, by, (Entity) tag.target)) {
                 b.append("TAGGED\t").append(tag.attackerId).append('\t').append(tag.target.getId()).append('\n');
             }
         }
@@ -69,7 +71,8 @@ final class WirePhase {
         var missing = Wire6.missingPrimaries(g, actor, actions);
         var spotters = new HashSet<Integer>();
         for (var ea : actions) {
-            if (MixedUnits.active(g) && (Guests.is(g.getEntity(ea.getEntityId())) || !MixedUnits.publicMek(g, g.getEntity(ea.getEntityId()), actor))) continue;
+            if (MixedUnits.active(g) && (Guests.is(g.getEntity(ea.getEntityId()))
+                  || !MixedUnits.publicMek(g, g.getEntity(ea.getEntityId()), actor))) continue;
             if (ea instanceof SpotAction spot && spotters.add(spot.getEntityId())) {
                 b.append(Wire6.spotRow(g, actor, spot));
             }

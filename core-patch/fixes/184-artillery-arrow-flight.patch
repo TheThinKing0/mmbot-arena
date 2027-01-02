@@ -1,0 +1,708 @@
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -97,6 +97,7 @@
+ import megamek.common.turns.TriggerBPodTurn;
+ import megamek.common.units.*;
+ import megamek.common.weapons.Weapon;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.capitalWeapons.CapitalMissileWeapon;
+ import megamek.common.weapons.mortars.VehicularGrenadeLauncherWeapon;
+ import megamek.logging.MMLogger;
+@@ -1124,6 +1125,10 @@
+         Vector<EntityAction> newAttacks = new Vector<>();
+         for (EntityAction o : attacks) {
+             if (o instanceof ArtilleryAttackAction) {
++                SpotAction spot = arrowSpots.get(o);
++                if (spot != null) {
++                    newAttacks.addElement(spot);
++                }
+                 newAttacks.addElement(o);
+             } else if (o instanceof WeaponAttackAction weaponAttackAction) {
+                 Entity weaponEntity = weaponAttackAction.getEntity(game);
+@@ -1496,6 +1501,22 @@
+             return;
+         }
+ 
++        SpotAction arrowSpot = null;
++        if (needsArrowSpot(mounted)) {
++            List<ArrowChoice> choices = arrowChoices(mounted);
++            if (choices.isEmpty()) {
++                clientgui.getUnitDisplay().wPan.setToHit("Arrow IV needs a named spotter");
++                return;
++            }
++            ArrowChoice selected = (ArrowChoice) JOptionPane.showInputDialog(clientgui.getFrame(),
++                  "Choose a spotter for Arrow IV", "Arrow IV", JOptionPane.QUESTION_MESSAGE,
++                  null, choices.toArray(), choices.getFirst());
++            if (selected == null) {
++                return;
++            }
++            arrowSpot = new SpotAction(selected.unit().getId(), target);
++        }
++
+         // declare searchlight, if possible
+         if (GUIP.getAutoDeclareSearchlight() && currentEntity().isUsingSearchlight()) {
+             doSearchlight();
+@@ -1588,6 +1609,9 @@
+             game.addAction(waa);
+ 
+             // add the attack to our temporary queue
++            if (arrowSpot != null) {
++                arrowSpots.put(waa, arrowSpot);
++            }
+             addAttack(waa);
+         }
+         // set the weapon as used
+@@ -1991,6 +2015,12 @@
+                 toHit = WeaponAttackAction.toHit(game, attackingId, target, weaponId,
+                       Entity.LOC_NONE, AimingMode.NONE, false);
+                 clientgui.getUnitDisplay().wPan.setTarget(target, null);
++            }
++            if (needsArrowSpot(weapon)) {
++                List<ArrowChoice> choices = arrowChoices(weapon);
++                if (!choices.isEmpty()) {
++                    toHit = choices.getFirst().roll();
++                }
+             }
+             int effectiveDistance = Compute.effectiveDistance(game, attacker, target);
+             clientgui.getUnitDisplay().wPan.wRangeR.setText("" + effectiveDistance);
+@@ -3158,4 +3188,47 @@
+             }
+         }
+     }
++
++    private final Map<EntityAction, SpotAction> arrowSpots = new WeakHashMap<>();
++
++    private record ArrowChoice(Entity unit, ToHitData roll) {
++        @Override public String toString() { return unit.getDisplayName() + " (TN " + roll.getValue() + ")"; }
++    }
++
++    private boolean needsArrowSpot(WeaponMounted gun) {
++        return game.getPhase().isFiring() && Game.rulesManager.getRulesArtillery().usesCoreArtillery()
++              && currentEntity() instanceof Mek && !currentEntity().isOffBoard() && target != null
++              && gun.getType() instanceof ArrowIV
++              && ArtilleryAttackAction.arrowProblem(game, currentEntity(), target, gun.getLinkedAmmo()) == null
++              && ArtilleryAttackAction.needsArrowSpotter(game, currentEntity(), target, gun.getLinkedAmmo());
++    }
++
++    private List<ArrowChoice> arrowChoices(WeaponMounted gun) {
++        Entity shooter = currentEntity();
++        int saved = shooter.getNamedSpotter(target);
++        List<ArrowChoice> choices = new ArrayList<>();
++        try {
++            for (Entity candidate : game.getEntitiesVector()) {
++                if (candidate.getOwnerId() != shooter.getOwnerId()
++                      || !Compute.canBeNamedSpotter(game, shooter, candidate, target)) {
++                    continue;
++                }
++                // A spotter has one hex and two tubes aimed there use the same spotter.
++                if (attacks.stream().map(arrowSpots::get).anyMatch(s -> s != null
++                      && ((s.getEntityId() == candidate.getId()) != (s.getTargetId() == target.getId())))) {
++                    continue;
++                }
++                shooter.setNamedSpotter(target, candidate.getId());
++                ToHitData roll = WeaponAttackAction.toHit(game, shooter.getId(), target, shooter.getEquipmentNum(gun),
++                      Entity.LOC_NONE, AimingMode.NONE, false);
++                if (roll.getValue() != TargetRoll.IMPOSSIBLE) {
++                    choices.add(new ArrowChoice(candidate, roll));
++                }
++            }
++        } finally {
++            shooter.setNamedSpotter(target, saved);
++        }
++        choices.sort(Comparator.comparingInt(c -> c.roll().getValue()));
++        return choices;
++    }
+ }
+--- a/megamek/src/megamek/common/actions/ArtilleryAttackAction.java
++++ b/megamek/src/megamek/common/actions/ArtilleryAttackAction.java
+@@ -38,17 +38,22 @@
+ import java.io.Serializable;
+ import java.util.Vector;
+ 
++import megamek.common.LosEffects;
+ import megamek.common.RangeType;
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.bayWeapons.capital.CapitalMissileBayWeapon;
+ import megamek.common.weapons.capitalWeapons.CapitalMissileWeapon;
+ 
+@@ -137,6 +142,85 @@
+         }
+     }
+ 
++    /**
++     * Check the declared Arrow IV shot before choosing a spotter.
++     *
++     * @param game    game in which the shot was declared
++     * @param shooter on-board Mek firing Arrow IV
++     * @param aim     declared target
++     * @param bin     selected ammunition
++     * @return the reason the shot is illegal, or null if it is allowed
++     */
++    public static String arrowProblem(Game game, Entity shooter, Targetable aim,
++          AmmoMounted bin) {
++        if (bin == null || !bin.isAmmoUsable()) {
++            return "Arrow IV has no usable ammunition";
++        }
++        if (aim == null || aim.getPosition() == null || shooter.getPosition() == null) {
++            return "Arrow IV requires a target";
++        }
++        if (!game.getPhase().isFiring()) {
++            return "Core Arrow IV launches in the firing phase";
++        }
++        if (aim instanceof Entity unit && bin.getType().countsAsFlak() && Compute.isFlakAttack(shooter, unit)) {
++            return null; // Keep airborne limits, including ADA's separate range brackets.
++        }
++        if (bin.getType().getMunitionType().contains(AmmoType.Munitions.M_ADA)) {
++            return "Air-defense Arrow IV requires an airborne target";
++        }
++        if (aim.getTargetType() != Targetable.TYPE_HEX_ARTILLERY || shooter.getPosition().distance(aim.getPosition()) < 7
++              || game.getBoard(aim.getBoardId()) == null || !game.getBoard(aim.getBoardId()).contains(aim.getPosition())) {
++            return "Core Arrow IV requires a grid at range seven or more";
++        }
++        return null;
++    }
++
++    public static boolean needsArrowSpotter(Game game, Entity shooter, Targetable aim,
++          AmmoMounted bin) {
++        return aim.getTargetType() == Targetable.TYPE_HEX_ARTILLERY && !bin.isHomingAmmoInHomingMode()
++              && !LosEffects.calculateLOS(game, shooter, aim).canSee();
++    }
++
++    // Observers can see the launch before the handler exists.
++    public static final class Notice extends AbstractEntityAction {
++        public Notice(ArtilleryAttackAction a, Game game) {
++            super(a.getEntityId());
++        }
++    }
++
++    // Immutable once the handler has paid. Do not rediscover launch facts on a casualty.
++    private int coreDue;  // 0 for no Core flight, also in a save older than this field
++
++    public void freezeArrow(int due) {
++        if (coreDue > 0) {
++            return;
++        }
++        coreDue = due;
++    }
++
++    public int coreDue() { return coreDue; }
++
++    public boolean coreDistantArrow(Game game) {
++        if (coreDue > 0) {
++            return true;
++        }
++        if (!Game.rulesManager.getRulesArtillery().usesCoreArtillery()
++              || getTargetType() != Targetable.TYPE_HEX_ARTILLERY || firingCoords == null) {
++            return false;
++        }
++        Entity shooter = game.getEntityFromAllSources(getEntityId());
++        Targetable aim = getTarget(game);
++        return shooter instanceof Mek && !shooter.isOffBoard()
++              && shooter.getEquipment(getWeaponId()) != null
++              && shooter.getEquipment(getWeaponId()).getType() instanceof ArrowIV
++              && aim != null && aim.getPosition() != null && !aim.isOffBoard()
++              && distantGrid(firingCoords, aim.getPosition());
++    }
++
++    static boolean distantGrid(Coords from, Coords to) {
++        return from.distance(to) >= 18;
++    }
++
+     public Vector<Integer> getSpotterIds() {
+         return spotterIds;
+     }
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -47,6 +47,7 @@
+ import megamek.common.LosEffects;
+ import megamek.common.RangeType;
+ import megamek.common.ToHitData;
++import megamek.common.actions.ArtilleryAttackAction;
+ import megamek.common.actions.EntityAction;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.battleArmor.BattleArmor;
+@@ -67,6 +68,7 @@
+ import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.*;
+ import megamek.common.weapons.Weapon;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.artillery.ArtilleryCannonWeapon;
+ import megamek.common.weapons.artillery.ArtilleryWeapon;
+ import megamek.common.weapons.attacks.DiveBombAttack;
+@@ -1211,6 +1213,15 @@
+                 }
+             }
+ 
++            boolean coreArrow = Game.rulesManager.getRulesArtillery().usesCoreArtillery()
++                  && attacker instanceof Mek && !attacker.isOffBoard() && !target.isOffBoard()
++                  && weaponType instanceof ArrowIV;
++            if (coreArrow) {
++                String reason = ArtilleryAttackAction.arrowProblem(game, attacker, target, ammo);
++                if (reason != null) {
++                    return reason;
++                }
++            }
+             // Direct-fire artillery attacks.
+             if (isArtilleryDirect) {
+                 if (attacker.isOffBoard()) {
+@@ -1228,8 +1239,7 @@
+                     if (!(target.isAirborne()) && (Compute.effectiveDistance(game, attacker, target) <= 6)) {
+                         return Messages.getString("WeaponAttackAction.TooShortForDirectArty");
+                     }
+-                    // ...or more than 17 hexes
+-                    if (!(target.isAirborne()) && distance > Board.DEFAULT_BOARD_HEIGHT) {
++                    if (!coreArrow && !target.isAirborne() && distance > Board.DEFAULT_BOARD_HEIGHT) {
+                         return Messages.getString("WeaponAttackAction.TooLongForDirectArty");
+                     }
+                     // Artillery Flak targeting Aerospace ignores altitude when computing range
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -955,6 +955,9 @@
+      * Spotters of this unit's indirect attacks this turn, by target ("type:id"). Null in games saved without the field.
+      */
+     private @Nullable Map<String, Integer> namedSpotters;
++    // Keep artillery spotting off the serialized unit while the grid is secret (Core p.182).
++    private transient @Nullable Map<String, Integer> secretSpotters;
++    private transient @Nullable Integer secretSpotTarget;
+ 
+     /** The unit this unit's Recon Camera spotted this turn, or {@link Entity#NONE} (TO:AUE p.150). */
+     private int reconCameraSpotTargetId = Entity.NONE;
+@@ -8378,6 +8381,8 @@
+         spotTargetId = Entity.NONE;
+         spotTargetType = null;
+         namedSpotters = null;
++        secretSpotters = null;
++        secretSpotTarget = null;
+         reconCameraSpotTargetId = Entity.NONE;
+         hasTriedReconCameraSpot = false;
+         getReconCameraViewerIds().clear();
+@@ -14380,6 +14385,8 @@
+      */
+     public void clearGameState() {
+         namedSpotters = null;
++        secretSpotters = null;
++        secretSpotTarget = null;
+         // Improvised clubs picked up during the last game
+         removeMisc(EquipmentTypeLookup.LIMB_CLUB);
+         removeMisc(EquipmentTypeLookup.GIRDER_CLUB);
+@@ -14615,6 +14622,13 @@
+     }
+ 
+     public void setNamedSpotter(Targetable target, int spotterId) {
++        if (target.getTargetType() == Targetable.TYPE_HEX_ARTILLERY) {
++            if (secretSpotters == null) {
++                secretSpotters = new HashMap<>();
++            }
++            secretSpotters.put(target.getTargetType() + ":" + target.getId(), spotterId);
++            return;
++        }
+         if (namedSpotters == null) {
+             namedSpotters = new HashMap<>();
+         }
+@@ -14623,11 +14637,22 @@
+ 
+     /** @return the spotter bound to this unit's indirect attack on the target this turn, or {@link Entity#NONE} */
+     public int getNamedSpotter(Targetable target) {
++        if (target.getTargetType() == Targetable.TYPE_HEX_ARTILLERY) {
++            return (secretSpotters == null) ? Entity.NONE
++                  : secretSpotters.getOrDefault(target.getTargetType() + ":" + target.getId(), Entity.NONE);
++        }
+         return (namedSpotters == null) ? Entity.NONE
+               : namedSpotters.getOrDefault(target.getTargetType() + ":" + target.getId(), Entity.NONE);
+     }
+ 
+     public void setSpotTarget(int targetType, int targetId) {
++        secretSpotTarget = (targetType == Targetable.TYPE_HEX_ARTILLERY)
++              && Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack() ? targetId : null;
++        if (secretSpotTarget != null) {
++            spotTargetId = NONE;
++            spotTargetType = null;
++            return;
++        }
+         spotTargetId = targetId;
+         spotTargetType = (targetType == Targetable.TYPE_ENTITY) ? null : targetType;
+     }
+@@ -14638,6 +14663,9 @@
+ 
+     /** Resolves a spotted unit, building or terrain hex, including ID-only spot orders in older saves. */
+     public @Nullable Targetable getSpotTarget(Game game) {
++        if (secretSpotTarget != null) {
++            return game.getTarget(Targetable.TYPE_HEX_ARTILLERY, secretSpotTarget);
++        }
+         if (spotTargetId == NONE) {
+             return null;
+         }
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -87,6 +87,8 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.*;
+ import megamek.common.weapons.DamageType;
++import megamek.common.weapons.artillery.ArrowIV;
++import megamek.common.weapons.handlers.artillery.ArtilleryWeaponDistantFireHandler;
+ import megamek.common.weapons.infantry.InfantryWeapon;
+ import megamek.logging.MMLogger;
+ import megamek.server.Server;
+@@ -2064,6 +2066,11 @@
+         // deserialization only
+     }
+ 
++    protected Roll rollToHit() {
++        return (attackingEntity.getCrew() != null)
++              ? attackingEntity.getCrew().rollGunnerySkill(game, weaponAttackAction) : Compute.rollD6(2);
++    }
++
+     // Among other things, basically a refactored Server#preTreatWeaponAttack
+     public WeaponHandler(ToHitData toHitData, WeaponAttackAction weaponAttackAction, Game game,
+           TWGameManager twGameManager) throws EntityLoadingException {
+@@ -2099,10 +2106,13 @@
+         }
+         // is this an underwater attack on a surface naval vessel?
+         underWater = toHit.getHitTable() == ToHitData.HIT_UNDERWATER;
+-        if (attackingEntity.getCrew() != null){
+-            roll = attackingEntity.getCrew().rollGunnerySkill(game, weaponAttackAction);
+-        } else {
+-            roll = Compute.rollD6(2);
++        // Core ground Arrow rolls on arrival, after selection. No attack die for no lock or a forced diversion.
++        boolean arrivalRoll = this instanceof ArtilleryWeaponDistantFireHandler
++              && Game.rulesManager.getRulesArtillery().usesCoreArtillery() && attackingEntity instanceof Mek
++              && !attackingEntity.isOffBoard() && weaponType instanceof ArrowIV
++              && weaponAttackAction.getTargetType() == Targetable.TYPE_HEX_ARTILLERY;
++        if (!arrivalRoll) {
++            roll = rollToHit();
+         }
+ 
+         numWeapons = getNumberWeapons();
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
+@@ -113,6 +113,30 @@
+         }
+     }
+ 
++    private int coreLaunchRound;  // 0 before the launch, also in a save older than this field
++
++    // A Core Mek fires from the ordinary firing phase. Keep the handler,
++    // including its launch TN and origin, until next turn's firing phase.
++    protected boolean holdCoreArrow(GamePhase phase, ArtilleryAttackAction action, Vector<Report> reports) {
++        if (!phase.isFiring() || coreOrigin == null || !action.coreDistantArrow(game)) {
++            return false;
++        }
++        if (coreLaunchRound <= 0) {
++            coreLaunchRound = game.getRoundCount();
++            action.freezeArrow(coreLaunchRound + 1);
++            addHeat();
++            handledAmmoAndReport = true;
++            Report report = new Report(3121);
++            report.subject = subjectId;
++            report.add(weaponType.getName() + " (" + ammoType.getShortName() + ')');
++            report.add(1);
++            reports.add(report);
++            action.setTurnsTilHit(0);
++            setAnnouncedEntityFiring(false);
++        }
++        return coreLaunchRound == game.getRoundCount();
++    }
++
+     @Override
+     public boolean cares(GamePhase phase) {
+         return phase.isOffboard() || phase.isTargeting();
+@@ -141,6 +165,12 @@
+             return true;
+         }
+         ArtilleryAttackAction artilleryAttackAction = (ArtilleryAttackAction) weaponAttackAction;
++        if (holdCoreArrow(phase, artilleryAttackAction, vPhaseReport)) {
++            return true;
++        }
++        if (roll == null) {
++            roll = rollToHit();
++        }
+         if (phase.isTargeting()) {
+             if (!handledAmmoAndReport) {
+                 addHeat();
+@@ -240,7 +270,7 @@
+         boolean useArtillerySkill = game.getOptions().booleanOption(OptionsConstants.RPG_ARTILLERY_SKILL);
+ 
+         // If at least one valid spotter, then get the benefits thereof.
+-        if (!isFlak) {
++        if (coreOrigin == null && !isFlak) {
+             Optional<Entity> bestSpotter = ArtilleryHandlerHelper.findSpotter(spottersBefore,
+                   artilleryAttackAction.getPlayerId(), game, target);
+ 
+@@ -526,6 +556,9 @@
+         Targetable updatedTarget = artilleryAttackAction.getTarget(game);
+         // Calculate blast damage and falloff
+         DamageFalloff damageFalloff = AreaEffectHelper.calculateDamageFallOff(ammoType, shootingBA, mineClear && !coreClear);
++        if (coreClear && ammoType.getMunitionType().contains(AmmoType.Munitions.M_STANDARD)) {
++            damageFalloff.coreOrigin = coreOrigin;
++        }
+ 
+         // the attack's target may have been destroyed or fled since the attack was generated
+         // so we need to carry out offboard/null checks against the "current" version of the target.
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
+@@ -59,6 +59,7 @@
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.net.packets.InvalidPacketDataException;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+@@ -100,6 +101,9 @@
+         }
+ 
+         ArtilleryAttackAction aaa = (ArtilleryAttackAction) weaponAttackAction;
++        if (holdCoreArrow(phase, aaa, vPhaseReport)) {
++            return true;
++        }
+         if (phase.isTargeting()) {
+             if (!handledAmmoAndReport) {
+                 addHeat();
+@@ -240,6 +244,9 @@
+             vPhaseReport.addElement(r);
+         }
+ 
++        if (roll == null) {
++            roll = diverted ? new ForcedDiversion() : rollToHit();
++        }
+         // dice have been rolled, thanks
+         r = new Report(3155);
+         r.newlines = 0;
+@@ -649,4 +656,12 @@
+         }
+         return hits;
+     }
++
++    private static final class ForcedDiversion extends Roll {
++        ForcedDiversion() { super(0, 0); }
++        @Override public int getIntValue() { return 0; }
++        @Override public int[] getIntValues() { return new int[0]; }
++        @Override public String getReport() { return "Nemesis"; }
++        @Override public String toString() { return getReport(); }
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -141,6 +141,7 @@
+ import megamek.common.weapons.TaserEffects;
+ import megamek.common.weapons.TeleMissile;
+ import megamek.common.weapons.Weapon;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+ import megamek.common.weapons.handlers.AttackHandler;
+ import megamek.common.weapons.handlers.DamageFalloff;
+@@ -549,6 +550,7 @@
+             }
+         }
+ 
++        this.game.restoreArrowSpotters();
+         this.game.getForces().setGame(this.game);
+ 
+         rebuildCombatTrackerFromEntityStates(infantryActionTracker);
+@@ -1106,7 +1108,8 @@
+             }
+ 
+             if (replayActions) {
+-                send(connectionId, packetHelper.createAttackPacket(getGame().getActionsVector(), false));
++                send(connectionId, packetHelper.createAttackPacket(
++                      visibleArrows(getGame().getActionsVector(), player), false));
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getRamsVector(), true));
+                 send(connectionId, packetHelper.createAttackPacket(getGame().getTeleMissileAttacksVector(), true));
+             }
+@@ -11349,6 +11352,33 @@
+                 LOGGER.error("Attack packet has wrong attacker");
+                 continue;
+             }
++            Entity arrowSpotter = null;
++            if (spotterNamed && !entity.isOffBoard() && ea instanceof WeaponAttackAction w
++                  && entity.getWeapon(w.getWeaponId()) != null
++                  && entity.getWeapon(w.getWeaponId()).getType() instanceof ArrowIV) {
++                AmmoMounted bin = entity.getWeapon(w.getWeaponId()).getLinkedAmmo();
++                Targetable aim = w.getTarget(game);
++                String reason = ArtilleryAttackAction.arrowProblem(game, entity, aim, bin);
++                if (!(w instanceof ArtilleryAttackAction) || w.getAimedLocation() != Entity.LOC_NONE
++                      || !w.getAimingMode().isNone()) {
++                    reason = "Arrow IV requires an artillery order without an aimed shot";
++                }
++                if (bin != null && w.getAmmoId() >= 0 && entity.getEquipment(w.getAmmoId()) != bin) {
++                    reason = "Arrow IV ammunition changed since declaration";
++                }
++                if (reason == null && ArtilleryAttackAction.needsArrowSpotter(game, entity, aim, bin)) {
++                    arrowSpotter = namedSpotters.get(spotKey(w.getTargetType(), w.getTargetId()));
++                    if (!Compute.canBeNamedSpotter(game, entity, arrowSpotter, aim)) {
++                        reason = "Arrow IV needs a named spotter";
++                    }
++                }
++                if (reason != null) {
++                    sendServerChat(entity.getOwnerId(), entity.getShortName() + ": " + reason);
++                    continue;
++                }
++                w.setAmmoId(entity.getEquipmentNum(bin));
++                w.setAmmoMunitionType(bin.getType().getMunitionType());
++            }
+             // Do not reserve one munition and fire another (Core p.190).
+             if ((ea instanceof WeaponAttackAction shot) && (weaponEntity == entity)
+                   && Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(entity)
+@@ -11363,6 +11393,14 @@
+                 sendServerChat(entity.getOwnerId(), entity.getShortName() + ": no round is left for "
+                       + entity.getEquipment(shot.getWeaponId()).getName());
+                 continue;
++            }
++            if ((arrowSpotter != null) && (ea instanceof ArtilleryAttackAction arrow)) {
++                Targetable aim = arrow.getTarget(game);
++                if (!arrowSpotter.isSpotting()) {
++                    markSpotting(arrowSpotter, aim);
++                }
++                entity.setNamedSpotter(aim, arrowSpotter.getId());
++                game.rememberArrowSpotter(arrow, arrowSpotter.getId());
+             }
+             if (spotterNamed && (ea instanceof WeaponAttackAction declared)
+                   && !declareIndirectAttack(declared, namedSpotters, entityActions)) {
+@@ -11571,6 +11609,18 @@
+         }
+         entityUpdate(entity.getId());
+ 
++        List<EntityAction> outgoing = spotterNamed ? accepted : entityActions;
++        if (outgoing.stream().anyMatch(a -> (Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()
++                    && a instanceof SpotAction spot && spot.getTargetType() == Targetable.TYPE_HEX_ARTILLERY)
++              || a instanceof ArtilleryAttackAction shot && shot.coreDistantArrow(game))) {
++            for (Player viewer : game.getPlayersList()) {
++                if (!getGame().getPhase().isSimultaneous(getGame()) || viewer.canIgnoreDoubleBlind()
++                      || viewer.isObserver() || entity.getOwnerId() == viewer.getId()) {
++                    send(viewer.getId(), packetHelper.createAttackPacket(visibleArrows(outgoing, viewer), false));
++                }
++            }
++            return;
++        }
+         Packet p = packetHelper.createAttackPacket(spotterNamed ? accepted : entityActions, false);
+         if (getGame().getPhase().isSimultaneous(getGame())) {
+             // Update attack only to player who declared it & observers
+@@ -11584,6 +11634,28 @@
+             // a "charge" attack. It doesn't matter to the client.
+             send(p);
+         }
++    }
++
++    private List<EntityAction> visibleArrows(List<EntityAction> actions, Player viewer) {
++        List<EntityAction> visible = new ArrayList<>();
++        for (EntityAction a : actions) {
++            if (Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()
++                  && a instanceof SpotAction spot && spot.getTargetType() == Targetable.TYPE_HEX_ARTILLERY) {
++                Entity spotter = game.getEntity(spot.getEntityId());
++                if (viewer == null || viewer.isObserver() || spotter == null || spotter.getOwner().isEnemyOf(viewer)) {
++                    continue;
++                }
++            }
++            if (a instanceof ArtilleryAttackAction shot && shot.coreDistantArrow(game)) {
++                Player owner = game.getPlayer(shot.getPlayerId());
++                if (viewer == null || viewer.isObserver() || owner == null || owner.isEnemyOf(viewer)) {
++                    visible.add(new ArtilleryAttackAction.Notice(shot, game));
++                    continue;
++                }
++            }
++            visible.add(a);
++        }
++        return visible;
+     }
+ 
+     /**
+@@ -30307,6 +30379,15 @@
+                 Player firingPlayer = game.getPlayer(aaa.getPlayerId());
+                 boolean ownOrAllied = (aaa.getPlayerId() == viewingPlayer.getId())
+                       || ((firingPlayer != null) && (team != Player.TEAM_NONE) && (team == firingPlayer.getTeam()));
++                if (aaa.coreDistantArrow(game)) {
++                    if (ownOrAllied && !viewingPlayer.isObserver()) {
++                        v.addElement(aaa);
++                    } else {
++                        enemyInbound.add(new EnemyArtilleryInbound(aaa.getEntityId(), aaa.getPlayerId(),
++                              Math.max(0, aaa.coreDue() - game.getRoundCount())));
++                    }
++                    continue;
++                }
+                 if (ownOrAllied || viewingPlayer.canIgnoreDoubleBlind() || viewingPlayer.isArtilleryRevealAll()) {
+                     v.addElement(aaa);
+                 } else if (enemyArtilleryRoundIsKnownTo(aaa, viewingPlayer)) {
+--- a/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
+@@ -33,6 +33,7 @@
+ package megamek.common.weapons.handlers.artillery;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertNotSame;
+ import static org.junit.jupiter.api.Assertions.assertSame;
+@@ -265,4 +266,20 @@
+         shot.getEntity(game).setProne(true);
+         assertEquals(standing + 2, shot.toHit(game).getValue());
+     }
++
++    @Test
++    void distantArrowPaysOnceAndLandsNextRound() throws Exception {
++        ArtilleryAttackAction shot = arrowShot(Munitions.M_STANDARD, 18);
++        Game game = gameManager.getGame();
++        Entity shooter = shot.getEntity(game);
++        Mounted<?> bin = shooter.getEquipment(shot.getAmmoId());
++        int rounds = bin.getUsableShotsLeft();
++        AttackHandler handler = arrowHandler(shot);
++        assertTrue(handler.handle(GamePhase.FIRING, new Vector<>()));
++        assertEquals(10, shooter.heatBuildup);
++        game.setCurrentRound(4);
++        assertFalse(handler.handle(GamePhase.FIRING, new Vector<>()));
++        assertEquals(rounds - 1, bin.getUsableShotsLeft());
++        assertEquals(10, shooter.heatBuildup);
++    }
+ }
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -1773,6 +1773,37 @@
+         return hits;
+     }
+ 
++    // Keep the binding with the pending orders in the save, off the units sent to other players (Core p.182).
++    private Map<ArtilleryAttackAction, Integer> arrowSpotters;
++
++    public void rememberArrowSpotter(ArtilleryAttackAction shot, int spotterId) {
++        if (arrowSpotters == null) {
++            arrowSpotters = new HashMap<>();
++        }
++        arrowSpotters.put(shot, spotterId);
++    }
++
++    public void restoreArrowSpotters() {
++        if (arrowSpotters == null) {
++            return;
++        }
++        for (Map.Entry<ArtilleryAttackAction, Integer> entry : arrowSpotters.entrySet()) {
++            ArtilleryAttackAction shot = entry.getKey();
++            Entity shooter = getEntity(shot.getEntityId());
++            Entity spotter = getEntity(entry.getValue());
++            if ((shooter != null) && (spotter != null) && getActionsVector().contains(shot)) {
++                shooter.setNamedSpotter(shot.getTarget(this), spotter.getId());
++                spotter.setSpotTarget(shot.getTargetType(), shot.getTargetId());
++            }
++        }
++    }
++
++    @Override
++    public void clearActions(boolean clearUnjam) {
++        super.clearActions(clearUnjam);
++        arrowSpotters = null;
++    }
++
+     /** Fixes the line for all attacks between the two units for the rest of the turn (Core p.56) */
+     public synchronized void chooseSightLine(SplitSightLine open, List<Coords> hexes) {
+         if (!open.accepts(hexes) || (open.round() != getRoundCount())

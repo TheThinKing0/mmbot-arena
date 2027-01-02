@@ -1,0 +1,68 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -999,6 +999,12 @@
+               && (getType() != MoveStepType.MOUNT)
+               && !isTurnOrStandInFallHex(entity)) {
+             setStackingViolation(true);
++        }
++
++        // A death from above ends by the attack
++        if (isJumping() && !isWalkOnPath && (type != MoveStepType.DFA)
++              && EntryRules.jumpsInsideAnother(game, entity, getPosition())) {
++            terrainInvalid = true;
+         }
+ 
+         // set moveType, illegal, trouble flags
+@@ -4580,7 +4586,9 @@
+              (entity.getElevation() +
+               game.getBoard(boardId).getHex(entity.getPosition()).getLevel() +
+               getAvailableJumpMP(entity) +
+-              (type == MoveStepType.DFA ? 1 : 0)))) {
++              (type == MoveStepType.DFA ? 1 : 0))) &&
++            // Core p.132: a Mek jumps out of its building, so a turn in the hex it starts from crosses no roof
++            !(src.equals(dest) && EntryRules.jumpsOutOf(game, entity, dest))) {
+             return false;
+         }
+ 
+--- a/megamek/src/megamek/common/EntryRules.java
++++ b/megamek/src/megamek/common/EntryRules.java
+@@ -297,6 +297,20 @@
+         return CoreBipedBuildings.biped(entity) && hex.equals(entity.getPosition()) && startsInside(game, entity);
+     }
+ 
++    /**
++     * A jump may leave a building but cannot end inside another one (Core p.132).
++     *
++     * @param game    current game
++     * @param entity  jumping unit
++     * @param landing proposed landing hex
++     *
++     * @return whether the jump connects two building interiors
++     */
++    public static boolean jumpsInsideAnother(Game game, Entity entity, Coords landing) {
++        return (type(game, entity, landing) == CoreBuildings.CIVILIAN) && !landing.equals(entity.getPosition())
++              && startsInside(game, entity);
++    }
++
+     /**
+      * Check the selected approach, occupied levels and the Mek's ability to enter (Core pp.131-134).
+      *
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -293,4 +293,16 @@
+         assertEquals(1, path.getMpUsed());
+         assertEquals(2, path.getLastStep().getElevation());
+     }
++
++    @Test
++    void aJumpCannotLinkTwoBuildingInteriors() {
++        board("", "building:1:0;bldg_cf:15;bldg_elev:2;bldg_core_class:1", "", HEAVY);
++        Entity unit = mek("Wolverine WVR-6R", 0, new Coords(0, 3));
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, unit);
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal());
++    }
+ }

@@ -1,0 +1,138 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -4821,6 +4821,8 @@
+                     r = new Report(2030, Report.PUBLIC);
+                     r.addDesc(entity);
+                     addReport(r);
++                    addReport(removePickedUpMekWarriors(entity, IEntityRemovalConditions.REMOVE_PUSHED,
++                          OffBoardDirection.NONE));
+                     addReport(new ObjectiveCarryHandler(this).resolveCarrierForcedOffBoard(entity, curPos));
+ 
+                     for (Entity e : entity.getLoadedUnits()) {
+@@ -6453,28 +6455,7 @@
+         }
+ 
+         // Handle any picked up MekWarriors
+-        for (Integer mekWarriorId : entity.getPickedUpMekWarriors()) {
+-            Entity mw = game.getEntity(mekWarriorId);
+-
+-            if (mw == null) {
+-                continue;
+-            }
+-
+-            // Is the MekWarrior an enemy?
+-            int condition = IEntityRemovalConditions.REMOVE_IN_RETREAT;
+-            r = new Report(2010);
+-            if (mw.isCaptured()) {
+-                r = new Report(2015);
+-                condition = IEntityRemovalConditions.REMOVE_CAPTURED;
+-            } else {
+-                mw.setRetreatedDirection(fleeDirection);
+-            }
+-            game.removeEntity(mw.getId(), condition);
+-            send(createRemoveEntityPacket(mw.getId(), condition));
+-            r.addDesc(mw);
+-            r.indent();
+-            addReport(r);
+-        }
++        addReport(removePickedUpMekWarriors(entity, IEntityRemovalConditions.REMOVE_IN_RETREAT, fleeDirection));
+         // Is the unit being swarmed?
+         final int swarmerId = entity.getSwarmAttackerId();
+         if (Entity.NONE != swarmerId) {
+@@ -6511,6 +6492,40 @@
+         game.removeEntity(entity.getId(), IEntityRemovalConditions.REMOVE_IN_RETREAT);
+         send(createRemoveEntityPacket(entity.getId(), IEntityRemovalConditions.REMOVE_IN_RETREAT));
+         return vReport;
++    }
++
++    /**
++     * Removes the pilots picked up by a unit leaving the board.
++     *
++     * @param carrier       the unit that leaves
++     * @param condition     the removal condition for a friendly pilot
++     * @param fleeDirection the retreat edge, or {@link OffBoardDirection#NONE} for a forced exit
++     *
++     * @return one removal report per pilot
++     */
++    private Vector<Report> removePickedUpMekWarriors(Entity carrier, int condition, OffBoardDirection fleeDirection) {
++        Vector<Report> reports = new Vector<>();
++        for (Integer mekWarriorId : carrier.getPickedUpMekWarriors()) {
++            Entity mw = game.getEntity(mekWarriorId);
++            if (mw == null) {
++                continue;
++            }
++
++            int mwCondition = condition;
++            Report r = new Report(2010);
++            if (mw.isCaptured()) {
++                r = new Report(2015);
++                mwCondition = IEntityRemovalConditions.REMOVE_CAPTURED;
++            } else {
++                mw.setRetreatedDirection(fleeDirection);
++            }
++            game.removeEntity(mw.getId(), mwCondition);
++            send(createRemoveEntityPacket(mw.getId(), mwCondition));
++            r.addDesc(mw);
++            r.indent();
++            reports.add(r);
++        }
++        return reports;
+     }
+ 
+     public Vector<Report> handleFlyOffs() {
+@@ -9770,6 +9785,8 @@
+                 r.addDesc(entity);
+                 r.add(retreatEdge);
+                 displacementReport.add(r);
++                displacementReport.addAll(removePickedUpMekWarriors(entity, IEntityRemovalConditions.REMOVE_PUSHED,
++                      OffBoardDirection.NONE));
+                 displacementReport.addAll(new ObjectiveCarryHandler(this).resolveCarrierForcedOffBoard(entity, src));
+                 // TODO : remove passengers and swarmers.
+             }
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -36,6 +36,7 @@
+ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.Mockito.CALLS_REAL_METHODS;
+ import static org.mockito.Mockito.doReturn;
+@@ -75,6 +76,7 @@
+ import megamek.common.units.*;
+ import megamek.common.weapons.DamageType;
+ import megamek.server.Server;
++import megamek.testUtilities.MMTestUtilities;
+ import megamek.utils.ServerFactory;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+@@ -107,6 +109,28 @@
+         server = ServerFactory.createServer(gameManager);
+         game.addPlayer(0, player);
+         game.initializeRulesManager(OptionsConstants.RULES_CORE);
++    }
++
++    @Test
++    void testPushedCarrierRemovesPilot() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Entity carrier = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        carrier.setId(1);
++        carrier.setOwner(game.getPlayer(0));
++        game.addEntity(carrier);
++        carrier.setPosition(new Coords(0, 0));
++        carrier.setDeployed(true);
++        MekWarrior pilot = new MekWarrior(carrier.getCrew(), carrier.getOwner(), game);
++        pilot.setId(2);
++        game.addEntity(pilot);
++        pilot.setPickedUpById(carrier.getId());
++        pilot.setDeployed(true);
++        carrier.pickUp(pilot);
++
++        gameManager.doEntityDisplacement(carrier, carrier.getPosition(), new Coords(0, -1), null);
++
++        assertNull(game.getEntity(carrier.getId()));
++        assertNull(game.getEntity(pilot.getId()));
+     }
+ 
+     @Test

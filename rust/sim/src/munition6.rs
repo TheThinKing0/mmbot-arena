@@ -458,7 +458,7 @@ pub fn guided_terrain(s: &Shot, board: &Board, target: &Mech, los: &LosResult, t
     if indirect {
         return (1 + i32::from(cover), cover);
     }
-    let kept = cover && (!target.prone && crate::combat::water_under(board, target) == 1 || crate::bldsight6::half_hidden_unit(board, target));
+    let kept = cover && (target.water_cover(crate::combat::water_under(board, target)) || crate::bldsight6::half_hidden_unit(board, target));
     let own = i32::from(los.target_woods) - cleared + i32::from(kept) + crate::bldsight6::hidden_mod(board, target);
     (terrain - i32::from(cover && !kept) - own.min(2), kept)
 }
@@ -641,11 +641,12 @@ pub fn choose_hex(board: &Board, mechs: &[Mech], d: &WeaponDeclaration, made: &[
 
 /// Heat that bin `b` gives its own unit when it explodes; no outside heat (Core p.192).
 pub fn bin_heat(b: &AmmoBin) -> u8 {
-    if b.munition == Munition::InfernoIv { return (b.shots * 10).min(BIN_HEAT_CAP) as u8; }
-    if b.munition != Munition::Inferno {
-        return 0;
-    }
-    (b.shots * u16::from(b.wtype.spec().cluster_rack) * u16::from(INFERNO_HEAT)).min(BIN_HEAT_CAP) as u8
+    let missiles = match b.munition {
+        Munition::InfernoIv => 1,
+        Munition::Inferno => b.wtype.spec().cluster_rack,
+        _ => return 0,
+    };
+    (b.shots * u16::from(missiles) * u16::from(INFERNO_HEAT)).min(BIN_HEAT_CAP) as u8
 }
 
 /// Inferno ammunition in a live bin or integral to a one-shot launcher.

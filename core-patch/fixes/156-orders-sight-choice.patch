@@ -1,0 +1,857 @@
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -1213,6 +1213,8 @@
+ CFRDomino.Forward=Step forward ({0} MP)
+ CFRDomino.Backward=Step backwards ({0} MP)
+ CFRDomino.NoAction=No Action
++CFRSightLine.title=Choose the line of sight
++CFRSightLine.message={0} has a line of sight to {1} along a hex border. Which hex does it pass through?
+ #Manual AMS/APDS Target Assignment
+ CFRAMSAssign.Title=Assign AMS for {0}
+ CFRAMSAssign.Message=Pick which attack the AMS on {0} will target.\n
+--- a/megamek/src/megamek/client/Client.java
++++ b/megamek/src/megamek/client/Client.java
+@@ -67,6 +67,7 @@
+ import megamek.common.Player;
+ import megamek.common.Report;
+ import megamek.common.SpecialHexDisplay;
++import megamek.common.SplitSightLine;
+ import megamek.common.TagInfo;
+ import megamek.common.Team;
+ import megamek.common.TemporaryECMField;
+@@ -1456,6 +1457,10 @@
+                 case ENTITY_NOVA_NETWORK_CHANGE:
+                     receiveEntityNovaNetworkModeChange(packet);
+                     break;
++                case SIGHT_LINE_CHOSEN:
++                    SplitSightLine.applyChosen(game, packet);
++                    game.processGameEvent(new GameCFREvent(this, PacketCommand.SIGHT_LINE_CHOSEN));
++                    break;
+                 case CLIENT_FEEDBACK_REQUEST:
+                     final PacketCommand cfrType = packet.getPacketCommand(0);
+                     if (cfrType != null) {
+@@ -1487,6 +1492,16 @@
+                                 cfrEvt.setTAGTargets(packet.getIntList(1));
+                                 cfrEvt.setTAGTargetTypes(packet.getIntList(2));
+                                 break;
++                            case CFR_SIGHT_LINE:
++                                cfrEvt.setSightLine(SplitSightLine.open(game, packet.getIntValue(2),
++                                      packet.getIntValue(3)));
++                                cfrEvt.setAnswerMillis(packet.getIntValue(4));
++                                if (cfrEvt.getSightLine() == null) {
++                                    sendSightLineCFRResponse(packet.getIntValue(1), packet.getIntValue(2),
++                                          packet.getIntValue(3), List.of());
++                                    return true;
++                                }
++                                break;
+                             default:
+                                 break;
+                         }
+@@ -1644,6 +1659,17 @@
+         send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_TAG_TARGET, index));
+     }
+ 
++    /** @param hexes one hex for each border of the line, or an empty list for the automatic side */
++    public void sendSightLineCFRResponse(SplitSightLine sightLine, List<Coords> hexes) {
++        sendSightLineCFRResponse(sightLine.round(), sightLine.attackerId(), sightLine.targetId(), hexes);
++    }
++
++    private void sendSightLineCFRResponse(int round, int attackerId, int targetId, List<Coords> hexes) {
++        send(new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST, PacketCommand.CFR_SIGHT_LINE, round, attackerId,
++              targetId, new ArrayList<>(hexes)));
++        flushConn();
++    }
++
+     public Set<BoardDimensions> getAvailableMapSizes() {
+         return availableSizes;
+     }
+--- a/megamek/src/megamek/client/bot/BotClient.java
++++ b/megamek/src/megamek/client/bot/BotClient.java
+@@ -57,6 +57,7 @@
+ import megamek.common.Hex;
+ import megamek.common.Player;
+ import megamek.common.Report;
++import megamek.common.SplitSightLine;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.EntityAction;
+ import megamek.common.actions.GhostTargetAction;
+@@ -502,6 +503,9 @@
+                         break;
+                     case CFR_TAG_TARGET:
+                         sendTAGTargetCFRResponse(pickTagTarget(evt));
++                        break;
++                    case CFR_SIGHT_LINE:
++                        sendSightLineCFRResponse(evt.getSightLine(), List.of());
+                         break;
+                     default:
+                         break;
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -47,6 +47,7 @@
+ import megamek.common.Player;
+ import megamek.common.Report;
+ import megamek.common.SpecialHexDisplay;
++import megamek.common.SplitSightLine;
+ import megamek.common.TagInfo;
+ import megamek.common.actions.*;
+ import megamek.common.board.Board;
+@@ -291,6 +292,9 @@
+                 case ENTITY_NOVA_NETWORK_CHANGE:
+                     receiveEntityNovaNetworkModeChange(c);
+                     break;
++                case SIGHT_LINE_CHOSEN:
++                    SplitSightLine.applyChosen(getGame(), c);
++                    break;
+                 case CLIENT_FEEDBACK_REQUEST:
+                     final PacketCommand cfrType = (PacketCommand) c.data()[0];
+                     GameCFREvent cfrEvt = new GameCFREvent(this, cfrType);
+--- a/megamek/src/megamek/client/ui/clientGUI/ClientGUI.java
++++ b/megamek/src/megamek/client/ui/clientGUI/ClientGUI.java
+@@ -4099,6 +4099,14 @@
+                         client.sendTAGTargetCFRResponse(0);
+                     }
+                     break;
++                case CFR_SIGHT_LINE:
++                    if (!(client instanceof BotClient)) {
++                        bingForDecision(gameCFREvent.getCFRType());
++                        client.sendSightLineCFRResponse(gameCFREvent.getSightLine(),
++                              SightLineDialog.choose(frame, client.getGame(), gameCFREvent.getSightLine(),
++                                    gameCFREvent.getAnswerMillis()));
++                    }
++                    break;
+                 default:
+                     break;
+             }
+--- /dev/null
++++ b/megamek/src/megamek/client/ui/clientGUI/SightLineDialog.java
+@@ -0,0 +1,88 @@
++package megamek.client.ui.clientGUI;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.awt.Component;
++import java.util.ArrayList;
++import java.util.List;
++import javax.swing.BoxLayout;
++import javax.swing.JComboBox;
++import javax.swing.JDialog;
++import javax.swing.JLabel;
++import javax.swing.JOptionPane;
++import javax.swing.JPanel;
++import javax.swing.Timer;
++
++import megamek.client.ui.Messages;
++import megamek.common.SplitSightLine;
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++
++/** Asks the controller of a target which hex a line of sight along a hex border passes through (Core p.56) */
++final class SightLineDialog {
++
++    private SightLineDialog() {}
++
++    /** @return one hex for each border, or an empty list if the player leaves the choice open or the time runs out */
++    static List<Coords> choose(Component parent, Game game, SplitSightLine sightLine, int answerMillis) {
++        JPanel panel = new JPanel();
++        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
++        panel.add(new JLabel(Messages.getString("CFRSightLine.message",
++              game.getEntity(sightLine.attackerId()).getDisplayName(),
++              game.getEntity(sightLine.targetId()).getDisplayName())));
++        List<JComboBox<String>> boxes = new ArrayList<>();
++        for (int i = 0; i < sightLine.borders().size(); i++) {
++            List<Coords> border = sightLine.borders().get(i);
++            JComboBox<String> box = new JComboBox<>(border.stream().map(Coords::getBoardNum).toArray(String[]::new));
++            box.setSelectedIndex(border.indexOf(sightLine.automatic().get(i)));
++            boxes.add(box);
++            panel.add(box);
++        }
++        JOptionPane pane = new JOptionPane(panel, JOptionPane.QUESTION_MESSAGE, JOptionPane.OK_CANCEL_OPTION);
++        JDialog dialog = pane.createDialog(parent, Messages.getString("CFRSightLine.title"));
++        Timer timer = new Timer(answerMillis, event -> dialog.dispose());
++        timer.setRepeats(false);
++        timer.start();
++        dialog.setVisible(true);
++        timer.stop();
++        dialog.dispose();
++        if (!Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue())) {
++            return List.of();
++        }
++        List<Coords> hexes = new ArrayList<>();
++        for (int i = 0; i < boxes.size(); i++) {
++            hexes.add(sightLine.borders().get(i).get(boxes.get(i).getSelectedIndex()));
++        }
++        return hexes;
++    }
++}
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1339,6 +1339,8 @@
+             return los;
+         }
+ 
++        final int depthBesideBorders = ai.minimumWaterDepth;
++        boolean oneRoute = false;
+         // go through divided line segments
+         LosEffects totalLeftLos = new LosEffects();
+         LosEffects totalRightLos = new LosEffects();
+@@ -1478,24 +1480,28 @@
+         int lVal = totalLeftLos.losModifiers(game).getValue();
+         int rVal = totalRightLos.losModifiers(game).getValue();
+         boolean useLeftPath = (lVal > rVal) || ((lVal == rVal) && totalLeftLos.isAttackerCover());
+-        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude && !ai.underWaterCombat) {
++        if (ai.attackerIsMek && ai.targetIsMek && !ai.lowAltitude) {
+             Entity shooter = game.getEntity(ai.attackerId);
+             Entity defender = game.getEntity(ai.targetId);
+             if ((shooter != null) && (defender != null)
+                   && Game.rulesManager.getRulesTarget().usesConsistentSplitLine(shooter, defender)
+                   && ai.attackPos.equals(shooter.getPosition()) && ai.targetPos.equals(defender.getPosition())
+                   && (ai.boardId == shooter.getBoardId()) && (ai.boardId == defender.getBoardId())) {
++                List<Coords> chosen = game.getSightLine(ai.attackerId, ai.targetId);
++                if (isOnBorders(in, chosen)) {
++                    ai.minimumWaterDepth = depthBesideBorders;
++                    for (Coords coords : chosen) {
++                        los.add(losForCoords(game, ai, coords, los.getThruBldg(), diagramLoS, partialCover));
++                    }
++                    los.selectedSplitHexes = chosen;
++                    return los;
++                }
+                 // The lower ID breaks a tie in opposite directions on return fire, keeping the same hexes.
+                 long left = (long) lVal + (totalLeftLos.isAttackerCover() ? 1 : 0);
+                 long right = (long) rVal + (totalRightLos.isAttackerCover() ? 1 : 0);
+                 useLeftPath = (left > right) || ((left == right) && (ai.attackerId < ai.targetId));
+-                for (int i = 1; i < in.size() - 2; i += 3) {
+-                    if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
+-                        useLeftPath = false;
+-                    } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
+-                        useLeftPath = true;
+-                    }
+-                }
++                useLeftPath = staysOnBoard(game, ai, in, useLeftPath);
++                oneRoute = true;
+             }
+         }
+         if (useLeftPath) {
+@@ -1508,7 +1514,51 @@
+             selectedSplitHexes.add(in.get(useLeftPath ? i : i + 1));
+         }
+         los.selectedSplitHexes = List.copyOf(selectedSplitHexes);
++        if (oneRoute) {
++            ai.minimumWaterDepth = depthBesideBorders;
++            for (Coords coords : selectedSplitHexes) {
++                lowerMinimumWaterDepth(ai, game.getBoard(ai.boardId).getHex(coords));
++            }
++        }
+         return los;
++    }
++
++    /** Handles the minimum water depth of the line. Applies to Torpedoes. */
++    private static void lowerMinimumWaterDepth(AttackInfo ai, @Nullable Hex hex) {
++        if (hex == null) {
++            return;
++        }
++        if (!(hex.containsTerrain(Terrains.WATER))) {
++            ai.minimumWaterDepth = 0;
++        } else if ((hex.terrainLevel(Terrains.WATER) >= 0) &&
++              ((ai.minimumWaterDepth == -1) || (hex.terrainLevel(Terrains.WATER) < ai.minimumWaterDepth))) {
++            ai.minimumWaterDepth = hex.terrainLevel(Terrains.WATER);
++        }
++    }
++
++    /** Core p.56: do these hexes name one side for each border of the line? */
++    private static boolean isOnBorders(List<Coords> in, List<Coords> hexes) {
++        if (hexes.isEmpty() || (in.size() != 3 * hexes.size() + 1)) {
++            return false;
++        }
++        for (int i = 0; i < hexes.size(); i++) {
++            if (!hexes.get(i).equals(in.get(3 * i + 1)) && !hexes.get(i).equals(in.get(3 * i + 2))) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** Core p.56: sight never passes through a partial hex */
++    private static boolean staysOnBoard(Game game, AttackInfo ai, List<Coords> in, boolean useLeftPath) {
++        for (int i = 1; i < in.size() - 2; i += 3) {
++            if (!game.hasBoardLocation(in.get(i), ai.boardId)) {
++                useLeftPath = false;
++            } else if (!game.hasBoardLocation(in.get(i + 1), ai.boardId)) {
++                useLeftPath = true;
++            }
++        }
++        return useLeftPath;
+     }
+ 
+     /**
+@@ -1586,14 +1636,7 @@
+         Hex hex = game.getBoard(ai.boardId).getHex(coords);
+         int hexEl = ai.underWaterCombat ? hex.floor() : hex.getLevel();
+ 
+-        // Handle minimum water depth.
+-        // Applies to Torpedoes.
+-        if (!(hex.containsTerrain(Terrains.WATER))) {
+-            ai.minimumWaterDepth = 0;
+-        } else if ((hex.terrainLevel(Terrains.WATER) >= 0) &&
+-              ((ai.minimumWaterDepth == -1) || (hex.terrainLevel(Terrains.WATER) < ai.minimumWaterDepth))) {
+-            ai.minimumWaterDepth = hex.terrainLevel(Terrains.WATER);
+-        }
++        lowerMinimumWaterDepth(ai, hex);
+ 
+         // Handle building elevation.
+         // Attacks through a building are not blocked by that building.
+--- /dev/null
++++ b/megamek/src/megamek/common/SplitSightLine.java
+@@ -0,0 +1,129 @@
++package megamek.common;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.ArrayList;
++import java.util.List;
++
++import jakarta.annotation.Nullable;
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.units.Entity;
++
++/**
++ * A line of sight along the border of two hexes whose side is still open (Core Rulebook p.56).
++ *
++ * @param round        the turn the choice holds for
++ * @param attackerId   the unit whose attack or sight check needs the line
++ * @param targetId     the unit whose controller chooses
++ * @param controllerId the player who controls the target
++ * @param borders      for each border on the line, from the attacker on, the hexes on the board that may be chosen
++ * @param automatic    the hexes taken if the controller does not choose
++ */
++public record SplitSightLine(int round, int attackerId, int targetId, int controllerId, List<List<Coords>> borders,
++      List<Coords> automatic) {
++
++    /** @return the open choice between two units, or {@code null} if there is none or it has been made this turn */
++    public static @Nullable SplitSightLine open(Game game, int attackerId, int targetId) {
++        if (!(game.getPhase().isFiring() || game.getPhase().isOffboard()) || game.getPhase().isSimultaneous(game)) {
++            return null;
++        }
++        return validateLine(game, attackerId, targetId);
++    }
++
++    /** A current-round answer can arrive on reconnect after the choice window closed. */
++    private static @Nullable SplitSightLine validateLine(Game game, int attackerId, int targetId) {
++        Entity attacker = game.getEntity(attackerId);
++        Entity target = game.getEntity(targetId);
++        if (!isPlayed(game) || (attacker == null) || (target == null) || !attacker.isEnemyOf(target)
++              || !Game.rulesManager.getRulesTarget().usesConsistentSplitLine(attacker, target)
++              || !game.onTheSameBoard(attacker, target) || !game.hasBoardLocationOf(attacker)
++              || !game.hasBoardLocationOf(target)
++              || (attacker.getPosition().degree(target.getPosition()) % 60 != 30)
++              || !game.getSightLine(attackerId, targetId).isEmpty()) {
++            return null;
++        }
++        List<Coords> line = Coords.intervening(attacker.getPosition(), target.getPosition(), true);
++        List<List<Coords>> borders = new ArrayList<>();
++        for (int i = 1; i < line.size() - 2; i += 3) {
++            borders.add(List.of(line.get(i), line.get(i + 1)).stream()
++                  .filter(coords -> game.hasBoardLocation(coords, attacker.getBoardId())).toList());
++        }
++        // A side without a hex on the board leaves nothing to choose
++        if (borders.stream().noneMatch(border -> border.size() > 1)) {
++            return null;
++        }
++        LosEffects los = LosEffects.calculateLOS(game, attacker, target);
++        // Core p.62: no attack crosses the water line, so no side matters
++        if (los.isShotBlockedByWater()) {
++            return null;
++        }
++        List<Coords> automatic = los.getSelectedSplitHexes();
++        SplitSightLine open = new SplitSightLine(game.getRoundCount(), attackerId, targetId, target.getOwnerId(),
++              List.copyOf(borders), automatic);
++        return open.accepts(automatic) ? open : null;
++    }
++
++    private static boolean isPlayed(Game game) {
++        return !game.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)
++              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_LOS1)
++              && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_PARTIAL_COVER);
++    }
++
++    /** @return whether these are hexes of this line, one for each border */
++    public boolean accepts(@Nullable List<?> hexes) {
++        if ((hexes == null) || (hexes.size() != borders.size())) {
++            return false;
++        }
++        for (int i = 0; i < hexes.size(); i++) {
++            if (!(hexes.get(i) instanceof Coords coords) || !borders.get(i).contains(coords)) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** Stores the line named by a SIGHT_LINE_CHOSEN packet: turn, attacker, target, hexes */
++    public static void applyChosen(Game game, Packet packet) {
++        if ((packet.getObject(0) instanceof Integer round) && (round == game.getRoundCount())
++              && (packet.getObject(1) instanceof Integer attackerId)
++              && (packet.getObject(2) instanceof Integer targetId) && (packet.getObject(3) instanceof List<?> hexes)) {
++            SplitSightLine open = validateLine(game, attackerId, targetId);
++            if ((open != null) && open.accepts(hexes)) {
++                game.chooseSightLine(open, hexes.stream().map(Coords.class::cast).toList());
++            }
++        }
++    }
++}
+--- a/megamek/src/megamek/common/event/GameCFREvent.java
++++ b/megamek/src/megamek/common/event/GameCFREvent.java
+@@ -40,6 +40,8 @@
+ import java.util.Collections;
+ import java.util.List;
+ 
++import jakarta.annotation.Nullable;
++import megamek.common.SplitSightLine;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.net.enums.PacketCommand;
+ 
+@@ -97,6 +99,10 @@
+      */
+     private List<Integer> tagTargetTypes;
+ 
++    private SplitSightLine sightLine;
++
++    private int answerMillis;
++
+     /**
+      * Construct game event
+      */
+@@ -138,6 +144,9 @@
+             case CFR_TAG_TARGET:
+                 evtName += " assigning homing artillery targets: " + tagTargets;
+                 break;
++            case CFR_SIGHT_LINE:
++                evtName += " choosing the sight line " + sightLine;
++                break;
+             default:
+                 break;
+         }
+@@ -229,4 +238,22 @@
+     public void setDirection(int direction) { this.direction = direction;}
+     
+     public int getDirection() { return direction; }
++
++    /** @return the line of sight whose side is asked for, or {@code null} */
++    public @Nullable SplitSightLine getSightLine() {
++        return sightLine;
++    }
++
++    public void setSightLine(@Nullable SplitSightLine sightLine) {
++        this.sightLine = sightLine;
++    }
++
++    /** @return the time the server waits for the answer, in milliseconds */
++    public int getAnswerMillis() {
++        return answerMillis;
++    }
++
++    public void setAnswerMillis(int answerMillis) {
++        this.answerMillis = answerMillis;
++    }
+ }
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -54,6 +54,7 @@
+ import megamek.common.IndustrialElevator;
+ import megamek.common.Player;
+ import megamek.common.Report;
++import megamek.common.SplitSightLine;
+ import megamek.common.TagInfo;
+ import megamek.common.Team;
+ import megamek.common.TemporaryECMField;
+@@ -153,6 +154,10 @@
+      */
+     private Vector<Entity> vOutOfGame = new Vector<>();
+ 
++    /** Core p.56: the hexes chosen this turn for lines along hex borders, by the ids of both units, lower id first */
++    private Map<String, List<Coords>> sightLines;
++    private int sightLinesRound;
++
+     private final Map<Coords, HashSet<Integer>> entityPosLookup = new HashMap<>();
+ 
+     /**
+@@ -1738,10 +1743,39 @@
+         return hits;
+     }
+ 
++    /** Fixes the line for all attacks between the two units for the rest of the turn (Core p.56) */
++    public synchronized void chooseSightLine(SplitSightLine open, List<Coords> hexes) {
++        if (!open.accepts(hexes) || (open.round() != getRoundCount())
++              || !getSightLine(open.attackerId(), open.targetId()).isEmpty()) {
++            return;
++        }
++        if ((sightLines == null) || (sightLinesRound != getRoundCount())) {
++            sightLines = new HashMap<>();
++            sightLinesRound = getRoundCount();
++        }
++        sightLines.put(sightLineKey(open.attackerId(), open.targetId()),
++              new ArrayList<>((open.attackerId() < open.targetId()) ? hexes : hexes.reversed()));
++    }
++
++    /** @return the hexes chosen this turn for the line between two units, from the first one on, or an empty list */
++    public synchronized List<Coords> getSightLine(int fromId, int toId) {
++        List<Coords> hexes = ((sightLines == null) || (sightLinesRound != getRoundCount())) ? null
++              : sightLines.get(sightLineKey(fromId, toId));
++        if (hexes == null) {
++            return List.of();
++        }
++        return List.copyOf((fromId < toId) ? hexes : hexes.reversed());
++    }
++
++    private static String sightLineKey(int firstId, int secondId) {
++        return Math.min(firstId, secondId) + "/" + Math.max(firstId, secondId);
++    }
++
+     @Override
+     public synchronized void reset() {
+         super.reset();
+         heldBoosterCriticalSlots = null;
++        sightLines = null;
+         uuid = UUID.randomUUID();
+ 
+         entityPosLookup.clear();
+--- a/megamek/src/megamek/common/net/enums/PacketCommand.java
++++ b/megamek/src/megamek/common/net/enums/PacketCommand.java
+@@ -328,7 +328,17 @@
+      * <p>Packet commands travel as their position in this list, so new commands must always be added at the end;
+      * inserting one earlier would shift the handshake commands and break the version check against older builds.</p>
+      */
+-    PLAYER_REFUSED_DIFFERENT_VERSION;
++    PLAYER_REFUSED_DIFFERENT_VERSION,
++    /**
++     * Client feedback on the side of a line of sight along a hex border (Core p.56). The server sends the turn, the ids
++     * of attacker and target and the time to answer in milliseconds; the client returns the same turn and ids and a
++     * list with one hex for each border, empty for the automatic side.
++     */
++    CFR_SIGHT_LINE,
++    /** A Client to Server packet asking for the line of sight between two units: the ids of attacker and target. */
++    SIGHT_LINE_CHECK,
++    /** A Server to Client packet with a chosen line of sight: the turn, the ids of attacker and target, the hexes. */
++    SIGHT_LINE_CHOSEN;
+     //endregion Enum Declarations
+ 
+     //region Boolean Comparison Methods
+@@ -368,7 +378,7 @@
+ 
+     public boolean isCFR() {
+         return isCFRDominoEffect() || isCFRAMSAssign() || isCFRAPDSAssign() || isCFRHiddenPBS()
+-              || isCFRTeleguidedTarget() || isCFRTagTarget();
++              || isCFRTeleguidedTarget() || isCFRTagTarget() || (this == CFR_SIGHT_LINE);
+     }
+     //endregion Boolean Comparison Methods
+ }
+--- /dev/null
++++ b/megamek/src/megamek/server/totalWarfare/SightLineChoices.java
+@@ -0,0 +1,162 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++
++import megamek.common.Player;
++import megamek.common.SplitSightLine;
++import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
++import megamek.common.equipment.Mounted;
++import megamek.common.game.Game;
++import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.Packet;
++import megamek.common.units.Entity;
++import megamek.common.units.Targetable;
++import megamek.server.Server;
++
++/** Core p.56: the controller of a target chooses the side of a line of sight along a hex border, once a turn */
++final class SightLineChoices {
++    /** The time to answer. 0, the default: nobody is asked, and the automatic side stands */
++    int answerMillis = 0;
++
++    private final TWGameManager gameManager;
++    private SplitSightLine asked;
++    private List<Coords> answer;
++
++    SightLineChoices(TWGameManager gameManager) {
++        this.gameManager = gameManager;
++    }
++
++    /** A direct attack on a unit whose sight was not checked before */
++    void declare(Entity attacker, WeaponAttackAction attack) {
++        if (answerMillis <= 0) {
++            return;
++        }
++        Mounted<?> weapon = attacker.getEquipment(attack.getWeaponId());
++        if ((attack.getTargetType() != Targetable.TYPE_ENTITY) || attack.isStrafing() || (weapon == null)
++              || (weapon.hasModes() && weapon.curMode().isIndirect())) {
++            return;
++        }
++        SplitSightLine open = SplitSightLine.open(gameManager.getGame(), attacker.getId(), attack.getTargetId());
++        if (open != null) {
++            choose(open);
++        }
++    }
++
++    private void choose(SplitSightLine open) {
++        gameManager.getGame().chooseSightLine(open, ask(open));
++        announce(open.attackerId(), open.targetId());
++    }
++
++    /** Core p.56. Resend this round's decisions before replaying attacks, without asking either player. */
++    void replay(int connectionId, Packet snapshot) {
++        Game game = gameManager.getGame();
++        if (!(snapshot.getObject(0) instanceof List<?> visible)) {
++            return;
++        }
++        for (Object a : visible) {
++            if (!(a instanceof megamek.common.units.Mek first)) {
++                continue;
++            }
++            for (Object b : visible) {
++                if (!(b instanceof megamek.common.units.Mek second) || first.getId() >= second.getId()) {
++                    continue;
++                }
++                List<Coords> chosen = game.getSightLine(first.getId(), second.getId());
++                if (!chosen.isEmpty()) {
++                    gameManager.send(connectionId, new Packet(PacketCommand.SIGHT_LINE_CHOSEN, game.getRoundCount(),
++                          first.getId(), second.getId(), new ArrayList<>(chosen)));
++                }
++            }
++        }
++    }
++
++    private void announce(int attackerId, int targetId) {
++        List<Coords> hexes = gameManager.getGame().getSightLine(attackerId, targetId);
++        if (!hexes.isEmpty()) {
++            gameManager.send(new Packet(PacketCommand.SIGHT_LINE_CHOSEN, gameManager.getGame().getRoundCount(),
++                  attackerId, targetId, new ArrayList<>(hexes)));
++        }
++    }
++
++    private List<Coords> ask(SplitSightLine open) {
++        Player controller = gameManager.getGame().getPlayer(open.controllerId());
++        if ((controller == null) || controller.isGhost() || controller.isObserver()) {
++            return open.automatic();
++        }
++        synchronized (this) {
++            asked = open;
++            answer = null;
++        }
++        gameManager.send(open.controllerId(), new Packet(PacketCommand.CLIENT_FEEDBACK_REQUEST,
++              PacketCommand.CFR_SIGHT_LINE, open.round(), open.attackerId(), open.targetId(), answerMillis));
++        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(answerMillis);
++        synchronized (this) {
++            try {
++                for (long left = answerMillis; (answer == null) && (left > 0);
++                      left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())) {
++                    wait(left);
++                }
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++            }
++            asked = null;
++            return (answer == null) ? open.automatic() : answer;
++        }
++    }
++
++    /**
++     * Called on the thread of the connection, while the game waits in {@link #ask}.
++     *
++     * @return whether the packet answers a question about a line of sight, valid or not
++     */
++    synchronized boolean receive(Server.ReceivedPacket received) {
++        Packet packet = received.getPacket();
++        if (packet.getObject(0) != PacketCommand.CFR_SIGHT_LINE) {
++            return false;
++        }
++        if ((asked != null) && (answer == null) && (received.getConnectionId() == asked.controllerId())
++              && Integer.valueOf(asked.round()).equals(packet.getObject(1))
++              && Integer.valueOf(asked.attackerId()).equals(packet.getObject(2))
++              && Integer.valueOf(asked.targetId()).equals(packet.getObject(3))
++              && (packet.getObject(4) instanceof List<?> hexes) && (hexes.isEmpty() || asked.accepts(hexes))) {
++            answer = hexes.isEmpty() ? asked.automatic() : hexes.stream().map(Coords.class::cast).toList();
++            notifyAll();
++        }
++        return true;
++    }
++}
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -295,6 +295,7 @@
+     private final PlanetaryConditionsHandler conditionsHandler = new PlanetaryConditionsHandler(this);
+     private final DeploymentProcessor deploymentProcessor = new DeploymentProcessor(this);
+     final HeatResolver heatResolver = new HeatResolver(this);
++    final SightLineChoices sightLineChoices = new SightLineChoices(this);
+     private final MinefieldManager minefieldManager = new MinefieldManager(this);
+ 
+     /**
+@@ -1079,6 +1080,7 @@
+                 // The report display checks the player's ready state when it opens.
+                 send(new Packet(PacketCommand.PLAYER_READY, connectionId, player.isDone()));
+                 send(connectionId, packetHelper.createPhaseChangePacket());
++                sightLineChoices.replay(connectionId, snapshot);
+             }
+ 
+             // LOUNGE triggers a Game.reset() on the client, which wipes out
+@@ -1138,8 +1140,21 @@
+         }
+     }
+ 
++    /**
++     * Core p.56: lets the controller of a target choose the side of a line of sight along a hex border. Off unless the
++     * host calls this; without it the automatic side stands.
++     *
++     * @param timeoutMillis the time to answer; 0 switches the question off
++     */
++    void enableCoreSightFeedback(int timeoutMillis) {
++        sightLineChoices.answerMillis = timeoutMillis;
++    }
++
+     @Override
+     public void handleCfrPacket(Server.ReceivedPacket receivedPacket) {
++        if (sightLineChoices.receive(receivedPacket)) {
++            return;
++        }
+         synchronized (cfrPacketQueue) {
+             cfrPacketQueue.add(receivedPacket);
+             cfrPacketQueue.notifyAll();
+@@ -10956,6 +10971,9 @@
+             if (spotterNamed && (ea instanceof SpotAction ownSpot) && !acceptOwnSpotOrder(entity, ownSpot)) {
+                 continue;
+             }
++            if (ea instanceof WeaponAttackAction shot) {
++                sightLineChoices.declare(attacker, shot);
++            }
+             accepted.add(ea);
+             datasetLogger.append(game, ea, withHeader);
+             withHeader = false;
+--- a/megamek/unittests/megamek/common/LosEffectsTest.java
++++ b/megamek/unittests/megamek/common/LosEffectsTest.java
+@@ -33,6 +33,7 @@
+ 
+ package megamek.common;
+ 
++import static java.util.List.of;
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotEquals;
+@@ -238,6 +239,22 @@
+         game.addPlayer(0, player);
+     }
+ 
++    @Test
++    void chosenLineHoldsInBothDirectionsForOneTurn() {
++        Coords first = new Coords(1, 1);
++        Coords second = new Coords(3, 1);
++        java.util.List<Coords> chosen = of(first, second);
++        java.util.List<Coords> other = of(new Coords(1, 2), new Coords(3, 2));
++        SplitSightLine line = new SplitSightLine(game.getRoundCount(), 1, 2, 3,
++              of(of(first, other.getFirst()), of(second, other.getLast())), other);
++
++        game.chooseSightLine(line, chosen);
++        game.chooseSightLine(line, other);
++        assertEquals(chosen.reversed(), game.getSightLine(2, 1));
++        game.setCurrentRound(game.getRoundCount() + 1);
++        assertTrue(game.getSightLine(1, 2).isEmpty());
++    }
++
+     /**
+      * Tests for {@link LosEffects#calculateLos(Game, LosEffects.AttackInfo)}
+      */

@@ -43,9 +43,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
+import megamek.common.CoreBipedBuildings;
 import megamek.common.Player;
 import megamek.common.Team;
 import megamek.common.actions.EntityAction;
+import megamek.common.game.Game;
 import megamek.common.game.IGame;
 import megamek.common.game.InitiativeRoll;
 import megamek.common.interfaces.PlanetaryConditionsUsing;
@@ -76,7 +78,7 @@ public record GameManagerPacketHelper(AbstractGameManager gameManager) {
 
     /** @return A Packet instructing the Client to set the round number to the GameManager's game's current round. */
     public Packet createCurrentRoundNumberPacket() {
-        if (game() instanceof megamek.common.game.Game tw) {
+        if ((game() instanceof Game tw) && CoreBipedBuildings.active(tw)) {
             return new Packet(ROUND_UPDATE, tw.getCurrentRound(), tw.getBuildingSightSeed());
         }
         return new Packet(ROUND_UPDATE, game().getCurrentRound());

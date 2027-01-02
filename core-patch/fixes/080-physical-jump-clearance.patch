@@ -1,0 +1,74 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4329,6 +4329,16 @@
+             }
+         }
+ 
++        // Check clearance now. Later damage to jump jets cannot cancel the attack.
++        if ((type == MoveStepType.DFA) && (entity instanceof Mek) && (getTarget(game) instanceof Mek defender)
++              && Game.rulesManager.getRulesMovement().mustClearDfaTarget()) {
++            int jumpTop = entity.getElevation() + game.getBoard(boardId).getHex(entity.getPosition()).getLevel()
++                  + getAvailableJumpMP(entity);
++            if ((destHex.getLevel() + defender.getElevation() + defender.getHeight() + 1) > jumpTop) {
++                return false;
++            }
++        }
++
+         // can't jump over too-high terrain
+         if ((movementType == EntityMovementType.MOVE_JUMP) &&
+             (destAlt >
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -47,6 +47,13 @@
+ public abstract class RulesMovement {
+ 
+     /**
++     * @return whether a death from above must clear the target as well as its hex
++     */
++    public boolean mustClearDfaTarget() {
++        return false;
++    }
++
++    /**
+      * @return whether backward movement and displacement compare standing heights, including water depth
+      */
+     public boolean useStandingHeight() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -58,6 +58,14 @@
+ public class CoreRulesMovement extends RulesMovement {
+ 
+     /**
++     * {@inheritDoc} The attacker must jump above the target (Core p.79).
++     */
++    @Override
++    public boolean mustClearDfaTarget() {
++        return true;
++    }
++
++    /**
+      * {@inheritDoc} A Mek can stand below the surface. Core pp.46, 51, 63, 113, 115
+      */
+     @Override
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -487,4 +487,19 @@
+ 
+         assertTrue(path.isMoveLegal() && path.getLastStep().isLegal(path));
+     }
++
++    @Test
++    void deathFromAboveMustClearTheStandingTarget() {
++        placeMeks("Wolverine WVR-6R", 0);
++        game.setPhase(GamePhase.MOVEMENT);
++        attacker.setPosition(new Coords(4, 5));
++        Coords targetHex = defender.getPosition();
++        game.getBoard().setHex(targetHex, new Hex(4, "", null, targetHex));
++        defender.setDone(true);
++        assertEquals(5, attacker.getJumpMP());
++
++        MovePath jump = new MovePath(game, attacker).addStep(MoveStepType.START_JUMP)
++              .addStep(MoveStepType.FORWARDS).addStep(MoveStepType.DFA, defender);
++        assertEquals(false, jump.isMoveLegal());
++    }
+ }

@@ -1,0 +1,477 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10327,13 +10327,107 @@
+      */
+     Vector<Report> doEntityFallsInto(Entity entity, int entitySrcElevation, Coords origSrc, Coords origDest,
+           PilotingRollData roll, boolean causeAffa, int fallReduction) {
++        return doEntityFallsInto(entity, entitySrcElevation, origSrc, origDest, roll, causeAffa, fallReduction, false);
++    }
++
++    /** Where a fall ends: MegaMek's choice, or the named hex, on what stands there or at its ground level */
++    private enum Landing { LOWER_HEX, NAMED_HEX, NAMED_HEX_GROUND_LEVEL }
++
++    /**
++     * A Mek falling into a building lands at ground level before the Destroy Check (Core pp.113, 116, 133).
++     *
++     * @param entity    falling unit
++     * @param elevation starting elevation
++     * @param src       starting hex
++     * @param dest      landing hex
++     * @param roll      piloting roll
++     * @param causeAffa whether the fall may hit a unit below
++     * @param kind      class of the building or destroyed wall, or zero
++     * @param wall      whether the wall has already given way
++     *
++     * @return reports for the fall and any collapse
++     */
++    private Vector<Report> doCoreFallInto(Entity entity, int elevation, Coords src, Coords dest, PilotingRollData roll,
++          boolean causeAffa, int kind, boolean wall) {
++        IBuilding building = game.getBoard(entity).getBuildingAt(dest);
++        Vector<Report> reports = doEntityFallsInto(entity, elevation, src, dest, roll, causeAffa, 0, false,
++              (kind > 0) ? Landing.NAMED_HEX_GROUND_LEVEL : Landing.NAMED_HEX);
++        if ((kind > 0) && (building != null) && building.isIn(dest) && !game.isOutOfGame(entity)
++              && dest.equals(entity.getPosition()) && (wall || coreEntryDestroys(entity, dest, kind, reports))) {
++            collapseCoreHex(building, dest, kind, reports);
++        }
++        return reports;
++    }
++
++    /**
++     * Choose the nearest legal hex, preferring empty hexes among ties. A roof fall can go in any direction (Core
++     * pp.116, 137).
++     *
++     * @param entity  unit being checked
++     * @param src     hex being left
++     * @param hex     hex being checked
++     * @param without destinations already ruled out
++     *
++     * @return the selected hex, or null if there is no destination
++     */
++    private @Nullable Coords coreHexForMissedFall(Entity entity, Coords src, Coords hex, Set<Coords> without) {
++        List<Coords> legal = new ArrayList<>();
++        List<Coords> offBoard = new ArrayList<>();
++        for (int direction = 0; direction < 6; direction++) {
++            Coords next = hex.translated(direction);
++            if (!next.equals(src) && !without.contains(next)
++                  && Compute.isValidDisplacement(game, entity.getId(), hex, next)) {
++                (game.getBoard(entity).contains(next) ? legal : offBoard).add(next);
++            }
++        }
++        List<Coords> empty = new ArrayList<>();
++        if (!src.equals(hex) && !legal.isEmpty()) {
++            int closest = Integer.MAX_VALUE;
++            for (Coords next : legal) {
++                closest = Math.min(closest, next.distance(src));
++            }
++            int distance = closest;
++            legal.removeIf(next -> next.distance(src) > distance);
++        }
++        for (Coords next : legal) {
++            if (game.getEntitiesVector(next, entity.getBoardId()).isEmpty()) {
++                empty.add(next);
++            }
++        }
++        List<Coords> choice = !empty.isEmpty() ? empty : !legal.isEmpty() ? legal : offBoard;
++        return choice.isEmpty() ? null : choice.get(Compute.randomInt(choice.size()));
++    }
++
++    /**
++     * Resolve a fall from a collapsing roof onto a unit below (Core pp.116-117, 137).
++     *
++     * @param entity             unit being checked
++     * @param entitySrcElevation elevation at the start of the fall
++     * @param origSrc            original hex
++     * @param origDest           intended landing hex
++     * @param roll               piloting roll for this displacement or fall
++     * @param causeAffa          whether the fall can hit a unit below
++     * @param fallReduction      levels to subtract from the fall
++     * @param coreOccupiedRoof   whether a collapsing roof drops the unit onto the occupant below
++     *
++     * @return the fall and displacement reports in resolution order
++     */
++    Vector<Report> doEntityFallsInto(Entity entity, int entitySrcElevation, Coords origSrc, Coords origDest,
++          PilotingRollData roll, boolean causeAffa, int fallReduction, boolean coreOccupiedRoof) {
++        return doEntityFallsInto(entity, entitySrcElevation, origSrc, origDest, roll, causeAffa, fallReduction,
++              coreOccupiedRoof, Landing.LOWER_HEX);
++    }
++
++    private Vector<Report> doEntityFallsInto(Entity entity, int entitySrcElevation, Coords origSrc, Coords origDest,
++          PilotingRollData roll, boolean causeAffa, int fallReduction, boolean coreOccupiedRoof, Landing landing) {
++        final boolean coreGroundLevel = landing == Landing.NAMED_HEX_GROUND_LEVEL;
+         Vector<Report> vPhaseReport = new Vector<>();
+         // use the entity's board ID; can't image an x-board MovePath that includes a fall opportunity (aero unit!)
+         Hex srcHex = game.getHex(origSrc, entity.getBoardId());
+         Hex destHex = game.getHex(origDest, entity.getBoardId());
+         Coords src, dest;
+         // We need to fall into the lower of the two hexes, TW pg 68
+-        if (srcHex.getLevel() < destHex.getLevel()) {
++        if ((landing == Landing.LOWER_HEX) && (srcHex.getLevel() < destHex.getLevel())) {
+             Hex swapHex = destHex;
+             destHex = srcHex;
+             srcHex = swapHex;
+@@ -10344,14 +10438,19 @@
+             dest = origDest;
+         }
+         final int srcHeightAboveFloor = entitySrcElevation + srcHex.depth(false);
++        // Core pp.115, 132: a Mek that does not come from a roof is at the ground level of the building and falls no levels in it
++        final boolean coreInside = coreGroundLevel || ((landing == Landing.LOWER_HEX) && (entity instanceof Mek)
++              && CoreBipedBuildings.active(game) && destHex.containsTerrain(Terrains.BLDG_ELEV)
++              && ((entitySrcElevation <= 0) || (srcHex.getLevel() + entitySrcElevation
++                    < destHex.getLevel() + destHex.terrainLevel(Terrains.BLDG_ELEV))));
+         int fallElevation = Math.abs((srcHex.floor() + srcHeightAboveFloor) -
+               (destHex.containsTerrain(Terrains.ICE) ?
+                     destHex.getLevel() :
+                     destHex.floor())) - fallReduction;
+-        if (destHex.containsTerrain(Terrains.BLDG_ELEV)) {
++        if (destHex.containsTerrain(Terrains.BLDG_ELEV) && !coreInside) {
+             fallElevation -= destHex.terrainLevel(Terrains.BLDG_ELEV);
+         }
+-        if (destHex.containsTerrain(Terrains.BLDG_BASEMENT_TYPE)) {
++        if (destHex.containsTerrain(Terrains.BLDG_BASEMENT_TYPE) && !coreInside) {
+             if ((entity.getElevation() == 0) && !CoreBuildingAttacks.covers(game, dest, entity.getBoardId())) {
+                 fallElevation = destHex.depth(true);
+             }
+@@ -10379,6 +10478,9 @@
+         if (affaTarget == null) {
+             r.newlines = 1;
+             vPhaseReport.add(r);
++            if (coreGroundLevel) {
++                entity.setElevation(0);
++            }
+             // If we rolled for the direction, we want to use that for the fall
+             if (src.equals(dest)) {
+                 vPhaseReport.addAll(doEntityFall(entity,
+@@ -10411,6 +10513,9 @@
+                 // roll
+                 PilotingRollData pilotRoll = entity.getBasePilotingRoll();
+                 pilotRoll.append(roll);
++                if (coreGroundLevel) {
++                    entity.setElevation(0);
++                }
+                 vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, 3, pilotRoll, false, false));
+                 vPhaseReport.addAll(doEntityDisplacementMinefieldCheck(entity, src, dest, entity.getElevation()));
+                 displaceUnitFallenOn(entity, dest, direction, vPhaseReport);
+@@ -10418,7 +10523,11 @@
+             }
+             // ok, we missed, let's fall into a valid other hex and not cause an
+             // AFFA while doing so
+-            Coords targetDest = Compute.getAccidentalFallDisplacement(game, entity.getId(), dest, direction, true);
++            final boolean coreFall = CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(entity);
++            Coords targetDest = (coreFall && src.equals(dest)) ? coreHexForMissedFall(entity, src, dest, Set.of())
++                  : Compute.getAccidentalFallDisplacement(game, entity.getId(), dest, direction, true);
++            targetDest = coreHexPastWalls(entity, src, targetDest, entitySrcElevation,
++                  held -> coreHexForMissedFall(entity, src, dest, held), vPhaseReport);
+             if ((targetDest != null) && !game.getBoard(entity).contains(targetDest)) {
+                 // Off the board there is no hex to fall into: the unit is forced from the field
+                 vPhaseReport.addAll(doEntityDisplacement(entity, dest, targetDest, null));
+@@ -10428,12 +10537,23 @@
+                       && (Game.rulesManager instanceof CoreRulesManager))
+                       ? new PilotingRollData(entity.getId(), 0, "fall after a missed fall from above")
+                       : new PilotingRollData(entity.getId(), TargetRoll.IMPOSSIBLE, "pushed off a cliff");
+-                vPhaseReport.addAll(doEntityFallsInto(entity,
+-                      entitySrcElevation,
+-                      src,
+-                      targetDest,
+-                      missedFallRoll,
+-                      false));
++                if (coreFall) {
++                    Hex hex = game.getHex(targetDest, entity.getBoardId());
++                    boolean ontoRoof = (srcHex.getLevel() + entitySrcElevation)
++                          >= (hex.getLevel() + hex.terrainLevel(Terrains.BLDG_ELEV));
++                    boolean intoWall = coreWallEntries.remove(entity.getId());
++                    vPhaseReport.addAll(doCoreFallInto(entity, entitySrcElevation, src, targetDest,
++                          coreOccupiedRoof ? entity.getBasePilotingRoll() : missedFallRoll, false,
++                          intoWall ? CoreBuildings.wallClass(hex)
++                                : ontoRoof ? 0 : EntryRules.type(game, entity, targetDest), intoWall));
++                } else {
++                    vPhaseReport.addAll(doEntityFallsInto(entity,
++                          entitySrcElevation,
++                          src,
++                          targetDest,
++                          missedFallRoll,
++                          false));
++                }
+                 // Update the entity's position on the client.
+                 entityUpdate(entity.getId());
+             } else {
+@@ -10447,6 +10567,9 @@
+             }
+         } else {
+             // damage as normal
++            if (coreGroundLevel) {
++                entity.setElevation(0);
++            }
+             int slides = slideCount(entity);
+             vPhaseReport.addAll(doEntityFall(entity, dest, fallElevation, roll));
+             Entity violation = hasSlidOutOf(entity, dest, slides) ? null
+@@ -10673,7 +10796,11 @@
+             if (roll == null) {
+                 roll = entity.getBasePilotingRoll();
+             }
+-            if (!(entity.isAirborneVTOLorWIGE())) {
++            if (!src.equals(dest) && CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(entity)) {
++                displacementReport.addAll(doCoreFallInto(entity, entity.getElevation(), src, dest, roll, true,
++                      coreIntoWall ? CoreBuildings.wallClass(destHex) : EntryRules.type(game, entity, dest),
++                      coreIntoWall));
++            } else if (!(entity.isAirborneVTOLorWIGE())) {
+                 displacementReport.addAll(doEntityFallsInto(entity, entity.getElevation(), src, dest, roll, true));
+             } else {
+                 entity.setPosition(dest);
+@@ -18232,7 +18359,8 @@
+             // a Mek charger advances into src
+             attackerAdvanceHex = (attackerAdvances && (ae instanceof Mek)) ? src : null;
+             try {
+-                addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
++                addReport(doEntityDisplacement(te, src, dest,
++                      new PilotingRollData(te.getId(), 2, "was charged"), 0));
+             } finally {
+                 attackerAdvanceHex = null;
+             }
+@@ -18888,11 +19016,18 @@
+             if (targetDest == null) {
+                 targetDest = Compute.getValidDisplacement(game, te.getId(), dest, direction);
+             }
++            PilotingRollData dfaRoll = new PilotingRollData(te.getId(), 2, "hit by death from above");
++            targetDest = coreHexPastWalls(te, dest, targetDest, te.getElevation(),
++                  held -> {
++                      Coords next = coreDisplacementNearest(ae, te, dest, direction, held);
++                      return (next != null) ? next : coreNearestHex(te, dest, direction, held);
++                  }, mainPhaseReport);
+             if (targetDest != null) {
+                 addReport(doEntityDisplacement(te,
+                       dest,
+                       targetDest,
+-                      new PilotingRollData(te.getId(), 2, "hit by death from above")));
++                      dfaRoll,
++                      0));
+             } else {
+                 // ack! automatic death! Tanks suffer an ammo/power plant hit.
+                 // TODO : a Mek suffers a Head Blown Off crit.
+@@ -20063,7 +20198,9 @@
+      */
+     void checkForPSRFromDamage() {
+         for (Entity entity : game.inGameTWEntities()) {
+-            checkForPSRFromDamage(entity);
++            if (!coreDamageRolls.contains(entity.getId()) && checkForPSRFromDamage(entity)) {
++                coreDamageRolls.add(entity.getId());
++            }
+         }
+     }
+ 
+@@ -20402,6 +20539,14 @@
+             vPhaseReport.addAll(resolvePilotingRolls(entity));
+         }
+ 
++        if (isRollBeforeCollapse()) {
++            for (PilotingRollData roll : Collections.list(game.getPSRs())) {
++                coreEarlierRolls.computeIfAbsent(roll.getEntityId(), id -> new ArrayList<>()).add(roll);
++            }
++        } else {
++            coreEarlierRolls.clear();
++            coreDamageRolls.clear();
++        }
+         game.resetPSRs();
+         // the extra level belongs to this phase's rolls only
+         coreHeldDisplacements.clear();
+@@ -20415,6 +20560,31 @@
+ 
+ 
+         return vPhaseReport;
++    }
++
++    /**
++     * @return whether the current phase resolves piloting rolls before building collapse (Core p.137)
++     */
++    boolean isRollBeforeCollapse() {
++        return (game.getPhase().isFiring() || game.getPhase().isPhysical() || game.getPhase().isOffboard())
++              && CoreBipedBuildings.active(game);
++    }
++
++    /**
++     * Resolve the collapses after the phase rolls. Only newly qualifying units roll for 20 points of damage
++     * (Core pp.110, 113, 137).
++     */
++    void collapseAfterPilotingRolls() {
++        if (!isRollBeforeCollapse()) {
++            return;
++        }
++        applyBuildingDamage();
++        checkForPSRFromDamage();
++        if (game.getPSRs().hasMoreElements()) {
++            addReport(resolvePilotingRolls());
++        }
++        coreEarlierRolls.clear();
++        coreDamageRolls.clear();
+     }
+ 
+     /**
+@@ -20638,6 +20808,9 @@
+                     continue;
+                 }
+                 toUse.append(other, false);
++            }
++            for (PilotingRollData earlier : coreEarlierRolls.getOrDefault(entity.getId(), List.of())) {
++                toUse.append(earlier, false);
+             }
+             rolls.add(toUse);
+         }
+@@ -31896,11 +32069,19 @@
+ 
+             // Get the position map of all entities in the game.
+             Map<BoardLocation, List<Entity>> positionMap = game.getPositionMapMulti();
++            boolean coreActive = CoreBipedBuildings.active(game);
+ 
+             // Walk through the hexes that have collapsed.
+             for (IBuilding bldg : collapse.keySet()) {
+                 Vector<Coords> coordsVector = collapse.get(bldg);
+                 for (Coords coords : coordsVector) {
++                    if (coreActive) {
++                        // an earlier collapse may have taken this hex along, or moved units into it or out of it
++                        if (!bldg.isIn(coords)) {
++                            continue;
++                        }
++                        positionMap = game.getPositionMapMulti();
++                    }
+                     Report r = new Report(6460, Report.PUBLIC);
+                     r.add(bldg.getName());
+                     addReport(r);
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -210,12 +210,15 @@
+                 gameManager.resolveBoobyTraps();  // booby trap says it resolves "immediately"... could be problematic
+                 gameManager.resolveScheduledNukes();
+                 gameManager.resolveScheduledOrbitalBombardments();
+-                gameManager.applyBuildingDamage();
++                if (!gameManager.isRollBeforeCollapse()) {
++                    gameManager.applyBuildingDamage();
++                }
+                 gameManager.checkForPSRFromDamage();
+                 gameManager.resolveForcedObjectiveDrops();
+                 gameManager.resolveUnJams();
+                 gameManager.cleanupDestroyedNarcPods();
+                 gameManager.addReport(gameManager.resolvePilotingRolls());
++                gameManager.collapseAfterPilotingRolls();
+                 // Core pp.80, 117: a cancelled death from above lands in this phase and shares its Consciousness Roll
+                 gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
+                 gameManager.addReport(gameManager.resolveCrewConsciousness());
+@@ -246,10 +249,13 @@
+                 // Per TW p.112, terrain converts immediately when threshold is met.
+                 gameManager.processWoodsClearingCompletions();
+                 gameManager.resolveBoobyTraps(); // booby trap says it resolves "immediately"... could be problematic
+-                gameManager.applyBuildingDamage();
++                if (!gameManager.isRollBeforeCollapse()) {
++                    gameManager.applyBuildingDamage();
++                }
+                 gameManager.checkForPSRFromDamage();
+                 gameManager.resolveForcedObjectiveDrops();
+                 gameManager.addReport(gameManager.resolvePilotingRolls());
++                gameManager.collapseAfterPilotingRolls();
+                 gameManager.addReport(gameManager.resolveCrewConsciousness());
+                 gameManager.resolveSinkVees();
+                 gameManager.cleanupDestroyedNarcPods();
+@@ -312,10 +318,13 @@
+                 gameManager.handleAttacks();
+                 gameManager.getGame().getPlayersList()
+                       .forEach(player -> gameManager.send(player.getId(), gameManager.createArtilleryPacket(player)));
+-                gameManager.applyBuildingDamage();
++                if (!gameManager.isRollBeforeCollapse()) {
++                    gameManager.applyBuildingDamage();
++                }
+                 gameManager.checkForPSRFromDamage();
+                 gameManager.resolveForcedObjectiveDrops();
+                 gameManager.addReport(gameManager.resolvePilotingRolls());
++                gameManager.collapseAfterPilotingRolls();
+                 gameManager.addReport(gameManager.resolveCrewConsciousness());
+ 
+                 gameManager.cleanupDestroyedNarcPods();
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -426,8 +426,28 @@
+             getGame().getBoard(bldg.getBoardId()).collapseBuilding(coords);
+             disableIndustrialElevatorAt(coords, bldg.getBoardId());
+ 
+-            // Sort in elevation order
++            // Sort in elevation order; Core p.137: the unit below is hurt before the one on the roof or deck falls
++            boolean allMeks = (coreKind > 0) && (numFloors >= 2);
++            boolean below = false;
++            boolean onTop = false;
++            if (allMeks) {
++                for (Entity unit : vector) {
++                    if (unit.getElevation() > numFloors) {
++                        continue;
++                    }
++                    if (!CoreBipedBuildings.biped(unit)) {
++                        allMeks = false;
++                        break;
++                    }
++                    below |= isBelow(unit, isBridge, numFloors);
++                    onTop |= unit.getElevation() == numFloors;
++                }
++            }
++            final boolean corePair = allMeks && below && onTop;
+             vector.sort((a, b) -> {
++                if (corePair) {
++                    return Integer.compare(a.getElevation(), b.getElevation());
++                }
+                 if (a.getElevation() > b.getElevation()) {
+                     return -1;
+                 } else if (a.getElevation() > b.getElevation()) {
+@@ -549,7 +569,13 @@
+                     if (damage >= 20) {
+                         psr.addModifier(1, "20+ damage");
+                     }
+-                    vPhaseReport.addAll(gameManager.doEntityFallsInto(entity, coords, psr, true));
++                    if (corePair && (floor == numFloors)) {
++                        // Core p.137
++                        vPhaseReport.addAll(gameManager.doEntityFallsInto(entity, floor, coords, coords, psr, true, 0,
++                              true));
++                    } else {
++                        vPhaseReport.addAll(gameManager.doEntityFallsInto(entity, coords, psr, true));
++                    }
+                 }
+                 // Update this entity.
+                 // ASSUMPTION: this is the correct thing to do.
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -69,6 +69,7 @@
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
++import org.mockito.Mockito;
+ 
+ /** Map buildings with real terrain, movement and attack orders. */
+ class BuildingHexTest {
+@@ -362,4 +363,33 @@
+         IBuilding building = game.getBoard().getBuildingAt(SITE);
+         assertFalse(manager.checkForCollapse(building, SITE, false, new Vector<>()));
+     }
++
++    @Test
++    void aFailedPilotingRollPutsTheMekUnderOneMoreFloor() {
++        board("", "building:3:0;bldg_cf:90;bldg_elev:4", "");
++        Entity unit = mek("Atlas AS7-D", 0, SITE);
++        int armor = unit.getTotalArmor() + unit.getTotalInternal();
++        game.setPhase(GamePhase.FIRING);
++        unit.damageThisPhase = 20;
++        game.getBoard().getBuildingAt(SITE).setCurrentCF(0, SITE);
++        TWGameManager server = Mockito.spy(manager);
++        Mockito.doNothing().when(server).changePhase(Mockito.any());
++        Compute.setRNG(new MMRandom() {
++            @Override
++            public int randomInt(int bound) {
++                return Math.min(1, bound - 1);
++            }
++
++            @Override
++            public float randomFloat() {
++                return 0.5f;
++            }
++        });
++        try {
++            new TWPhaseEndManager(server).managePhase();
++            assertEquals(10 + 21, armor - unit.getTotalArmor() - unit.getTotalInternal());
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
++        }
++    }
+ }

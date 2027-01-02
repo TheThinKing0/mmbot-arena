@@ -1,0 +1,76 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -153,17 +153,14 @@
+             // buzzsaw does 2d6 damage, not weight dependant
+             nDamage = Compute.d6(2);
+         } else if (mType.isVibroblade()) {
++            int activeDamage = mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE) ? 14
++                  : (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM) ? 10 : 7);
+             if (club.curMode().equals("Active")) {
+-                if (mType.hasFlag(MiscTypeFlag.S_VIBRO_LARGE)) {
+-                    nDamage = 14;
+-                } else if (mType.hasFlag(MiscTypeFlag.S_VIBRO_MEDIUM)) {
+-                    nDamage = 10;
+-                } else {
+-                    nDamage = 7;
+-                }
++                nDamage = activeDamage;
+             } else {
+                 // when not active a vibro blade does normal sword damage
+                 nDamage = (int) (Math.ceil(entity.getWeight() / 10.0) + 1.0);
++                nDamage = Game.rulesManager.getRulesPhysical().getInactiveBladeDamage(nDamage, activeDamage);
+             }
+         } else if (mType.hasFlag(MiscTypeFlag.S_CHAIN_WHIP)) {
+             nDamage = 3;
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -353,6 +353,15 @@
+     }
+ 
+     /**
++     * @param swordDamage  normal sword damage for the attacker
++     * @param activeDamage damage with the blade switched on
++     * @return damage before applying the myomer bonus
++     */
++    public int getInactiveBladeDamage(int swordDamage, int activeDamage) {
++        return swordDamage;
++    }
++
++    /**
+      * @return whether an arm that fired TAG can still make a physical attack
+      */
+     public boolean isArmFreeAfterTag() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -475,6 +475,14 @@
+         return true;
+     }
+ 
++    /**
++     * {@inheritDoc} An inactive blade cannot exceed its active damage (Core p.196).
++     */
++    @Override
++    public int getInactiveBladeDamage(int swordDamage, int activeDamage) {
++        return Math.min(swordDamage, activeDamage);
++    }
++
+     /** {@inheritDoc} Core p.200 permits an attack with the arm that fired TAG. */
+     @Override
+     public boolean isArmFreeAfterTag() {
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -379,4 +379,14 @@
+ 
+         assertEquals(23, DfaAttackAction.getDamageFor(attacker, false));
+     }
++
++    @Test
++    void inactiveVibrobladeCannotExceedActiveDamage() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        attacker.setWeight(100);
++        MiscMounted blade = armWeapon("ISSmallVibroblade", Mek.LOC_RIGHT_ARM);
++        blade.setModeImmediately("Inactive");
++
++        assertEquals(7, ClubAttackAction.getDamageFor(attacker, blade, false, false));
++    }
+ }

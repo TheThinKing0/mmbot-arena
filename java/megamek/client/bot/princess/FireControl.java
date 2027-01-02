@@ -612,7 +612,7 @@ public class FireControl {
         if (1 <= smokeLevel) {
             // Only SMOKE_HEAVY gives +2. Core caps smoke and woods together at 2 (p. 124).
             int smokeModifier = (smokeLevel == SmokeCloud.SMOKE_HEAVY) ? 2 : 1;
-            if (Game.rulesManager.getRulesTarget().isSmokeCappedWithWoods()) {
+            if (Game.rulesManager.getRulesTarget().usesCoreSmoke()) {
                 smokeModifier = Math.min(smokeModifier, 2 - Math.clamp(woodsLevel, 0, 2));
             }
             if (smokeModifier > 0) {

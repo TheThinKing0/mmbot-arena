@@ -1,0 +1,17 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10441,6 +10441,14 @@
+             src = origSrc;
+             dest = origDest;
+         }
++        if (destHex.containsTerrain(Terrains.ULTRA_SUBLEVEL) && isUnitEffectedByHazardousGround(entity, false)) {
++            // Nothing that falls in there comes out again
++            entity.setPosition(dest);
++            entity.setElevation(0);
++            vPhaseReport.addAll(destroyEntity(entity, I18n.getText("TWGameManager.report.ultra_sublevel.text"), false,
++                  false));
++            return vPhaseReport;
++        }
+         final int srcHeightAboveFloor = entitySrcElevation + srcHex.depth(false);
+         // Core pp.115, 132: a Mek that does not come from a roof is at the ground level of the building and falls no levels in it
+         final boolean coreInside = coreGroundLevel || ((landing == Landing.LOWER_HEX) && (entity instanceof Mek)

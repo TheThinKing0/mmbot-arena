@@ -1,0 +1,95 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -98,6 +98,14 @@
+     }
+ 
+     /**
++     * Does a charge or death from above fail if its target has been moved out of its hex? If false, the charger still
++     * goes to that hex and the other falls into it. Core pp.78, 80
++     */
++    public boolean failsAgainstMovedTarget() {
++        return false;
++    }
++
++    /**
+      * Do shields boost punch damage.
+      *
+      * @param entity the entity attacking
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -373,6 +373,12 @@
+         return -1;
+     }
+ 
++    /** {@inheritDoc} Core pp.78, 80 */
++    @Override
++    public boolean failsAgainstMovedTarget() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.77, 127 */
+     @Override
+     public boolean isPhysicalDamageHalvedByStruckLocation() {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -16572,7 +16572,10 @@
+             r = new Report(4215);
+             r.subject = ae.getId();
+             addReport(r);
+-            addReport(doAttackerOwnMove(ae, ae.getPosition(), caa.getTargetPos(), null));
++            // Core p.78: a charging Mek that fails stays in its hex.
++            if (!(ae instanceof Mek) || !Game.rulesManager.getRulesPhysical().failsAgainstMovedTarget()) {
++                addReport(doAttackerOwnMove(ae, ae.getPosition(), caa.getTargetPos(), null));
++            }
+             // entity isn't charging anymore
+             ae.setDisplacementAttack(null);
+             return;
+@@ -18368,6 +18371,18 @@
+             r = new Report(4215);
+             r.subject = ae.getId();
+             addReport(r);
++            if ((targetEntity != null) && Game.rulesManager.getRulesPhysical().failsAgainstMovedTarget()) {
++                // Core p.80: the fall of a miss, in the hex it aimed at
++                final Entity movedTarget = targetEntity;
++                Runnable landing = () -> moveAfterMissedDfa(ae, movedTarget, daa.getTargetPos(), direction);
++                if (isPhysicalAttackMoveDeferred(ae, targetEntity)) {
++                    queuePhysicalAttackMove(ae.getId(), landing);
++                    reportPhysicalAttackMovesLater(ae);
++                } else {
++                    landing.run();
++                }
++                return;
++            }
+             ae.setDisplacementAttack(null);
+             // entity isn't DFA-ing anymore
+             addReport(doEntityFallsInto(ae,
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -2194,4 +2194,27 @@
+             h.close();
+         }
+     }
++
++    @Test
++    void chargerStaysPutWhenItsTargetMovesAway() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            h.attacker.setPosition(new Coords(0, 2));
++            h.target.setPosition(new Coords(0, 1));
++            h.target.setDone(true);
++            Coords start = h.attacker.getPosition();
++            h.attacker.moved = EntityMovementType.MOVE_RUN;
++            h.attacker.delta_distance = 1;
++            ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, h.target.getPosition());
++            h.attacker.setDisplacementAttack(charge);
++            h.game.addDisplacementAttack(charge);
++            h.target.setPosition(new Coords(0, 0));
++            h.dice.next(6, 6);
++            h.manager.resolvePhysicalAttacks();
++
++            assertEquals(start, h.attacker.getPosition());
++        } finally {
++            h.close();
++        }
++    }
+ }

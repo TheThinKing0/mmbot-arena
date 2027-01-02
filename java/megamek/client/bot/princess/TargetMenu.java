@@ -109,9 +109,7 @@ final class TargetMenu {
 
     /** Core p.121: at night conventional infantry has no attacks at long range, unless its gear sees in the dark. Battle armor sees as a Mek. */
     static boolean nightBlind(Game g, ConvInfantry p) {
-        return Game.rulesManager.getRulesEnvironment().isNightWithoutEffect()
-              && g.getPlanetaryConditions().getLight().isFullMoonOrMoonlessOrPitchBack()
-              && !p.hasAbility(OptionsConstants.MD_CYBER_IMP_VISUAL);
+        return Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(p);
     }
 
     /** Visible weapon profiles not shared with the Mek equipment reader. Single platoon attack,

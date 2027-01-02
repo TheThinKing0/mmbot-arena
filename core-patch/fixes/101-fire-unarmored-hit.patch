@@ -1,0 +1,47 @@
+--- a/megamek/src/megamek/common/weapons/handlers/RifleWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/RifleWeaponHandler.java
+@@ -100,7 +100,9 @@
+                   toHit.getCover());
+             hit.setAttackerId(getAttackerId());
+             if (!(te instanceof Infantry)
+-                  && (!te.hasBARArmor(hit.getLocation()) || (te.getBARRating(hit.getLocation()) >= 8))) {
++                  && (!te.hasBARArmor(hit.getLocation()) || (te.getBARRating(hit.getLocation()) >= 8))
++                  && (!Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(te)
++                  || (te.getArmor(te.heatReceivingLocation(hit)) > 0))) {
+                 toReturn = Math.max(0, toReturn - 3);
+             }
+         }
+--- a/megamek/unittests/megamek/common/weapons/handlers/RifleWeaponHandlerTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/RifleWeaponHandlerTest.java
+@@ -57,7 +57,9 @@
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.Roll;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Mek;
+@@ -223,4 +225,21 @@
+             assertEquals(10, damageCaptor.getValue(), "Damage should be unmodified when there is no building");
+         }
+     }
++
++    @Test
++    void rifleDoesFullDamageToBareStructure() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++            HitData hit = new HitData(Mek.LOC_CENTER_TORSO, false);
++            doReturn(9).when(mockWeaponType).getDamage();
++            doReturn(hit).when(mockEntityTarget).rollHitLocation(anyInt(), anyInt(), anyInt(), any(AimingMode.class), anyInt());
++            doReturn(hit).when(mockEntityTarget).heatReceivingLocation(hit);
++            doReturn(1, 0).when(mockEntityTarget).getArmor(hit);
++            assertEquals(6, handler.calcDamagePerHit());
++            assertEquals(9, handler.calcDamagePerHit());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

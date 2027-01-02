@@ -1,0 +1,171 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -63,6 +63,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMineClearance;
+ import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.*;
+ import megamek.common.weapons.Weapon;
+@@ -468,7 +469,10 @@
+         }
+ 
+         // Only weapons allowed to clear minefields can target a hex for minefield clearance
+-        if ((target.getTargetType() == Targetable.TYPE_MINEFIELD_CLEAR) && !AmmoType.canClearMinefield(ammoType)) {
++        if (target.getTargetType() == Targetable.TYPE_MINEFIELD_CLEAR
++              && !(CoreMines.applies(attacker)
++                    ? CoreMineClearance.legal(weaponType, ammoType)
++                    : AmmoType.canClearMinefield(ammoType))) {
+             return Messages.getString("WeaponAttackAction.CantClearMines");
+         }
+ 
+--- /dev/null
++++ b/megamek/src/megamek/common/rules/core/CoreMineClearance.java
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.WeaponType;
++
++/** Core p.156. Test maximum damage before rolling clusters. */
++public final class CoreMineClearance {
++    private CoreMineClearance() {
++    }
++
++    static boolean enough(int rack, int damage) {
++        return Math.max(1, rack) * damage >= 15;
++    }
++
++    public static boolean legal(WeaponType weapon, AmmoType ammo) {
++        if (weapon == null || !weapon.hasFlag(WeaponType.F_MISSILE)
++              || weapon.hasFlag(WeaponType.F_ARTILLERY)) {
++            return AmmoType.canClearMinefield(ammo);
++        }
++        if (ammo == null) {
++            return weapon.getAmmoType() == AmmoType.AmmoTypeEnum.ROCKET_LAUNCHER
++                  && enough(weapon.getRackSize(), 1);
++        }
++        if (ammo.getMunitionType().contains(AmmoType.Munitions.M_THUNDER)
++              || ammo.getMunitionType().contains(AmmoType.Munitions.M_INFERNO)) {
++            return false;
++        }
++        return enough(ammo.getRackSize(), ammo.getDamagePerShot());
++    }
++}
+--- a/megamek/src/megamek/common/rules/core/CoreMines.java
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -32,13 +32,19 @@
+  */
+ package megamek.common.rules.core;
+ 
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Vector;
++
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+ import megamek.common.compute.TurretFacing;
++import megamek.common.equipment.Minefield;
+ import megamek.common.game.Game;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
++import megamek.server.totalWarfare.TWGameManager;
+ 
+ /** Core pp.156, 193. Scope changes to Mek play under Core. */
+ public final class CoreMines {
+@@ -71,4 +77,11 @@
+               TurretFacing.weaponFacing(attacker, weaponId), attacker.getWeaponArc(weaponId));
+     }
+ 
++    public static void clearCoreImpact(Coords pos, Entity attacker, Game game, TWGameManager manager) {
++        List<Minefield> fields = new ArrayList<>(game.getMinefields(pos));
++        if (AreaEffectHelper.clearForAnyController(fields,
++              field -> manager.clearMinefield(field, attacker, 5, new Vector<>()))) {
++            fields.forEach(manager::removeMinefield);
++        }
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -74,6 +74,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
+@@ -928,6 +929,16 @@
+         }
+ 
+         // Do we need some sort of special resolution (minefields, artillery,
++        if (target.getTargetType() == Targetable.TYPE_MINEFIELD_CLEAR
++              && CoreMines.applies(attackingEntity)) {
++            if (bMissed) {
++                reportMiss(vPhaseReport);
++            } else {
++                CoreMines.clearCoreImpact(target.getPosition(), attackingEntity,
++                      game, gameManager);
++            }
++            return false;
++        }
+         if (specialResolution(vPhaseReport, entityTarget)) {
+             return false;
+         }
+--- a/megamek/unittests/megamek/common/AmmoTypeTest.java
++++ b/megamek/unittests/megamek/common/AmmoTypeTest.java
+@@ -32,6 +32,7 @@
+  */
+ package megamek.common;
+ 
++import static megamek.common.rules.core.CoreMineClearance.legal;
+ import static megamek.common.rules.core.CoreMines.thunder;
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+@@ -158,6 +159,12 @@
+ 
+         // Test something that's not ammo.
+         assertFalse(AmmoType.isAmmoValid(mockNotAmmo, mockAC5));
++    }
++
++    @Test
++    void rocketLauncherNeedsFifteenPointsToClearMines() {
++        assertFalse(legal((WeaponType) EquipmentType.get("RL10"), null));
++        assertTrue(legal((WeaponType) EquipmentType.get("RL15"), null));
+     }
+ 
+     @Test

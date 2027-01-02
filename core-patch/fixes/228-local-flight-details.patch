@@ -1,0 +1,160 @@
+--- a/megamek/src/megamek/common/actions/ArtilleryAttackAction.java
++++ b/megamek/src/megamek/common/actions/ArtilleryAttackAction.java
+@@ -36,6 +36,7 @@
+ 
+ import java.io.Serial;
+ import java.io.Serializable;
++import java.util.Locale;
+ import java.util.Vector;
+ 
+ import megamek.common.LosEffects;
+@@ -50,6 +51,7 @@
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+@@ -181,24 +183,70 @@
+               && !LosEffects.calculateLOS(game, shooter, aim).canSee();
+     }
+ 
++    public static String arrowLoad(AmmoType type, boolean homing) {
++        if (homing) {
++            return "homing";
++        }
++        AmmoType.Munitions kind = type.getMunitionType().iterator().next();
++        return switch (kind) {
++            case M_STANDARD, M_HOMING -> "standard";
++            case M_SMOKE -> "smoke-iv";
++            case M_FASCAM -> CoreMines.enabled() ? "thunder" : "fascam";
++            case M_INFERNO_IV -> "inferno-iv";
++            default -> kind.name().substring(2)
++                  .toLowerCase(Locale.ROOT).replace('_', '-');
++        };
++    }
++
+     // Observers can see the launch before the handler exists.
+     public static final class Notice extends AbstractEntityAction {
++        private final int mount;
++        private final String kind;
++
+         public Notice(ArtilleryAttackAction a, Game game) {
+             super(a.getEntityId());
+-        }
++            mount = a.getWeaponId();
++            if (a.coreLoad != null) {
++                kind = a.coreLoad;
++            } else {
++                WeaponMounted launcher = game.getEntityFromAllSources(getEntityId()).getWeapon(mount);
++                AmmoMounted bin = launcher.getLinkedAmmo();
++                kind = arrowLoad(bin.getType(), bin.isHomingAmmoInHomingMode());
++            }
++        }
++
++        public int mount() { return mount; }
++        public String payload() { return kind; }
+     }
+ 
+     // Immutable once the handler has paid. Do not rediscover launch facts on a casualty.
+     private int coreDue;  // 0 for no Core flight, also in a save older than this field
+-
+-    public void freezeArrow(int due) {
++    private int coreTN, launchFacing, launchTwist, launchLocation;
++    private boolean launchRear;
++    private String coreLoad;
++
++    public void freezeArrow(int due, int tn, int facing, int twist, int loc, boolean rear, String kind) {
+         if (coreDue > 0) {
+             return;
+         }
+         coreDue = due;
++        coreTN = tn;
++        launchFacing = facing;
++        launchTwist = twist;
++        launchLocation = loc;
++        launchRear = rear;
++        coreLoad = kind;
+     }
+ 
+     public int coreDue() { return coreDue; }
++    public String coreLoad() { return coreLoad; }
++
++    public String coreSolution(Game game) {
++        Coords p = getTarget(game).getPosition();
++        return p.getX() + "\t" + p.getY() + "\t" + firingCoords.getX() + "\t" + firingCoords.getY()
++              + "\t" + launchFacing + "\t" + launchTwist + "\t" + launchLocation + "\t"
++              + (launchRear ? 1 : 0) + "\t" + coreTN;
++    }
+ 
+     public boolean coreDistantArrow(Game game) {
+         if (coreDue > 0) {
+--- a/megamek/src/megamek/common/actions/EnemyArtilleryInbound.java
++++ b/megamek/src/megamek/common/actions/EnemyArtilleryInbound.java
+@@ -45,6 +45,10 @@
+  * @param playerId       The id of the firing enemy player (resolves the team and player name)
+  * @param turnsTilHit    Turns until the round lands
+  */
+-public record EnemyArtilleryInbound(int firingEntityId, int playerId, int turnsTilHit) implements Serializable {
++public record EnemyArtilleryInbound(int firingEntityId, int playerId, int turnsTilHit, int mount,
++      String payload, int due) implements Serializable {
++    public EnemyArtilleryInbound(int actor, int player, int turns) {
++        this(actor, player, turns, -1, "", -1);
++    }
+     private static final long serialVersionUID = 1L;
+ }
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -2923,7 +2923,12 @@
+      */
+     public static ToHitData getSecondaryTargetMod(Game game, Entity attacker,
+           Targetable target) {
+-
++        return getSecondaryTargetMod(game, attacker, target, game.getActions());
++    }
++
++    /** Preview a volley without publishing its proposed attacks to the game or its listeners. */
++    public static ToHitData getSecondaryTargetMod(Game game, Entity attacker, Targetable target,
++          Enumeration<? extends EntityAction> declarations) {
+         // large craft do not get secondary target mod
+         // http://www.classicbattletech.com/forums/index.php/topic,37661.0.html
+         if (attacker.getCrew().getCrewType().getMaxPrimaryTargets() < 0) {
+@@ -2950,8 +2955,8 @@
+         boolean primaryInFrontArc = false;
+         // Track # of targets, for secondary modifiers w/ multi-crew vehicles
+         Set<Key> targIds = new HashSet<>();
+-        for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
+-            Object o = i.nextElement();
++        while (declarations.hasMoreElements()) {
++            EntityAction o = declarations.nextElement();
+             if (!(o instanceof WeaponAttackAction prevAttack)) {
+                 continue;
+             }
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
+@@ -124,7 +124,12 @@
+         }
+         if (coreLaunchRound <= 0) {
+             coreLaunchRound = game.getRoundCount();
+-            action.freezeArrow(coreLaunchRound + 1);
++            boolean homing = this instanceof ArtilleryWeaponDistantHomingHandler;
++            action.freezeArrow(coreLaunchRound + 1, homing ? 4 : toHit.getValue(), coreFacing, 0,
++                  weapon.getLocation(), weapon.isRearMounted() || attackingEntity.getArmsFlipped()
++                  && (weapon.getLocation() == Mek.LOC_LEFT_ARM
++                  || weapon.getLocation() == Mek.LOC_RIGHT_ARM),
++                  ArtilleryAttackAction.arrowLoad(ammoType, homing));
+             addHeat();
+             handledAmmoAndReport = true;
+             Report report = new Report(3121);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -31545,7 +31545,7 @@
+                         v.addElement(aaa);
+                     } else {
+                         enemyInbound.add(new EnemyArtilleryInbound(aaa.getEntityId(), aaa.getPlayerId(),
+-                              Math.max(0, aaa.coreDue() - game.getRoundCount())));
++                              Math.max(0, aaa.coreDue() - game.getRoundCount()), aaa.getWeaponId(), aaa.coreLoad(), aaa.coreDue()));
+                     }
+                     continue;
+                 }

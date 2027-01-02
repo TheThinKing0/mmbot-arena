@@ -1,0 +1,212 @@
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -119,6 +119,13 @@
+     public abstract boolean explosionsAreReduced();
+ 
+     /**
++     * @return whether location loss checks only surviving explosives, resolves every hit and ignores limb loss
++     */
++    public boolean checksExplosivesOnLoss() {
++        return false;
++    }
++
++    /**
+      * @param ammoType the ammunition in a Mek's bin
+      * @param damage   the normal damage of one round
+      *
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -271,6 +271,15 @@
+ 
+     /**
+      * {@inheritDoc}
++     * Resolve the whole check even if the first explosion destroys the remaining slots (Core pp.87-89, 91).
++     */
++    @Override
++    public boolean checksExplosivesOnLoss() {
++        return true;
++    }
++
++    /**
++     * {@inheritDoc}
+      * Core pp.184, 208. Heavy flamer rounds do five damage each and unused coolant pods do two.
+      */
+     @Override
+--- a/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWDamageManager.java
+@@ -1056,7 +1056,10 @@
+                         }
+                     } else if (damage > 0) {
+                         // Triggers a critical hit on Vehicles and Meks.
+-                        mods.crits++;
++                        if (!Game.rulesManager.getRulesExplosions().checksExplosivesOnLoss()
++                              || hasHittableExplosiveSlot(mek, hit.getLocation())) {
++                            mods.crits++;
++                        }
+                         // damage transfers, maybe
+                         int absorbed = Math.max(mek.getInternal(hit), 0);
+ 
+@@ -3926,4 +3929,19 @@
+             locationCrits = 0;
+         }
+     }
++
++    private static boolean hasHittableExplosiveSlot(Mek mek, int location) {
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(location); slot++) {
++            CriticalSlot criticalSlot = mek.getCritical(location, slot);
++            if ((criticalSlot == null) || !criticalSlot.isHittable()) {
++                continue;
++            }
++            Mounted<?> first = criticalSlot.getMount();
++            Mounted<?> second = criticalSlot.getMount2();
++            if (((first != null) && first.wouldExplodeWhenHit()) || ((second != null) && second.wouldExplodeWhenHit())) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -23751,6 +23751,15 @@
+                     r = new Report(6325);
+                     r.subject = en.getId();
+                     vDesc.addElement(r);
++                } else if ((en instanceof Mek) && (en.getInternal(loc) <= 0)
++                      && (en.locationIsLeg(loc) || (loc == Mek.LOC_RIGHT_ARM) || (loc == Mek.LOC_LEFT_ARM)
++                      || (loc == Mek.LOC_HEAD))
++                      && Game.rulesManager.getRulesExplosions().checksExplosivesOnLoss()) {
++                    // Core pp.89, 91: a limb already destroyed by the damage is not blown off and leaves no club
++                    r = new Report(6005);
++                    r.subject = en.getId();
++                    vDesc.addElement(r);
++                    return vDesc;
+                 } else if (en.locationIsLeg(loc)) {
+                     CriticalSlot cs = en.getCritical(loc, 0);
+                     if ((cs != null) && Game.rulesManager.getRulesArmor().canJointSaveLimb(en, cs)) {
+@@ -23878,7 +23887,14 @@
+ 
+         // Roll critical hits in this location.
+         boolean hasUsedEdge = false;
++        // an explosion of the first hit marks the location's other slots destroyed before they are picked
++        CriticalSlotState pending = (en instanceof Mek) && (en.getInternal(loc) <= 0)
++              && Game.rulesManager.getRulesExplosions().checksExplosivesOnLoss()
++              ? new CriticalSlotState(en, loc) : null;
+         while (hits > 0) {
++            if (pending != null) {
++                pending.restore();
++            }
+ 
+             // Have we hit all available slots in this location?
+             int hittableCritSlots = en.getHittableCriticalSlots(loc);
+@@ -23982,12 +23998,82 @@
+                         }
+                     }
+                 }
++                if (pending != null) {
++                    pending.picked(slotIndex);
++                }
+                 vDesc.addAll(applyCriticalHit(en, loc, slot, true, damage, isCapital));
+                 hits--;
+             }
+         } // Hit another slot in this location.
++        if (pending != null) {
++            pending.markRemainingSlotsHit();
++        }
+ 
+         return vDesc;
++    }
++
++    /** The hit state of a destroyed location's slots and their contents when its critical check starts. Core p.87 */
++    private static final class CriticalSlotState {
++        private final Entity entity;
++        private final int location;
++        private final boolean[] slotHit;
++        private final boolean[] mountHit;
++        private final boolean[] picked;
++        /** One item explodes once, however many of its slots are struck (Core p.184). */
++        private final Set<Mounted<?>> pickedMounts = new HashSet<>();
++
++        CriticalSlotState(Entity entity, int location) {
++            this.entity = entity;
++            this.location = location;
++            int slots = entity.getNumberOfCriticalSlots(location);
++            slotHit = new boolean[slots];
++            mountHit = new boolean[slots];
++            picked = new boolean[slots];
++            for (int i = 0; i < slots; i++) {
++                CriticalSlot cs = entity.getCritical(location, i);
++                slotHit[i] = (cs != null) && cs.isHit();
++                mountHit[i] = (cs != null) && (cs.getMount() != null) && cs.getMount().isHit();
++            }
++        }
++
++        void picked(int slot) {
++            picked[slot] = true;
++            CriticalSlot cs = entity.getCritical(location, slot);
++            if ((cs != null) && (cs.getMount() != null)) {
++                pickedMounts.add(cs.getMount());
++            }
++        }
++
++        /**
++         * Gives the unpicked slots, and contents of which no slot was picked, their state from the start of the check.
++         */
++        void restore() {
++            for (int i = 0; i < picked.length; i++) {
++                CriticalSlot cs = entity.getCritical(location, i);
++                if ((cs != null) && !picked[i]) {
++                    cs.setHit(slotHit[i]);
++                    if ((cs.getMount() != null) && cs.getMount().getType().isHittable()
++                          && !pickedMounts.contains(cs.getMount())) {
++                        cs.getMount().setHit(mountHit[i]);
++                    }
++                }
++            }
++        }
++
++        void markRemainingSlotsHit() {
++            if (entity.getInternal(location) >= 0) {
++                return;
++            }
++            for (int i = 0; i < picked.length; i++) {
++                CriticalSlot cs = entity.getCritical(location, i);
++                if ((cs != null) && !picked[i]) {
++                    cs.setHit(true);
++                    if ((cs.getMount() != null) && cs.getMount().getType().isHittable()) {
++                        cs.getMount().setHit(true);
++                    }
++                }
++            }
++        }
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWDamageManagerTest.java
+@@ -1378,4 +1378,25 @@
+             saved.getRulesAmmo().updateAmmoBVs();
+         }
+     }
++
++    @Test
++    void losingAnArmWithoutExplosivesSkipsTheCriticalCheck() throws EntityLoadingException {
++        RulesManager saved = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = loadMek("Crab CRB-20.mtf");
++            int arm = Mek.LOC_LEFT_ARM;
++            mek.setArmor(0, arm);
++            mek.setInternal(1, arm);
++            TWGameManager gm = spy(gameMan);
++            doReturn(new Vector<Report>()).when(gm)
++                  .criticalEntity(any(), anyInt(), anyBoolean(), anyInt(), anyInt(), any());
++            new TWDamageManager(gm, game).damageEntity(new DamageInfo(mek, new HitData(arm), 1));
++            assertTrue(mek.getInternal(arm) <= 0);
++            verify(gm, never()).criticalEntity(any(), anyInt(), anyBoolean(), anyInt(), anyInt(), any());
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }

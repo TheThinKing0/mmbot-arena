@@ -1,0 +1,128 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -491,10 +491,11 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No jumping allowed while charging");
+         }
+ 
+-        // no backwards
+-        if (md.contains(MoveStepType.BACKWARDS)
++        // no backwards, where the rules say so
++        if (!Game.rulesManager.getRulesPhysical().isBackwardStepInChargeApproachAllowed(attackingEntity)
++              && (md.contains(MoveStepType.BACKWARDS)
+               || md.contains(MoveStepType.LATERAL_LEFT_BACKWARDS)
+-              || md.contains(MoveStepType.LATERAL_RIGHT_BACKWARDS)) {
++              || md.contains(MoveStepType.LATERAL_RIGHT_BACKWARDS))) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "No backwards movement allowed while charging");
+         }
+ 
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2995,7 +2995,10 @@
+         }
+ 
+         // initially prone meks can't charge
+-        if (((stepType == MoveStepType.CHARGE) || (stepType == MoveStepType.DFA)) && entity.isProne()) {
++        // (where the rules say so, a Mek that stood up earlier in this move may charge)
++        if (((stepType == MoveStepType.CHARGE) || (stepType == MoveStepType.DFA)) && entity.isProne()
++              && !((stepType == MoveStepType.CHARGE) && (entity instanceof Mek) && !isProne()
++              && Game.rulesManager.getRulesPhysical().isChargeAfterStandingAllowed())) {
+             movementType = EntityMovementType.MOVE_ILLEGAL;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -75,6 +75,14 @@
+     }
+ 
+     /**
++     * @param unit the charging unit
++     * @return whether the approach may include a backward step
++     */
++    public boolean isBackwardStepInChargeApproachAllowed(Entity unit) {
++        return false;
++    }
++
++    /**
+      * @return whether a torso cockpit with no sensors uses a +4 physical attack modifier
+      */
+     public boolean allowsBlindTorsoAttack() {
+@@ -154,6 +162,14 @@
+     public abstract boolean getMaceMissedPSR();
+ 
+     /**
++     * May a Mek that stood up earlier in its move charge? If false, a Mek that began its move prone cannot charge. Core
++     * pp.51, 78
++     */
++    public boolean isChargeAfterStandingAllowed() {
++        return false;
++    }
++
++    /**
+      * What is the target number for a lance to do internal damage.
+      *
+      * @return the target number
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -97,6 +97,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} A Mek may back up before charging (Core pp.63, 78).
++     */
++    @Override
++    public boolean isBackwardStepInChargeApproachAllowed(Entity unit) {
++        return unit instanceof Mek;
++    }
++
++    /**
+      * {@inheritDoc} Core p.203 applies a +4 modifier for all three lost sensors.
+      */
+     @Override
+@@ -209,6 +217,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core pp.51, 78 */
++    @Override
++    public boolean isChargeAfterStandingAllowed() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Lance does internal damage on 9+ Core p.194
+      */
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -37,10 +37,12 @@
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.game.Game;
++import megamek.common.moves.MovePath;
+ import megamek.common.options.GameOptions;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
+@@ -470,4 +472,19 @@
+         assertTrue(attacker.isEligibleForPhysical());
+         assertTrue(game.getChargesVector().isEmpty());
+     }
++
++    @Test
++    void mekCanChargeAfterStanding() {
++        placeMeks("Wolverine WVR-6R", 0);
++        game.setPhase(GamePhase.MOVEMENT);
++        attacker.setPosition(new Coords(4, 5));
++        attacker.setProne(true);
++        defender.setDone(true);
++        MovePath path = new MovePath(game, attacker);
++        path.addStep(MoveStepType.GET_UP);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.CHARGE);
++
++        assertTrue(path.isMoveLegal() && path.getLastStep().isLegal(path));
++    }
+ }

@@ -1,0 +1,56 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -70,6 +70,7 @@
+ import megamek.common.planetaryConditions.Atmosphere;
+ import megamek.common.planetaryConditions.Light;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.units.*;
+ import megamek.logging.MMLogger;
+ 
+@@ -2677,7 +2678,11 @@
+             !((entity instanceof LandAirMek) && (entity.getConversionMode() == LandAirMek.CONV_MODE_FIGHTER))) {
+             // A prone `Mek with a destroyed gyro can only change a single hex side, or eject
+             if (entity.isProne()) {
+-                if (((stepType != MoveStepType.TURN_LEFT && stepType != MoveStepType.TURN_RIGHT) || getMpUsed() > 1) &&
++                // Core pp.46, 98: MP spent before this path do not use up the one hexside
++                int mpSpentBefore = (Game.rulesManager instanceof CoreRulesManager) ? entity.mpUsed : 0;
++                if (((stepType != MoveStepType.TURN_LEFT && stepType != MoveStepType.TURN_RIGHT)
++                      || ((getMpUsed() - mpSpentBefore) > 1)
++                      || ((Game.rulesManager instanceof CoreRulesManager) && prev.isTurning())) &&
+                     stepType != MoveStepType.EJECT) {
+                     if (isClimbing) {
+                         LOGGER.debug("[CLIMB-TRACE] gyro destroyed (prone): set MOVE_ILLEGAL, stepType={}",
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -381,6 +381,30 @@
+         assertEquals(3, game.getPSRsForEntity(mek).getFirst().getValue());
+     }
+ 
++    private void hitGyro(Mek mek, int hits) {
++        for (int i = 0; i < mek.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO) && hits > 0; i++) {
++            CriticalSlot slot = mek.getCritical(Mek.LOC_CENTER_TORSO, i);
++            if ((slot != null) && (slot.getType() == CriticalSlot.TYPE_SYSTEM) && (slot.getIndex() == Mek.SYSTEM_GYRO)) {
++                slot.setDestroyed(true);
++                hits--;
++            }
++        }
++    }
++
++    @Test
++    void failedStandDoesNotUseTheGyroTurn() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Mek mek = placeWolverine(0);
++        hitGyro(mek, 2);
++        mek.setProne(true);
++        mek.mpUsed = 2;
++        mek.moved = EntityMovementType.MOVE_RUN;
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.TURN_LEFT);
++        assertTrue(path.isMoveLegal());
++        assertEquals(3, path.getMpUsed());
++    }
++
+     private void startMovement() {
+         game.setCurrentRound(2);
+         game.getPlayer(0).setTeam(1);

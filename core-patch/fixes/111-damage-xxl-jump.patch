@@ -1,0 +1,89 @@
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -37,6 +37,7 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
++import megamek.common.equipment.Engine;
+ import megamek.common.units.Entity;
+ 
+ public abstract class RulesHeat {
+@@ -110,6 +111,11 @@
+ 
+     public record LifeSupportHeat(int heatLevel, int damageAmount) {}
+ 
++    /** Heat of a jump with improved jump jets, before any damage to the cooling system. */
++    public int getImprovedJumpHeat(Engine engine, int movedMP) {
++        return engine.getJumpHeat((movedMP / 2) + (movedMP % 2));
++    }
++
+     /**
+      * @return true if a shut-down unit still generates heat from charged capacitors
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -38,6 +38,7 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
+ import megamek.common.equipment.AmmoType;
++import megamek.common.equipment.Engine;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.game.Game;
+ import megamek.common.rules.RulesHeat;
+@@ -178,12 +179,19 @@
+     public boolean requiresLiveAmmoForHeatRoll() {
+         return true;
+     }
++
+     /** {@inheritDoc} Core pp.104, 107 */
+     @Override
+     public boolean rollsInfernoAfterShutdown() {
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.45, 102, 204: the XXL engine's doubling and the improved jets' halving cancel. */
++    @Override
++    public int getImprovedJumpHeat(Engine engine, int movedMP) {
++        return (engine.getEngineType() == Engine.XXL_ENGINE)
++              ? Math.max(3, movedMP) : super.getImprovedJumpHeat(engine, movedMP);
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -2027,7 +2027,7 @@
+ 
+         return switch (getJumpType()) {
+             case JUMP_IMPROVED -> extra
+-                  + (hasEngine() ? getEngine().getJumpHeat((movedMP / 2) + (movedMP % 2)) : 0);
++                  + (hasEngine() ? Game.rulesManager.getRulesHeat().getImprovedJumpHeat(getEngine(), movedMP) : 0);
+             case JUMP_PROTOTYPE_IMPROVED ->
+                 // min 6 heat, otherwise 2xJumpMp, XTRO:Succession Wars pg17
+                   extra + (hasEngine() ? Math.max(6, getEngine().getJumpHeat(movedMP * 2)) : 0);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -79,6 +79,7 @@
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.ArmorType;
++import megamek.common.equipment.Engine;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.IArmorState;
+ import megamek.common.equipment.INarcPod;
+@@ -1792,6 +1793,15 @@
+     }
+ 
+     @Test
++    void improvedJetsCancelExtraJumpHeatFromXXLEngine() throws Exception {
++        Mek mek = new BipedMek();
++        mek.setWeight(50);
++        mek.setEngine(new Engine(250, Engine.XXL_ENGINE, 0));
++        mek.addEquipment(EquipmentType.get("IS Improved Jump Jet"), Mek.LOC_LEFT_TORSO);
++        assertEquals(5, mek.getJumpHeat(5));
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

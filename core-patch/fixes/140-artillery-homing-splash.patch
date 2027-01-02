@@ -1,0 +1,194 @@
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
+@@ -60,6 +60,7 @@
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+ import megamek.logging.MMLogger;
+@@ -138,6 +139,13 @@
+             gameManager.sendArtilleryNetToast("splash", attackingEntity, game.getRoundCount(),
+                   target.getPosition().getBoardNum());
+         }
++        boolean coreHoming = Game.rulesManager.getRulesArtillery().usesCoreArtillery()
++              && attackingEntity instanceof Mek
++              && ammoType.getAmmoType() == AmmoTypeEnum.ARROW_IV;
++        if (coreHoming && !handledAmmoAndReport) {
++            addHeat();
++            handledAmmoAndReport = true;
++        }
+         Entity entityTarget;
+         try {
+             convertHomingShotToEntityTarget();
+@@ -148,6 +156,7 @@
+             return false;
+         }
+ 
++        // Core pp.182, 190 and 194. The designated target can also be a structure or a non-Mek.
+         final boolean targetInBuilding = Compute.isInBuilding(game,
+               entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+@@ -251,7 +260,7 @@
+         }
+ 
+         // Any AMS/Point Defense fire against homing rounds?
+-        int hits = handleAMS(vPhaseReport);
++        int hits = coreHoming ? 1 : handleAMS(vPhaseReport);
+ 
+         if (bMissed && !missReported) {
+             // Notify player of last-second miss that hits the hex instead
+@@ -264,7 +273,7 @@
+ 
+             // Works out fire setting, AMS shots, and whether continuation is
+             // necessary.
+-            if (!handleSpecialMiss(entityTarget, bldgDamagedOnMiss, bldg,
++            if (!coreHoming && !handleSpecialMiss(entityTarget, bldgDamagedOnMiss, bldg,
+                   vPhaseReport)) {
+                 return false;
+             }
+@@ -325,9 +334,23 @@
+             targetingHex = true;
+         }
+ 
+-        // Use original target coordinates for splash damage, not current entity position.
+-        // If target was converted from hex to entity, use saved coords; otherwise use current position.
+-        Coords coords = (aaa.getOldTargetCoords() != null) ? aaa.getOldTargetCoords() : target.getPosition();
++        if (coreHoming) {
++            Coords impact = target.getPosition();
++            Hex surface = game.getHex(impact, target.getBoardId());
++            for (Entity other : game.getEntitiesVector(impact, target.getBoardId(), true)) {
++                if (other instanceof Mek
++                      && splashMek(bMissed, other == entityTarget, other.isUnderwater(), other.getElevation())) {
++                    AreaEffectHelper.artilleryDamageEntity(other, 5, null, 0, false, false, false,
++                          surface.getLevel(), aaa.getCoords(), ammoType, impact, false, attackingEntity,
++                          surface, attackingEntity.getId(), vPhaseReport, gameManager);
++                }
++            }
++            AreaEffectHelper.clearCoreImpact(impact, game, gameManager);
++        }
++
++        // Keep the original resolution for non-Meks and other artillery.
++        Coords coords = !coreHoming && aaa.getOldTargetCoords() != null
++              ? aaa.getOldTargetCoords() : target.getPosition();
+         int ratedDamage = 5; // splash damage is 5 from all launchers
+ 
+         // If AMS shoots down a missile, it shouldn't deal any splash damage
+@@ -343,13 +366,18 @@
+         bldg = game.getBoard().getBuildingAt(coords);
+         bldgAbsorbs = (bldg != null) ? bldg.getAbsorption(coords) : 0;
+         bldgAbsorbs = Math.min(bldgAbsorbs, ratedDamage);
+-        handleClearDamage(vPhaseReport, bldg, hexDamage, false);
++        if (!coreHoming) {
++            handleClearDamage(vPhaseReport, bldg, hexDamage, false);
++        }
+         ratedDamage -= bldgAbsorbs;
+ 
+         if (ratedDamage > 0) {
+             Hex hex = game.getBoard().getHex(coords);
+ 
+             for (Entity entity : game.getEntitiesVector(coords)) {
++                if (coreHoming && entity instanceof Mek) {
++                    continue;
++                }
+                 if (!bMissed && (entity == entityTarget)) {
+                     continue; // don't splash the original target unless it's a miss
+                 }
+@@ -363,6 +391,10 @@
+         }
+         Report.addNewline(vPhaseReport);
+         return false;
++    }
++
++    static boolean splashMek(boolean missed, boolean directTarget, boolean submerged, int elevation) {
++        return (missed || !directTarget) && !submerged && elevation <= 1;
+     }
+ 
+     /**
+@@ -375,8 +407,7 @@
+ 
+         final Coords tc = target.getPosition();
+         // Save original target coordinates before converting to entity target.
+-        // This ensures splash damage is applied at the original targeted hex,
+-        // not wherever the entity moved to. (Fix for issue #7274)
++        // Other rules retain the original grid (issue #7274). Core uses the designated target.
+         aaa.setOldTargetCoords(tc);
+         Targetable newTarget = null;
+ 
+@@ -387,7 +418,7 @@
+         // get only TagInfo on the same side
+         for (TagInfo ti : v) {
+             Entity tagger = game.getEntityFromAllSources(ti.attackerId);
+-            if (attacker.getOwner().isEnemyOf(tagger.getOwner())) {
++            if (tagger == null || attackingEntity.getOwner().isEnemyOf(tagger.getOwner())) {
+                 continue;
+             }
+ 
+--- a/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
+@@ -53,6 +53,8 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.AmmoMounted;
++import megamek.common.equipment.AmmoType.Munitions;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.Mounted;
+@@ -68,6 +70,7 @@
+ import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.common.util.SerializationHelper;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.handlers.AttackHandler;
+ import megamek.common.weapons.handlers.artillery.ArtilleryCannonWeaponHandler;
+ import megamek.server.Server;
+@@ -192,4 +195,47 @@
+         }
+         assertTrue(game.getMinefields(at).isEmpty());
+     }
++
++    private ArtilleryAttackAction arrowShot(Munitions load, int range) throws Exception {
++        Game game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.setBoard(Board.createEmptyBoard(5, 25));
++        game.addPlayer(0, new Player(0, "Firing side"));
++        game.addPlayer(1, new Player(1, "Target side"));
++        game.setupTeams();
++        game.setCurrentRound(3);
++        game.setPhase(GamePhase.FIRING);
++        Coords at = new Coords(2, 2);
++        Mek shooter = createMek(game, game.getPlayer(0), at.translated(3, range));
++        WeaponMounted tube = (WeaponMounted) shooter.addEquipment(EquipmentType.get("CLArrowIV"), Mek.LOC_RIGHT_TORSO);
++        AmmoType type = AmmoType.getMunitionsFor(AmmoType.AmmoTypeEnum.ARROW_IV).stream()
++              .filter(a -> a.isClan() && a.getMunitionType().contains(load)).findFirst().orElseThrow();
++        AmmoMounted bin = (AmmoMounted) shooter.addEquipment(type, Mek.LOC_LEFT_TORSO);
++        assertTrue(shooter.loadWeapon(tube, bin));
++        shooter.setGameOptions();
++        if (load == Munitions.M_HOMING) {
++            bin.setModeImmediately("Homing");
++        }
++        HexTarget grid = new HexTarget(at, 0, Targetable.TYPE_HEX_ARTILLERY);
++        ArtilleryAttackAction shot = new ArtilleryAttackAction(shooter.getId(), grid.getTargetType(), grid.getId(),
++              shooter.getEquipmentNum(tube), game);
++        shot.setAmmoId(shooter.getEquipmentNum(bin));
++        shot.setAmmoCarrier(shooter.getId());
++        shot.setAmmoMunitionType(type.getMunitionType());
++        return shot;
++    }
++
++    private AttackHandler arrowHandler(ArtilleryAttackAction shot) {
++        Game game = gameManager.getGame();
++        ArrowIV tube = (ArrowIV) shot.getEntity(game).getWeapon(shot.getWeaponId()).getType();
++        return tube.getCorrectHandler(new ToHitData(2, "hit"), shot, game, gameManager);
++    }
++
++    @Test
++    void homingLaunchWithoutALockStillCostsHeat() throws Exception {
++        ArtilleryAttackAction shot = arrowShot(Munitions.M_HOMING, 8);
++        Game game = gameManager.getGame();
++        arrowHandler(shot).handle(GamePhase.FIRING, new Vector<>());
++        assertEquals(10, shot.getEntity(game).heatBuildup);
++    }
+ }

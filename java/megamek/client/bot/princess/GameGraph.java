@@ -70,7 +70,7 @@ final class GameGraph {
     static final String MARKS = "A circle marks a hit to the head and a triangle marks a fall. "
         + "Filled marks are yours, open ones the other side's.";
     static final String HEAD = "hit in the head", FELL = "fell", YOURS = "yours", THEIRS = "theirs";
-    static final String FOOT = "Made on this computer by MMBot Arena 0.3.";
+    static final String FOOT = "Made on this computer by MMBot Arena 0.4.";
     record Choice(boolean afterGame, boolean live, boolean moves) {
         Choice(boolean afterGame, boolean live) { this(afterGame, live, false); }
     }

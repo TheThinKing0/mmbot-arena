@@ -1,0 +1,632 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2347,6 +2347,19 @@
+         // as a result of interrupted turns due to failed PSRs, pointblank shots, etc.
+         final boolean hasMASCBeenUsed = entity.isMASCUsed();
+         final boolean hasSuperchargerBeenUsed = entity.isSuperchargerUsed();
++
++        // Core p.204: a continued move cannot engage a booster that was not engaged before the unit first moved
++        if (((entity.mpUsed > 0) || hasMASCBeenUsed || hasSuperchargerBeenUsed) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().rollBoostersBeforeMoving()) {
++            int engaged = Game.rulesManager.getRulesMovement().getEngagedMPBoosters(entity);
++            if (engaged == 0) {
++                runMPMax = runMPSingleBoost = runMPNoBoost;
++                sprintMPMax = sprintMPSingleBoost = sprintMPNoBoost;
++            } else if (engaged == 1) {
++                runMPMax = runMPSingleBoost;
++                sprintMPMax = sprintMPSingleBoost;
++            }
++        }
+ 
+         final boolean hasPoorPerformance = entity.hasQuirk(OptionsConstants.QUIRK_NEG_POOR_PERFORMANCE);
+ 
+@@ -2376,6 +2389,20 @@
+                 // LAMs cannot use overdrive and MASC does not affect airborne MP.
+                 tmpWalkMP = ((LandAirMek) entity).getAirMekCruiseMP();
+                 runMPMax = runMPNoBoost = sprintMPMax = sprintMPNoBoost = ((LandAirMek) entity).getAirMekFlankMP();
++            }
++        }
++
++        // Core p.204: a failed booster adds no MP this turn
++        if ((entity.isMASCFailed() || entity.isSuperchargerFailed()) && (entity instanceof Mek)
++              && Game.rulesManager.getRulesMovement().rollBoostersBeforeMoving()) {
++            boolean boosted = (hasMASCBeenUsed && !entity.isMASCFailed())
++                  || (hasSuperchargerBeenUsed && !entity.isSuperchargerFailed());
++            if (!boosted) {
++                runMPMax = runMPSingleBoost = runMPNoBoost;
++                sprintMPMax = sprintMPSingleBoost = sprintMPNoBoost;
++            } else {
++                runMPMax = runMPSingleBoost;
++                sprintMPMax = sprintMPSingleBoost;
+             }
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -241,4 +241,9 @@
+ 
+     /** Whether the Watchdog carries the Clan light active probe instead of the standard Clan probe. */
+     public abstract boolean watchdogUsesLightProbe();
++
++    /** The slots that take a failed booster's critical hits when they are held until the end of the movement. */
++    public List<CriticalSlot> pickHeldBoosterCriticalSlots(Entity entity, int location, int hits) {
++        return List.of();
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -187,6 +187,13 @@
+           int range, boolean fallerMissed);
+ 
+     /**
++     * @return whether boosters are rolled at declaration, with failed boosters giving no MP and their hits deferred
++     */
++    public boolean rollBoostersBeforeMoving() {
++        return false;
++    }
++
++    /**
+      * When performing a DFA, and we move closer to the target, what elevation is the attacker at?
+      *
+      * @param game the game object
+@@ -214,4 +221,9 @@
+     public boolean isMovementModeHeld(Entity entity) {
+         return entity.mpUsed > 0;
+     }
++
++    /** How many boosters used this turn still raise the MP. */
++    public int getEngagedMPBoosters(Entity entity) {
++        return (entity.isMASCUsed() ? 1 : 0) + (entity.isSuperchargerUsed() ? 1 : 0);
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -41,6 +41,9 @@
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
++import megamek.common.equipment.enums.MiscTypeFlag;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+@@ -250,6 +253,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Both boosters are checked before the Mek moves. Core p.204
++     */
++    @Override
++    public boolean rollBoostersBeforeMoving() {
++        return true;
++    }
++
++    /**
+      * {@inheritDoc}
+      * Until the DFA resolves, "the attacker's level is the level of the target's hex or the attacker's hex (whichever is
+      * higher), plus the target's unit height", 2 levels for a standing Mek and 1 for a prone one (Core pp.57, 79), one
+@@ -282,4 +293,32 @@
+     public int reduceMovementWithShields(int reduceMPbyShield, int baseMP) {
+         return Math.min(reduceMPbyShield, Math.max(0, baseMP - 1));
+     }
++
++    /** Core p.204: a booster is activated when a run is declared. */
++    @Override
++    public boolean isMovementModeHeld(Entity entity) {
++        return super.isMovementModeHeld(entity)
++              || ((entity instanceof Mek) && (entity.isMASCUsed() || entity.isSuperchargerUsed()));
++    }
++
++    /** Core p.204: a booster hit while in use stops at once. */
++    @Override
++    public int getEngagedMPBoosters(Entity entity) {
++        if (!(entity instanceof Mek)) {
++            return super.getEngagedMPBoosters(entity);
++        }
++        boolean masc = false;
++        boolean supercharger = false;
++        for (MiscMounted misc : entity.getMisc()) {
++            if (misc.getType().hasFlag(MiscType.F_MASC) && !misc.isInoperable() && !misc.isHit()
++                  && misc.curMode().equals("Armed")) {
++                if (misc.getType().hasFlag(MiscTypeFlag.S_SUPERCHARGER)) {
++                    supercharger = entity.isSuperchargerUsed() && !entity.isSuperchargerFailed();
++                } else {
++                    masc = entity.isMASCUsed() && !entity.isMASCFailed();
++                }
++            }
++        }
++        return (masc ? 1 : 0) + (supercharger ? 1 : 0);
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -1068,6 +1068,9 @@
+     protected int nSuperchargerLevel = 0;
+     protected boolean bSuperchargerWentUp = false;
+     protected boolean usedSupercharger = false; // Has Supercharger been used?
++    // whether this turn's roll failed
++    protected boolean failedMASC = false;
++    protected boolean failedSupercharger = false;
+ 
+     /**
+      * Nova CEWS can adjust the network on the fly. This keeps track of the C3 net ID to be switched to on the next
+@@ -14091,6 +14094,8 @@
+         nSuperchargerLevel = 0;
+         bSuperchargerWentUp = false;
+         usedSupercharger = false;
++        failedMASC = false;
++        failedSupercharger = false;
+         consecutiveRHSUses = 0;
+         usedRHSLastTurn = false;
+         rhsWentUp = false;
+@@ -16548,6 +16553,8 @@
+             }
+         }
+         usedSupercharger = false;
++        failedMASC = false;
++        failedSupercharger = false;
+     }
+ 
+     /**
+@@ -16575,6 +16582,16 @@
+      */
+     public void setSuperchargerUsed(boolean used) {
+         usedSupercharger = used;
++    }
++
++    /** @return whether this turn's MASC roll failed */
++    public boolean isMASCFailed() {
++        return failedMASC;
++    }
++
++    /** @return whether this turn's supercharger roll failed */
++    public boolean isSuperchargerFailed() {
++        return failedSupercharger;
+     }
+ 
+     public int getSuperchargerTarget() {
+@@ -16707,7 +16724,8 @@
+                         vCriticalSlots.put(Mek.LOC_CENTER_TORSO, new LinkedList<>());
+                         for (int i = 0; (i < 12) && (hits > 0); i++) {
+                             CriticalSlot cs = getCritical(Mek.LOC_CENTER_TORSO, i);
+-                            if ((cs.getType() == CriticalSlot.TYPE_SYSTEM) &&
++                            if ((cs != null) &&
++                                (cs.getType() == CriticalSlot.TYPE_SYSTEM) &&
+                                 (cs.getIndex() == Mek.SYSTEM_ENGINE) &&
+                                 cs.isHittable()) {
+                                 vCriticalSlots.get(Mek.LOC_CENTER_TORSO).add(cs);
+@@ -16769,6 +16787,11 @@
+             } else {
+                 r.choose(true);
+                 vDesc.addElement(r);
++            }
++            if (isSupercharger) {
++                failedSupercharger = bFailure;
++            } else {
++                failedMASC = bFailure;
+             }
+             return bFailure;
+         }
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -2101,6 +2101,8 @@
+                 }
+             }
+ 
++            // Core p.204: held from a failed MASC or supercharger roll
++            gameManager.applyHeldBoosterCriticalSlots(entity);
+             entity.setDone(true);
+         }
+ 
+@@ -2592,9 +2594,18 @@
+                     // Not necessarily a fall, but we need to give them a new turn to plot movement
+                     // with
+                     // likely reduced MP.
+-                    fellDuringMovement = gameManager.checkMASCFailure(entity,
+-                                                                      md) || gameManager.checkSuperchargerFailure(entity,
+-                                                                                                                  md);
++                    if (Game.rulesManager.getRulesMovement().rollBoostersBeforeMoving() && (entity instanceof Mek)) {
++                        fellDuringMovement = gameManager.checkBoosterFailures(entity, md);
++                        if (fellDuringMovement) {
++                            // the Mek has not moved yet and plots again
++                            md.clear();
++                            break;
++                        }
++                    } else {
++                        fellDuringMovement = gameManager.checkMASCFailure(entity,
++                                                                          md) || gameManager.checkSuperchargerFailure(entity,
++                                                                                                                      md);
++                    }
+                 }
+             }
+ 
+@@ -5702,6 +5713,15 @@
+               && (entity.moved == EntityMovementType.MOVE_WALK)) {
+             return entity.getWalkMP();
+         }
++        if ((entity instanceof Mek) && (entity.moved == EntityMovementType.MOVE_RUN)
++              && Game.rulesManager.getRulesMovement().rollBoostersBeforeMoving()) {
++            int engaged = Game.rulesManager.getRulesMovement().getEngagedMPBoosters(entity);
++            if (engaged == 0) {
++                return entity.getRunMPWithoutMASC();
++            } else if (engaged == 1) {
++                return entity.getRunMP(MPCalculationSetting.ONE_MASC);
++            }
++        }
+         return entity.getRunMP();
+     }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -6710,7 +6710,9 @@
+             // Check for failure and process it
+             if (mascFailure) {
+                 addReport(vReport);
+-                ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                if (!holdBoosterCriticalSlots(entity, md, crits)) {
++                    ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                }
+                 return true;
+             }
+         } else {
+@@ -6782,13 +6784,74 @@
+                     }
+                     supercharger.setMode("Off");
+                 }
+-                ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                if (!holdBoosterCriticalSlots(entity, md, crits)) {
++                    ApplyMASCOrSuperchargerCriticalSlots(entity, md, crits);
++                }
+                 return true;
+             }
+         } else {
+             addReport(vReport);
+         }
+         return false;
++    }
++
++    /**
++     * Roll both boosters before moving. Each failure clears the path passed to the check. Core p.204
++     *
++     * @param entity the moving Mek
++     * @param path   the declared move
++     * @return whether the player must plot a new path
++     */
++    boolean checkBoosterFailures(Entity entity, MovePath path) {
++        boolean mascFailed = checkMASCFailure(entity, path.clone());
++        boolean superchargerFailed = checkSuperchargerFailure(entity, path.clone());
++        return mascFailed || superchargerFailed;
++    }
++
++    /**
++     * Holds a failed booster's critical hits until the end of the movement and gives the unit a new plot. Core p.204
++     *
++     * @return whether the critical hits were held
++     */
++    private boolean holdBoosterCriticalSlots(Entity entity, MovePath md, HashMap<Integer, List<CriticalSlot>> crits) {
++        if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().rollBoostersBeforeMoving()) {
++            return false;
++        }
++        crits.forEach((loc, slots) -> game.holdBoosterHits(entity.getId(), loc, slots.size()));
++        md.clear();
++        return true;
++    }
++
++    /** Applies the held critical hits and resolves any Piloting Skill Roll they cause. Core p.204 */
++    void applyHeldBoosterCriticalSlots(Entity entity) {
++        Map<Integer, Integer> held = game.takeBoosterHits(entity.getId());
++        if (held == null) {
++            return;
++        }
++        for (Map.Entry<Integer, Integer> location : held.entrySet()) {
++            int hits = location.getValue();
++            for (CriticalSlot slot : Game.rulesManager.getRulesEquipment().pickHeldBoosterCriticalSlots(entity,
++                  location.getKey(), hits)) {
++                addReport(applyCriticalHit(entity, location.getKey(), slot, true, 0, false));
++            }
++        }
++        addReport(resolvePilotingRolls(entity));
++        game.resetPSRs(entity);
++    }
++
++    /**
++     * Applies the critical hits still held at the end of the Movement Phase, for units whose turn was skipped or timed
++     * out.
++     */
++    void applyAllHeldBoosterCriticalSlots() {
++        for (Integer entityId : game.unitsWithHeldBoosterHits()) {
++            Entity entity = game.getEntity(entityId);
++            if (entity == null) {
++                game.takeBoosterHits(entityId);
++            } else {
++                applyHeldBoosterCriticalSlots(entity);
++            }
++        }
+     }
+ 
+     private void ApplyMASCOrSuperchargerCriticalSlots(Entity entity, MovePath md,
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -144,6 +144,8 @@
+                 gameManager.changePhase(GamePhase.MOVEMENT);
+                 break;
+             case MOVEMENT:
++                // for a movement that did not end normally
++                gameManager.applyAllHeldBoosterCriticalSlots();
+                 gameManager.detectHiddenUnits();
+                 // Recon Cameras flown in Reveal mode (TO:AUE p.150)
+                 new ReconCameraHandler(gameManager).revealHiddenUnits();
+--- a/megamek/unittests/megamek/common/rules/RulesMovementTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesMovementTest.java
+@@ -176,4 +176,13 @@
+             Game.rulesManager = previous;
+         }
+     }
++
++    @Test
++    void usingMascCommitsTheRunBeforeTheFirstStep() {
++        Mek mek = Mockito.mock(Mek.class);
++        Mockito.when(mek.isMASCUsed()).thenReturn(true);
++
++        assertTrue(new CoreRulesMovement().isMovementModeHeld(mek));
++        assertFalse(new TWRulesMovement().isMovementModeHeld(mek));
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -49,6 +49,8 @@
+ import megamek.common.rules.RulesEquipment;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
++import megamek.common.units.QuadMek;
++import megamek.common.units.TripodMek;
+ 
+ public class CoreRulesEquipment extends RulesEquipment {
+ 
+@@ -198,50 +200,52 @@
+     }
+ 
+     /**
+-     * {@inheritDoc}
+-     * Masc failure critical. Core p.204
++     * {@inheritDoc} Count hits now and pick the surviving slots after movement. Core p.204
+      */
+     @Override
+     public void doMascFailureCrits(Entity entity, HashMap<Integer, List<CriticalSlot>> vCriticalSlots, int hits) {
+-        // No hits, early return
+         if (hits == 0) {
+             return;
+         }
+-        ArrayList<Integer> legLocations = new ArrayList<>();
+-        // We need a random hit location of a leg
+-        for (int loc = 0; loc < entity.locations(); loc++) {
+-            if (entity.locationIsLeg(loc)) {
+-                legLocations.add(loc);
++        int leg = rollBoosterFailureLeg(entity);
++        if (leg == Entity.LOC_NONE) {
++            return;
++        }
++        List<CriticalSlot> intact = intactSlots(entity, leg);
++        List<CriticalSlot> counted = new LinkedList<>();
++        for (CriticalSlot slot : intact) {
++            if (counted.size() < hits) {
++                counted.add(slot);
+             }
+         }
+-        int randomLeg = Compute.randomInt(legLocations.size());
+-        int selectedLeg = legLocations.get(randomLeg);
+-
+-        vCriticalSlots.put(selectedLeg, new LinkedList<>());
+-        int numCritSlots = entity.getNumberOfCriticalSlots(selectedLeg);
+-
+-        ArrayList<Integer> potentialSlots = new ArrayList<>();
+-
+-        // Populate the List with the potential critical slot numbers
+-        for (int critSlot = 0; critSlot < numCritSlots; critSlot++) {
+-            CriticalSlot slot = entity.getCritical(selectedLeg,critSlot);
+-            if (slot != null && slot.isHittable()) {
+-                potentialSlots.add(critSlot);
++        vCriticalSlots.put(leg, counted);
++    }
++
++    /** Core pp.81, 239, Kick Location Table */
++    private static int rollBoosterFailureLeg(Entity entity) {
++        if (entity instanceof TripodMek) {
++            return List.of(Mek.LOC_RIGHT_LEG, Mek.LOC_LEFT_LEG, Mek.LOC_CENTER_LEG).get(Compute.randomInt(3));
++        }
++        if (!(entity instanceof Mek)) {
++            return Entity.LOC_NONE;
++        }
++        boolean right = Compute.d6() <= 3;
++        boolean front = (entity instanceof QuadMek) && (Compute.d6() <= 3);
++        if (front) {
++            return right ? Mek.LOC_RIGHT_ARM : Mek.LOC_LEFT_ARM;
++        }
++        return right ? Mek.LOC_RIGHT_LEG : Mek.LOC_LEFT_LEG;
++    }
++
++    private static List<CriticalSlot> intactSlots(Entity entity, int location) {
++        List<CriticalSlot> intact = new ArrayList<>();
++        for (int index = 0; index < entity.getNumberOfCriticalSlots(location); index++) {
++            CriticalSlot slot = entity.getCritical(location, index);
++            if ((slot != null) && slot.isHittable()) {
++                intact.add(slot);
+             }
+         }
+-        // Make sure we have enough crits to hit
+-        if (hits > potentialSlots.size()) {
+-            hits = potentialSlots.size();
+-        }
+-        vCriticalSlots.put(selectedLeg, new LinkedList<>());
+-        for (int hit = 0; hit < hits; hit++) {
+-            CriticalSlot slot;
+-            int slotIndex = Compute.randomInt(potentialSlots.size());
+-            slot = entity.getCritical(selectedLeg,potentialSlots.get(slotIndex));
+-            vCriticalSlots.get(selectedLeg).add(slot);
+-            // Make sure we don't hit the same one again
+-            potentialSlots.remove(slotIndex);
+-        }
++        return intact;
+     }
+ 
+     /**
+@@ -256,4 +260,20 @@
+     public boolean watchdogUsesLightProbe() {
+         return false;
+     }
++
++    /** {@inheritDoc} Core p.204 */
++    @Override
++    public List<CriticalSlot> pickHeldBoosterCriticalSlots(Entity entity, int location, int hits) {
++        List<CriticalSlot> intact = intactSlots(entity, location);
++        if (location == Mek.LOC_CENTER_TORSO) {
++            intact.removeIf(slot -> (slot.getType() != CriticalSlot.TYPE_SYSTEM)
++                  || (slot.getIndex() != Mek.SYSTEM_ENGINE));
++            return intact.subList(0, Math.min(hits, intact.size()));
++        }
++        List<CriticalSlot> picked = new ArrayList<>();
++        while ((picked.size() < hits) && !intact.isEmpty()) {
++            picked.add(intact.remove(Compute.randomInt(intact.size())));
++        }
++        return picked;
++    }
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -66,9 +66,12 @@
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.ArmorType;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
+ import megamek.common.moves.MovePath;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.PilotingRollData;
+@@ -292,6 +295,44 @@
+         assertEquals(expectedRolls, rollsMade);
+     }
+ 
++    private void startMovement() {
++        game.setCurrentRound(2);
++        game.getPlayer(0).setTeam(1);
++        game.setupTeams();
++        game.setPhase(GamePhase.MOVEMENT);
++        game.setTurnVector(List.of(new GameTurn(0), new GameTurn(0)));
++        game.setTurnIndex(0, 0);
++    }
++
++    private Mek placeDevastator() {
++        game.setBoard(Board.createEmptyBoard(1, 12));
++        Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        mek.setPosition(new Coords(0, 11));
++        mek.setDeployed(true);
++        for (MiscMounted booster : mek.getMisc()) {
++            if (booster.getType().hasFlag(MiscType.F_MASC)) {
++                booster.setMode("Armed");
++            }
++        }
++        startMovement();
++        return mek;
++    }
++
++    @Test
++    void continuingARunCannotEngageAnotherBooster() {
++        Mek mek = placeDevastator();
++        mek.mpUsed = 2;
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < 4; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        assertTrue(path.isMoveLegal());
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal());
++    }
++
+     /**
+      * Test that standard gyro first hit triggers PSR with +3 modifier. Per TotalWarfare rules (BMM pg 48), first gyro
+      * hit on standard gyro requires PSR at +3.
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -1710,9 +1710,38 @@
+         }
+     }
+ 
++    // Core p.204. Store counts, never references to slots. Old saves and games without
++    // a pending replot have no field in XML. A server manager does not survive a reload.
++    private Map<Integer, Map<Integer, Integer>> heldBoosterCriticalSlots;
++
++    public void holdBoosterHits(int unitId, int location, int hits) {
++        if (heldBoosterCriticalSlots == null) {
++            heldBoosterCriticalSlots = new HashMap<>();
++        }
++        heldBoosterCriticalSlots.computeIfAbsent(unitId, id -> new HashMap<>())
++              .merge(location, hits, Integer::sum);
++    }
++
++    public List<Integer> unitsWithHeldBoosterHits() {
++        return heldBoosterCriticalSlots == null ? List.of() : new ArrayList<>(heldBoosterCriticalSlots.keySet());
++    }
++
++    /** Consume once, before resolving any damage that might itself end the movement. */
++    public Map<Integer, Integer> takeBoosterHits(int unitId) {
++        if (heldBoosterCriticalSlots == null) {
++            return null;
++        }
++        Map<Integer, Integer> hits = heldBoosterCriticalSlots.remove(unitId);
++        if (heldBoosterCriticalSlots.isEmpty()) {
++            heldBoosterCriticalSlots = null;
++        }
++        return hits;
++    }
++
+     @Override
+     public synchronized void reset() {
+         super.reset();
++        heldBoosterCriticalSlots = null;
+         uuid = UUID.randomUUID();
+ 
+         entityPosLookup.clear();
+--- a/megamek/unittests/megamek/common/GameTest.java
++++ b/megamek/unittests/megamek/common/GameTest.java
+@@ -32,6 +32,7 @@
+  */
+ package megamek.common;
+ 
++import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotEquals;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+@@ -44,8 +45,10 @@
+ 
+ import java.util.HashSet;
+ 
++import java.util.Map;
+ import megamek.common.game.Game;
+ import megamek.common.units.Entity;
++import megamek.common.util.SerializationHelper;
+ import megamek.server.victory.VictoryResult;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -117,4 +120,15 @@
+         assertSame(winningPlayer, victoryResult2.getWinningPlayer());
+         assertSame(winningTeam, victoryResult2.getWinningTeam());
+     }
++
++    @Test
++    void boosterHitsSurviveReloadAndApplyOnlyOnce() {
++        Game game = new Game();
++        game.holdBoosterHits(1, 2, 1);
++        game.holdBoosterHits(1, 2, 2);
++        String xml = SerializationHelper.getSaveGameXStream().toXML(game);
++        Game loaded = (Game) SerializationHelper.getLoadSaveGameXStream().fromXML(xml);
++        assertEquals(Map.of(2, 3), loaded.takeBoosterHits(1));
++        assertNull(loaded.takeBoosterHits(1));
++    }
+ }

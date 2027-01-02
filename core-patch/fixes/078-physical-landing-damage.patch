@@ -1,0 +1,141 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -123,6 +123,14 @@
+     }
+ 
+     /**
++     * Does a Mek that hits with a death from above land before its own damage is applied, so that the damage meets the
++     * water it lands in? If false, it takes the damage before it lands. Core pp.77, 80, 127
++     */
++    public boolean isDfaAttackerDamagedAfterLanding() {
++        return false;
++    }
++
++    /**
+      * What is the to-hit modifier for attacking when there is a shield on the arm.
+      *
+      * @param toHit    the to-hit data to modify
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -185,6 +185,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.77, 80, 127 */
++    @Override
++    public boolean isDfaAttackerDamagedAfterLanding() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Retractable blades can be extended for punches. Core p.194
+      */
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17265,6 +17265,17 @@
+         infantry.turnsLayingExplosives = -1;
+     }
+ 
++    /** Lands the attacker of a successful death from above in the target's hex. */
++    private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest) {
++        ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
++        // HACK: to avoid automatic falls, displace from dest to dest
++        addReport(doAttackerOwnMove(ae,
++              dest,
++              dest,
++              new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
++                    "executed death from above")));
++    }
++
+     /**
+      * Handle a death from above attack
+      */
+@@ -17575,6 +17586,22 @@
+             damageTaken = (int) Math.floor(damageTaken / 2.0);
+         }
+ 
++        // Core pp.79, 127: the attacker is in the air until it lands, so its damage makes no hull breach check here
++        if ((ae instanceof Mek) && (target.getTargetType() == Targetable.TYPE_ENTITY)
++              && Game.rulesManager.getRulesPhysical().isDfaAttackerDamagedAfterLanding()) {
++            for (int location = 0; location < ae.locations(); location++) {
++                if (ae.getLocationStatus(location) == ILocationExposureStatus.WET) {
++                    ae.setLocationStatus(location, ILocationExposureStatus.NORMAL);
++                }
++            }
++        }
++
++        boolean landsBeforeItsDamage = (ae instanceof Mek) && (target.getTargetType() == Targetable.TYPE_ENTITY)
++              && Game.rulesManager.getRulesPhysical().isDfaAttackerDamagedAfterLanding();
++        if (landsBeforeItsDamage) {
++            landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++        }
++
+         // damage attacker
+         r = new Report(4240);
+         r.subject = ae.getId();
+@@ -17609,13 +17636,9 @@
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) {
+             return;
+         }
+-        ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+-        // HACK: to avoid automatic falls, displace from dest to dest
+-        addReport(doEntityDisplacement(ae,
+-              dest,
+-              dest,
+-              new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+-                    "executed death from above")));
++        if (!landsBeforeItsDamage) {
++            landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++        }
+ 
+         // entity isn't DFA-ing anymore
+         ae.setDisplacementAttack(null);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -48,6 +48,7 @@
+ 
+ import java.io.IOException;
+ import java.lang.reflect.Method;
++import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.HashMap;
+ import java.util.List;
+@@ -65,6 +66,7 @@
+ import megamek.common.actions.ActivateBloodStalkerAction;
+ import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.actions.ClubAttackAction;
++import megamek.common.actions.DfaAttackAction;
+ import megamek.common.actions.ProtoMekPhysicalAttackAction;
+ import megamek.common.bays.CargoBay;
+ import megamek.common.board.AllowedDeploymentHelper;
+@@ -1790,4 +1792,30 @@
+             h.close();
+         }
+     }
++
++    @Test
++    void deathFromAboveDoesNotBreachLegsInTheWaterLeftBehind() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Wolverine WVR-6R");
++        try {
++            Coords launch = h.attacker.getPosition();
++            h.game.getBoard().setHex(launch, new Hex(0, "water:1", null, launch));
++            h.attacker.setElevation(-1);
++            h.attacker.setLocationStatus(Mek.LOC_RIGHT_LEG, ILocationExposureStatus.WET);
++            h.attacker.setLocationStatus(Mek.LOC_LEFT_LEG, ILocationExposureStatus.WET);
++            h.attacker.moved = EntityMovementType.MOVE_JUMP;
++            DfaAttackAction jump = new DfaAttackAction(1, Targetable.TYPE_ENTITY, 2, h.target.getPosition());
++            h.attacker.setDisplacementAttack(jump);
++            h.game.addDisplacementAttack(jump);
++            int[] rolls = new int[60];
++            Arrays.fill(rolls, 1);
++            rolls[0] = rolls[1] = 6;
++            h.dice.next(rolls);
++            h.manager.resolvePhysicalAttacks();
++
++            assertFalse(h.attacker.getLocationStatus(Mek.LOC_RIGHT_LEG) == ILocationExposureStatus.BREACHED);
++            assertFalse(h.attacker.getLocationStatus(Mek.LOC_LEFT_LEG) == ILocationExposureStatus.BREACHED);
++        } finally {
++            h.close();
++        }
++    }
+ }

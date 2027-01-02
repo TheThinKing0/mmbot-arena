@@ -1,0 +1,52 @@
+--- a/megamek/src/megamek/common/units/Crew.java
++++ b/megamek/src/megamek/common/units/Crew.java
+@@ -1868,11 +1868,14 @@
+      * Cockpit command console provides commander init bonus if both crew members are active (also requires advanced
+      * fire control and heavy/assault unit, which is not checked here). Though the positions are named "pilot" and
+      * "commander" they can switch positions in the end phase of any turn so we need to check whichever is not currently
+-     * acting as pilot.
++     * acting as pilot. Core p.236: a superheavy tripod's technical officer has all the benefits of the console.
+      *
+      * @return Whether the unit has a commander that is not also acting as pilot currently or in the previous turn.
+      */
+     public boolean hasActiveCommandConsole() {
++        if (hasActiveTechOfficer() && (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager)) {
++            return true;
++        }
+         int commandPos = 1 - getCurrentPilotIndex();
+         return crewType.equals(CrewType.COMMAND_CONSOLE) && isActive(commandPos) && !actedThisTurn[commandPos];
+     }
+--- a/megamek/unittests/megamek/common/CrewTest.java
++++ b/megamek/unittests/megamek/common/CrewTest.java
+@@ -43,6 +43,9 @@
+ import megamek.common.battleValue.BVCalculator;
+ import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.common.units.Crew;
+ import megamek.common.units.CrewType;
+ import megamek.common.units.Infantry;
+@@ -187,4 +190,21 @@
+         actual = BVCalculator.bvSkillMultiplier(gunnery, piloting);
+         assertEquals(expected, actual, 0.001);
+     }
++
++    @Test
++    void consciousTechnicalOfficerCountsAsTheSecondCrewMember() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Crew crew = new Crew(CrewType.SUPERHEAVY_TRIPOD);
++            Game.rulesManager = new CoreRulesManager();
++            assertTrue(crew.hasActiveCommandConsole());
++            crew.setUnconscious(true, 2);
++            assertFalse(crew.hasActiveCommandConsole());
++            crew.setUnconscious(false, 2);
++            Game.rulesManager = new TWRulesManager();
++            assertFalse(crew.hasActiveCommandConsole());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

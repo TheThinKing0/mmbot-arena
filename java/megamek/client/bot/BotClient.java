@@ -1002,7 +1002,22 @@ public abstract class BotClient extends Client {
                     // the other three concealment systems, Nova CEWS and the radical heat sink. The end
                     // phase is the right moment because the turn's heat has been resolved by then, so
                     // each unit is being judged on the heat it actually finished the turn carrying.
-                    finishTurn(phase);
+                    try {
+                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - start", getName(), phase);
+                        heatEquipmentManager.manageOwnedUnits();
+                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - finished", getName(), phase);
+                        // A late joiner may have missed every phase that initializes the bot.
+                        initialize();
+                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - start", getName(), phase);
+                        endOfTurnProcessing();
+                        DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - finished", getName(),
+                              phase);
+                    } catch (Exception ex) {
+                        // The server still needs Done when end-of-turn processing fails.
+                        LOGGER.error(ex, "finishTurn");
+                        DONE_LEDGER_LOGGER.error("[DoneLedger] {}: end of turn work for {} threw: {}", getName(), phase,
+                              ex.toString());
+                    }
                     // intentional fallthrough: all reports must click "done", otherwise the game
                     // never moves on.
                 case INITIATIVE_REPORT:
@@ -1048,27 +1063,6 @@ public abstract class BotClient extends Client {
             LOGGER.error(t, "changePhase");
             DONE_LEDGER_LOGGER.error("[DoneLedger] {}: changePhase for {} threw: {}", getName(),
                   phase, t.toString());
-        }
-    }
-
-    /**
-     * The bot's own work at the end of a round. An error in it is logged and goes no further: the server waits for
-     * this bot's Done in the End Phase, so the caller must get to send it.
-     */
-    private void finishTurn(GamePhase phase) {
-        try {
-            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - start", getName(), phase);
-            heatEquipmentManager.manageOwnedUnits();
-            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} heat equipment - finished", getName(), phase);
-            // A bot that joined after the last phase that sets it up has not been set up yet
-            initialize();
-            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - start", getName(), phase);
-            endOfTurnProcessing();
-            DONE_LEDGER_LOGGER.info("[DoneLedger] {}: {} end of turn processing - finished", getName(), phase);
-        } catch (Exception ex) {
-            LOGGER.error(ex, "finishTurn");
-            DONE_LEDGER_LOGGER.error("[DoneLedger] {}: end of turn work for {} threw: {}", getName(), phase,
-                  ex.toString());
         }
     }
 

@@ -1,0 +1,103 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -235,6 +235,14 @@
+           int distance);
+ 
+     /**
++     * Is a Mek destroyed by a charge or a death from above left in place, while the attacker advances or lands in its
++     * hex? If false, it is displaced like any other target. Core pp.78, 80, 114
++     */
++    public boolean isDestroyedMekTargetLeftInPlace() {
++        return false;
++    }
++
++    /**
+      * Missed charges, where does the attacker end up?
+      *
+      * @param game      the game instance
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -321,6 +321,12 @@
+     /**
+      * {@inheritDoc} Charges deal different damage Core p.78
+      */
++    /** {@inheritDoc} Core pp.78, 80, 114 */
++    @Override
++    public boolean isDestroyedMekTargetLeftInPlace() {
++        return true;
++    }
++
+     @Override
+     public int getChargeDamage(Entity entity,
+                                Entity target,
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -16663,10 +16663,20 @@
+             Coords src = te.getPosition();
+             Coords dest = src.translated(direction);
+ 
+-            if (Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
++            // Core pp.78, 114: a destroyed target stays; the attacker advances if it survives its own damage
++            boolean coreLeftInPlace = Game.rulesManager.getRulesPhysical().isDestroyedMekTargetLeftInPlace();
++            boolean attackerAdvances = !(coreLeftInPlace && (ae instanceof Mek) && (ae.isDoomed() || ae.isDestroyed()));
++            if ((te instanceof Mek) && (te.isDoomed() || te.isDestroyed()) && coreLeftInPlace) {
++                addNewLines();
++                if (attackerAdvances) {
++                    addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
++                }
++            } else if (Compute.isValidDisplacement(game, te.getId(), te.getPosition(), direction)) {
+                 addNewLines();
+                 addReport(doEntityDisplacement(te, src, dest, new PilotingRollData(te.getId(), 2, "was charged")));
+-                addReport(doEntityDisplacement(ae, ae.getPosition(), src, chargePSR));
++                if (attackerAdvances) {
++                    addReport(doAttackerOwnMove(ae, ae.getPosition(), src, chargePSR));
++                }
+             } else {
+                 PilotingRollData psr = new PilotingRollData(te.getId(), 2, "was charged", false);
+                 game.addPSR(psr);
+@@ -17531,8 +17541,11 @@
+                       0,
+                       false));
+             }
+-            // Target entities are pushed away or destroyed.
+-            if (targetEntity != null) {
++            // Target entities are pushed away or destroyed; Core p.114: a destroyed Mek stays
++            boolean leftInPlace = (targetEntity instanceof Mek)
++                  && (targetEntity.isDoomed() || targetEntity.isDestroyed())
++                  && Game.rulesManager.getRulesPhysical().isDestroyedMekTargetLeftInPlace();
++            if ((targetEntity != null) && !leftInPlace) {
+                 Coords targetDest = Compute.getValidDisplacement(game, targetEntity.getId(), dest, direction);
+                 if (targetDest != null) {
+                     addReport(doEntityDisplacement(targetEntity,
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1765,4 +1765,29 @@
+         check.invoke(path, jump, here, here);
+         assertEquals(EntityMovementType.MOVE_JUMP, jump.getMovementType(false));
+     }
++
++    @Test
++    void chargeLeavesADestroyedTargetInPlace() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Atlas AS7-D", "Atlas AS7-D");
++        try {
++            Coords position = new Coords(0, 1);
++            h.attacker.setPosition(new Coords(0, 2));
++            h.target.setPosition(position);
++            h.target.setDone(true);
++            h.target.setArmor(0, Mek.LOC_CENTER_TORSO);
++            h.target.setInternal(1, Mek.LOC_CENTER_TORSO);
++            h.attacker.moved = EntityMovementType.MOVE_RUN;
++            h.attacker.delta_distance = 3;
++            ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, position);
++            h.attacker.setDisplacementAttack(charge);
++            h.dice.next(6, 6);
++            h.game.addDisplacementAttack(charge);
++            h.manager.resolvePhysicalAttacks();
++
++            assertTrue(h.target.isDoomed() || h.target.isDestroyed());
++            assertEquals(position, h.target.getPosition());
++        } finally {
++            h.close();
++        }
++    }
+ }

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import megamek.common.ECMInfo;
 import megamek.common.actions.WeaponAttackAction;
 import megamek.common.battleArmor.BattleArmor;
 import megamek.common.equipment.WeaponMounted;
@@ -47,7 +48,11 @@ final class SquadVolley {
     }
 
     static int tn(Game g, WeaponAttackAction action) {
-        int n=action.toHit(g).getValue();
+        return tn(g,action,null);
+    }
+
+    static int tn(Game g, WeaponAttackAction action, List<ECMInfo> ecm) {
+        int n=(ecm==null ? action.toHit(g) : action.toHit(g,ecm)).getValue();
         if (n==TargetRoll.AUTOMATIC_SUCCESS) return 2;
         if (n==TargetRoll.CHECK_FALSE || n==TargetRoll.IMPOSSIBLE || n==TargetRoll.AUTOMATIC_FAIL || n>12) return 99;
         return Math.max(2,n);

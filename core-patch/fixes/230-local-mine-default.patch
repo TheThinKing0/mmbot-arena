@@ -1,0 +1,46 @@
+--- a/megamek/src/megamek/common/rules/core/CoreMines.java
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -71,13 +71,30 @@
+         return Long.hashCode(field.coreId()) | Integer.MIN_VALUE;
+     }
+ 
+-    public static Minefield recipient(List<Minefield> own, int preferred) {
++    private static int expected(Minefield field) {
++        return field.getDensity() * switch (field.coreTrigger()) {
++            case 7 -> 21;
++            case 8 -> 15;
++            default -> 10;
++        };
++    }
++
++    public static Minefield recipient(List<Minefield> own, int damage, int room, int preferred) {
++        Minefield best = null;
++        int gain = -1;
+         for (Minefield field : own) {
+             if (preferred != 0 && choice(field) == preferred) {
+                 return field;
+             }
++            Minefield after = (Minefield) field.clone();
++            after.reinforceCore(damage, room);
++            int value = expected(after) - expected(field);
++            if (value > gain) {
++                gain = value;
++                best = field;
++            }
+         }
+-        return own.getFirst();
++        return best;
+     }
+ 
+     public static boolean detects(int distance, int range) {
+--- a/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
++++ b/megamek/src/megamek/server/totalWarfare/MinefieldManager.java
+@@ -147,7 +147,7 @@
+             if (own.isEmpty()) {
+                 field = Minefield.createMinefield(coords, playerId, Minefield.TYPE_CONVENTIONAL, Math.min(30, damage));
+             } else {
+-                field = CoreMines.recipient(own, preferred);
++                field = CoreMines.recipient(own, damage, room, preferred);
+                 int before = field.getDensity();
+                 field.reinforceCore(damage, room);
+                 if (field.getDensity() == before) {

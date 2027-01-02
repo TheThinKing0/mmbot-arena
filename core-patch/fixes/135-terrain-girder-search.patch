@@ -1,0 +1,56 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -12315,6 +12315,16 @@
+             addReport(r);
+         }
+ 
++        // Core p.79
++        else if (Game.rulesManager.getRulesPhysical().usesCoreClubSearch()
++              && (curHex.terrainLevel(Terrains.RUBBLE) >= Game.rulesManager.getRulesPhysical().getClubFindInRubble())) {
++            clubType = EquipmentType.get(EquipmentTypeLookup.GIRDER_CLUB);
++            r = new Report(3045);
++            r.subject = entity.getId();
++            r.addDesc(entity);
++            addReport(r);
++        }
++
+         // Is there the rubble of a medium, heavy,
+         // or hardened building in the hex?
+         else if (BuildingType.LIGHT.getTypeValue() < curHex.terrainLevel(Terrains.RUBBLE)) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -81,6 +81,7 @@
+ import megamek.common.equipment.ArmorType;
+ import megamek.common.equipment.Engine;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.EquipmentTypeLookup;
+ import megamek.common.equipment.IArmorState;
+ import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.MiscMounted;
+@@ -193,6 +194,26 @@
+     }
+ 
+     @Test
++    void searchingLightRubbleFindsAGirder() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Coords pos = new Coords(0, 0);
++        game.getBoard().setHex(pos, new Hex(0, "rubble:1", null, pos));
++        Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++        mek.setId(1);
++        mek.setOwner(game.getPlayer(0));
++        game.addEntity(mek);
++        mek.setPosition(pos);
++        mek.setDeployed(true);
++        game.setPhase(GamePhase.FIRING);
++        game.addAction(new megamek.common.actions.FindClubAction(mek.getId()));
++
++        gameManager.resolveAllButWeaponAttacks();
++
++        assertEquals(1, mek.getClubs().size());
++        assertEquals(EquipmentTypeLookup.GIRDER_CLUB, mek.getClubs().getFirst().getType().getInternalName());
++    }
++
++    @Test
+     void testAddControlWithAdvAtmosphericMergesIntoOneRollAero() {
+         AeroSpaceFighter aero = new AeroSpaceFighter();
+         game.addEntity(aero);

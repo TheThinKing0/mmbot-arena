@@ -1,0 +1,111 @@
+--- a/megamek/src/megamek/common/equipment/MiscMounted.java
++++ b/megamek/src/megamek/common/equipment/MiscMounted.java
+@@ -37,6 +37,7 @@
+ import megamek.common.CriticalSlot;
+ import megamek.common.Messages;
+ import megamek.common.equipment.enums.MiscTypeFlag;
++import megamek.common.game.Game;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ 
+@@ -162,25 +163,7 @@
+                 }
+             }
+         }
+-        if (entity.hasSystem(Mek.ACTUATOR_SHOULDER, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_SHOULDER,
+-              location)) {
+-            base -= 2;
+-        }
+-
+-        if (entity.hasSystem(Mek.ACTUATOR_LOWER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_LOWER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_UPPER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_HAND, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_HAND,
+-              location)) {
+-            base--;
+-        }
+-
+-        return Math.max(0, base);
++        return Math.max(0, base - lossByArmActuators(entity, location));
+     }
+ 
+     /**
+@@ -222,25 +205,35 @@
+                 }
+             }
+         }
+-        if (entity.hasSystem(Mek.ACTUATOR_SHOULDER, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_SHOULDER,
+-              location)) {
+-            base -= 2;
+-        }
+-
+-        if (entity.hasSystem(Mek.ACTUATOR_LOWER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_LOWER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_UPPER_ARM, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_UPPER_ARM,
+-              location)) {
+-            base--;
+-        }
+-        if (entity.hasSystem(Mek.ACTUATOR_HAND, location) && !entity.hasWorkingSystem(Mek.ACTUATOR_HAND,
+-              location)) {
+-            base--;
+-        }
+-
+-        return Math.max(0, base - damageTaken);
++        return Math.max(0, base - lossByArmActuators(entity, location) - damageTaken);
++    }
++
++    /**
++     * A breach alone leaves the shield intact (Core pp.127, 195-196).
++     *
++     * @return the loss of absorption and capacity, two for the shoulder and one per other damaged actuator
++     */
++    private static int lossByArmActuators(Entity entity, int location) {
++        boolean onlyHits = Game.rulesManager.getRulesPhysical().isShieldAndSpikesUnaffectedByBreach();
++        int loss = 0;
++        for (int system : new int[] { Mek.ACTUATOR_SHOULDER, Mek.ACTUATOR_UPPER_ARM, Mek.ACTUATOR_LOWER_ARM,
++                                      Mek.ACTUATOR_HAND }) {
++            if (entity.hasSystem(system, location) && !entity.hasWorkingSystem(system, location)
++                  && !(onlyHits && isIntact(entity, system, location))) {
++                loss += (system == Mek.ACTUATOR_SHOULDER) ? 2 : 1;
++            }
++        }
++        return loss;
++    }
++
++    private static boolean isIntact(Entity entity, int system, int location) {
++        for (int slot = 0; slot < entity.getNumberOfCriticalSlots(location); slot++) {
++            CriticalSlot cs = entity.getCritical(location, slot);
++            if ((cs != null) && (cs.getType() == CriticalSlot.TYPE_SYSTEM) && (cs.getIndex() == system)) {
++                return !cs.isDamaged() && !cs.isMissing();
++            }
++        }
++        return false;
+     }
+ 
+     public int getDamageTaken() {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1782,6 +1782,16 @@
+     }
+ 
+     @Test
++    void breachedShoulderDoesNotReduceShieldAbsorption() throws Exception {
++        Mek mek = new BipedMek();
++        int arm = Mek.LOC_LEFT_ARM;
++        MiscMounted shield = (MiscMounted) mek.addEquipment(EquipmentType.get("ISMediumShield"), arm);
++        int absorption = shield.getDamageAbsorption(mek, arm);
++        mek.getCritical(arm, 0).setBreached(true);
++        assertEquals(absorption, shield.getDamageAbsorption(mek, arm));
++    }
++
++    @Test
+     void lanceCanPierceTheLastPointOfArmor() throws Exception {
+         CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
+         try {

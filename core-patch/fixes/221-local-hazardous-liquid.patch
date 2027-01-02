@@ -1,0 +1,74 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -149,6 +149,12 @@
+         return false;
+     }
+ 
++    /** Whether hazardous liquid follows Tactical Operations: Advanced Rules p.47 to the letter: only the legs of a Mek
++     * that stands no deeper than Depth 1, else any location, and rolls that come to no damage. */
++    public boolean isHazardousLiquidAsPrinted() {
++        return false;
++    }
++
+     /** Whether movement costs and piloting rolls use the Core terrain table, including terrain under water. */
+     public boolean usesCoreTerrainTable() {
+         return false;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -145,6 +145,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core has no hazardous liquid */
++    @Override
++    public boolean isHazardousLiquidAsPrinted() {
++        return true;
++    }
++
+     /** {@inheritDoc} Core pp.47–48, 122–127. */
+     @Override
+     public boolean usesCoreTerrainTable() {
+--- a/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
++++ b/megamek/src/megamek/common/util/HazardousLiquidPoolUtil.java
+@@ -41,6 +41,7 @@
+ import megamek.common.ToHitData;
+ import megamek.common.compute.Compute;
+ import megamek.common.equipment.enums.MiscTypeFlag;
++import megamek.common.game.Game;
+ import megamek.common.internationalization.I18n;
+ import megamek.common.rolls.Roll;
+ import megamek.common.units.ConvInfantry;
+@@ -133,10 +134,18 @@
+               || depth > 1) {
+             toHitTable = ToHitData.HIT_BELOW;
+         }
+-
+-        // A Mek's full hit location table knows no random side
+-        int side = ((entity instanceof Mek) && (toHitTable == ToHitData.HIT_NORMAL)) ? Compute.randomInt(4)
+-              : ToHitData.SIDE_RANDOM;
++        boolean isAsPrinted = (entity instanceof Mek) && Game.rulesManager.getRulesTerrain().isHazardousLiquidAsPrinted();
++        if (isAsPrinted) {
++            boolean isOnlyLegs = !entity.isProne() && !eruption && (depth <= 1);
++            toHitTable = isOnlyLegs ? ToHitData.HIT_KICK : ToHitData.HIT_NORMAL;
++        }
++
++        // A Mek's full hit location table knows no random side; from the front a kick hits either leg
++        int side = switch (toHitTable) {
++            case ToHitData.HIT_NORMAL -> (entity instanceof Mek) ? Compute.randomInt(4) : ToHitData.SIDE_RANDOM;
++            case ToHitData.HIT_KICK -> ToHitData.SIDE_FRONT;
++            default -> ToHitData.SIDE_RANDOM;
++        };
+ 
+         //Calculate damage per TO:AR p. 47 "HAZARDOUS LIQUID POOLS TABLE"
+         int totalDamage = Math.floorDiv(Compute.d6(hazardousLiquidClass.numberOfDice), hazardousLiquidClass.divisor)
+@@ -144,8 +153,8 @@
+         totalDamage *= getHazardousLiquidPoolDamageMultiplierForUnsealed(entity);
+         totalDamage = (int) (Math.floor(totalDamage / getHazardousLiquidPoolDamageDivisorForInfantry(entity)));
+ 
+-        // After all that math let's make sure we do at least 1 damage.
+-        totalDamage = Math.max(totalDamage, 1);
++        // After all that math let's make sure we do at least 1 damage, except where the book rounds down to none.
++        totalDamage = Math.max(totalDamage, isAsPrinted ? 0 : 1);
+         while (totalDamage > 0) {
+             int damage = Math.min(totalDamage, 5);
+             totalDamage = (Math.max(totalDamage - 5, 0));

@@ -26,14 +26,14 @@ public final class PhysicalPlan {
             int twist=offset(u);
             require(BigMeks.validTwist(u, twist) && (twist==0 || u.getAlreadyTwisted()),"inconsistent orientation");
             b.append("PHYSICAL\t").append(u.getId()).append('\t').append(twist).append('\t')
-             .append(u.getAlreadyTwisted()?1:0).append('\t').append(Wire6.armBarred(u, Mek.LOC_LEFT_ARM)?1:0)
-             .append('\t').append(Wire6.armBarred(u, Mek.LOC_RIGHT_ARM)?1:0).append('\n');
+             .append(u.getAlreadyTwisted()?1:0).append('\t').append(Wire6.limbBarred(u, Mek.LOC_LEFT_ARM)?1:0)
+             .append('\t').append(Wire6.limbBarred(u, Mek.LOC_RIGHT_ARM)?1:0).append('\n');
         }
         return b.append("END\n").toString();
     }
     private static void legal(int n) { require(n>=0 && n<=12,"illegal physical TN "+n); }
     private static void punch(Game g,Entity a,Entity t,int arm) {
-        require(!Wire6.armBarred(a, arm==PunchAttackAction.LEFT?Mek.LOC_LEFT_ARM:Mek.LOC_RIGHT_ARM),"spent arm");
+        require(!Wire6.limbBarred(a, arm==PunchAttackAction.LEFT?Mek.LOC_LEFT_ARM:Mek.LOC_RIGHT_ARM),"spent arm");
         legal(PunchAttackAction.toHit(g,a.getId(),t,arm,false).getValue());
     }
     /** A PASS is an empty vector. After an exception Princess Fixed plays the turn. */
@@ -59,7 +59,7 @@ public final class PhysicalPlan {
         };
         if(type==PhysicalOption.KICK_LEFT || type==PhysicalOption.KICK_RIGHT){
             boolean left=type==PhysicalOption.KICK_LEFT;
-            require(!a.weaponFiredFrom(left?Mek.LOC_LEFT_LEG:Mek.LOC_RIGHT_LEG),"spent leg");
+            require(!Wire6.limbBarred(a, Wire6.kickFrom(a, left)),"spent leg");
             legal(KickAttackAction.toHit(g,a.getId(),t,left?KickAttackAction.LEFT:KickAttackAction.RIGHT).getValue());
         }else{
             if(type!=PhysicalOption.PUNCH_RIGHT)punch(g,a,t,PunchAttackAction.LEFT);

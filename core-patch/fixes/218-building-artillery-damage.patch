@@ -1,0 +1,195 @@
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -146,4 +146,26 @@
+               && CoreBipedBuildings.active(game) && (CoreBipedBuildings.kind(game, from, boardId) > 0)
+               && (CoreBipedBuildings.kind(game, to, boardId) > 0);
+     }
++
++    /**
++     * @param game    current game
++     * @param coords  hex being struck
++     * @param boardId board containing the hex
++     *
++     * @return whether a roof separates units on top of the structure from those inside
++     */
++    public static boolean hasRoof(Game game, @Nullable Coords coords, int boardId) {
++        return covers(game, coords, boardId) && !game.getHex(coords, boardId).containsTerrain(Terrains.BRIDGE);
++    }
++
++    /**
++     * @param game   current game
++     * @param entity unit affected by the blast
++     *
++     * @return whether the unit is at or above the roof level (Core p.136)
++     */
++    public static boolean onRoof(Game game, Entity entity) {
++        return hasRoof(game, entity.getPosition(), entity.getBoardId())
++              && (entity.getElevation() >= game.getHexOf(entity).terrainLevel(Terrains.BLDG_ELEV));
++    }
+ }
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryCannonWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryCannonWeaponHandler.java
+@@ -39,6 +39,7 @@
+ import java.util.List;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBuildingAttacks;
+ import megamek.common.Hex;
+ import megamek.common.LosEffects;
+ import megamek.common.Report;
+@@ -364,6 +365,8 @@
+                   || toHit.getHitTable() == ToHitData.HIT_PARTIAL_COVER)) {
+                 falloff.coveredMek = target.getId();
+             }
++            falloff.coreRoof = targetIsEntity && targetPos.equals(target.getPosition())
++                  && CoreBuildingAttacks.onRoof(game, (Entity) target);
+             gameManager.artilleryDamageArea(targetPos, target.getBoardId(), ammoType,
+                   subjectId, attackingEntity, falloff, false, height, vPhaseReport, false);
+         } else {
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
+@@ -42,6 +42,7 @@
+ import java.util.Objects;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBuildingAttacks;
+ import megamek.common.Hex;
+ import megamek.common.Messages;
+ import megamek.common.Report;
+@@ -330,7 +331,12 @@
+         // The building shields all units from a certain amount of damage.
+         // The amount is based upon the building's CF at the phase's start.
+         int bldgAbsorbs = 0;
+-        if (targetInBuilding && (bldg != null)) {
++        boolean coreBuilding = (target != null)
++              && CoreBuildingAttacks.covers(game, target.getPosition(), target.getBoardId());
++        if (coreBuilding && coreHoming) {
++            bldg = game.getBoard(target.getBoardId()).getBuildingAt(target.getPosition());
++        }
++        if (targetInBuilding && (bldg != null) && !coreBuilding) {
+             bldgAbsorbs = bldg.getAbsorption(target.getPosition());
+         }
+         if ((bldg != null) && (bldgAbsorbs > 0)) {
+@@ -378,9 +384,17 @@
+         if (coreHoming) {
+             Coords impact = target.getPosition();
+             Hex surface = game.getHex(impact, target.getBoardId());
++            // Splash hits the structure and the units on the target's side of the roof (Core pp.135-136).
++            boolean roofed = CoreBuildingAttacks.hasRoof(game, impact, target.getBoardId());
++            boolean onRoof = entityTarget != null && CoreBuildingAttacks.onRoof(game, entityTarget);
++            if (coreBuilding && (bMissed || target.getTargetType() != Targetable.TYPE_BLDG_TAG)) {
++                vPhaseReport.addAll(gameManager.damageBuilding(bldg, 5, impact));
++            }
+             for (Entity other : game.getEntitiesVector(impact, target.getBoardId(), true)) {
+                 if (other instanceof Mek
+-                      && splashMek(bMissed, other == entityTarget, other.isUnderwater(), other.getElevation())) {
++                      && (!roofed || (CoreBuildingAttacks.onRoof(game, other) == onRoof))
++                      && splashMek(bMissed, other == entityTarget, other.isUnderwater(),
++                            roofed ? 0 : other.getElevation())) {
+                     AreaEffectHelper.artilleryDamageEntity(other, 5, null, 0, false, false, false,
+                           surface.getLevel(), aaa.getCoords(), ammoType, impact, false, attackingEntity,
+                           surface, attackingEntity.getId(), vPhaseReport, gameManager);
+@@ -405,7 +419,7 @@
+         int hexDamage = targetingHex ? weaponType.getRackSize() : ratedDamage * 2;
+ 
+         bldg = game.getBoard().getBuildingAt(coords);
+-        bldgAbsorbs = (bldg != null) ? bldg.getAbsorption(coords) : 0;
++        bldgAbsorbs = ((bldg != null) && !coreBuilding) ? bldg.getAbsorption(coords) : 0;
+         bldgAbsorbs = Math.min(bldgAbsorbs, ratedDamage);
+         if (!coreHoming) {
+             handleClearDamage(vPhaseReport, bldg, hexDamage, false);
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -35496,8 +35496,26 @@
+                 }
+             }
+ 
++            // Core pp.135, 181: the building takes the damage of the blast as it is, once
++            boolean coreStructure = (bldg != null) && !asfFlak && !flak && !variableDamage
++                  && CoreBuildingAttacks.covers(game, coords, boardId);
++            if (coreStructure && (altitude == targetLevel) && (attackSource != null)) {
++                Hex structureHex = game.getHex(coords, boardId);
++                boolean deck = structureHex.containsTerrain(Terrains.BRIDGE);
++                int top = structureHex.getLevel()
++                      + structureHex.terrainLevel(deck ? Terrains.BRIDGE_ELEV : Terrains.BLDG_ELEV);
++                int bottom = deck ? top : structureHex.getLevel();
++                if (coords.equals(attackSource) || ((bottom <= targetLevel + 1) && (top >= targetLevel))) {
++                    Vector<Report> buildingReport = damageBuilding(bldg, damage, coords, altitude);
++                    for (Report report : buildingReport) {
++                        report.subject = subjectId;
++                    }
++                    vPhaseReport.addAll(buildingReport);
++                }
++            }
++
+             // Buildings do _not_ shield housed units from artillery damage!
+-            if ((bldg != null) &&
++            if (!coreStructure && (bldg != null) &&
+                   ((altitude < effectiveLevel + hex.terrainLevel(Terrains.BLDG_ELEV)) ||
+                         (altitude < effectiveLevel + hex.terrainLevel(Terrains.BRIDGE_ELEV)) ||
+                         (altitude < effectiveLevel + hex.terrainLevel(Terrains.FUEL_TANK_ELEV))) &&
+@@ -35579,9 +35597,14 @@
+                 if ((entity == exclude) || alreadyHit.contains(entity.getId())) {
+                     continue;
+                 } else if (coreMek) {
+-                    if (impact == null || altitude != targetLevel
+-                          || !coreAreaLevel(impact.getLevel(), effectiveLevel + entity.getElevation(),
+-                                entity.getHeight() + 1, entity.isUnderwater())) {
++                    // A roof separates occupants from a hit on the other side (Core pp.135-136).
++                    boolean roofed = coords.equals(attackSource)
++                          && CoreBuildingAttacks.hasRoof(game, coords, boardId);
++                    boolean reached = roofed
++                          ? CoreBuildingAttacks.onRoof(game, entity) == ((falloff != null) && falloff.coreRoof)
++                          : (impact != null) && coreAreaLevel(impact.getLevel(), effectiveLevel + entity.getElevation(),
++                                entity.getHeight() + 1, entity.isUnderwater());
++                    if ((altitude != targetLevel) || !reached) {
+                         continue;
+                     }
+                     alreadyHit.add(entity.getId());
+--- a/megamek/src/megamek/common/weapons/handlers/DamageFalloff.java
++++ b/megamek/src/megamek/common/weapons/handlers/DamageFalloff.java
+@@ -48,4 +48,6 @@
+     public Coords coreOrigin;
+     public Coords incoming;
+     public int coveredMek = -1;
++    /** Aimed at a unit on the roof of the building in the hex struck (Core p.136) */
++    public boolean coreRoof;
+ }
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -55,6 +55,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+@@ -71,6 +72,8 @@
+ import megamek.common.units.Mek;
+ import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
++import megamek.common.weapons.handlers.AreaEffectHelper;
++import megamek.common.weapons.handlers.DamageFalloff;
+ import megamek.testUtilities.MMTestUtilities;
+ import megamek.utils.BoardLoader;
+ import org.junit.jupiter.api.AfterEach;
+@@ -521,4 +524,18 @@
+         Hex crossing = game.getBoard().getHex(NORTH);
+         assertEquals(1, crossing.getLevel() + crossing.terrainLevel(Terrains.BRIDGE_ELEV));
+     }
++
++    @Test
++    void aBlastAimedAtTheInteriorSparesTheRoof() {
++        board("", "", "building:3:0;bldg_cf:90;bldg_elev:1", "", "");
++        Entity shooter = mek("Atlas AS7-D", 0, NORTH);
++        Entity target = mek("Atlas AS7-D", 1, SOUTH);
++        target.setElevation(1);
++        int armor = target.getTotalArmor();
++        AmmoType ammo = (AmmoType) EquipmentType.get("CLArrowIVAmmo");
++        DamageFalloff falloff = AreaEffectHelper.calculateDamageFallOff(ammo, 0, false);
++        falloff.coreOrigin = NORTH;
++        manager.artilleryDamageArea(SOUTH, 0, ammo, shooter.getId(), shooter, falloff, false, 0, new Vector<>(), false);
++        assertEquals(armor, target.getTotalArmor());
++    }
+ }

@@ -1,0 +1,90 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -191,6 +191,11 @@
+                           (entity.getMovementMode() == EntityMovementMode.INF_UMU) ||
+                           entity.hasWorkingMisc(MiscType.F_FULLY_AMPHIBIOUS)) {
+                         continue; // under the bridge even at same level
++                    }
++
++                    // Core pp.134-135: only moving onto a roof or a deck tests its support, by weight class
++                    if (coreStructure && CoreBipedBuildings.biped(entity)) {
++                        continue;
+                     }
+ 
+                     // Core buildings have no basement. The ground floor carries any load (pp.130-137).
+@@ -522,7 +527,12 @@
+                         table = ToHitData.HIT_NORMAL;
+                     }
+                     HitData hit = entity.rollHitLocation(table, ToHitData.SIDE_FRONT);
+-                    hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL_NONATTACK);
++                    if (coreCollapse) {
++                        // Core p.137: both fall damage and physical damage
++                        hit.makeFallDamage(true);
++                    } else {
++                        hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL_NONATTACK);
++                    }
+                     vPhaseReport.addAll(gameManager.damageEntity(entity, hit, next));
+                     remaining -= next;
+                 }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10643,8 +10643,19 @@
+         final boolean coreOntoRoof = endsOnCoreRoof(entity, src, dest);
+         final boolean coreIntoBuilding = !coreOntoRoof && (EntryRules.type(game, entity, dest) > 0);
+         final boolean coreIntoWall = coreWallEntries.remove(entity.getId());
++        // Core pp.53, 131: from the level of the deck or one higher, onto the bridge
++        final int coreDeck = destHex.containsTerrain(Terrains.BRIDGE) ? destHex.terrainLevel(Terrains.BRIDGE_ELEV) : 0;
++        final int aboveDeck = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + coreDeck);
++        // Core pp.80, 131. A DFA landing uses dest as both coordinates. A cancelled
++        // jump does too. Only a unit arriving on the deck gets this exception.
++        final boolean coreOntoBridge = ((!src.equals(dest) && (aboveDeck >= 0) && (aboveDeck <= 1))
++              || (src.equals(dest) && (entity.getElevation() == coreDeck)
++              && ((entity == attackerOnItsOwnMove && entity.isMakingDfa()) || !dest.equals(entity.getPosition()))))
++              && (CoreBipedBuildings.bridgeKind(game, entity, dest, coreDeck) > 0);
+         if (coreIntoBuilding || coreIntoWall) {
+             bldgElev = 0;
++        } else if (coreOntoBridge) {
++            bldgElev = coreDeck;
+         }
+         int fallElevation = srcHex.getLevel() + entity.getElevation() - (destHex.getLevel() + bldgElev);
+         // Core pp.51, 114, 115: only the levels are compared here; the resolver computes the fall damage
+@@ -10713,7 +10724,11 @@
+                       true,
+                       displacementReport);
+             }
+-            checkBuildingCollapseWhileMoving(bldg, entity, dest);
++            if (coreOntoBridge) {
++                entity.setElevation(coreDeck);
++            } else {
++                checkBuildingCollapseWhileMoving(bldg, entity, dest);
++            }
+         }
+ 
+         ServerHelper.checkAndApplyMagmaCrust(destHex,
+@@ -10833,6 +10848,10 @@
+         entityUpdate(entity.getId());
+ 
+         displacementReport.addAll(resolveDominoEffect(entity, violation, dest, direction));
++        if (coreOntoBridge && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())) {
++            // Core pp.131, 135: the support check, once the unit that was there has left
++            EntryResolver.bridge(this, entity, dest, entity.getElevation(), true);
++        }
+         return displacementReport;
+     }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -353,4 +353,13 @@
+         assertFalse(unit.isDestroyed() || unit.isDoomed());
+         assertEquals(-1, unit.getElevation());
+     }
++
++    @Test
++    void aStationaryMekDoesNotOverloadItsOwnRoof() {
++        board("", "building:2:0;bldg_cf:40;bldg_elev:2", "");
++        Entity unit = mek("Wolverine WVR-6R", 0, SITE);
++        unit.setElevation(2);
++        IBuilding building = game.getBoard().getBuildingAt(SITE);
++        assertFalse(manager.checkForCollapse(building, SITE, false, new Vector<>()));
++    }
+ }

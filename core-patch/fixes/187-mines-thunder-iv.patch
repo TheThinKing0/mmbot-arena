@@ -1,0 +1,55 @@
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
+@@ -67,6 +67,7 @@
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
+ import megamek.common.units.Mek;
+@@ -503,6 +504,11 @@
+             return false;
+         }
+         if (ammoType.getMunitionType().contains(Munitions.M_FASCAM)) {
++            if (coreOrigin != null && CoreMines.enabled()) {
++                gameManager.deliverThunderMinefield(finalPos, attackingEntity.getOwnerId(), 30,
++                      attackingEntity.getId(), weaponAttackAction.getOtherAttackInfo());
++                return false;
++            }
+             int rackSize = ammoType.getRackSize();
+             if (ammoType.getAmmoType() == AmmoType.AmmoTypeEnum.ARROW_IV) {
+                 rackSize = ammoType.isClan() ? 30 : 20;
+--- a/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
+@@ -66,6 +66,7 @@
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Crew;
+ import megamek.common.units.CrewType;
+@@ -282,4 +283,22 @@
+         assertEquals(rounds - 1, bin.getUsableShotsLeft());
+         assertEquals(10, shooter.heatBuildup);
+     }
++
++    @Test
++    void thunderIVReinforcesTheFieldChosenAtLaunch() throws Exception {
++        ArtilleryAttackAction shot = arrowShot(Munitions.M_FASCAM, 8);
++        Game game = gameManager.getGame();
++        Coords at = shot.getTarget(game).getPosition();
++        try (MockedStatic<CoreMines> mines = mockStatic(CoreMines.class, CALLS_REAL_METHODS)) {
++            mines.when(CoreMines::enabled).thenReturn(true);
++            Minefield first = Minefield.createMinefield(at, 0, Minefield.TYPE_CONVENTIONAL, 10);
++            Minefield second = Minefield.createMinefield(at, 0, Minefield.TYPE_CONVENTIONAL, 10);
++            game.addMinefield(first);
++            game.addMinefield(second);
++            shot.setOtherAttackInfo(CoreMines.choice(second));
++            arrowHandler(shot).handle(GamePhase.FIRING, new Vector<>());
++            assertEquals(10, first.getDensity());
++            assertEquals(20, second.getDensity());
++        }
++    }
+ }

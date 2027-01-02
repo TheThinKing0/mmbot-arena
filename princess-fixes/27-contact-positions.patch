@@ -31,7 +31,7 @@ diff --git a/megamek/src/megamek/client/bot/princess/PathEnumerator.java b/megam
 diff --git a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java b/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
 --- a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
 +++ b/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.java
-@@ -137,6 +137,7 @@
+@@ -146,6 +146,7 @@
          when(princess.getUnitBehaviorTracker()).thenReturn(behaviorTracker);
          when(princess.getClusterTracker()).thenReturn(new BoardClusterTracker());
          when(princess.getEnemyHotSpots()).thenReturn(List.of());
@@ -39,7 +39,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.ja
          when(behaviorTracker.getBehaviorType(mek, princess)).thenReturn(BehaviorType.MoveToContact);
          when(behaviorTracker.getWaypointForEntity(mek)).thenReturn(Optional.empty());
  
-@@ -213,6 +214,7 @@
+@@ -224,6 +225,7 @@
          when(princess.getUnitBehaviorTracker()).thenReturn(behaviorTracker);
          when(princess.getClusterTracker()).thenReturn(new BoardClusterTracker());
          when(princess.getEnemyHotSpots()).thenReturn(List.of());
@@ -47,7 +47,7 @@ diff --git a/megamek/unittests/megamek/client/bot/princess/PathEnumeratorTest.ja
          when(behaviorTracker.getBehaviorType(mek, princess)).thenReturn(BehaviorType.MoveToContact);
          when(behaviorTracker.getWaypointForEntity(mek)).thenReturn(Optional.empty());
  
-@@ -300,6 +302,7 @@
+@@ -311,6 +313,7 @@
          when(princess.getUnitBehaviorTracker()).thenReturn(behaviorTracker);
          when(princess.getClusterTracker()).thenReturn(new BoardClusterTracker());
          when(princess.getEnemyHotSpots()).thenReturn(List.of());

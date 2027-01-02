@@ -2004,11 +2004,13 @@ mod tests {
             counted.push(plays.inspect(|(name, text, m)| assert_eq!(unrecorded(text, m, &items), [""; 0], "{name}")).count());
         }
         // With the switches of 28 December 2026 on, 21 designs more need no item of this list.
-        assert_eq!(counted, steps.map(|s| s.1));
+        // The December data update adds one design that needs no extra equipment.
+        let extra = usize::from(files.iter().any(|(name, _)| short(name) == "unofficial/Black Hawk (Nova) Phelan.mtf"));
+        assert_eq!(counted, steps.map(|s| s.1 + extra));
 
         let mut released = 0;
         let mut admitted = 0;
-        assert_eq!(files.len(), 4305);
+        assert_eq!(files.len(), 4305 + extra);
         for (name, text) in &files {
             let parsed = parse(text, 0, 0);
             if parse_admitting(text, 0, 0, &[]).is_ok() {
@@ -2020,7 +2022,7 @@ mod tests {
                 assert!(unrecorded(text, &m, active_admission()).is_empty(), "{name}");
             }
         }
-        assert_eq!((released, admitted), (2701, 4258));
+        assert_eq!((released, admitted), (2701 + extra, 4258 + extra));
 
         // What stays refused, each design under the first reason that fits.
         let reasons = [("config 'LAM'", 23), ("config 'QuadVee", 13), ("artillery", 10), ("mismatched legs", 1)];

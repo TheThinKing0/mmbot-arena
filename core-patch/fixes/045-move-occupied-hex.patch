@@ -1,0 +1,167 @@
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -673,10 +673,18 @@
+                     highStackingLevel += inHex.height();
+                 }
+ 
++                // a prone Mek has height 0, and a lander's levels are computed from the hex it leaves, so comparing
++                // levels can miss a shared hex
++                Hex stackHex = board.getHex(coords);
++                boolean groundMeks = isMek && (entering instanceof Mek) && (inHex instanceof Mek)
++                      && Game.rulesManager.getRulesMovement().doGroundMeksStackPerHex()
++                      && (stackHex != null) && !stackHex.containsTerrain(Terrains.BUILDING)
++                      && !stackHex.containsTerrain(Terrains.BRIDGE);
++
+                 // Only do all this jazz if they're close enough together on lvl
+                 // to interfere.
+-                if ((thisLowStackingLevel <= highStackingLevel)
+-                      && (thisHighStackingLevel >= lowStackingLevel)) {
++                if (groundMeks || ((thisLowStackingLevel <= highStackingLevel)
++                      && (thisHighStackingLevel >= lowStackingLevel))) {
+                     // Don't compare the entering entity to itself.
+                     if (inHex.equals(entering)) {
+                         continue;
+@@ -8410,4 +8418,13 @@
+     }
+ 
+     private Compute() {}
++    /** Match both units on the same board and at overlapping levels. */
++    public static boolean passageOverlap(Game game, int boardId, Coords coords, Entity mover,
++          int level, Entity resident) {
++        if (resident.getBoardId() != boardId || resident.isAirborne()) {
++            return false;
++        }
++        int other = resident.getElevation();
++        return (level <= other + resident.getHeight()) && (other <= level + mover.getHeight());
++    }
+ }
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -4275,6 +4275,7 @@
+             // can't move a mek into a hex with an enemy mek
+             if ((entity instanceof Mek) &&
+                 Compute.isEnemyIn(game, entity, dest, true, true, getElevation(), true)
++                && blockedByMobileEnemy(game, entity, dest, true, boardId, getElevation())
+             ) {
+                 return false;
+             }
+@@ -4282,6 +4283,7 @@
+             // Can't move out of a hex with an enemy unit unless we started
+             // there, BUT we're allowed to turn, unload/Disconnect, or go prone.
+             if (Compute.isEnemyIn(game, entity, src, false, entity instanceof Mek, srcEl, true) &&
++                blockedByMobileEnemy(game, entity, src, false, boardId, srcEl) &&
+                 !src.equals(entity.getPosition()) &&
+                 (type != MoveStepType.TURN_LEFT) &&
+                 (type != MoveStepType.TURN_RIGHT) &&
+@@ -5095,4 +5097,27 @@
+     public boolean isClimbMode() {
+         return (type == MoveStepType.CLIMB_MODE_ON) || (type == MoveStepType.CLIMB_MODE_OFF);
+     }
++
++    /**
++     * True if an enemy other than an immobile Mek is in the hex, or if the rules do not allow moving through immobile
++     * enemy Meks. Core p.49
++     *
++     * @param onlyMeks consider enemy Meks only
++     */
++    private static boolean blockedByMobileEnemy(Game game, Entity entity, Coords coords, boolean onlyMeks,
++          int boardId, int level) {
++        if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().canMoveThroughImmobileEnemyMek()) {
++            return true;
++        }
++        for (Entity other : game.getEntitiesVector(coords)) {
++            if (other.isEnemyOf(entity) && !other.isHidden() && !other.isMakingDfa()
++                  && (!onlyMeks || (other instanceof Mek)) && !(other instanceof Infantry)
++                  && Compute.passageOverlap(game, boardId, coords, entity, level, other)
++                  && !((other instanceof Mek) && other.isImmobile()
++                        && !Game.rulesManager.getRulesMovement().blockedBySuperheavy(entity, other))) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -146,6 +146,14 @@
+     public abstract boolean reduceMaxElevation(Mek mek);
+ 
+     /**
++     * Do two Meks in a hex without a building or a bridge always violate stacking, whatever their elevations? If false,
++     * the levels the units occupy are compared. Core p.49
++     */
++    public boolean doGroundMeksStackPerHex() {
++        return false;
++    }
++
++    /**
+      * Is running into water considered dangerous.
+      *
+      * @param movementType the type of movement
+@@ -161,6 +169,19 @@
+     public boolean isDisplacementIntoWaterWithoutRoll(Entity unit) {
+         return false;
+     }
++
++    /**
++     * May a Mek move through, but not stop in, a hex that holds only immobile enemy Meks? If false, any enemy Mek
++     * blocks the hex. Core p.49
++     */
++    public boolean canMoveThroughImmobileEnemyMek() {
++        return false;
++    }
++
++    /** Additional through-movement restrictions, distinct from end stacking. */
++    public boolean blockedBySuperheavy(Entity mover, Entity resident) {
++        return false;
++    }
+ 
+     /**
+      * What are the criteria to allow for domino effect changes
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -192,6 +192,12 @@
+         return CoreRulesUnits.hasHipOrLegLevelRestriction(mek);
+     }
+ 
++    /** {@inheritDoc} Core p.49 */
++    @Override
++    public boolean doGroundMeksStackPerHex() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Moving into water only triggers danger when running and you can run in water. Core p.45
+@@ -209,6 +215,12 @@
+     @Override
+     public boolean isDisplacementIntoWaterWithoutRoll(Entity unit) {
+         return unit instanceof Mek;
++    }
++
++    /** {@inheritDoc} Core p.49 */
++    @Override
++    public boolean canMoveThroughImmobileEnemyMek() {
++        return true;
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -374,6 +374,16 @@
+         assertEquals(1, path.getMpUsed());
+     }
+ 
++    @Test
++    void proneMekBlocksLandingInItsHex() {
++        game.setBoard(Board.createEmptyBoard(1, 2));
++        Mek prone = placeWolverine(0);
++        prone.setProne(true);
++        Mek jumper = placeWolverine(1);
++
++        assertEquals(prone, Compute.stackingViolation(game, jumper, null, 1, prone.getPosition(), null, false, true));
++    }
++
+     @Test
+     void jumpingInPlaceCostsOneMp() {
+         game.setBoard(Board.createEmptyBoard(1, 1));

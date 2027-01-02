@@ -1,0 +1,106 @@
+--- a/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
++++ b/megamek/src/megamek/server/totalWarfare/DeploymentServerHelper.java
+@@ -346,6 +346,19 @@
+     }
+ 
+     /**
++     * Checks whether a movement path leaves a unit off the board. A unit that is not on the board can only walk on, so
++     * a path without a {@code DEPLOY} step does nothing (issue #9901).
++     *
++     * @param entity   the moving unit, as the server knows it
++     * @param movePath the path the client sent
++     *
++     * @return {@code true} if the unit is not on the board and the path has no {@code DEPLOY} step
++     */
++    static boolean staysOffBoard(Entity entity, MovePath movePath) {
++        return !entity.isDeployed() && (entity.getPosition() == null) && !movePath.contains(MoveStepType.DEPLOY);
++    }
++
++    /**
+      * An airborne unit cannot be hidden; only one grounded at the start of the scenario can (TW errata v12.0, p.260,
+      * Airborne Units). The lobby lets a VTOL or WiGE be set hidden because it may still deploy landed, so the check
+      * can only be made here, once its deployment elevation is known. A hidden unit that deploys in the air deploys
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -4662,6 +4662,15 @@
+                 return;
+             }
+ 
++            if (DeploymentServerHelper.staysOffBoard(entity, movePath)) {
++                // Otherwise the same unit can take the next walk-on turn as well.
++                LOGGER.info("[WalkOnDeploy] {} does not walk on this round", entity.getShortName());
++                entity.setDone(true);
++                entityUpdate(entity.getId());
++                endCurrentTurn(entity);
++                return;
++            }
++
+             Coords positionBeforeMovement = entity.getPosition();
+             MovePathHandler handler = new MovePathHandler(this, entity, movePath, losCache);
+             handler.processMovement();
+--- a/megamek/unittests/megamek/server/totalWarfare/RepeatDeploymentRefusedTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/RepeatDeploymentRefusedTest.java
+@@ -43,13 +43,19 @@
+ 
+ import megamek.common.GameBoardTestCase;
+ import megamek.common.Player;
++import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.enums.MoveStepType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
+ import megamek.common.moves.MovePath;
+ import megamek.common.net.enums.PacketCommand;
+ import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.turns.SpecificEntityTurn;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Crew;
+ import megamek.common.units.CrewType;
+ import megamek.common.units.EntityMovementMode;
+@@ -128,4 +134,43 @@
+         verify(gameManager).send(eq(PLAYER_ID), argThat(packet -> (packet.command() == PacketCommand.TURN)
+               && Integer.valueOf(PLAYER_ID).equals(packet.getObject(1))));
+     }
++
++    @Test
++    void skipPreservesNextWalkOn() throws Exception {
++        setBoard("REPEAT_DEPLOY_CLEAR");
++        TWGameManager host = new TWGameManager();
++        host.setGame(getGame());
++        server = ServerFactory.createServer(host);
++        Game game = getGame();
++        RulesManager previous = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setCurrentRound(1);
++            Player player = new Player(PLAYER_ID, "Test");
++            player.setTeam(1);
++            game.addPlayer(PLAYER_ID, player);
++            for (int id = 1; id <= 2; id++) {
++                BipedMek mek = new BipedMek();
++                mek.setOwner(player);
++                mek.setId(id);
++                mek.setCrew(new Crew(CrewType.SINGLE));
++                mek.setOriginalWalkMP(4);
++                mek.setDeployRound(1);
++                mek.setStartingPos(Board.START_N);
++                game.addEntity(mek);
++            }
++            game.setPhase(GamePhase.MOVEMENT);
++            game.setTurnVector(List.of(new GameTurn(PLAYER_ID), new GameTurn(PLAYER_ID)));
++            game.setTurnIndex(0, PLAYER_ID);
++            assertEquals(1, game.getFirstDeployableEntityNum(game.getTurn()));
++
++            MovePath skip = new MovePath(game, game.getEntity(1));
++            host.handlePacket(PLAYER_ID, new Packet(PacketCommand.ENTITY_MOVE, 1, skip));
++
++            assertEquals(1, game.getTurnIndex());
++            assertEquals(2, game.getFirstDeployableEntityNum(game.getTurn()));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

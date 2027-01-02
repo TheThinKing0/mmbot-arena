@@ -1,0 +1,373 @@
+--- a/megamek/src/megamek/common/equipment/WeaponMounted.java
++++ b/megamek/src/megamek/common/equipment/WeaponMounted.java
+@@ -426,8 +426,7 @@
+      * AMS will get extra attacks
+      */
+     public WeaponAttackAction assignAPDS(List<WeaponHandler> vAttacks) {
+-        // Shouldn't have null entity, but if we do...
+-        if (getEntity() == null) {
++        if ((getEntity() == null) || Game.rulesManager.getRulesEquipment().isPointDefenseBlockedByWater(this)) {
+             return null;
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesEquipment.java
++++ b/megamek/src/megamek/common/rules/RulesEquipment.java
+@@ -44,6 +44,7 @@
+ import megamek.common.compute.ComputeECM;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Sensor;
++import megamek.common.equipment.WeaponMounted;
+ import megamek.common.units.Entity;
+ 
+ public abstract class RulesEquipment {
+@@ -62,6 +63,15 @@
+      * @return true if AMS allows multiple shots
+      */
+     public abstract boolean getAMSMultiShot();
++
++    /**
++     * @param weapon the assigned AMS or APDS
++     *
++     * @return true if the mount is too deeply submerged to fire
++     */
++    public boolean isPointDefenseBlockedByWater(WeaponMounted weapon) {
++        return false;
++    }
+ 
+     /**
+      * Can AMS reduce the value to 0.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -46,7 +46,10 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.Sensor;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rules.RulesEquipment;
+ import megamek.common.units.Entity;
+@@ -98,6 +101,19 @@
+      */
+     @Override
+     public boolean getAMSMultiShot() {return true;}
++
++    /**
++     * {@inheritDoc}
++     * Core pp.127, 206. Laser systems can still fire underwater.
++     */
++    @Override
++    public boolean isPointDefenseBlockedByWater(WeaponMounted weapon) {
++        return (weapon.getEntity() instanceof Mek mek)
++              && weapon.getType().hasFlag(WeaponType.F_AMS)
++              && !weapon.getType().hasFlag(WeaponType.F_ENERGY)
++              && (weapon.getLocation() >= 0)
++              && (mek.getLocationStatus(weapon.getLocation()) == ILocationExposureStatus.WET);
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -8454,8 +8454,9 @@
+                 continue;
+             }
+ 
+-            // AMS blocked by transported units can not fire
+-            if (isWeaponBlockedAt(weapon.getLocation(), weapon.isRearMounted())) {
++            // Check the mount before loading ammunition or offering any assignments.
++            if (isWeaponBlockedAt(weapon.getLocation(), weapon.isRearMounted())
++                  || Game.rulesManager.getRulesEquipment().isPointDefenseBlockedByWater(weapon)) {
+                 continue;
+             }
+ 
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -90,6 +90,8 @@
+     @Serial
+     private static final long serialVersionUID = -4801130911083653548L;
+     boolean advancedAMS;
++    /** The hexes between the target and an APDS that engages beside any AMS, or -1 */
++    protected int separateAPDSDistance = -1;
+     // Protected so child handlers can do their own checks
+     protected boolean multiAMS;
+     /** Whether this attack's Magnetic Pulse missiles have been reported striking */
+@@ -533,10 +535,16 @@
+         if (lCounters != null) {
+             // resolve AMS counter-fire
+             for (WeaponMounted counter : lCounters) {
++                if (Game.rulesManager.getRulesEquipment().isPointDefenseBlockedByWater(counter)) {
++                    continue;
++                }
+                 // Set up differences between different types of AMS
+-                boolean isAMS = counter.getType().hasFlag(WeaponType.F_AMS);
+                 boolean isAMSBay = counter.getType().hasFlag(WeaponType.F_AMS_BAY);
+                 boolean isAPDS = counter.isAPDS();
++                boolean coreDefense = Game.rulesManager.getRulesEquipment().usesCorePointDefense(counter.getEntity());
++                boolean isSeparateAPDS = isAPDS && coreDefense;
++                boolean isAMS = counter.getType().hasFlag(WeaponType.F_AMS) && !isSeparateAPDS;
++                boolean usesAMSRules = isAMS || isSeparateAPDS;
+ 
+                 // Only one AMS and one APDS can engage each missile attack
+                 if (isAMS && amsEngaged) {
+@@ -575,8 +583,8 @@
+                 }
+ 
+                 // A laser AMS needs a conscious crew too (Core pp.72, 206).
+-                boolean checkCrew = isAMS && !isAPDS && !isAMSBay && (pdEnt == entityTarget)
+-                      && Game.rulesManager.getRulesEquipment().usesCorePointDefense(pdEnt);
++                boolean checkCrew = isSeparateAPDS || (coreDefense && isAMS && !isAPDS && !isAMSBay
++                      && (pdEnt == entityTarget));
+                 if (checkCrew && (pdEnt.getCrew() != null) && pdEnt.getCrew().isUnconscious()) {
+                     continue;
+                 }
+@@ -615,7 +623,7 @@
+                     }
+                 } else {
+                     // A previous interception may have emptied the bin after assignment.
+-                    if (checkCrew && (counter.getType().getAmmoType() == AmmoTypeEnum.AMS)) {
++                    if (checkCrew && (isSeparateAPDS || (counter.getType().getAmmoType() == AmmoTypeEnum.AMS))) {
+                         AmmoMounted bin = counter.getLinkedAmmo();
+                         if ((bin == null) || !bin.isAmmoUsable()) {
+                             pdEnt.loadWeaponWithSameAmmo(counter);
+@@ -645,13 +653,13 @@
+                     }
+ 
+                     if (Game.rulesManager.getRulesEquipment().getAMSMultiShot()) {
+-                        if (!multiAMS && !isAMS) {
++                        if (!multiAMS && !usesAMSRules) {
+                             counter.setUsedThisRound(true);
+                         }
+-                        if (isAMS && counter.isAMSused()) {
++                        if (usesAMSRules && counter.isAMSused()) {
+                             // Second AMS shot
+                             counter.setUsedThisRound(true);
+-                        } else if (isAMS && !counter.isAMSused()) {
++                        } else if (usesAMSRules && !counter.isAMSused()) {
+                             // First AMS shot, set it to used.
+                             counter.setAMSused(true);
+                         }
+@@ -666,8 +674,11 @@
+                     }
+                 }
+                 // Determine APDS mod
+-                if (apdsEngaged) {
++                if (apdsEngaged && (isAPDS || (separateAPDSDistance < 0))) {
+                     int dist = target.getPosition().distance(pdEnt.getPosition());
++                    if (isSeparateAPDS) {
++                        separateAPDSDistance = dist;
++                    }
+                     int minApdsMod = -4;
+                     if (pdEnt instanceof BattleArmor) {
+                         int numTroopers = ((BattleArmor) pdEnt).getNumberActiveTroopers();
+@@ -1130,6 +1141,13 @@
+         return false;
+     }
+ 
++    /**
++     * @return the distance penalty when only an APDS engages a single missile
++     */
++    protected int getSingleMissileAPDSDistance() {
++        return amsEngaged ? 0 : Math.max(0, separateAPDSDistance);
++    }
++
+     protected boolean isSingleNemesisAttack() {
+         return weaponAttackAction.isNemesisConfused()
+               && Game.rulesManager.getRulesTarget().usesSingleNemesisAttack(attackingEntity, target);
+--- a/megamek/src/megamek/common/weapons/handlers/NarcExplosiveHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/NarcExplosiveHandler.java
+@@ -103,7 +103,8 @@
+             vPhaseReport.add(r);
+             Roll diceRoll = Compute.rollD6(1);
+ 
+-            if (Game.rulesManager.getRulesEquipment().checkAMSSingleMissile(diceRoll.getIntValue())) {
++            if (Game.rulesManager.getRulesEquipment()
++                  .checkAMSSingleMissile(diceRoll.getIntValue() - getSingleMissileAPDSDistance())) {
+                 r = new Report(3240);
+                 r.subject = subjectId;
+                 r.add("pod");
+--- a/megamek/src/megamek/common/weapons/handlers/NarcHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/NarcHandler.java
+@@ -114,7 +114,8 @@
+             vPhaseReport.add(report);
+             Roll diceRoll = Compute.rollD6(1);
+ 
+-            if (Game.rulesManager.getRulesEquipment().checkAMSSingleMissile(diceRoll.getIntValue())) {
++            if (Game.rulesManager.getRulesEquipment()
++                  .checkAMSSingleMissile(diceRoll.getIntValue() - getSingleMissileAPDSDistance())) {
+                 report = new Report(3240);
+                 report.subject = subjectId;
+                 report.add("pod");
+--- a/megamek/src/megamek/common/weapons/handlers/StreakHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/StreakHandler.java
+@@ -53,6 +53,7 @@
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.logging.MMLogger;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -124,8 +125,19 @@
+         if (amsMod == 0 && allShotsHit()) {
+             missilesHit = weaponType.getRackSize();
+         } else {
+-            missilesHit = Compute.missilesHit(weaponType.getRackSize(), amsMod + nMissilesModifier,
+-                  weapon.isHotLoaded(), allShotsHit(), isAdvancedAMS());
++            boolean standardDefense = apdsEngaged ? (separateAPDSDistance >= 0) : (amsEngaged && (amsMod == -4));
++            if (standardDefense && (nMissilesModifier == 0)
++                  && !isAngelECMAffected && allShotsHit()
++                  && (attackingEntity instanceof Mek) && (target instanceof Entity defender)
++                  && Game.rulesManager.getRulesEquipment().usesCorePointDefense(defender)) {
++                // Core pp.187, 206 give the row directly. Do not spend a discarded cluster roll.
++                int row = 12 + amsMod - (amsEngaged ? 1 : 0) - (apdsEngaged ? 1 : 0);
++                missilesHit = (row < 2) ? 0
++                      : Compute.calculateClusterHitTableAmount(row, weaponType.getRackSize());
++            } else {
++                missilesHit = Compute.missilesHit(weaponType.getRackSize(), amsMod + nMissilesModifier,
++                      weapon.isHotLoaded(), allShotsHit(), isAdvancedAMS());
++            }
+             if (amsMod != 0) {
+                 Report r;
+                 if (amsMod > 0) {
+--- a/megamek/src/megamek/common/weapons/handlers/ThunderBoltWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/ThunderBoltWeaponHandler.java
+@@ -197,7 +197,8 @@
+             vPhaseReport.add(r);
+             Roll diceRoll = Compute.rollD6(1);
+ 
+-            if (Game.rulesManager.getRulesEquipment().checkAMSSingleMissile(diceRoll.getIntValue())) {
++            if (Game.rulesManager.getRulesEquipment()
++                  .checkAMSSingleMissile(diceRoll.getIntValue() - getSingleMissileAPDSDistance())) {
+                 r = new Report(3240);
+                 r.subject = subjectId;
+                 r.add("missile");
+--- a/megamek/src/megamek/common/weapons/handlers/mrm/MRMSaturationHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/mrm/MRMSaturationHandler.java
+@@ -160,6 +160,9 @@
+ 
+             // resolve AMS counter-fire
+             for (WeaponMounted counter : lCounters) {
++                if (Game.rulesManager.getRulesEquipment().isPointDefenseBlockedByWater(counter)) {
++                    continue;
++                }
+                 localAMSEngaged = false;
+                 localAPDSEngaged = false;
+                 localAMSMod = 0;
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -11227,27 +11227,34 @@
+         Set<WeaponAttackAction> targetedAttacks = new HashSet<>();
+         Targetable waaTarget;
+         for (WeaponMounted apds : apdsTargets.keySet()) {
++            if (Game.rulesManager.getRulesEquipment().isPointDefenseBlockedByWater(apds)) {
++                continue;
++            }
+             List<WeaponHandler> potentialTargets = apdsTargets.get(apds);
+-            // Ensure we only target each attack once
+-            List<WeaponHandler> targetsToRemove = new ArrayList<>();
+-            for (WeaponHandler wh : potentialTargets) {
+-                // But allow targeting Saturation mode attacks multiple times, per Core p. 197
+-                waaTarget = (wh.getWeaponAttackAction() != null) ? wh.getWeaponAttackAction().getTarget(game) : null;
+-                if (targetedAttacks.contains(wh.getWeaponAttackAction())
+-                      && (waaTarget != null && waaTarget.getTargetType() != Targetable.TYPE_SATURATION)) {
+-                    targetsToRemove.add(wh);
+-                }
+-            }
+-            potentialTargets.removeAll(targetsToRemove);
+-            WeaponAttackAction targetedWAA;
+-            // Assign APDS to an attack
+-            if (game.getOptions().booleanOption(OptionsConstants.BASE_AUTO_AMS)) {
+-                targetedWAA = apds.assignAPDS(potentialTargets);
+-            } else { // Allow user to manually assign targets
+-                targetedWAA = manuallyAssignAPDSTarget(apds, potentialTargets);
+-            }
+-            if (targetedWAA != null) {
+-                targetedAttacks.add(targetedWAA);
++            int flights = Game.rulesManager.getRulesEquipment().usesCorePointDefense(apds.getEntity()) ? 2 : 1;
++            for (int flight = 0; flight < flights; flight++) {
++                // Ensure we only target each attack once
++                List<WeaponHandler> targetsToRemove = new ArrayList<>();
++                for (WeaponHandler wh : potentialTargets) {
++                    // But allow targeting Saturation mode attacks multiple times, per Core p. 197
++                    waaTarget = (wh.getWeaponAttackAction() != null)
++                          ? wh.getWeaponAttackAction().getTarget(game) : null;
++                    if (targetedAttacks.contains(wh.getWeaponAttackAction())
++                          && (waaTarget != null && waaTarget.getTargetType() != Targetable.TYPE_SATURATION)) {
++                        targetsToRemove.add(wh);
++                    }
++                }
++                potentialTargets.removeAll(targetsToRemove);
++                WeaponAttackAction targetedWAA;
++                // Assign APDS to an attack
++                if (game.getOptions().booleanOption(OptionsConstants.BASE_AUTO_AMS)) {
++                    targetedWAA = apds.assignAPDS(potentialTargets);
++                } else { // Allow user to manually assign targets
++                    targetedWAA = manuallyAssignAPDSTarget(apds, potentialTargets);
++                }
++                if (targetedWAA != null) {
++                    targetedAttacks.add(targetedWAA);
++                }
+             }
+         }
+ 
+@@ -11260,8 +11267,8 @@
+                     continue;
+                 }
+                 for (WeaponMounted counter : wh.weaponAttackAction.getCounterEquipment()) {
+-                    if (!counter.isAPDS() && Game.rulesManager.getRulesEquipment()
+-                                .usesCorePointDefense(counter.getEntity())) {
++                    if (!Game.rulesManager.getRulesEquipment().isPointDefenseBlockedByWater(counter)
++                          && Game.rulesManager.getRulesEquipment().usesCorePointDefense(counter.getEntity())) {
+                         missileHandler.spendAllottedAntiMissileRound();
+                         break;
+                     }
+--- a/megamek/unittests/megamek/common/rules/RulesEquipmentTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesEquipmentTest.java
+@@ -18,11 +18,20 @@
+  */
+ package megamek.common.rules;
+ 
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
++import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.game.Game;
++import megamek.common.interfaces.ILocationExposureStatus;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreRulesEquipment;
+ import megamek.common.rules.totalwarfare.TWRulesEquipment;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -40,4 +49,23 @@
+         assertInstanceOf(RulesEquipment.class, core, "Core rules should extend the base rules type.");
+         assertInstanceOf(RulesEquipment.class, totalWarfare, "Total warfare rules should extend the base rules type.");
+     }
++
++    @Test
++    void submergedAmsIsUnavailable() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            EquipmentType.initializeTypes();
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = new BipedMek();
++            mek.setGame(game);
++            WeaponMounted ams = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISAMS"), Mek.LOC_RIGHT_LEG);
++            ams.setLinked(mek.addEquipment(EquipmentType.get("ISAMS Ammo"), Mek.LOC_RIGHT_TORSO));
++            assertTrue(mek.getActiveAMS().contains(ams));
++            mek.setLocationStatus(Mek.LOC_RIGHT_LEG, ILocationExposureStatus.WET);
++            assertFalse(mek.getActiveAMS().contains(ams));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

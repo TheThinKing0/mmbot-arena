@@ -1,0 +1,92 @@
+--- a/megamek/src/megamek/common/templates/InfantryTROView.java
++++ b/megamek/src/megamek/common/templates/InfantryTROView.java
+@@ -74,9 +74,6 @@
+         addBasicData(inf);
+         addEntityFluff(inf);
+         setModelData("transportWeight", inf.getWeight());
+-        setModelData("weaponPrimary", String.format("%d %s",
+-              (inf.getSquadSize() - inf.getSecondaryWeaponsPerSquad()) * inf.getSquadCount(),
+-              inf.getPrimaryWeapon().getName()));
+         setModelData("weaponSecondary", (inf.getSecondaryWeapon() == null)
+               ?
+               Messages.getString("TROView.None")
+@@ -160,6 +157,16 @@
+         setModelData("squadSize", inf.getSquadSize());
+         setModelData("squadCount", inf.getSquadCount());
+         setModelData("armorDivisor", inf.calcDamageDivisor());
++        if (inf.getPrimaryWeapon() == null) {
++            String none = Messages.getString("TROView.None");
++            setModelData("weaponPrimary", none);
++            setModelData("toHitModifiers", none);
++            setModelData("maxDamage", none);
++            return;
++        }
++        setModelData("weaponPrimary", String.format("%d %s",
++              (inf.getSquadSize() - inf.getSecondaryWeaponsPerSquad()) * inf.getSquadCount(),
++              inf.getPrimaryWeapon().getName()));
+         InfantryWeapon rangeWeapon = inf.getPrimaryWeapon();
+         if ((inf.getSecondaryWeaponsPerSquad() > 1) && (inf.getSecondaryWeapon() != null)) {
+             rangeWeapon = inf.getSecondaryWeapon();
+--- /dev/null
++++ b/megamek/unittests/megamek/common/templates/InfantryTROViewTest.java
+@@ -0,0 +1,60 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.templates;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++
++import megamek.client.ui.util.ViewFormatting;
++import megamek.common.Messages;
++import megamek.common.Player;
++import megamek.common.game.Game;
++import megamek.common.units.Crew;
++import megamek.common.units.CrewType;
++import megamek.common.units.MekWarrior;
++import org.junit.jupiter.api.Test;
++
++class InfantryTROViewTest {
++    @Test
++    void unarmedPilotHasNoWeaponOrRangeTable() {
++        MekWarrior pilot = new MekWarrior(new Crew(CrewType.SINGLE), new Player(0, "Player"), new Game());
++        assertNull(pilot.getPrimaryWeapon());
++
++        TROView view = TROView.createView(pilot, ViewFormatting.HTML);
++
++        assertEquals(Messages.getString("TROView.None"), view.getModelData("weaponPrimary"));
++        assertEquals(Messages.getString("TROView.None"), view.getModelData("toHitModifiers"));
++        assertNotNull(view.processTemplate());
++    }
++}

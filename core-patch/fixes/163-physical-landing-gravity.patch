@@ -1,0 +1,51 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -18651,11 +18651,7 @@
+         if (!landsBeforeItsDamage) {
+             ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
+             // HACK: to avoid automatic falls, displace from dest to dest
+-            addReport(doAttackerOwnMove(ae,
+-                  dest,
+-                  dest,
+-                  new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+-                        "executed death from above")));
++            addReport(doSuccessfulDfaLanding(ae, dest, dest));
+         }
+ 
+         // entity isn't DFA-ing anymore
+@@ -18768,6 +18764,7 @@
+             if (wasRubble && !attacker.isProne() && attacker.isOnGroundOf(landingHex, attacker.getElevation())) {
+                 rollForGroundEntered(attacker, landingHex, landingHex, false, mainPhaseReport);
+             }
++            rollForJumpInUnusualGravity(attacker, mainPhaseReport, 0);
+             if (deferredFall && !attacker.isProne()) {
+                 // the deferred fall, from where it stands (0 levels, p.114)
+                 addReport(doEntityFall(attacker, attacker.getBasePilotingRoll()));
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -2173,4 +2173,25 @@
+             h.close();
+         }
+     }
++
++    @Test
++    void cancelledDeathFromAboveChecksGravityOnLanding() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            h.game.getPlanetaryConditions().setGravity(1.3f);
++            h.target.setDestroyed(true);
++            h.attacker.moved = EntityMovementType.MOVE_JUMP;
++            h.attacker.delta_distance = 1;
++            DfaAttackAction jump = new DfaAttackAction(1, 2, h.target.getPosition());
++            h.attacker.setDisplacementAttack(jump);
++            h.game.addDisplacementAttack(jump);
++            h.dice.next(6, 6);
++            h.manager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
++
++            assertEquals(1, h.manager.getMainPhaseReport().stream().filter(report -> (report.subject == 1)
++                  && (report.messageId == 2180) && report.text().contains("unusual gravity")).count());
++        } finally {
++            h.close();
++        }
++    }
+ }

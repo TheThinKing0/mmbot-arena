@@ -1,0 +1,331 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -1881,6 +1881,16 @@
+ structure.building=building
+ structure.wall=wall
+ structure.bridge=bridge
++
++# Core buildings: entry and roof movement
++8130=<data> (<data>) must make a piloting skill roll to enter the building in hex <data> and <B>automatically fails</B> (<data>).
++entry.fell=fell while entering
++entry.deliberate=Destructive Entry
++entry.superheavy=superheavy Mek
++8131=Destroy Check for <data> in hex <data> (<msg:entry.weight,entry.failed>); needs <data>, rolls <data><data> : <span class='warning'>destroyed!</span>
++8132=Destroy Check for <data> in hex <data> (<msg:entry.weight,entry.failed>); needs <data>, rolls <data><data> : <span class='success'>holds</span>.
++entry.weight=excess weight
++entry.failed=failed entry roll
+ 
+ # Saved reports made before the structure, reason or fire outcome was recorded
+ legacy.8100=The structure in hex <data> takes a Destroy Check for the damage of this phase (needs <data>, rolls <data> + <data>): <span class='info'>DESTROYED</span>.
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -43,6 +43,7 @@
+ import megamek.MMConstants;
+ import megamek.client.ui.Messages;
+ import megamek.client.ui.panels.phaseDisplay.MovementDisplay;
++import megamek.common.EntryRules;
+ import megamek.common.Hex;
+ import megamek.common.HitData;
+ import megamek.common.IndustrialElevator;
+@@ -5040,6 +5041,7 @@
+                 }
+             }
+ 
++            boolean stayedBelow = false;
+             // moving backwards over elevation change
+             if ((entity instanceof Mek) && !movesAsVehicle && isBackwardLevelChange(step, curHex)) {
+                 // Core p.115
+@@ -5073,13 +5075,43 @@
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
+                     if (byStandingHeight && entity.isProne()) {
++                        stayedBelow = lastPos.equals(entity.getPosition());
+                         distance = distanceBeforeStep;
+                     }
+                 }
+             }
+ 
+             // Handle non-infantry moving into a building.
+-            if (buildingMove > 0) {
++            boolean collapsedAroundUnit = false;
++            // Core p.224: the first hex of a walk onto the board is entered like any other
++            final boolean entersHex = !lastPos.equals(curPos)
++                  || ((step.getType() == MoveStepType.DEPLOY) && !md.isJumping());
++            if (EntryRules.type(getGame(), entity, curPos) > 0) {
++                if (!stayedBelow && (stepMoveType != EntityMovementType.MOVE_JUMP) && entersHex) {
++                    EntryResolver.Entry entry = EntryResolver.step(gameManager, entity, lastPos, curPos,
++                          step.getElevation(), overallMoveType, step.coreCarefulEntry(), step.coreDeliberateEntry(),
++                          !wasProne && entity.isProne());
++                    if (entity.isDoomed()) {
++                        return;
++                    }
++                    collapsedAroundUnit = entry.collapsed();
++                    if (entry.displaced() != null) {
++                        // Resolve a single displacement roll now. Multiple rolls wait (Core pp.113, 133, 137).
++                        List<PilotingRollData> pending = getGame().getPSRsForEntity(entity);
++                        if ((pending.size() == 1) && (pending.getFirst().getValue() == 2)
++                              && "fallen on".equals(pending.getFirst().getLastPlainDesc())) {
++                            gameManager.getMainPhaseReport().addAll(gameManager.resolvePilotingRolls(entity));
++                            getGame().resetPSRs(entity);
++                        }
++                        curPos = entity.getPosition();
++                        curFacing = entity.getFacing();
++                        curElevation = entity.getElevation();
++                        // the rest of the path is stale
++                        fellDuringMovement = true;
++                        break;
++                    }
++                }
++            } else if (buildingMove > 0) {
+                 // Get the building being exited.
+                 IBuilding bldgExited = null;
+                 if ((buildingMove & 1) == 1) {
+--- /dev/null
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -0,0 +1,185 @@
++package megamek.server.totalWarfare;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import java.util.Vector;
++
++import jakarta.annotation.Nullable;
++import megamek.common.CoreBipedBuildings;
++import megamek.common.EntryRules;
++import megamek.common.Report;
++import megamek.common.ReportMessages;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.game.Game;
++import megamek.common.rolls.PilotingRollData;
++import megamek.common.rolls.Roll;
++import megamek.common.rules.core.CoreBuildings;
++import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.common.units.Mek;
++
++/** What moving into and onto a building does at once (Core Rulebook pp.132-135) */
++final class EntryResolver {
++
++    private EntryResolver() {}
++
++    /**
++     * What an entry has done
++     *
++     * @param collapsed whether a building has collapsed around the unit
++     * @param displaced where the collapse has moved the unit to, or null
++     */
++    record Entry(boolean collapsed, @Nullable Coords displaced) {
++        private static final Entry NOTHING = new Entry(false, null);
++    }
++
++    /**
++     * Put the mover in the destination while resolving the Destroy Check (Core p.135).
++     *
++     * @param gameManager manager resolving the move
++     * @param mover       moving unit
++     * @param destination hex being entered
++     * @param bonus       modifier for excess weight
++     * @param reports     reports to append to
++     *
++     * @return the position after displacement, or null if the mover was not displaced
++     */
++    static @Nullable Coords destroy(TWGameManager gameManager, Entity mover, Coords destination, int bonus,
++          Vector<Report> reports) {
++        Coords original = mover.getPosition();
++        mover.setPosition(destination);
++        Coords displaced = destroyCheck(gameManager, mover, destination, bonus, reports);
++        if ((displaced == null) && !destination.equals(original) && !mover.isProne()) {
++            mover.setPosition(original);
++        }
++        return displaced;
++    }
++
++    /**
++     * Resolve the Destroy Check without relocating a mover that has already fallen.
++     *
++     * @param gameManager manager resolving the move
++     * @param mover       moving unit
++     * @param coords      hex being checked
++     * @param bonus       modifier for excess weight
++     * @param reports     reports to append to
++     *
++     * @return the new position after displacement, or null if the mover stayed in place
++     */
++    private static @Nullable Coords destroyCheck(TWGameManager gameManager, Entity mover, Coords coords, int bonus,
++          Vector<Report> reports) {
++        Game game = gameManager.getGame();
++        int kind = EntryRules.structure(game, mover, coords);
++        if (kind == 0) {
++            return null;
++        }
++        // Core p.132
++        if (kind != CoreBuildings.CIVILIAN) {
++            Roll diceRoll = Compute.rollD6(2);
++            boolean destroyed = diceRoll.getIntValue() + bonus >= CoreBuildings.destroyTarget(kind);
++            Report report = new Report(destroyed ? 8131 : 8132);
++            report.subject = mover.getId();
++            report.indent(2);
++            report.add(CoreBipedBuildings.structureName(game, coords, mover.getBoardId()));
++            report.add(coords.getBoardNum(), true);
++            report.choose(bonus > 0);
++            report.add(CoreBuildings.destroyTarget(kind));
++            report.add(diceRoll);
++            report.add(bonus == 0 ? "" : " + " + bonus);
++            reports.add(report);
++            if (!destroyed) {
++                return null;
++            }
++        }
++        Coords position = mover.getPosition();
++        gameManager.collapseBuilding(game.getBoard(mover).getBuildingAt(coords), game.getPositionMapMulti(),
++              coords, reports);
++        return position.equals(mover.getPosition()) ? null : mover.getPosition();
++    }
++
++    /**
++     * Resolve entry and any immediate collapse before movement continues (Core pp.133-135).
++     *
++     * @param gameManager manager resolving the move
++     * @param mover       moving unit
++     * @param start       starting hex, or the deployment hex for a walk onto the map
++     * @param destination hex being entered
++     * @param elevation   elevation relative to the hex
++     * @param moveType    movement type of the step
++     * @param careful     whether the player declared careful entry
++     * @param deliberate  whether the player chose to fail the entry roll
++     * @param fell        whether another check on this step already caused a fall
++     *
++     * @return the collapse and displacement caused by this step
++     */
++    static Entry step(TWGameManager gameManager, Entity mover, Coords start, Coords destination, int elevation,
++          EntityMovementType moveType, boolean careful, boolean deliberate, boolean fell) {
++        Game game = gameManager.getGame();
++        int kind = EntryRules.type(game, mover, destination);
++        if (kind == 0) {
++            return Entry.NOTHING;
++        }
++        if (elevation > 0) {
++            return Entry.NOTHING;
++        }
++        Vector<Report> reports = gameManager.getMainPhaseReport();
++        if (kind != CoreBuildings.CIVILIAN) {
++            // Core p.133: the entry roll of a careful entry always succeeds
++            if (careful) {
++                return Entry.NOTHING;
++            }
++            // Core p.241: a superheavy fails without a roll
++            if (deliberate || fell || ((mover instanceof Mek mek) && mek.isSuperHeavy())) {
++                Report report = new Report(8130);
++                report.subject = mover.getId();
++                report.addDesc(mover);
++                report.add(destination.getBoardNum(), true);
++                report.add(ReportMessages.getString(deliberate ? "entry.deliberate"
++                      : fell ? "entry.fell" : "entry.superheavy"));
++                reports.add(report);
++            } else {
++                PilotingRollData roll = mover.getBasePilotingRoll(moveType);
++                roll.addModifier(1, "forced building entry");
++                if (gameManager.doSkillCheckWhileMoving(mover, 0, start, destination, roll, false) == 0) {
++                    return Entry.NOTHING;
++                }
++            }
++        }
++        Coords displaced = fell ? destroyCheck(gameManager, mover, destination, 0, reports)
++              : destroy(gameManager, mover, destination, 0, reports);
++        boolean collapsed = (kind != CoreBuildings.CIVILIAN) && (EntryRules.type(game, mover, destination) == 0);
++        return new Entry(collapsed, displaced);
++    }
++
++}
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -37,6 +37,7 @@
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
++import java.util.List;
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.actions.KickAttackAction;
+@@ -48,6 +49,7 @@
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
+ import megamek.common.moves.MovePath;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.options.OptionsConstants;
+@@ -182,4 +184,19 @@
+         path.addStep(MoveStepType.FORWARDS);
+         assertFalse(path.isMoveLegal());
+     }
++
++    @Test
++    void deliberateEntryFailureIsReportedWithoutAPilotingRoll() {
++        board("", HEAVY, "");
++        Entity unit = mek("Atlas AS7-D", 0, SOUTH);
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, unit);
++        path.declareCoreEntry(false, true);
++        path.addStep(MoveStepType.FORWARDS);
++        game.setTurnVector(List.of(new GameTurn(unit.getOwnerId())));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        new MovePathHandler(manager, unit, path, null).processMovement();
++        assertTrue(manager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == 8130));
++    }
+ }
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -1512,6 +1512,20 @@
+         }
+     }
+ 
++    /**
++     * Declare careful entry before plotting a step. Deliberate failure applies to subsequent steps (Core p.133).
++     *
++     * @param careful           whether the player declared careful entry
++     * @param deliberateFailure whether to fail subsequent entry rolls deliberately
++     */
++    public void declareCoreEntry(boolean careful, boolean deliberateFailure) {
++        if ((careful && deliberateFailure) || (!steps.isEmpty() && (careful || coreCarefulEntry))) {
++            throw new IllegalArgumentException("A careful entry is declared before moving and cannot fail on purpose");
++        }
++        coreCarefulEntry = careful;
++        coreDeliberateEntry = deliberateFailure;
++    }
++
+     /** @return the weapon declared for a charge (Core p.78), or null */
+     public @Nullable String getChargeWeapon() {
+         return chargeWeapon;

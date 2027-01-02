@@ -121,7 +121,8 @@ impl Mech {
         }
     }
     pub fn turn_cost(&self, delta: i8) -> u8 {
-        if self.tripod_stable() && delta != 0 {
+        // Core p.98 caps the turn at one hexside even on a tripod.
+        if self.tripod_stable() && !self.has_destroyed_gyro() && delta != 0 {
             1
         } else {
             delta.unsigned_abs()
@@ -187,7 +188,7 @@ pub fn contact(
 
 /// The supported sheets carry only the four actuators, filler and pods here.
 /// Record the physical slot, including a spent pod. Overflow always enters CT.
-pub(crate) fn center_hit(m: &mut Mech, damage: u32, rng: &mut Rng) -> u32 {
+pub(crate) fn center_hit(m: &mut Mech, damage: u32, floating: bool, rng: &mut Rng) -> u32 {
     let mut cl = m.x6().center_leg;
     let after = damage.saturating_sub(u32::from(cl[0]));
     cl[0] = u32::from(cl[0]).saturating_sub(damage) as u8;
@@ -195,7 +196,10 @@ pub(crate) fn center_hit(m: &mut Mech, damage: u32, rng: &mut Rng) -> u32 {
     if after > 0 && cl[1] > 0 {
         cl[1] = u32::from(cl[1]).saturating_sub(after) as u8;
         m.x6_mut().center_leg = cl;
-        center_check(m, 0, rng);
+        // No explosive slots here to check before a floating critical transfers (p.95).
+        if !floating || overflow == 0 {
+            center_check(m, 0, rng);
+        }
         return overflow;
     }
     m.x6_mut().center_leg = cl;
@@ -553,6 +557,25 @@ mod tests {
             assert!(!scratch.occupied_enemy[k]);
             a.tonnage = 135;
         }
+    }
+
+    #[test]
+    fn destroyed_gyro_limits_prone_tripod_to_one_hexside() {
+        use crate::move_window::{window_menu, MoveWindow, NO_DIR};
+        let b = Board::new_flat(1, 3);
+        let mut m = tripod();
+        m.tonnage = 75;
+        m.base_walk = 4;
+        m.pos = Coord::new(0, 2);
+        m.facing = 0;
+        m.gyro_hits = 2;
+        m.prone = true;
+        m.move_mode = MoveMode::Run;
+        m.mwin = Some(MoveWindow { paid: 2, backward: false, entered: NO_DIR });
+        let mut moves = vec![];
+        window_menu(&b, &[m], 0, &mut Default::default(), &mut moves);
+        assert!(moves.iter().any(|c| c.facing == 1 && c.mp_spent == 3));
+        assert!(moves.iter().all(|c| matches!(c.facing, 0 | 1 | 5)));
     }
 
     #[test]

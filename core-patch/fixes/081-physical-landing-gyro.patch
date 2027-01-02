@@ -1,0 +1,109 @@
+--- a/megamek/src/megamek/common/rules/RulesPSR.java
++++ b/megamek/src/megamek/common/rules/RulesPSR.java
+@@ -49,6 +49,14 @@
+ public abstract class RulesPSR {
+ 
+     /**
++     * Does a successful death from above also trigger the jump landing checks? If false, only the attack's own roll is
++     * made. Core p.80
++     */
++    public boolean checksDamageOnDfaLanding() {
++        return false;
++    }
++
++    /**
+      * Entity calls this when trying to run with damage.
+      *
+      * @param entity the entity attempting to run with damage
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
+@@ -49,6 +49,13 @@
+ /* This class is for Core Rules that involve PSR checks and modifiers
+  */
+ public class CoreRulesPSR extends RulesPSR {
++
++    /** {@inheritDoc} Core p.80 */
++    @Override
++    public boolean checksDamageOnDfaLanding() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Running at least one hex forces one PSR for each gyro hit, hip actuator hit or destroyed leg, at most one per leg
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17313,6 +17313,16 @@
+               dest,
+               new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+                     "executed death from above")));
++        if ((ae instanceof Mek mek) && Game.rulesManager.getRulesPSR().checksDamageOnDfaLanding()) {
++            // The phase resolver adds every modifier of the group to each roll.
++            int gyroHits = mek.getBadCriticalSlots(CriticalSlot.TYPE_SYSTEM, Mek.SYSTEM_GYRO, Mek.LOC_CENTER_TORSO);
++            int gyroModifier = Game.rulesManager.getRulesPSR().getGyroJumpModifier(gyroHits, mek.getGyroType());
++            for (PilotingRollData ignored : ae.checkLandingWithDamage(EntityMovementType.MOVE_JUMP)) {
++                // the phase resolver adds existing gyro and leg penalties to the entire group
++                game.addPSR(new PilotingRollData(ae.getId(), gyroModifier, "completed DFA jump with damage"));
++                gyroModifier = 0;
++            }
++        }
+     }
+ 
+     /**
+@@ -17676,7 +17686,13 @@
+             return;
+         }
+         if (!landsBeforeItsDamage) {
+-            landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++            ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
++            // HACK: to avoid automatic falls, displace from dest to dest
++            addReport(doAttackerOwnMove(ae,
++                  dest,
++                  dest,
++                  new PilotingRollData(ae.getId(), Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
++                        "executed death from above")));
+         }
+ 
+         // entity isn't DFA-ing anymore
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -1839,4 +1839,39 @@
+             h.close();
+         }
+     }
++
++    private void damageGyro(Mek mek) {
++        for (int slot = 0; slot < mek.getNumberOfCriticalSlots(Mek.LOC_CENTER_TORSO); slot++) {
++            CriticalSlot critical = mek.getCritical(Mek.LOC_CENTER_TORSO, slot);
++            if ((critical != null) && (critical.getType() == CriticalSlot.TYPE_SYSTEM)
++                  && (critical.getIndex() == Mek.SYSTEM_GYRO)) {
++                critical.setHit(true);
++                critical.setDestroyed(true);
++                return;
++            }
++        }
++        throw new AssertionError("Missing gyro");
++    }
++
++    @Test
++    void gyroDamageAddsALandingCheckAfterDeathFromAbove() {
++        CoreMeleeHarness h = new CoreMeleeHarness(OptionsConstants.RULES_CORE, "Wolverine WVR-6R", "Atlas AS7-D");
++        try {
++            h.attacker.setPosition(new Coords(0, 2));
++            h.target.setPosition(new Coords(0, 1));
++            h.target.setDone(true);
++            h.attacker.moved = EntityMovementType.MOVE_JUMP;
++            h.attacker.delta_distance = 2;
++            DfaAttackAction jump = new DfaAttackAction(1, 2, h.target.getPosition());
++            h.attacker.setDisplacementAttack(jump);
++            h.game.addDisplacementAttack(jump);
++            damageGyro(h.attacker);
++            h.dice.next(6, 6);
++            h.manager.resolvePhysicalAttacks();
++
++            assertEquals(2, h.game.getPSRsForEntity(h.attacker).size());
++        } finally {
++            h.close();
++        }
++    }
+ }

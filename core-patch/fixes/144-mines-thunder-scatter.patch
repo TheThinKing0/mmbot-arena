@@ -1,0 +1,207 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -63,6 +63,7 @@
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.*;
+ import megamek.common.weapons.Weapon;
+ import megamek.common.weapons.artillery.ArtilleryCannonWeapon;
+@@ -233,7 +234,11 @@
+ 
+             // make sure weapon can deliver minefield
+             if ((target.getTargetType() == Targetable.TYPE_MINEFIELD_DELIVER)
+-                  && !AmmoType.canDeliverMinefield(ammoType)) {
++                  && (!AmmoType.canDeliverMinefield(ammoType)
++                  || (CoreMines.applies(attacker)
++                  && munition.contains(AmmoType.Munitions.M_THUNDER)
++                  && CoreMines.thunder(
++                        Math.max(ammoType.getRackSize(), ammoType.getDamagePerShot())) == 0))) {
+                 return Messages.getString("WeaponAttackAction.NoMinefields");
+             }
+             if ((target.getTargetType() == Targetable.TYPE_SATURATION)
+--- /dev/null
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -0,0 +1,74 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.common.rules.core;
++
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.compute.TurretFacing;
++import megamek.common.game.Game;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
++import megamek.common.weapons.handlers.AreaEffectHelper;
++
++/** Core pp.156, 193. Scope changes to Mek play under Core. */
++public final class CoreMines {
++    private CoreMines() {
++    }
++
++    public static boolean applies(Entity unit) {
++        return enabled() && unit instanceof Mek;
++    }
++
++    public static int scatterDistance(int margin) {
++        return (margin + 1) / 2;
++    }
++
++    public static int thunder(int rack) {
++        return switch (rack) {
++            case 10, 11, 12, 13, 14, 15 -> 10;
++            case 20 -> 20;
++            default -> 0;
++        };
++    }
++
++    public static boolean enabled() {
++        return Game.rulesManager.getRulesGame().allowMinefields(false);
++    }
++
++    public static Coords scatter(Coords aim, int margin, Entity attacker, int weaponId) {
++        Coords end = Compute.scatter(aim, scatterDistance(margin));
++        return AreaEffectHelper.limitScatter(aim, end, attacker.getPosition(),
++              TurretFacing.weaponFacing(attacker, weaponId), attacker.getWeaponArc(weaponId));
++    }
++
++}
+--- a/megamek/src/megamek/common/weapons/handlers/ThunderboltScatterableHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/ThunderboltScatterableHandler.java
+@@ -46,6 +46,7 @@
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.Entity;
+ import megamek.common.weapons.handlers.MissileWeaponHandler;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -73,6 +74,14 @@
+             whoReport = Report.HIDDEN;
+         }
+         int density = ammoType.getDamagePerShot();
++        boolean coreThunder = CoreMines.applies(attackingEntity)
++              && amType.contains(AmmoType.Munitions.M_THUNDER);
++        if (coreThunder) {
++            density = CoreMines.thunder(density);
++            if (density == 0) {
++                return true;
++            }
++        }
+         if (amType.contains(AmmoType.Munitions.M_THUNDER_AUGMENTED)) {
+             density = density / 2 + density % 2;
+         }
+@@ -86,8 +95,13 @@
+             // Per TacOps errata 3.4, thunder munitions scatter like artillery,
+             // i.e. by MoF; for simplicity's sake, we'll for now treat other
+             // LRM attacks using this handler the same.
+-            coords = Compute.scatter(coords, -toHit.getMoS());
+-            if (mineDelivery) {
++            if (coreThunder) {
++                coords = CoreMines.scatter(coords, -toHit.getMoS(), attackingEntity,
++                      weaponAttackAction.getWeaponId());
++            } else {
++                coords = Compute.scatter(coords, -toHit.getMoS());
++            }
++            if (mineDelivery && !coreThunder) {
+                 density -= 5;
+                 // If density drops to 0 or less, we're done here.
+                 if (density <= 0) {
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMScatterableHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMScatterableHandler.java
+@@ -47,6 +47,7 @@
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.units.Entity;
+ import megamek.common.weapons.handlers.MissileWeaponHandler;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -80,6 +81,14 @@
+             whoReport = Report.HIDDEN;
+         }
+         int density = ammoType.getRackSize();
++        boolean coreThunder = CoreMines.applies(attackingEntity)
++              && amType.contains(AmmoType.Munitions.M_THUNDER);
++        if (coreThunder) {
++            density = CoreMines.thunder(density);
++            if (density == 0) {
++                return true;
++            }
++        }
+         if (amType.contains(AmmoType.Munitions.M_THUNDER_AUGMENTED)) {
+             density = density / 2 + density % 2;
+         }
+@@ -93,8 +102,13 @@
+             // Per TacOps errata 3.4, thunder munitions scatter like artillery,
+             // i.e. by MoF; for simplicity's sake, we'll for now treat other
+             // LRM attacks using this handler the same.
+-            coords = Compute.scatter(coords, -toHit.getMoS());
+-            if (mineDelivery) {
++            if (coreThunder) {
++                coords = CoreMines.scatter(coords, -toHit.getMoS(), attackingEntity,
++                      weaponAttackAction.getWeaponId());
++            } else {
++                coords = Compute.scatter(coords, -toHit.getMoS());
++            }
++            if (mineDelivery && !coreThunder) {
+                 density -= 5;
+                 // If density drops to 0 or less, we're done here.
+                 if (density <= 0) {
+--- a/megamek/unittests/megamek/common/AmmoTypeTest.java
++++ b/megamek/unittests/megamek/common/AmmoTypeTest.java
+@@ -32,6 +32,8 @@
+  */
+ package megamek.common;
+ 
++import static megamek.common.rules.core.CoreMines.thunder;
++import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+@@ -123,6 +125,13 @@
+         doReturn(true).when(mockSRM4AmmoType).equalsAmmoTypeOnly(eq(mockInferno4AmmoType));
+         doReturn(true).when(mockInferno4AmmoType).equalsAmmoTypeOnly(eq(mockInferno4AmmoType));
+         doReturn(true).when(mockInferno4AmmoType).equalsAmmoTypeOnly(eq(mockSRM4AmmoType));
++    }
++
++    @Test
++    void thunderUsesTenPointGroupsAndRejectsSmallRacks() {
++        assertEquals(0, thunder(5));
++        assertEquals(10, thunder(15));
++        assertEquals(20, thunder(20));
+     }
+ 
+     @Test

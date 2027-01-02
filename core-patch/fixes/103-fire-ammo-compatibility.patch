@@ -1,0 +1,246 @@
+--- a/megamek/src/megamek/client/generator/TeamLoadOutGenerator.java
++++ b/megamek/src/megamek/client/generator/TeamLoadOutGenerator.java
+@@ -1996,6 +1996,10 @@
+             if (!isLegalInThisGame(candidate, entity)) {
+                 continue;
+             }
++            if (!gameOptions.booleanOption(OptionsConstants.ALLOWED_ALL_AMMO_MIXED_TECH)
++                  && !Game.rulesManager.getRulesWeapons().isMunitionOfWeaponsTechBase(entity, binAmmoType, candidate)) {
++                continue;
++            }
+             boolean matchesTechBase = (candidate.getTechBase() == TechBase.ALL)
+                   || (candidate.getTechBase() == binTechBase);
+             boolean isMunition = (candidate.getBaseAmmo() == standardRound)
+--- a/megamek/src/megamek/client/ui/dialogs/customMek/EquipChoicePanel.java
++++ b/megamek/src/megamek/client/ui/dialogs/customMek/EquipChoicePanel.java
+@@ -737,6 +737,11 @@
+                     continue;
+                 }
+ 
++                if (!considerAllAmmoMixedTech
++                      && !Game.rulesManager.getRulesWeapons().isMunitionOfWeaponsTechBase(entity, at, atCheck)) {
++                    continue;
++                }
++
+                 // Only ProtoMeks can use Proto-specific ammo
+                 if (atCheck.hasFlag(AmmoType.F_PROTOMEK) && !(entity instanceof ProtoMek)) {
+                     continue;
+--- a/megamek/src/megamek/common/actions/WeaponAttackAction.java
++++ b/megamek/src/megamek/common/actions/WeaponAttackAction.java
+@@ -66,8 +66,10 @@
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.game.Game;
++import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.common.units.Terrains;
+ import megamek.logging.MMLogger;
+@@ -340,6 +342,16 @@
+     }
+ 
+     public ToHitData toHit(Game game) {
++        // Weapon.fire may name a bin other than the one linked to the launcher.
++        if ((ammoId != UNASSIGNED) && (game.getEntity(getEntityId()) instanceof Mek mek)) {
++            Entity carrier = (ammoCarrier == UNASSIGNED) ? mek : game.getEntity(ammoCarrier);
++            AmmoMounted bin = (carrier == null) ? null : carrier.getAmmo(ammoId);
++            WeaponMounted gun = mek.getWeapon(getWeaponId());
++            if ((bin != null) && (gun != null) && !Game.rulesManager.getRulesWeapons()
++                  .canFeedMunition(mek, gun, bin.getType())) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Incompatible ammunition technology base");
++            }
++        }
+         return toHit(game,
+               getEntityId(),
+               game.getTarget(getTargetType(), getTargetId()),
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -100,6 +100,10 @@
+         }
+ 
+         final WeaponType weaponType = weapon.getType();
++        if (linkedAmmo != null && !Game.rulesManager.getRulesWeapons()
++              .canFeedMunition(weaponEntity, weapon, linkedAmmo.getType())) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Incompatible ammunition technology base");
++        }
+ 
+         if (target == null) {
+             logger.error("{} Attempting to attack null target", attackerId);
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -36,6 +36,7 @@
+ 
+ import megamek.common.CriticalSlot;
+ import megamek.common.Report;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.game.Game;
+@@ -176,6 +177,30 @@
+     }
+ 
+     /**
++     * Checks the tech base when choosing a replacement round for a bin.
++     *
++     * @param entity   the unit being equipped
++     * @param bin      the ammo type now in the bin
++     * @param munition the proposed replacement
++     * @return whether the tech bases are compatible
++     */
++    public boolean isMunitionOfWeaponsTechBase(Entity entity, AmmoType bin, AmmoType munition) {
++        return true;
++    }
++
++    /**
++     * Checks ammunition supplied directly to a weapon, including imported loadouts.
++     *
++     * @param unit   the firing unit
++     * @param weapon the launcher
++     * @param round  the proposed ammunition
++     * @return whether the launcher accepts this munition
++     */
++    public boolean canFeedMunition(Entity unit, WeaponMounted weapon, AmmoType round) {
++        return true;
++    }
++
++    /**
+      * @param entity the unit carrying the weapon
+      * @return whether a caseless feed is fixed and must check for critical hits on a roll of 2
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -32,6 +32,7 @@
+  * affiliated with Microsoft.
+  */
+ 
++import java.util.EnumSet;
+ import java.util.Vector;
+ 
+ import jakarta.annotation.Nullable;
+@@ -40,6 +41,8 @@
+ import megamek.common.actions.AttackAction;
+ import megamek.common.actions.ChargeAttackAction;
+ import megamek.common.actions.DfaAttackAction;
++import megamek.common.enums.TechBase;
++import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+@@ -232,6 +235,53 @@
+         }
+     }
+ 
++    /** {@inheritDoc} Core pp.190-193 */
++    @Override
++    public boolean isMunitionOfWeaponsTechBase(Entity entity, AmmoType bin, AmmoType munition) {
++        if (!(entity instanceof Mek)) {
++            return true;
++        }
++        TechBase binBase = standardRound(bin).getTechBase();
++        TechBase munitionBase = standardRound(munition).getTechBase();
++        if ((binBase != munitionBase) && (binBase != TechBase.ALL) && (munitionBase != TechBase.ALL)) {
++            return false;
++        }
++        // Clan launchers have rounds of their own, so on a Mixed Tech Mek a round of both tech bases is Inner Sphere
++        boolean isClan = entity.isMixedTech() ? binBase == TechBase.CLAN : entity.isClan();
++        return allowedOnBase(munition, isClan);
++    }
++
++    /**
++     * {@inheritDoc}
++     * On a mixed-tech Mek the launcher determines which rounds it can fire (Core p.190, errata E26).
++     */
++    @Override
++    public boolean canFeedMunition(Entity unit, WeaponMounted weapon, AmmoType round) {
++        if (!(unit instanceof Mek)) {
++            return true;
++        }
++        boolean clan = unit.isMixedTech() ? weapon.getType().getTechBase() == TechBase.CLAN : unit.isClan();
++        return allowedOnBase(round, clan);
++    }
++
++    private static boolean allowedOnBase(AmmoType munition, boolean isClan) {
++        EnumSet<AmmoType.Munitions> kinds = munition.getMunitionType();
++        if (!isClan) {
++            return !kinds.contains(AmmoType.Munitions.M_ARTEMIS_V_CAPABLE);
++        }
++        return !kinds.contains(AmmoType.Munitions.M_CASELESS)
++              && !kinds.contains(AmmoType.Munitions.M_PRECISION)
++              && !kinds.contains(AmmoType.Munitions.M_AX_HEAD)
++              && !kinds.contains(AmmoType.Munitions.M_SEMIGUIDED)
++              && !kinds.contains(AmmoType.Munitions.M_NARC_EX)
++              && (!kinds.contains(AmmoType.Munitions.M_ARMOR_PIERCING)
++              || (munition.getAmmoType() == AmmoType.AmmoTypeEnum.PAC));
++    }
++
++    private static AmmoType standardRound(AmmoType round) {
++        return (round.getBaseAmmo() == null) ? round : round.getBaseAmmo();
++    }
++
+     /**
+      * {@inheritDoc}
+      * A Mek must keep its caseless feed. On a roll of 2 the weapon fails permanently (Core pp.191-192).
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -5487,6 +5487,9 @@
+         WeaponType weaponType = mounted.getType();
+         AmmoType ammoType = mountedAmmo.getType();
+ 
++        if (!Game.rulesManager.getRulesWeapons().canFeedMunition(this, mounted, ammoType)) {
++            return false;
++        }
+         AmmoMounted linkedAmmo = mounted.getLinkedAmmo();
+         if ((linkedAmmo != null) && Game.rulesManager.getRulesWeapons().usesCaselessFeedRules(this)
+               && (isCaseless(linkedAmmo.getType()) != isCaseless(ammoType))) {
+@@ -5598,7 +5601,8 @@
+ 
+         // Only add one valid ammo to the list to reduce repeat calculations
+         for (AmmoMounted ammo : ammoList) {
+-            if (AmmoType.isAmmoValid(ammo, weapon.getType())) {
++            if (AmmoType.isAmmoValid(ammo, weapon.getType())
++                  && Game.rulesManager.getRulesWeapons().canFeedMunition(this, weapon, ammo.getType())) {
+                 if (equipmentTypes.add(ammo.getType())) {
+                     ammoMounted.add(ammo);
+                 }
+--- a/megamek/unittests/megamek/common/AmmoTypeTest.java
++++ b/megamek/unittests/megamek/common/AmmoTypeTest.java
+@@ -49,7 +49,11 @@
+ import megamek.common.equipment.MiscType;
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
++import megamek.common.game.Game;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
++import megamek.common.units.Mek;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -213,4 +217,25 @@
+             assertTrue(ammoType.isUnofficial(), internalName + " should be unofficial");
+         }
+     }
++
++    @Test
++    void innerSphereLauncherRejectsArtemisV() throws Exception {
++        EquipmentType.initializeTypes();
++        RulesManager saved = Game.rulesManager;
++        try {
++            new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = new BipedMek();
++            mek.setMixedTech(true);
++            int loc = Mek.LOC_RIGHT_TORSO;
++            WeaponMounted launcher = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISLRM5"), loc);
++            AmmoType round = AmmoType.getMunitionsFor(AmmoType.AmmoTypeEnum.LRM).stream()
++                  .filter(ammo -> (ammo.getRackSize() == 5)
++                        && ammo.getMunitionType().contains(AmmoType.Munitions.M_ARTEMIS_V_CAPABLE))
++                  .findFirst().orElseThrow();
++            assertFalse(mek.loadWeapon(launcher, (AmmoMounted) mek.addEquipment(round, loc)));
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }

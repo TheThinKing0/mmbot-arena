@@ -1,0 +1,59 @@
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPSR.java
+@@ -167,8 +167,7 @@
+     }
+ 
+     /**
+-     * {@inheritDoc}
+-     * Leg actuator damage forces one PSR per leg at a time, at the highest modifier (Core p.110)
++     * {@inheritDoc} Combine the actuator penalties in one roll per leg. Core p.110
+      */
+     @Override
+     public void checkLegActuatorPsrRolls(Game game, Entity entity) {
+@@ -254,7 +253,15 @@
+                 highestValue = rollList.get(index).getValue();
+             }
+         }
+-        rollList.remove(highest);
++        PilotingRollData retained = rollList.remove(highest);
++        // Core pp.110-111, 245: a destroyed leg replaces its actuator penalties
++        if (retained.getValue() < getLegDestroyedModifier()) {
++            for (PilotingRollData other : rollList) {
++                if (other.getValue() == 1) {
++                    retained.append(other, false);
++                }
++            }
++        }
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -83,6 +83,7 @@
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.RulesPSR;
+ import megamek.common.units.*;
+ import megamek.common.weapons.DamageType;
+ import megamek.server.Server;
+@@ -367,6 +368,19 @@
+         assertEquals(1, path.getMpUsed());
+     }
+ 
++    @Test
++    void actuatorsOnOneLegAddToOneRoll() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Mek mek = placeWolverine(0);
++        RulesPSR checks = Game.rulesManager.getRulesPSR();
++        for (int part : List.of(Mek.ACTUATOR_UPPER_LEG, Mek.ACTUATOR_LOWER_LEG, Mek.ACTUATOR_HIP)) {
++            checks.hitActuator(game, mek, Mek.LOC_LEFT_LEG, part);
++            checks.checkLegActuatorPsrRolls(game, mek);
++        }
++        assertEquals(1, game.getPSRsForEntity(mek).size());
++        assertEquals(3, game.getPSRsForEntity(mek).getFirst().getValue());
++    }
++
+     private void startMovement() {
+         game.setCurrentRound(2);
+         game.getPlayer(0).setTeam(1);

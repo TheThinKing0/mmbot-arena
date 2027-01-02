@@ -1,0 +1,526 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -40,7 +40,9 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
++import megamek.common.EntryRules;
+ import megamek.common.Hex;
+ import megamek.common.Player;
+ import megamek.common.ToHitData;
+@@ -321,8 +323,16 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is the target of another charge/DFA");
+         }
+ 
++        final boolean coreInterior = CoreBipedBuildings.inside(game, attackingEntity, te);
++        if (!skid) {
++            String refusal = coreEntryRefusal(game, attackingEntity, te, src, elevation, coreInterior);
++            if (refusal != null) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, refusal);
++            }
++        }
++
+         // Can't target units in buildings (from the outside).
+-        if ((bldg != null) && (!targIsBuilding)
++        if ((bldg != null) && (!targIsBuilding) && !coreInterior
+               && Compute.isInBuilding(game, te)) {
+             if (!Compute.isInBuilding(game, attackingEntity)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+@@ -361,7 +371,11 @@
+         toHit.append(Compute.getAttackerTerrainModifier(game, attackingEntity.getId()));
+ 
+         // target terrain
+-        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding && !coreInterior));
++        if (CoreBipedBuildings.full(game, attackingEntity, te)) {
++            // Core p.136; a charge ignores the partial cover of a Level 1 building
++            toHit.addModifier(2, "target in building");
++        }
+         // Core p.124: an active probe ignores the smoke of the target's hex
+         toHit.append(Compute.getProbeTargetSmokeModifier(game, attackingEntity, te, false));
+ 
+@@ -500,6 +514,35 @@
+     }
+ 
+     /**
++     * Check whether a charger can follow the target into the building or onto its roof (Core pp.78, 132-136).
++     *
++     * @param game      current game
++     * @param charger   charging unit
++     * @param target    unit being charged
++     * @param source    hex before contact
++     * @param elevation elevation before contact
++     * @param interior  whether the target is inside
++     *
++     * @return reason the charge is impossible, or null if the building permits it
++     */
++    private static String coreEntryRefusal(Game game, Entity charger, Entity target, Coords source, int elevation,
++          boolean interior) {
++        int kind = CoreBipedBuildings.biped(target) ? EntryRules.structure(game, charger, target.getPosition()) : 0;
++        if (kind == 0) {
++            return null;
++        }
++        int top = game.getHex(target.getPosition(), charger.getBoardId()).terrainLevel(Terrains.BLDG_ELEV);
++        boolean betweenRoofs = EntryRules.roofCost(game, charger, source, elevation, target.getPosition(), top) > 0;
++        if (!interior) {
++            return betweenRoofs ? null : "Target is on a roof";
++        }
++        if (betweenRoofs || EntryRules.onRoof(game, charger, source, elevation)) {
++            return "No way from a roof into a building";
++        }
++        return EntryRules.mayForceEntry(charger, kind) ? null : "Cannot force its way into the building";
++    }
++
++    /**
+      * Checks if a charge can hit the target, taking account of movement
+      *
+      * @param game The current {@link Game}
+--- a/megamek/src/megamek/common/actions/DfaAttackAction.java
++++ b/megamek/src/megamek/common/actions/DfaAttackAction.java
+@@ -39,6 +39,7 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Player;
+ import megamek.common.ToHitData;
+@@ -59,6 +60,7 @@
+ import megamek.common.units.Mek;
+ import megamek.common.units.Tank;
+ import megamek.common.units.Targetable;
++import megamek.common.units.Terrains;
+ 
+ /**
+  * @author Ben
+@@ -307,8 +309,19 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is the target of another charge/DFA");
+         }
+ 
+-        // Can't target units in buildings (from the outside).
+-        if (targetInBuilding) {
++        if (CoreBipedBuildings.biped(ae) && CoreBipedBuildings.biped(te)
++              && CoreBipedBuildings.structureKind(game, te.getPosition(), te.getBoardId()) > 0
++              && game.getHexOf(te).containsTerrain(Terrains.BRIDGE)
++              && te.getElevation() < game.getHexOf(te).terrainLevel(Terrains.BRIDGE_ELEV)) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Bridge deck above target");
++        }
++        if (CoreBipedBuildings.inside(game, ae, te)) {
++            // Core p.136
++            if (te.isProne() || CoreBipedBuildings.full(game, ae, te)) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is hidden by the building");
++            }
++        } else if (targetInBuilding) {
++            // Can't target units in buildings (from the outside).
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+         }
+ 
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -37,6 +37,7 @@
+ import java.io.Serial;
+ 
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+ import megamek.common.ToHitData;
+@@ -273,8 +274,9 @@
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is prone");
+         }
+ 
+-        // Can't target units in buildings (from the outside).
+-        if (targetInBuilding) {
++        // Can't target units in buildings (from the outside); Core p.136: buildings do not prevent physical attacks
++        final boolean coreInterior = CoreBipedBuildings.inside(game, ae, te);
++        if (targetInBuilding && !coreInterior) {
+             if (!Compute.isInBuilding(game, ae)) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is inside building");
+             } else if (!game.getBoard(ae).getBuildingAt(ae.getPosition()).equals(bldg)) {
+@@ -317,7 +319,12 @@
+         toHit.append(Compute.getAttackerTerrainModifier(game, attackerId));
+ 
+         // target terrain
+-        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding));
++        toHit.append(Compute.getTargetTerrainModifier(game, te, 0, inSameBuilding && !coreInterior));
++        int cover = CoreBipedBuildings.cover(game, ae, te);
++        if (cover != 0) {
++            // Core p.136
++            toHit.addModifier(cover, "target in building");
++        }
+         // Core p.124: an active probe ignores the smoke of the target's hex
+         toHit.append(Compute.getProbeTargetSmokeModifier(game, ae, te, false));
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10221,14 +10221,15 @@
+      * The rolls of an attacker whose own movement takes it into rubble, or into sand with a level change. None along a
+      * road. Core pp.46, 50, 53, 122
+      */
+-    private void rollForGroundEntered(Entity attacker, Hex from, Hex into, boolean isLevelChanged,
++    private void rollForGroundEntered(Entity attacker, Hex from, Hex into, boolean wasRubble, boolean isLevelChanged,
+           Vector<Report> report) {
+         if (!attacker.isMakingDfa() && (attacker.moved != EntityMovementType.MOVE_JUMP)
+               && from.hasPavement() && into.hasPavement()) {
+             return;
+         }
+         List<String> causes = new ArrayList<>();
+-        if (into.containsTerrain(Terrains.RUBBLE)) {
++        // not for a building that this entry has turned into rubble (Core p.136)
++        if (wasRubble) {
+             causes.add("entering Rubble");
+         }
+         if (into.containsTerrain(Terrains.SAND) && isLevelChanged) {
+@@ -10355,6 +10356,9 @@
+         if ((kind > 0) && (building != null) && building.isIn(dest) && !game.isOutOfGame(entity)
+               && dest.equals(entity.getPosition()) && (wall || coreEntryDestroys(entity, dest, kind, reports))) {
+             collapseCoreHex(building, dest, kind, reports);
++        } else if ((kind == 0) && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())
++              && EntryRules.onRoof(game, entity, dest, entity.getElevation())) {
++            EntryResolver.roof(this, entity, dest);
+         }
+         return reports;
+     }
+@@ -10811,6 +10815,7 @@
+         boolean wasStuck = entity.isStuck();
+         entity.setStuck(false);
+         int oldElev = entity.getElevation();
++        final boolean wasRubble = destHex.containsTerrain(Terrains.RUBBLE);
+         // move the entity into the new location gently
+         entity.setPosition(dest);
+         if (!isLanding) {
+@@ -10920,9 +10925,9 @@
+             }
+         }
+ 
+-        int waterDepth = destHex.terrainLevel(Terrains.WATER);
+-
+-        if (destHex.containsTerrain(Terrains.ICE) && destHex.containsTerrain(Terrains.WATER)) {
++        int waterDepth = coreOntoBridge ? 0 : destHex.terrainLevel(Terrains.WATER);
++
++        if (!coreOntoBridge && destHex.containsTerrain(Terrains.ICE) && destHex.containsTerrain(Terrains.WATER)) {
+             if (!(entity instanceof Infantry) && !isIcePermanent()) {
+                 Roll diceRoll = Compute.rollD6(1);
+                 r = new Report(2118);
+@@ -10965,7 +10970,7 @@
+               && Game.rulesManager.getRulesMovement().checksAttackTerrain()) {
+             boolean isLevelChanged = !entity.isMakingDfa()
+                   && ((srcHex.getLevel() + oldElev) != (destHex.getLevel() + entity.getElevation()));
+-            rollForGroundEntered(entity, srcHex, destHex, isLevelChanged, displacementReport);
++            rollForGroundEntered(entity, srcHex, destHex, wasRubble, isLevelChanged, displacementReport);
+         }
+         if ((entity == attackerOnItsOwnMove) && entity.isMakingDfa()) {
+             rollForJumpInUnusualGravity(entity, displacementReport, gravityLandingModifier);
+@@ -10977,7 +10982,17 @@
+         displacementReport.addAll(resolveDominoEffect(entity, violation, dest, direction));
+         if (coreOntoBridge && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())) {
+             // Core pp.131, 135: the support check, once the unit that was there has left
++            if (entity == attackerOnItsOwnMove && entity.isMakingDfa()) {
++                entity.setDisplacementAttack(null);
++            }
+             EntryResolver.bridge(this, entity, dest, entity.getElevation(), true);
++        }
++        if (coreOntoRoof && !game.isOutOfGame(entity) && dest.equals(entity.getPosition())) {
++            if (entity.isMakingDfa()) {
++                // it has landed: a fall from here on deals its damage
++                entity.setDisplacementAttack(null);
++            }
++            EntryResolver.roof(this, entity, dest);
+         }
+         return displacementReport;
+     }
+@@ -16770,6 +16785,7 @@
+             }
+             addReport(r);
+ 
++            final int targetElevation = te.getElevation();
+             // the pusher follows into src unless it has been moved
+             attackerAdvanceHex = isMovedSincePhysicalAttacksBegan(ae) ? null : src;
+             try {
+@@ -16787,7 +16803,7 @@
+                 r.addDesc(ae);
+                 addReport(r);
+             } else if (!te.getPosition().equals(src)) {
+-                ae.setPosition(src);
++                followPush(ae, src, targetElevation);
+             }
+         } else {
+             // target immovable
+@@ -16816,6 +16832,50 @@
+               Mek.LOC_RIGHT_ARM);
+ 
+         addNewLines();
++    }
++
++    /**
++     * The pusher follows at the original level of the target if it can enter (Core pp.83, 133-134).
++     *
++     * @param pusher          unit following the push
++     * @param hex             hex vacated by the target
++     * @param targetElevation elevation before the push
++     */
++    private void followPush(Entity pusher, Coords hex, int targetElevation) {
++        int boardId = pusher.getBoardId();
++        boolean coreLevel = CoreBipedBuildings.active(game) && CoreBipedBuildings.biped(pusher)
++              && (CoreBuildingAttacks.covers(game, hex, boardId)
++              || CoreBuildingAttacks.covers(game, pusher.getPosition(), boardId));
++        if (!coreLevel) {
++            pusher.setPosition(hex);
++            return;
++        }
++        int kind = EntryRules.structure(game, pusher, hex);
++        boolean inside = (kind > 0) && (targetElevation == 0);
++        if (inside && !EntryRules.mayForceEntry(pusher, kind)) {
++            Report r = new Report(8104);
++            r.subject = pusher.getId();
++            r.indent(2);
++            r.addDesc(pusher);
++            r.add(hex.getBoardNum(), true);
++            addReport(r);
++            return;
++        }
++        pusher.setPosition(hex);
++        pusher.setElevation(targetElevation);
++        if (inside) {
++            PilotingRollData entryRoll = pusher.getBasePilotingRoll();
++            entryRoll.addModifier(1, "forced building entry");
++            // Core p.241: a superheavy fails forced entry without rolling.
++            if ((pusher.isSuperHeavy() || (doSkillCheckWhileMoving(pusher, 0, hex, hex, entryRoll, false) > 0))
++                  && coreEntryDestroys(pusher, hex, kind, mainPhaseReport)) {
++                collapseCoreHex(game.getBoard(pusher).getBuildingAt(hex), hex, kind, mainPhaseReport);
++            }
++        } else if (kind > 0) {
++            EntryResolver.roof(this, pusher, hex);
++        } else {
++            EntryResolver.bridge(this, pusher, hex, targetElevation, true);
++        }
+     }
+ 
+     /**
+@@ -18079,7 +18139,8 @@
+         // The building shields all units from a certain amount of damage.
+         // The amount is based upon the building's CF at the phase's start.
+         int bldgAbsorbs = 0;
+-        if (targetInBuilding && (bldg != null)) {
++        // Core p.136: a building takes nothing of a charge at a unit inside
++        if (targetInBuilding && (bldg != null) && !CoreBipedBuildings.inside(game, ae, te)) {
+             bldgAbsorbs = bldg.getAbsorption(te.getPosition());
+         }
+ 
+@@ -18983,11 +19044,12 @@
+     private Set<Integer> windDfaLandings;
+ 
+     /** Lands the attacker of a successful death from above in the target's hex. */
+-    private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest) {
++    private void landDeathFromAboveAttacker(Entity ae, Hex aeHex, Hex teHex, Coords dest, boolean coreInside) {
+         if (CoreWeather.windy(game.getPlanetaryConditions())) {
+             windDfaLandings.add(ae.getId());
+         }
+         ae.setElevation(ae.calcElevation(aeHex, teHex, 0, false));
++        setCoreLandingLevel(ae, dest, coreInside);
+         // HACK: to avoid automatic falls, displace from dest to dest
+         addReport(doSuccessfulDfaLanding(ae, dest, dest));
+         if ((ae instanceof Mek mek) && Game.rulesManager.getRulesPSR().checksDamageOnDfaLanding()) {
+@@ -19043,7 +19105,8 @@
+      * The moves of a death from above that hit: the target is displaced if still in its hex, and the attacker, if not
+      * destroyed, lands there. Core p.76
+      */
+-    private void moveAfterDfaHit(Entity ae, Entity te, Hex aeHex, Hex teHex, Coords dest, int direction) {
++    private void moveAfterDfaHit(Entity ae, Entity te, Hex aeHex, Hex teHex, Coords dest, int direction,
++          boolean coreInside) {
+         reportPhysicalAttackMoves(ae, te, 4198);
+         if (dest.equals(te.getPosition())) {
+             displaceDfaTarget(ae, te, dest, direction);
+@@ -19059,7 +19122,7 @@
+             ae.setDisplacementAttack(null);
+             return;
+         }
+-        landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++        landDeathFromAboveAttacker(ae, aeHex, teHex, dest, coreInside);
+         // entity isn't DFA-ing anymore
+         ae.setDisplacementAttack(null);
+     }
+@@ -19068,7 +19131,7 @@
+      * The moves of a death from above that missed: the target, if still in its hex, steps aside (with no legal hex the
+      * attacker is destroyed), and the attacker lands and falls 2 levels. Core pp.76, 80
+      */
+-    private void moveAfterMissedDfa(Entity ae, Entity te, Coords dest, int direction) {
++    private void moveAfterMissedDfa(Entity ae, Entity te, Coords dest, int direction, boolean coreInside) {
+         reportPhysicalAttackMoves(ae, te, 4198);
+         Report r;
+         if (dest.equals(te.getPosition()) && !te.isDoomed() && !te.isDestroyed()) {
+@@ -19095,6 +19158,7 @@
+         addReport(r);
+         // entity isn't DFA-ing anymore
+         ae.setDisplacementAttack(null);
++        setCoreLandingLevel(ae, dest, coreInside);
+         int slides = slideCount(ae);
+         addReport(doEntityFall(ae, dest,
+               CoreWeather.windy(game.getPlanetaryConditions()) ? 3 : 2, 3, ae.getBasePilotingRoll(), false, false), 1);
+@@ -19110,6 +19174,35 @@
+             if (!game.getOutOfGameEntitiesVector().contains(violation)) {
+                 entityUpdate(violation.getId());
+             }
++        }
++        // Same-hex landings skip the ordinary deck crossing (Core pp.80, 131, 134).
++        if (!game.isOutOfGame(ae) && dest.equals(ae.getPosition())) {
++            EntryResolver.bridge(this, ae, dest, ae.getElevation(), true);
++        }
++        int kind = game.isOutOfGame(ae) || !dest.equals(ae.getPosition()) ? 0 : EntryRules.structure(game, ae, dest);
++        if ((kind > 0) && !coreInside) {
++            EntryResolver.roof(this, ae, dest);
++        } else if ((kind > 0) && coreEntryDestroys(ae, dest, kind, mainPhaseReport)) {
++            // Core p.136: also on a miss, after the displacement
++            collapseCoreHex(game.getBoard(ae).getBuildingAt(dest), dest, kind, mainPhaseReport);
++        }
++    }
++
++    /**
++     * Place the attacker on the deck, roof or floor occupied by the target (Core pp.80, 136).
++     *
++     * @param attacker jumping unit
++     * @param dest     landing hex
++     * @param inside   whether the target was inside the building
++     */
++    private void setCoreLandingLevel(Entity attacker, Coords dest, boolean inside) {
++        Hex surface = game.getHex(dest, attacker.getBoardId());
++        int deck = surface.terrainLevel(Terrains.BRIDGE_ELEV);
++        if (CoreBipedBuildings.bridgeKind(game, attacker, dest, deck) > 0) {
++            attacker.setElevation(deck);
++        } else if (EntryRules.structure(game, attacker, dest) > 0) {
++            attacker.setElevation(inside ? 0
++                  : game.getHex(dest, attacker.getBoardId()).terrainLevel(Terrains.BLDG_ELEV));
+         }
+     }
+ 
+@@ -19213,7 +19306,7 @@
+             if ((targetEntity != null) && Game.rulesManager.getRulesPhysical().failsAgainstMovedTarget()) {
+                 // Core p.80: the fall of a miss, in the hex it aimed at
+                 final Entity movedTarget = targetEntity;
+-                Runnable landing = () -> moveAfterMissedDfa(ae, movedTarget, daa.getTargetPos(), direction);
++                Runnable landing = () -> moveAfterMissedDfa(ae, movedTarget, daa.getTargetPos(), direction, false);
+                 if (isPhysicalAttackMoveDeferred(ae, targetEntity)) {
+                     queuePhysicalAttackMove(ae.getId(), landing);
+                     reportPhysicalAttackMovesLater(ae);
+@@ -19287,7 +19380,9 @@
+             if (isPhysicalAttackMoveDeferred(ae, targetEntity)) {
+                 // Core p.76
+                 final Entity missedTarget = targetEntity;
+-                queuePhysicalAttackMove(ae.getId(), () -> moveAfterMissedDfa(ae, missedTarget, dest, direction));
++                final boolean coreInside = CoreBipedBuildings.inside(game, ae, targetEntity);
++                queuePhysicalAttackMove(ae.getId(), () -> moveAfterMissedDfa(ae, missedTarget, dest, direction,
++                      coreInside));
+                 reportPhysicalAttackMovesLater(ae);
+                 return;
+             }
+@@ -19453,7 +19548,7 @@
+             ae.setElevation(0);
+         }
+         if (landsBeforeItsDamage) {
+-            landDeathFromAboveAttacker(ae, aeHex, teHex, dest);
++            landDeathFromAboveAttacker(ae, aeHex, teHex, dest, false);
+         }
+ 
+         // damage attacker
+@@ -19496,7 +19591,9 @@
+         if (damagedInTheAir) {
+             // Core p.76
+             final Entity hitTarget = targetEntity;
+-            queuePhysicalAttackMove(ae.getId(), () -> moveAfterDfaHit(ae, hitTarget, aeHex, teHex, dest, direction));
++            final boolean coreInside = CoreBipedBuildings.inside(game, ae, targetEntity);
++            queuePhysicalAttackMove(ae.getId(), () -> moveAfterDfaHit(ae, hitTarget, aeHex, teHex, dest, direction,
++                  coreInside));
+             reportPhysicalAttackMovesLater(ae);
+             if ((target instanceof Mek mek) && mek.isIndustrial()) {
+                 mek.setCheckForCrit(true);
+@@ -19544,8 +19641,10 @@
+         } else {
+             // same effect as successful DFA
+             attacker.setElevation(attacker.calcElevation(attackerHex, targetHex, 0, false));
++            setCoreLandingLevel(attacker, dfaAttack.getTargetPos(), false);
++            boolean coreRoof = EntryRules.structure(game, attacker, dfaAttack.getTargetPos()) > 0;
+             addReport(doAttackerOwnMove(attacker,
+-                  attacker.getPosition(),
++                  coreRoof ? dfaAttack.getTargetPos() : attacker.getPosition(),
+                   dfaAttack.getTargetPos(),
+                   new PilotingRollData(attacker.getId(),
+                         Game.rulesManager.getRulesPSR().getSuccessfulDFAModifier(),
+@@ -19588,9 +19687,16 @@
+             Coords landing = dfaAttack.getTargetPos();
+             Hex landingHex = board.getHex(landing);
+             boolean wasRubble = landingHex.containsTerrain(Terrains.RUBBLE);
+-            int waterDepth = landingHex.containsTerrain(Terrains.ICE) ? 0 : landingHex.terrainLevel(Terrains.WATER);
++            boolean deck = landingHex.containsTerrain(Terrains.BRIDGE)
++                  && CoreBipedBuildings.structureKind(game, landing, attacker.getBoardId()) > 0;
++            int waterDepth = deck || landingHex.containsTerrain(Terrains.ICE) ? 0 : landingHex.terrainLevel(Terrains.WATER);
+             attacker.setElevation((waterDepth > 0) ? -waterDepth
+                   : attacker.calcElevation(board.getHex(attacker.getPosition()), landingHex, 0, false));
++            if (deck) {
++                attacker.setElevation(landingHex.terrainLevel(Terrains.BRIDGE_ELEV));
++            } else {
++                setCoreLandingLevel(attacker, landing, false);
++            }
+             attacker.setDisplacementAttack(null);
+             game.removeDisplacementAttack(dfaAttack);
+             if (waterDepth > 0) {
+@@ -19617,7 +19723,7 @@
+                 }
+             }
+             if (wasRubble && !attacker.isProne() && attacker.isOnGroundOf(landingHex, attacker.getElevation())) {
+-                rollForGroundEntered(attacker, landingHex, landingHex, false, mainPhaseReport);
++                rollForGroundEntered(attacker, landingHex, landingHex, true, false, mainPhaseReport);
+             }
+             rollForJumpInUnusualGravity(attacker, mainPhaseReport, 0);
+             checkCoreWindLanding(attacker);
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -457,6 +457,10 @@
+             });
+             // Walk through the entities in this position.
+             for (Entity entity : vector) {
++                // A destroyed DFA target awaiting removal has no fall or domino effect (pp.80, 137).
++                if (coreKind > 0 && entity.isDestroyed() && CoreBipedBuildings.biped(entity)) {
++                    continue;
++                }
+                 // all gun emplacements are simply destroyed
+                 if (entity instanceof GunEmplacement) {
+                     vPhaseReport.addAll(gameManager.destroyEntity(entity, "building collapse"));
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -43,6 +43,7 @@
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.Report;
++import megamek.common.actions.DfaAttackAction;
+ import megamek.common.actions.KickAttackAction;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.board.AllowedDeploymentHelper;
+@@ -57,6 +58,7 @@
+ import megamek.common.moves.MovePath;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.options.OptionsConstants;
++import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesManager;
+ import megamek.common.units.BuildingTarget;
+ import megamek.common.units.Entity;
+@@ -392,4 +394,18 @@
+             Compute.setRNG(MMRandom.R_DEFAULT);
+         }
+     }
++
++    @Test
++    void aDeckPreventsDeathFromAboveAgainstTheUnitBelow() {
++        board("", "bridge:2:9;bridge_elev:2:9;bridge_cf:40", "", "");
++        Entity attacker = mek("Wolverine WVR-6R", 0, new Coords(0, 3));
++        Entity target = mek("Atlas AS7-D", 1, SITE);
++        target.setDone(true);
++        game.setPhase(GamePhase.MOVEMENT);
++        MovePath path = new MovePath(game, attacker);
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.FORWARDS);
++        path.addStep(MoveStepType.DFA, target, SITE);
++        assertEquals(TargetRoll.IMPOSSIBLE, DfaAttackAction.toHit(game, attacker.getId(), target, path).getValue());
++    }
+ }

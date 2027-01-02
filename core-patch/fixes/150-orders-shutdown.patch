@@ -1,0 +1,372 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -2314,6 +2314,16 @@
+         }
+         if (type == MoveStepType.STARTUP) {
+             movementType = EntityMovementType.MOVE_NONE;
++        }
++        // the step only declares the change and does not affect the turn's movement; a restart needs a voluntarily
++        // shut-down unit, a shutdown a running one
++        if (((type == MoveStepType.SHUTDOWN) || (type == MoveStepType.STARTUP))
++              && Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(entity)) {
++            if ((type == MoveStepType.STARTUP) ? !entity.isManualShutdown() : entity.isShutDown()) {
++                movementType = EntityMovementType.MOVE_ILLEGAL;
++                return;
++            }
++            movementType = (prev == null) ? EntityMovementType.MOVE_NONE : prev.movementType;
+         }
+         if (type == MoveStepType.SELF_DESTRUCT) {
+             movementType = EntityMovementType.MOVE_NONE;
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -41,6 +41,14 @@
+ import megamek.common.units.Entity;
+ 
+ public abstract class RulesHeat {
++    /**
++     * Is a voluntary shutdown or restart declared by a SHUTDOWN or STARTUP step carried out in the Heat Phase, instead
++     * of at once? If false, the step acts at once. Core pp.40, 104, 105 (errata)
++     */
++    public boolean isVoluntaryPowerChangeInHeatPhase(Entity entity) {
++        return false;
++    }
++
+ 
+     /**
+      * Does standing generate heat.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -47,6 +47,12 @@
+ import megamek.common.units.Mek;
+ 
+ public class CoreRulesHeat extends RulesHeat {
++
++    /** {@inheritDoc} Core pp.40, 104, 105 (errata) */
++    @Override
++    public boolean isVoluntaryPowerChangeInHeatPhase(Entity entity) {
++        return entity instanceof Mek;
++    }
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -396,6 +396,8 @@
+ 
+     // Variable for manually shutdown Meks.
+     protected boolean manualShutdown = false;
++    /** True for a shutdown, false for a restart, null if none is declared. */
++    private Boolean heatPhasePowerChange = null;
+     protected boolean startupThisPhase = false;
+ 
+     protected boolean shutDown = false;
+@@ -1961,6 +1963,27 @@
+         setManualShutdown(true);
+     }
+ 
++    /**
++     * Declares a voluntary shutdown or restart for this turn's Heat Phase.
++     *
++     * @param shutdown {@code true} to shut down, {@code false} to restart, {@code null} for none
++     */
++    public void setHeatPhasePowerChange(@Nullable Boolean shutdown) {
++        heatPhasePowerChange = shutdown;
++    }
++
++    /** @return {@code true} for a declared shutdown, {@code false} for a restart, {@code null} for none */
++    public @Nullable Boolean getHeatPhasePowerChange() {
++        return heatPhasePowerChange;
++    }
++
++    /** @return whether this unit can request a restart in the next Heat Phase (Core p.105) */
++    public boolean canDeclareStartup() {
++        return isManualShutdown() && isShutDown() && isDeployed() && !isHidden() && !isTransported()
++              && !isDestroyed() && !isCarcass() && !isAbandoned()
++              && Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(this);
++    }
++
+     public void performManualStartup() {
+         if (!isManualShutdown()) {
+             return;
+@@ -12343,6 +12366,7 @@
+      */
+     public boolean isEligibleForPreEndDeclarations() {
+         return canDeclareInfantryAction()
++              || canDeclareStartup()
+               || hasNovaCEWS()
+               || hasVariableRangeTargeting()
+               || canAnnounceAbandon()
+@@ -14081,6 +14105,8 @@
+         removeMisc(EquipmentTypeLookup.LIMB_CLUB);
+         removeMisc(EquipmentTypeLookup.GIRDER_CLUB);
+         removeMisc(EquipmentTypeLookup.TREE_CLUB);
++
++        heatPhasePowerChange = null;
+ 
+         // Deployment, position and movement on the last game's map
+         setDeployed(false);
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -548,19 +548,33 @@
+                 autoShutDownHeat = 30;
+                 mtHeat = false;
+             }
++            // Core p.105: a declared restart is an ordinary heat restart below; the shutdown stays voluntary unless it
++            // succeeds
++            Boolean powerChange = entity.getHeatPhasePowerChange();
++            entity.setHeatPhasePowerChange(null);
++            boolean restartDeclared = false;
++            if ((powerChange != null) && Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(entity)) {
++                if (powerChange && !entity.isShutDown()) {
++                    entity.performManualShutdown();
++                    gameManager.sendServerChat(entity.getDisplayName() + " has shut down.");
++                } else if (!powerChange && entity.isManualShutdown()) {
++                    restartDeclared = true;
++                }
++            }
+             // heat effects: start up
+             if ((entity.heat < autoShutDownHeat) && entity.isShutDown() && !entity.isStalled()) {
+                 if ((entity.getTaserShutdownRounds() == 0) &&
+                       (entity.getTsempEffect() != MMConstants.TSEMP_EFFECT_SHUTDOWN) &&
+                       (entity.getEMPShutdownRounds() == 0)) {
+-                    if ((entity.heat < 14) && !(entity.isManualShutdown())) {
++                    if ((entity.heat < 14) && (restartDeclared || !(entity.isManualShutdown()))) {
+                         // automatically starts up again
+                         entity.setShutDown(false);
++                        entity.setManualShutdown(false);
+                         report = new Report(5045);
+                         report.subject = entity.getId();
+                         report.addDesc(entity);
+                         addReport(report);
+-                    } else if (!(entity.isManualShutdown())) {
++                    } else if (restartDeclared || !(entity.isManualShutdown())) {
+                         // If the pilot is KO, and we need to roll, auto-fail.
+                         if (!entity.getCrew().isActive()) {
+                             report = new Report(5049);
+@@ -580,6 +594,7 @@
+                             if (diceRoll.getIntValue() >= startup) {
+                                 // start 'er back up
+                                 entity.setShutDown(false);
++                                entity.setManualShutdown(false);
+                                 report.choose(true);
+                             } else {
+                                 report.choose(false);
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3597,14 +3597,23 @@
+                       entity.getLocationName(step.getBraceLocation()), curPos, entity.isHullDown());
+             }
+ 
++            boolean powerChangeInHeatPhase = Game.rulesManager.getRulesHeat().isVoluntaryPowerChangeInHeatPhase(entity);
+             if (step.getType() == MoveStepType.SHUTDOWN) {
+-                entity.performManualShutdown();
+-                gameManager.sendServerChat(entity.getDisplayName() + " has shutdown.");
++                if (powerChangeInHeatPhase) {
++                    entity.setHeatPhasePowerChange(true); // reported in the Heat Phase
++                } else {
++                    entity.performManualShutdown();
++                    gameManager.sendServerChat(entity.getDisplayName() + " has shutdown.");
++                }
+             }
+ 
+             if (step.getType() == MoveStepType.STARTUP) {
+-                entity.performManualStartup();
+-                gameManager.sendServerChat(entity.getDisplayName() + " has started up.");
++                if (powerChangeInHeatPhase) {
++                    entity.setHeatPhasePowerChange(false); // reported in the Heat Phase
++                } else {
++                    entity.performManualStartup();
++                    gameManager.sendServerChat(entity.getDisplayName() + " has started up.");
++                }
+             }
+ 
+             if (step.getType() == MoveStepType.SELF_DESTRUCT) {
+--- a/megamek/unittests/megamek/common/MovePathTest.java
++++ b/megamek/unittests/megamek/common/MovePathTest.java
+@@ -50,9 +50,13 @@
+ import megamek.common.moves.MovePath;
+ import megamek.common.moves.MoveStep;
+ import megamek.common.options.GameOptions;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.planetaryConditions.PlanetaryConditions;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.Test;
+ 
+ /**
+@@ -60,6 +64,26 @@
+  * @since 12/23/13 9:16 AM
+  */
+ class MovePathTest {
++
++    @Test
++    void shutdownOrderPreservesTheMovementAlreadyMade() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game game = new Game(Board.createEmptyBoard(1, 2));
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++            mek.setOwner(new Player(0, "Player"));
++            game.addEntity(mek);
++            mek.setPosition(new Coords(0, 1));
++            mek.setFacing(0);
++            MovePath path = new MovePath(game, mek);
++            path.addStep(MoveStepType.FORWARDS);
++            path.addStep(MoveStepType.SHUTDOWN);
++            assertEquals(EntityMovementType.MOVE_WALK, path.getLastStepMovementType());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ 
+     @Test
+     void testGetLastStep() {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -4678,6 +4678,18 @@
+             movePath.setGame(getGame());
+             movePath.setEntity(entity);
+ 
++            // One pre-end turn covers all of the player's units. Only queue the restart here (Core p.105).
++            if (game.getPhase().isPreEndDeclarations()) {
++                GameTurn turn = game.getTurn();
++                if ((turn != null) && turn.isValid(connectionId, game) && (entity.getOwnerId() == connectionId)
++                      && entity.canDeclareStartup() && (movePath.length() == 1)
++                      && (movePath.getLastStep() != null)
++                      && (movePath.getLastStep().getType() == MoveStepType.STARTUP)) {
++                    entity.setHeatPhasePowerChange(false);
++                    send(connectionId, createEntityPacket(entity.getId(), null));
++                }
++                return;
++            }
+ 
+             // is this the right phase?
+             if (!getGame().getPhase().isMovement()) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -157,6 +157,35 @@
+     }
+ 
+     @Test
++    void restartOnlyTheSelectedMekInASharedPreEndTurn() {
++        game.setBoard(Board.createEmptyBoard(2, 1));
++        for (int id = 1; id <= 2; id++) {
++            Entity mek = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
++            mek.setId(id);
++            mek.setOwner(game.getPlayer(0));
++            game.addEntity(mek);
++            mek.setPosition(new Coords(id - 1, 0));
++            mek.setDeployed(true);
++            mek.performManualShutdown();
++        }
++        game.setupTeams();
++        game.setPhase(GamePhase.PREEND_DECLARATIONS);
++        new TWPhasePreparationManager(gameManager).managePhase();
++        assertEquals(1, game.getTurnsList().size());
++        game.changeToNextTurn();
++        Entity holder = game.getEntity(game.getFirstEntityNum());
++        Entity other = game.getEntity(holder.getId() == 1 ? 2 : 1);
++        MovePath order = new MovePath(game, other).addStep(MoveStepType.STARTUP);
++        gameManager.handlePacket(0, new Packet(PacketCommand.ENTITY_MOVE, other.getId(), order));
++        assertTrue(other.isShutDown());
++
++        game.setPhase(GamePhase.END);
++        gameManager.heatResolver.resolveHeat();
++        assertFalse(other.isShutDown());
++        assertTrue(holder.isShutDown());
++    }
++
++    @Test
+     void testPushedCarrierRemovesPilot() {
+         game.setBoard(Board.createEmptyBoard(1, 1));
+         Entity carrier = MMTestUtilities.getEntityForUnitTesting("Wolverine WVR-6R", false);
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/PreEndDeclarationsDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/PreEndDeclarationsDisplay.java
+@@ -67,12 +67,14 @@
+ import megamek.common.actions.ScanAction;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.InfantryActionStrengths;
++import megamek.common.enums.MoveStepType;
+ import megamek.common.equipment.BridgeLayerLogic;
+ import megamek.common.equipment.BridgeLayerState;
+ import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.ScanMission;
+ import megamek.common.event.entity.GameEntityChangeEvent;
+ import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesScanning;
+ import megamek.common.units.AbstractBuildingEntity;
+@@ -96,6 +98,7 @@
+         PREEND_NOVA_NETWORK("novaNetwork"),
+         PREEND_VAR_RANGE_TARGETING("varRangeTargeting"),
+         PREEND_ABANDON("abandon"),
++        PREEND_STARTUP("startup"),
+         PREEND_DETONATE_CHARGES("detonateCharges"),
+         PREEND_MINESWEEPER("minesweeper"),
+         PREEND_DEPLOY_BRIDGE("deployBridge"),
+@@ -201,6 +204,7 @@
+         setTooltip(PreEndCommand.PREEND_NOVA_NETWORK);
+         setTooltip(PreEndCommand.PREEND_VAR_RANGE_TARGETING);
+         setTooltip(PreEndCommand.PREEND_ABANDON);
++        setTooltip(PreEndCommand.PREEND_STARTUP);
+         setTooltip(PreEndCommand.PREEND_DETONATE_CHARGES);
+         setTooltip(PreEndCommand.PREEND_MINESWEEPER);
+         setTooltip(PreEndCommand.PREEND_SCAN);
+@@ -218,6 +222,7 @@
+         buttonList.add(buttons.get(PreEndCommand.PREEND_NOVA_NETWORK));
+         buttonList.add(buttons.get(PreEndCommand.PREEND_VAR_RANGE_TARGETING));
+         buttonList.add(buttons.get(PreEndCommand.PREEND_ABANDON));
++        buttonList.add(buttons.get(PreEndCommand.PREEND_STARTUP));
+         buttonList.add(buttons.get(PreEndCommand.PREEND_DETONATE_CHARGES));
+         buttonList.add(buttons.get(PreEndCommand.PREEND_MINESWEEPER));
+         buttonList.add(buttons.get(PreEndCommand.PREEND_DEPLOY_BRIDGE));
+@@ -236,6 +241,13 @@
+             showVariableRangeTargetingDialog();
+         } else if (ev.getActionCommand().equals(PreEndCommand.PREEND_ABANDON.getCmd())) {
+             showAbandonDialog();
++        } else if (ev.getActionCommand().equals(PreEndCommand.PREEND_STARTUP.getCmd())) {
++            Entity entity = currentEntity();
++            if (isMyTurn() && (entity != null) && entity.canDeclareStartup()) {
++                MovePath order = new MovePath(game, entity).addStep(MoveStepType.STARTUP);
++                clientgui.getClient().moveEntity(entity.getId(), order);
++                registerDeclaration("PreEndDeclarationsDisplay.declared.startup");
++            }
+         } else if (ev.getActionCommand().equals(PreEndCommand.PREEND_DETONATE_CHARGES.getCmd())) {
+             showDetonateChargesDialog();
+         } else if (ev.getActionCommand().equals(PreEndCommand.PREEND_MINESWEEPER.getCmd())) {
+@@ -734,6 +746,11 @@
+         setNovaNetworkEnabled(nova);
+         setVariableRangeTargetingEnabled(variableRange);
+         setAbandonEnabled(abandon);
++        MegaMekButton startup = buttons.get(PreEndCommand.PREEND_STARTUP);
++        boolean restarting = (entity != null) && Boolean.FALSE.equals(entity.getHeatPhasePowerChange());
++        startup.setActive(restarting);
++        startup.setEnabled(isMyTurn() && (entity != null) && (entity.getOwnerId() == localPlayerId())
++              && entity.canDeclareStartup() && !restarting);
+         setDetonateChargesEnabled(charges);
+         setMinesweeperEnabled(minesweeper);
+ 
+@@ -1247,6 +1264,7 @@
+         setNovaNetworkEnabled(false);
+         setVariableRangeTargetingEnabled(false);
+         setAbandonEnabled(false);
++        buttons.get(PreEndCommand.PREEND_STARTUP).setEnabled(false);
+         setDetonateChargesEnabled(false);
+         setMinesweeperEnabled(false);
+         setDeployBridgeEnabled(false);
+--- a/megamek/resources/megamek/client/messages.properties
++++ b/megamek/resources/megamek/client/messages.properties
+@@ -8030,6 +8030,9 @@
+ PreEndDeclarationsDisplay.varRangeTargeting=Variable Targeting
+ PreEndDeclarationsDisplay.varRangeTargeting.tooltip=Configure Variable Range Targeting modes (BMM pg. 86)
+ PreEndDeclarationsDisplay.abandon=Abandon Units
++PreEndDeclarationsDisplay.startup=Startup
++PreEndDeclarationsDisplay.startup.tooltip=Attempt to restart the selected Mek after cooling in the Heat Phase (Core p.105).
++PreEndDeclarationsDisplay.declared.startup=Startup ordered for the Heat Phase.
+ PreEndDeclarationsDisplay.abandon.tooltip=Announce abandonment of eligible units (Meks: prone+shutdown, Vehicles: any)
+ PreEndDeclarationsDisplay.detonateCharges=Detonate Charges
+ PreEndDeclarationsDisplay.detonateCharges.tooltip=Detonate demolition charges set on structures (TO:AUE p.152)

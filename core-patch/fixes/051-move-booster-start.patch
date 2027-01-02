@@ -1,0 +1,41 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -450,6 +450,11 @@
+                 deploymentRefused = true;
+                 deploymentProcess.refuseStackedDeployment(entity.getOwnerId(), entity, blocker, position,
+                       entity.getOwnerId());
++                return;
++            }
++
++            if (hasBoosterFailedBeforeWalkingOn()) {
++                deploymentProcess.resendRefusedUnit(entity.getOwnerId(), entity);
+                 return;
+             }
+ 
+@@ -2470,6 +2475,26 @@
+               && !lastHex.containsTerrain(Terrains.BRIDGE) && !curHex.containsTerrain(Terrains.BRIDGE)
+               && !lastHex.containsTerrain(Terrains.BUILDING) && !curHex.containsTerrain(Terrains.BUILDING)
+               && getGame().getEntitiesVector(curPos, curBoardId).stream().noneMatch(other -> other != entity);
++    }
++
++    /** Core p.204. After a failure the Mek stays off the board and its player plots again. */
++    private boolean hasBoosterFailedBeforeWalkingOn() {
++        if (!(entity instanceof Mek) || !Game.rulesManager.getRulesMovement().rollBoostersBeforeMoving()
++              || entity.isMASCUsed() || entity.isSuperchargerUsed()
++              || !gameManager.checkBoosterFailures(entity, md)) {
++            return false;
++        }
++        md.clear();
++        entity.moved = EntityMovementType.MOVE_RUN;
++        entity.applyDamage();
++        entity.setDone(false);
++        entity.setTurnInterrupted(true);
++        GameTurn newTurn = new SpecificEntityTurn(entity.getOwnerId(), entity.getId());
++        newTurn.setMultiTurn(true);
++        getGame().insertNextTurn(newTurn);
++        gameManager.send(gameManager.getPacketHelper().createTurnListPacket());
++        gameManager.sendNewSpecialReportsTo(entity.getOwnerId());
++        return true;
+     }
+ 
+     /**

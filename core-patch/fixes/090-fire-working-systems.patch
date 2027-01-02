@@ -1,0 +1,342 @@
+--- a/megamek/src/megamek/common/equipment/Mounted.java
++++ b/megamek/src/megamek/common/equipment/Mounted.java
+@@ -1186,7 +1186,8 @@
+ 
+     /** Returns true when m is a PPC Capacitor and not destroyed. */
+     private boolean isWorkingCapacitor(Mounted<?> m) {
+-        return !m.isDestroyed() && m.getType() instanceof MiscType && m.getType().hasFlag(MiscType.F_PPC_CAPACITOR);
++        return !m.isDestroyed() && m.getType() instanceof MiscType && m.getType().hasFlag(MiscType.F_PPC_CAPACITOR)
++              && !(m.isBreached() && Game.rulesManager.getRulesWeapons().usesCoreWeaponRules(entity));
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -37,6 +37,7 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.common.CriticalSlot;
++import megamek.common.units.Entity;
+ 
+ public abstract class RulesHeat {
+ 
+@@ -82,4 +83,20 @@
+     public abstract CriticalSlot explodeAmmo(ArrayList<CriticalSlot> ammoCriticals);
+ 
+     public record LifeSupportHeat(int heatLevel, int damageAmount) {}
++
++    /**
++     * @return true if a shut-down unit still generates heat from charged capacitors
++     */
++    public boolean paysHeatWhileShutDown() {
++        return true;
++    }
++
++    /**
++     * @param entity the unit resolving heat
++     *
++     * @return true if its stealth armor generates heat this turn
++     */
++    public boolean hasStealthArmorHeat(Entity entity) {
++        return entity.isStealthOn();
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesUnits.java
++++ b/megamek/src/megamek/common/rules/RulesUnits.java
+@@ -115,4 +115,22 @@
+     public int getDestroyedLegsWithoutTSMBonus(Mek mek) {
+         return (mek instanceof QuadMek) ? 2 : 1;
+     }
++
++    /**
++     * @param mek the Mek using a Void-Signature System
++     *
++     * @return true if the ECM requirement is met
++     */
++    public boolean hasVoidSigECM(Mek mek) {
++        return true;
++    }
++
++    /**
++     * @param entity the unit using a Void-Signature System
++     *
++     * @return the distance to use for its movement modifier
++     */
++    public int getVoidSigHexes(Entity entity) {
++        return entity.delta_distance;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesWeapons.java
++++ b/megamek/src/megamek/common/rules/RulesWeapons.java
+@@ -161,6 +161,15 @@
+                                               final boolean hotLoaded);
+ 
+     /**
++     * @param entity the unit firing the weapon or taking the hit
++     *
++     * @return true if Core weapon rules apply to this unit
++     */
++    public boolean usesCoreWeaponRules(Entity entity) {
++        return false;
++    }
++
++    /**
+      * @param entity the unit declaring its attacks
+      * @return whether charging a weapon replaces firing it
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -40,6 +40,8 @@
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.rules.RulesHeat;
++import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ 
+ public class CoreRulesHeat extends RulesHeat {
+ 
+@@ -152,4 +154,22 @@
+ 
+         return returnSlot;
+     }
++
++    /**
++     * {@inheritDoc}
++     * Core p.102.
++     */
++    @Override
++    public boolean paysHeatWhileShutDown() {
++        return false;
++    }
++
++    /**
++     * {@inheritDoc}
++     * Core pp.102, 202.
++     */
++    @Override
++    public boolean hasStealthArmorHeat(Entity entity) {
++        return (entity instanceof Mek) ? entity.isStealthActive() : super.hasStealthArmorHeat(entity);
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesUnits.java
+@@ -281,4 +281,22 @@
+     public int getDestroyedLegsWithoutTSMBonus(Mek mek) {
+         return (mek instanceof QuadMek) ? 4 : 2;
+     }
++
++    /**
++     * {@inheritDoc}
++     * Core p.209.
++     */
++    @Override
++    public boolean hasVoidSigECM(Mek mek) {
++        return mek.hasActiveECM();
++    }
++
++    /**
++     * {@inheritDoc}
++     * Core p.209. Spending MP without leaving the hex counts as moving one hex.
++     */
++    @Override
++    public int getVoidSigHexes(Entity entity) {
++        return ((entity.delta_distance == 0) && (entity.mpUsed > 0)) ? 1 : entity.delta_distance;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesWeapons.java
+@@ -214,6 +214,15 @@
+     }
+ 
+     /**
++     * {@inheritDoc}
++     * Core pp.72, 127, 182-185, 190.
++     */
++    @Override
++    public boolean usesCoreWeaponRules(Entity entity) {
++        return entity instanceof Mek;
++    }
++
++    /**
+      * {@inheritDoc} Core pp.185, 188 treat charging as the firing declaration.
+      */
+     @Override
+--- a/megamek/src/megamek/common/units/Mek.java
++++ b/megamek/src/megamek/common/units/Mek.java
+@@ -4335,6 +4335,9 @@
+      */
+     @Override
+     public boolean isStealthActive() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         // Try to find a Mek Stealth system.
+         for (Mounted<?> mEquip : getMisc()) {
+             MiscType miscType = (MiscType) mEquip.getType();
+@@ -4362,6 +4365,9 @@
+      */
+     @Override
+     public boolean isStealthOn() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         // Try to find a Mek Stealth system.
+         for (Mounted<?> mEquip : getMisc()) {
+             MiscType miscType = (MiscType) mEquip.getType();
+@@ -4382,6 +4388,9 @@
+      */
+     @Override
+     public boolean isNullSigActive() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         if (isVoidSigOn() && !isVoidSigActive()) {
+             return true;
+         }
+@@ -4399,6 +4408,9 @@
+ 
+     @Override
+     public boolean isNullSigOn() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         if (!isShutDown()) {
+             for (Mounted<?> m : getMisc()) {
+                 EquipmentType type = m.getType();
+@@ -4416,12 +4428,15 @@
+      */
+     @Override
+     public boolean isVoidSigActive() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         // per the rules questions forum, externally mounted BA invalidates Void Sig
+         if (!getLoadedUnits().isEmpty()) {
+             return false;
+         }
+ 
+-        if (!isShutDown()) {
++        if (!isShutDown() && Game.rulesManager.getRulesUnits().hasVoidSigECM(this)) {
+             for (Mounted<?> m : getMisc()) {
+                 EquipmentType type = m.getType();
+                 if (type.hasFlag(MiscType.F_VOID_SIG)
+@@ -4438,7 +4453,10 @@
+      */
+     @Override
+     public boolean isVoidSigOn() {
+-        if (!isShutDown()) {
++        if (isStealthNegated()) {
++            return false;
++        }
++        if (!isShutDown() && Game.rulesManager.getRulesUnits().hasVoidSigECM(this)) {
+             for (Mounted<?> m : getMisc()) {
+                 EquipmentType type = m.getType();
+                 if (type.hasFlag(MiscType.F_VOID_SIG)
+@@ -4450,12 +4468,19 @@
+         return false;
+     }
+ 
++    private boolean isStealthNegated() {
++        return Game.rulesManager.getRulesEquipment().blueShieldStealth(hasActiveBlueShield());
++    }
++
+     /**
+      * Does the Mek have a functioning Chameleon Light Polarization Field? For a CLPS to be functioning it must be on
+      * and the unit can't have mounted mechanized BattleArmor.
+      */
+     @Override
+     public boolean isChameleonShieldActive() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         // TO pg 300 states that generates heat but doesn't operate if the unit has
+         // mounted BA
+         if (!getLoadedUnits().isEmpty()) {
+@@ -4480,6 +4505,9 @@
+      */
+     @Override
+     public boolean isChameleonShieldOn() {
++        if (isStealthNegated()) {
++            return false;
++        }
+         if (!isShutDown()) {
+             for (Mounted<?> m : getMisc()) {
+                 EquipmentType type = m.getType();
+@@ -4513,11 +4541,12 @@
+         // can't combine void sig and stealth or null-sig
+         if (isVoidSigActive()) {
+             int movementModifier = 3;
+-            if (delta_distance > 5) {
++            int hexes = Game.rulesManager.getRulesUnits().getVoidSigHexes(this);
++            if (hexes > 5) {
+                 movementModifier = 0;
+-            } else if (delta_distance > 2) {
++            } else if (hexes > 2) {
+                 movementModifier = 1;
+-            } else if (delta_distance > 0) {
++            } else if (hexes > 0) {
+                 movementModifier = 2;
+             }
+             return new TargetRoll(movementModifier, "void signature");
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -359,7 +359,7 @@
+             entity.changeHeatBuildup(entity.getEngineCritHeat(), Messages.getString("HeatBreakdown.engineHits"));
+ 
+             // If a Mek had an active Stealth suite, add 10 heat.
+-            if (entity.isStealthOn()) {
++            if (Game.rulesManager.getRulesHeat().hasStealthArmorHeat(entity)) {
+                 entity.changeHeatBuildup(ArmorType.STEALTH_ARMOR_HEAT, Messages.getString("HeatBreakdown.stealthArmor"));
+                 report = new Report(5015);
+                 report.subject = entity.getId();
+@@ -438,8 +438,10 @@
+             }
+ 
+             int capHeat = 0;
++            boolean paysEquipmentHeat = !entity.isShutDown()
++                  || Game.rulesManager.getRulesHeat().paysHeatWhileShutDown();
+             for (Mounted<?> m : entity.getEquipment()) {
+-                if ((m.hasChargedOrChargingCapacitor() == 1) && !m.isUsedThisRound()) {
++                if (paysEquipmentHeat && (m.hasChargedOrChargingCapacitor() == 1) && !m.isUsedThisRound()) {
+                     capHeat += 5;
+                 }
+             }
+--- a/megamek/unittests/megamek/common/equipment/MiscMountedTest.java
++++ b/megamek/unittests/megamek/common/equipment/MiscMountedTest.java
+@@ -37,7 +37,12 @@
+ import static org.mockito.Mockito.when;
+ 
+ import megamek.common.Messages;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import org.junit.jupiter.api.Test;
+ 
+ /**
+@@ -90,4 +95,23 @@
+ 
+         assertEquals(Messages.getString("Mounted.EMPMine"), dispenser.getBaseDesc());
+     }
++
++    @Test
++    void breachedCapacitorLosesItsCharge() throws Exception {
++        RulesManager previous = Game.rulesManager;
++        try {
++            EquipmentType.initializeTypes();
++            new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = new BipedMek();
++            Mounted<?> ppc = mek.addEquipment(EquipmentType.get("ISPPC"), Mek.LOC_RIGHT_TORSO);
++            Mounted<?> capacitor = mek.addEquipment(EquipmentType.get("ISPPCCapacitor"), Mek.LOC_RIGHT_TORSO);
++            capacitor.setModeImmediately(Mounted.MODE_CAPACITOR_CHARGE);
++            capacitor.setLinked(ppc);
++            assertEquals(1, ppc.hasChargedCapacitor());
++            capacitor.setBreached(true);
++            assertEquals(0, ppc.hasChargedCapacitor());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

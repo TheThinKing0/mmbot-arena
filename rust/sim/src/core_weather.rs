@@ -9,6 +9,14 @@ pub fn read(
     board: &mut Board,
     fields: &[String],
 ) -> Result<(), &'static str> {
+    // The optional final flag also applies when wind and temperature need no extension.
+    let fields = match fields {
+        [rest @ .., flag] if flag == "EMI" => {
+            weather.emi = true;
+            rest
+        }
+        _ => fields,
+    };
     if fields.is_empty() {
         return Ok(());
     }
@@ -101,6 +109,30 @@ mod tests {
         assert_eq!(w.life_support(9, false, 0), 0);
         assert_eq!(w.life_support(20, false, 2), 4);
         assert!(read(&mut w, &mut b, &["C1".into(), "1".into(), "4".into()]).is_err());
+    }
+
+    #[test]
+    fn emi_stops_probe_relief_but_keeps_the_sensor_roll() {
+        let mut board = Board::new_flat(6, 1);
+        let mut unit = Mech::from_template(0, 0, 0);
+        unit.has_bap = true;
+        unit.probe_range = 5;
+        unit.obscured = 1;
+        for suffix in [vec![], vec!["C1".into(), "0".into(), "0".into()]] {
+            let mut fields = suffix;
+            unit.weather = Weather::default();
+            read(&mut unit.weather, &mut board, &fields).unwrap();
+            assert_eq!(crate::probe::low_visibility(&unit, 5), 0);
+            fields.push("EMI".into());
+            read(&mut unit.weather, &mut board, &fields).unwrap();
+            assert_eq!(crate::probe::low_visibility(&unit, 5), 1);
+            assert_eq!(crate::probe::range(&unit), 0);
+            unit.obscured = 2;
+            assert_eq!(crate::probe::low_visibility(&unit, 5), 0);
+            unit.obscured = 1;
+            fields.push("EMI".into());
+            assert!(read(&mut unit.weather, &mut board, &fields).is_err());
+        }
     }
 
     #[test]

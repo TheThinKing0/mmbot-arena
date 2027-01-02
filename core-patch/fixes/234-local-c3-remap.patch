@@ -1,0 +1,45 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -7454,6 +7454,15 @@
+         return port < 0 || port >= coreC3Mounts.length ? null : getEquipment(coreC3Mounts[port]);
+     }
+ 
++    /** On a projected copy only, translate the frozen superior into the copy's ID space. */
++    public void remapCoreC3(Map<Integer, Integer> ids) {
++        if (coreC3Assigned && coreC3Parent != NONE) {
++            coreC3Parent = ids.getOrDefault(coreC3Parent, NONE);
++            if (coreC3Parent == NONE) {
++                coreC3Port = 0;
++            }
++        }
++    }
+     /** Core p.220. Count assigned members, independent of the live radio path.
+      * In the lobby recalculate after each edit. During play retain the initial price. */
+     private int coreC3Size;
+--- a/megamek/unittests/megamek/common/C3MasterBVTest.java
++++ b/megamek/unittests/megamek/common/C3MasterBVTest.java
+@@ -37,6 +37,7 @@
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.junit.jupiter.api.Assertions.fail;
+ 
++import java.util.Map;
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.game.Game;
+ import megamek.common.units.BipedMek;
+@@ -330,4 +331,16 @@
+         master.setShutDown(true);
+         assertEquals(master.getId(), slave.designatedC3Master());
+     }
++
++    @Test
++    void copiedSlaveUsesTheRenumberedMaster() {
++        Entity master = createC3MEntity();
++        Entity slave = createC3SEntity();
++        game.addEntity(master);
++        game.addEntity(slave);
++        slave.setC3Master(master, false);
++        slave.designateCoreC3();
++        slave.remapCoreC3(Map.of(master.getId(), 8));
++        assertEquals(8, slave.designatedC3Master());
++    }
+ }

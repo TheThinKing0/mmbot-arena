@@ -1,81 +1,71 @@
-# Bot results · MMBot Arena 0.1.3
+# Bot results · MMBot Arena 0.4
 
-The three bots of this release played each other in MegaMek itself, with the Core patch: PrincessFixed, Queen v0.1.3 and
-Council v0.1.3. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](princess-fixes/PRINCESS_FIXES.md).
-
-Note: All results are from release 0.1.3.
-
-0.1.4: We did not run another full round robin. In 400 simulator games Queen v0.1.4 scored 56% against Queen v0.1.3
-(approximately 40 Elo) but takes significantly longer to think.
+The three bots of this release played each other in MegaMek itself, with the Core patch: PrincessFixed, Queen v0.4 and
+Council v0.4. PrincessFixed against the original Princess is in [PRINCESS_FIXES.md](princess-fixes/PRINCESS_FIXES.md).
 
 Each cell is the score of the bot in that row against the bot in that column. A draw counts as half a win.
 Undecided games do not count.
 
 ## 1v1
 
-| | Council v0.1.3 | Queen v0.1.3 | PrincessFixed |
+| | Council v0.4 | Queen v0.4 | PrincessFixed |
 |---|---:|---:|---:|
-| Council v0.1.3 | - | 65.0% | 68.6% |
-| Queen v0.1.3 | 35.0% | - | 65.0% |
-| PrincessFixed | 31.4% | 35.0% | - |
+| Council v0.4 | - | 48.3% | 77.3% |
+| Queen v0.4 | 51.7% | - | 78.7% |
+| PrincessFixed | 22.7% | 21.3% | - |
 
 | Pairing | Won-lost-drawn | Undecided | 95% interval |
 |---|---:|---:|---|
-| Council - Queen | 39-21-0 | 0 | [52.4%, 75.8%] |
-| Council - PrincessFixed | 40-18-1 | 1 | [56.0%, 79.0%] |
-| Queen - PrincessFixed | 39-21-0 | 0 | [52.4%, 75.8%] |
+| Council - Queen | 41-44-1 | 2 | [39.0%, 57.5%] |
+| Council - PrincessFixed | 68-20-0 | 0 | [68.2%, 85.2%] |
+| Queen - PrincessFixed | 68-18-1 | 1 | [70.1%, 87.2%] |
 
 ## 2v2
 
-| | Council v0.1.3 | Queen v0.1.3 | PrincessFixed |
+| | Council v0.4 | Queen v0.4 | PrincessFixed |
 |---|---:|---:|---:|
-| Council v0.1.3 | - | 61.0% | 65.8% |
-| Queen v0.1.3 | 39.0% | - | 65.0% |
-| PrincessFixed | 34.2% | 35.0% | - |
+| Council v0.4 | - | 52.3% | 71.8% |
+| Queen v0.4 | 47.7% | - | 81.8% |
+| PrincessFixed | 28.2% | 18.2% | - |
 
 | Pairing | Won-lost-drawn | Undecided | 95% interval |
 |---|---:|---:|---|
-| Council - Queen | 36-23-0 | 1 | [48.3%, 72.4%] |
-| Council - PrincessFixed | 39-20-1 | 0 | [53.2%, 76.6%] |
-| Queen - PrincessFixed | 39-21-0 | 0 | [52.4%, 75.8%] |
+| Council - Queen | 45-41-1 | 1 | [41.5%, 63.2%] |
+| Council - PrincessFixed | 62-24-1 | 1 | [63.1%, 80.7%] |
+| Queen - PrincessFixed | 72-16-0 | 0 | [72.7%, 89.8%] |
 
 ## 4v4
 
-| | Council v0.1.3 | Queen v0.1.3 | PrincessFixed |
+| | Council v0.4 | Queen v0.4 | PrincessFixed |
 |---|---:|---:|---:|
-| Council v0.1.3 | - | 55.1% | 75.9% |
-| Queen v0.1.3 | 44.9% | - | 79.7% |
-| PrincessFixed | 24.1% | 20.3% | - |
+| Council v0.4 | - | 47.2% | 85.2% |
+| Queen v0.4 | 52.8% | - | 76.1% |
+| PrincessFixed | 14.8% | 23.9% | - |
 
 | Pairing | Won-lost-drawn | Undecided | 95% interval |
 |---|---:|---:|---|
-| Council - Queen | 32-26-1 | 1 | [42.5%, 67.1%] |
-| Council - PrincessFixed | 44-14-0 | 2 | [63.5%, 85.0%] |
-| Queen - PrincessFixed | 47-12-0 | 1 | [67.7%, 88.0%] |
+| Council - Queen | 41-46-1 | 0 | [35.8%, 58.0%] |
+| Council - PrincessFixed | 75-13-0 | 0 | [78.4%, 92.0%] |
+| Queen - PrincessFixed | 67-21-0 | 0 | [67.0%, 84.1%] |
 
 ## Estimated Elo
 
 | Bot | 1v1 | 2v2 | 4v4 |
 |---|---:|---:|---:|
-| Council v0.1.3 | 1665 [1598, 1742] | 1639 [1564, 1719] | 1726 [1638, 1823] |
-| Queen v0.1.3 | 1582 [1521, 1649] | 1584 [1516, 1660] | 1710 [1637, 1794] |
+| Council v0.4 | 1714 [1643, 1796] | 1702 [1636, 1779] | 1753 [1694, 1822] |
+| Queen v0.4 | 1726 [1658, 1809] | 1716 [1656, 1785] | 1744 [1675, 1821] |
 | PrincessFixed | 1500 | 1500 | 1500 |
 
 PrincessFixed is set to 1500 in every format, so a rating is the distance to her, with its 95% interval in brackets.
 
-## What the numbers show
-
-Queen and Council beat PrincessFixed in all three formats. Council's lead over Queen is beyond chance in 1v1 and within
-chance in 2v2 and 4v4.
-
 ## How the games were played
 
-- Every pairing played 60 games in each format.
+- Every pairing played 88 games in each format, from 44 starts.
 - Each start was played twice with the same dice seed, the bots swapping sides.
-- The two forces have different Mek designs with Battle Value within 3% of each other: 20 to 100 tons, gunnery 2
-  to 5, piloting 3 to 6. About half the starts begin at short range, the others at long range.
-- Boards are one to four standard map sheets, from 16x17 hexes up to 32x34, 16x51 and 48x17.
-- Forced Withdrawal and auto-eject are off.
+- Both sides have the same Mek designs, with gunnery 4 and piloting 5.
+- Boards are 16x17 hexes. One start in four is in a town.
+- Half the starts use simultaneous fire.
+- The bots are those of 0.4, without its late fix for the active probe crash.
 
 ## Speed
 

@@ -1,0 +1,133 @@
+--- a/megamek/src/megamek/common/rules/RulesHeat.java
++++ b/megamek/src/megamek/common/rules/RulesHeat.java
+@@ -99,4 +99,13 @@
+     public boolean hasStealthArmorHeat(Entity entity) {
+         return entity.isStealthOn();
+     }
++
++    /**
++     * @param entity the moving unit
++     *
++     * @return true if its damaged radical heat sink system adds movement heat
++     */
++    public boolean addsRHSMovementHeat(Entity entity) {
++        return entity.hasDamagedRHS();
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesHeat.java
+@@ -41,6 +41,7 @@
+ import megamek.common.equipment.Mounted;
+ import megamek.common.rules.RulesHeat;
+ import megamek.common.units.Entity;
++import megamek.common.units.EntityMovementType;
+ import megamek.common.units.Mek;
+ 
+ public class CoreRulesHeat extends RulesHeat {
+@@ -172,4 +173,14 @@
+     public boolean hasStealthArmorHeat(Entity entity) {
+         return (entity instanceof Mek) ? entity.isStealthActive() : super.hasStealthArmorHeat(entity);
+     }
++
++    /**
++     * {@inheritDoc}
++     * Core pp.208-209.
++     */
++    @Override
++    public boolean addsRHSMovementHeat(Entity entity) {
++        return super.addsRHSMovementHeat(entity)
++              && (!(entity instanceof Mek) || (entity.moved != EntityMovementType.MOVE_NONE));
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -8336,13 +8336,9 @@
+             rhsWentUp = true;
+         } else {
+             // RHS was not used last turn - decrement the counter
+-            setConsecutiveRHSUses(Math.max(0, getConsecutiveRHSUses() - 1));
+-            // If the counter went up last turn (from using RHS), decrement again
+-            // This compensates for the increment that happened when RHS was used
+-            if (rhsWentUp) {
+-                setConsecutiveRHSUses(Math.max(0, getConsecutiveRHSUses() - 1));
+-                rhsWentUp = false;
+-            }
++            setConsecutiveRHSUses(Math.max(0, getConsecutiveRHSUses()
++                  - Game.rulesManager.getRulesEquipment().getBoosterIdleTurnDecrease(this, rhsWentUp)));
++            rhsWentUp = false;
+         }
+         // Reset RHS tracking flag for the new turn
+         setUsedRHSLastTurn(false);
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -74,7 +74,7 @@
+      */
+     void addMovementHeat() {
+         for (Entity entity : getGame().inGameTWEntities()) {
+-            if (entity.hasDamagedRHS()) {
++            if (Game.rulesManager.getRulesHeat().addsRHSMovementHeat(entity)) {
+                 entity.changeHeatBuildup(1, Messages.getString("HeatBreakdown.damagedRadicalHeatSink"));
+             }
+ 
+@@ -237,8 +237,8 @@
+             } else if (entity.hasWorkingRadicalHS() && (entity.getConsecutiveRHSUses() > 0)) {
+                 // RHS not activated this turn, but has stress - show settling message
+                 int currentStress = entity.getConsecutiveRHSUses();
+-                // Calculate reduced stress: single decrement, plus extra if rhsWentUp (double decrement)
+-                int decrement = entity.hasRHSWentUp() ? 2 : 1;
++                int decrement = Game.rulesManager.getRulesEquipment()
++                      .getBoosterIdleTurnDecrease(entity, entity.hasRHSWentUp());
+                 int reducedStress = Math.max(0, currentStress - decrement);
+                 // If activated next turn, stress will increment from reduced level
+                 int nextActivationTN =
+--- a/megamek/unittests/megamek/common/rules/RulesHeatTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesHeatTest.java
+@@ -18,13 +18,21 @@
+  */
+ package megamek.common.rules;
+ 
++import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreRulesHeat;
+ import megamek.common.rules.totalwarfare.TWRulesHeat;
++import megamek.common.units.Mek;
++import megamek.testUtilities.MMTestUtilities;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -61,4 +69,26 @@
+         assertTrue(core.usesAvoidingShutdown(true), "The TacOps rule applies when its option is on.");
+         assertFalse(core.usesAvoidingShutdown(false), "Off by default, the plain Avoid number applies.");
+     }
++
++    @Test
++    void firstIdleTurnReducesRadicalHeatSinkIntervalByOne() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game game = new Game();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            game.setBoard(Board.createEmptyBoard(1, 1));
++            game.addPlayer(0, new Player(0, "Pilot"));
++            Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Archer ARC-2R", false);
++            mek.setOwner(game.getPlayer(0));
++            game.addEntity(mek);
++            mek.setPosition(new Coords(0, 0));
++            mek.setConsecutiveRHSUses(2);
++            mek.setUsedRHSLastTurn(true);
++            mek.newRound(2);
++            mek.newRound(3);
++            assertEquals(1, mek.getConsecutiveRHSUses());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

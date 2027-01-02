@@ -10,6 +10,7 @@ import megamek.common.actions.WeaponAttackAction;
 import megamek.common.battleArmor.BattleArmor;
 import megamek.common.board.Coords;
 import megamek.common.compute.Compute;
+import megamek.common.compute.ComputeECM;
 import megamek.common.enums.MoveStepType;
 import megamek.common.game.Game;
 import megamek.common.moves.MovePath;
@@ -153,6 +154,9 @@ final class SquadOrders {
         a.moved=path.getLastStepMovementType();
         if(a.moved==null) a.moved=megamek.common.units.EntityMovementType.MOVE_NONE;
         view.updateEntityPositionLookup(a,old);
+        // The squad may carry ECM. Rebuild the fields after each move, then
+        // let every shot trace its own line through the same fields.
+        var ecm=ComputeECM.computeAllEntitiesECMInfo(view.getEntitiesVector());
         double danger=0, opportunity=0, next=0;
         var building=Compute.isInBuilding(view,a)?view.getBoard(a).getBuildingAt(a.getPosition()):null;
         var structure=building==null?null:new megamek.common.units.BuildingTarget(a.getPosition(),view.getBoard(a),false);
@@ -169,7 +173,7 @@ final class SquadOrders {
                 for(var w:a.getWeaponList()) {
                     if(!SquadVolley.available(a,t,w)) continue;
                     var action=SquadVolley.shot(a,t,w);
-                    int tn=SquadVolley.tn(view,action);
+                    int tn=SquadVolley.tn(view,action,ecm);
                     if(tn<=12) {
                         double score=Compute.oddsAbove(tn)*SquadVolley.damage(view,a,t,w,action)/10000.;
                         if(SquadVolley.special(w.getType().getInternalName())) alternative=Math.max(alternative,score);
@@ -198,7 +202,7 @@ final class SquadOrders {
             for(var w:t.getWeaponList()) {
                 if(!SquadVolley.available(t,a,w) || w.curMode().isIndirect()) continue;
                 var action=SquadVolley.shot(t,a,w);
-                int tn=SquadVolley.tn(view,action);
+                int tn=SquadVolley.tn(view,action,ecm);
                 double direct=tn<=12?Compute.oddsAbove(tn)*SquadVolley.damage(view,t,a,w,action)/10000.:0;
                 // An outside gun may be unable to target the suits but able to
                 // hit the structure. Use the same occupant share as the server.
@@ -211,7 +215,7 @@ final class SquadOrders {
                         shot.setAmmoCarrier(t.getId());
                         shot.setAmmoMunitionType(action.getAmmoMunitionType());
                     }
-                    int roll=SquadVolley.tn(view,shot);
+                    int roll=SquadVolley.tn(view,shot,ecm);
                     if (roll<=12) through=Compute.oddsAbove(roll)*building.damageReachingInfantryInside(MixedFire.designDamage(w))/100.;
                 }
                 danger+=Math.max(direct,through);

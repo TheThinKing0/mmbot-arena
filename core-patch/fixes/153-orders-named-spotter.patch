@@ -1,0 +1,527 @@
+--- a/megamek/resources/megamek/common/report-messages.properties
++++ b/megamek/resources/megamek/common/report-messages.properties
+@@ -612,6 +612,8 @@
+ 3589=Prototype DNI feedback: <data> (<data>) needs a <data> or less to avoid pilot damage, rolls a <data>, <msg:3581,3582>
+ 3593=EI Feedback: <data> (<data>) needs a <data> or more to avoid pilot damage, rolls a <data>, <msg:3581,3582>
+ 3594=Pain Shunt Active: <data> is immune to EI feedback.
++3596=<data> (<data>) spots <data> for indirect fire this turn.
++3597=<data> (<data>): the indirect attack on <data> is refused (<data>).
+ 3590=The heavy industrial zone in <data> may explode, needs <data>, rolls <data> : <msg:3591,3592>
+ 3591=Boom!
+ 3592=no explosion.
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -1216,11 +1216,22 @@
+         }
+         ToHitData bestMods = new ToHitData(TargetRoll.IMPOSSIBLE, "");
+ 
++        // Core p.62: a Mek's attack keeps the spotter bound to it
++        if ((attacker instanceof Mek) && Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()) {
++            Entity bound = game.getEntity(attacker.getNamedSpotter(target));
++            if ((bound != null) && bound.isSpotting()
++                  && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(bound)
++                  && sameSpotTarget(attacker, bound.getSpotTarget(game), target)
++                  && !attacker.isEnemyOf(bound)) {
++                return bound;
++            }
++        }
++
+         for (Entity other : game.getEntitiesVector()) {
+             // a Recon Camera that spotted the target counts as a spotter without the attack penalty (TO:AUE p.150)
+             boolean isCameraSpotter = ReconCameraRules.isCameraSpotting(other, target);
+             if (((other.isSpotting() && (other.getSpotTargetId() == target.getId())
+-                  && Targetable.isSameTarget(other.getSpotTarget(game), target))
++                  && sameSpotTarget(attacker, other.getSpotTarget(game), target))
+                   || isCameraSpotter || (taggedBy == other.getId()))
+                   && !Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
+                   && !isTooDarkToSpot(game, other, target)
+@@ -1228,7 +1239,7 @@
+                 // what are this guy's mods to the attack?
+                 ToHitData mods = isCameraSpotter && ReconCameraRules.isAerospaceCamera(other)
+                       ? new ToHitData() // the camera spot itself was the look from above; no line of sight to judge
+-                      : spotterLineOfSightModifiers(game, other, target);
++                      : spotterLineOfSightModifiers(game, other, target, attacker instanceof Mek);
+                 mods.append(Compute.getAttackerMovementModifier(game,
+                       other.getId()));
+ 
+@@ -1264,6 +1275,17 @@
+         return false;
+     }
+ 
++    /**
++     * @return whether the spot order covers this target. With artillery cannons, the type of hex attack matters.
++     */
++    public static boolean sameSpotTarget(Entity actor, Targetable spot, Targetable target) {
++        if ((actor instanceof Mek) && (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager)
++              && (target instanceof HexTarget) && hasCannon(actor.getGame())) {
++            return (spot != null) && (spot.getTargetType() == target.getTargetType()) && (spot.getId() == target.getId());
++        }
++        return Targetable.isSameTarget(spot, target);
++    }
++
+     /** Core p.121: at night conventional infantry spots no further than its weapons reach at medium range. */
+     private static boolean isTooDarkToSpot(Game game, Entity spotter, Targetable target) {
+         if (!Game.rulesManager.getRulesEnvironment().isShortSightedInTheDark(spotter)) {
+@@ -1278,12 +1300,46 @@
+         return effectiveDistance(game, spotter, target) > reach;
+     }
+ 
++    /** Can this unit be named as the spotter of the attacker's indirect attack on the target? Core p.62 */
++    public static boolean canBeNamedSpotter(Game game, Entity attacker, Entity other, Targetable target) {
++        return namedSpotterModifiers(game, attacker, other, target) != null;
++    }
++
++    /** The modifiers the unit adds as spotter, or null if it may not spot for this attack. */
++    public static @Nullable ToHitData namedSpotterModifiers(Game game, Entity attacker, Entity other,
++          Targetable target) {
++        if ((other == null) || (other.getId() == attacker.getId()) || attacker.isEnemyOf(other)
++              || !other.isDeployed()
++              || (other.getPosition() == null) || other.isHidden() || !other.canSpot()
++              || Game.rulesManager.getRulesTarget().isSpottingBarredByHaywirePod(other)
++              || isTooDarkToSpot(game, other, target)
++              || (other.getDisplacementAttack() instanceof ChargeAttackAction)
++              || (other.getDisplacementAttack() instanceof DfaAttackAction)
++              || (other.isSpotting() && !sameSpotTarget(attacker, other.getSpotTarget(game), target))) {
++            return null;
++        }
++        ToHitData mods = spotterLineOfSightModifiers(game, other, target, true);
++        if (mods.getValue() == TargetRoll.IMPOSSIBLE) {
++            return null;
++        }
++        mods.append(Compute.getAttackerMovementModifier(game, other.getId()));
++        if (other.isAttackingThisTurn() && !other.getCrew().hasActiveCommandConsole()
++              && !hasTagged(other, target, game)) {
++            mods.addModifier(1, "spotter is making an attack this turn");
++        }
++        return mods;
++    }
+     /**
+      * The line of sight modifiers a spotter adds to an indirect attack, impossible under double-blind when the spotter
+      * can neither see nor sense the target.
+      */
+-    private static ToHitData spotterLineOfSightModifiers(Game game, Entity spotter, Targetable target) {
++    private static ToHitData spotterLineOfSightModifiers(Game game, Entity spotter, Targetable target,
++          boolean forMekAttacker) {
+         LosEffects los = LosEffects.calculateLOS(game, spotter, target, true);
++        // the same line of sight as ComputeToHit uses for the attack
++        if (forMekAttacker && Game.rulesManager.getRulesTarget().indirectFireIgnoresPartialCover()) {
++            los.setTargetCover(LosEffects.COVER_NONE);
++        }
+         ToHitData mods = los.losModifiers(game);
+         // If the target isn't spotted, can't target
+         if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -127,6 +127,12 @@
+      *         Water and building cover are resolved separately.
+      */
+     public abstract boolean indirectFireIgnoresPartialCover();
++
++    /**
++     * Is the spotter named with the indirect attack, instead of by its own spot action? If false, only a unit that
++     * declared spotting itself, or tagged the target, can spot. Core p.62
++     */
++    public abstract boolean isSpotterNamedWithIndirectAttack();
+ 
+     /**
+      * Can you shoot with one arm while prone.
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -143,6 +143,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.62 */
++    @Override
++    public boolean isSpotterNamedWithIndirectAttack() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Can shoot with one arm while prone. Core p.67
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesTarget.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesTarget.java
+@@ -103,6 +103,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} */
++    @Override
++    public boolean isSpotterNamedWithIndirectAttack() {
++        return false;
++    }
++
+     /**
+      * Can you shoot with one arm while prone
+      * Only with TacOps Prone firing enabled
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -948,6 +948,10 @@
+     private int spotTargetId = Entity.NONE;
+     /** Non-entity spot orders also identify what occupies the target hex. Absent in earlier saves. */
+     private @Nullable Integer spotTargetType;
++    /**
++     * Spotters of this unit's indirect attacks this turn, by target ("type:id"). Null in games saved without the field.
++     */
++    private @Nullable Map<String, Integer> namedSpotters;
+ 
+     /** The unit this unit's Recon Camera spotted this turn, or {@link Entity#NONE} (TO:AUE p.150). */
+     private int reconCameraSpotTargetId = Entity.NONE;
+@@ -8201,6 +8205,7 @@
+         setSpotting(false);
+         spotTargetId = Entity.NONE;
+         spotTargetType = null;
++        namedSpotters = null;
+         reconCameraSpotTargetId = Entity.NONE;
+         hasTriedReconCameraSpot = false;
+         getReconCameraViewerIds().clear();
+@@ -14101,6 +14106,7 @@
+      * or listed, with the reason it may persist, in its allowed-to-persist.txt.</p>
+      */
+     public void clearGameState() {
++        namedSpotters = null;
+         // Improvised clubs picked up during the last game
+         removeMisc(EquipmentTypeLookup.LIMB_CLUB);
+         removeMisc(EquipmentTypeLookup.GIRDER_CLUB);
+@@ -14325,6 +14331,19 @@
+ 
+     public void setSpotTargetId(int targetId) {
+         setSpotTarget(Targetable.TYPE_ENTITY, targetId);
++    }
++
++    public void setNamedSpotter(Targetable target, int spotterId) {
++        if (namedSpotters == null) {
++            namedSpotters = new HashMap<>();
++        }
++        namedSpotters.put(target.getTargetType() + ":" + target.getId(), spotterId);
++    }
++
++    /** @return the spotter bound to this unit's indirect attack on the target this turn, or {@link Entity#NONE} */
++    public int getNamedSpotter(Targetable target) {
++        return (namedSpotters == null) ? Entity.NONE
++              : namedSpotters.getOrDefault(target.getTargetType() + ":" + target.getId(), Entity.NONE);
+     }
+ 
+     public void setSpotTarget(int targetType, int targetId) {
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -10860,6 +10860,12 @@
+         // Not **all** actions take up the entity's turn.
+         boolean setDone = !((game.getTurn() instanceof TriggerAPPodTurn) ||
+               (game.getTurn() instanceof TriggerBPodTurn));
++        // Core p.62: spot orders for other units bind only with an accepted indirect attack; only accepted actions are
++        // broadcast
++        boolean spotterNamed = (entity instanceof Mek)
++              && Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack();
++        Map<String, Entity> namedSpotters = spotterNamed ? namedSpotters(entity, entityActions) : Map.of();
++        List<EntityAction> accepted = new ArrayList<>();
+         for (EntityAction ea : entityActions) {
+             // is this the right entity?
+             Entity weaponEntity = game.getEntity(ea.getEntityId());
+@@ -10872,6 +10878,10 @@
+                 LOGGER.error("Attack packet has invalid attacker entity");
+                 continue;
+             }
++            // names a spotter; read before this loop
++            if (spotterNamed && (ea instanceof SpotAction) && (attacker.getId() != entity.getId())) {
++                continue;
++            }
+             if (attacker.getId() != entity.getId()) {
+                 LOGGER.error("Attack packet has wrong attacker");
+                 continue;
+@@ -10891,6 +10901,14 @@
+                       + entity.getEquipment(shot.getWeaponId()).getName());
+                 continue;
+             }
++            if (spotterNamed && (ea instanceof WeaponAttackAction declared)
++                  && !declareIndirectAttack(declared, namedSpotters, entityActions)) {
++                continue;
++            }
++            if (spotterNamed && (ea instanceof SpotAction ownSpot) && !acceptOwnSpotOrder(entity, ownSpot)) {
++                continue;
++            }
++            accepted.add(ea);
+             datasetLogger.append(game, ea, withHeader);
+             withHeader = false;
+ 
+@@ -11087,7 +11105,7 @@
+         }
+         entityUpdate(entity.getId());
+ 
+-        Packet p = packetHelper.createAttackPacket(entityActions, false);
++        Packet p = packetHelper.createAttackPacket(spotterNamed ? accepted : entityActions, false);
+         if (getGame().getPhase().isSimultaneous(getGame())) {
+             // Update attack only to player who declared it & observers
+             for (Player player : game.getPlayersList()) {
+@@ -12066,6 +12084,7 @@
+      * Called during the fire phase to resolve all (and only) weapon attacks
+      */
+     void resolveOnlyWeaponAttacks() {
++        nameIndirectFireSpotters();
+         // loop through received attack actions, getting attack handlers
+         for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
+             EntityAction ea = i.nextElement();
+@@ -12091,6 +12110,204 @@
+         }
+         // and clear the attacks Vector
+         game.clearActions();
++    }
++
++    /** Binds a spotter for any indirect attack that still has none, in declaration order. Core p.62 */
++    private void nameIndirectFireSpotters() {
++        if (!Game.rulesManager.getRulesTarget().isSpotterNamedWithIndirectAttack()) {
++            return;
++        }
++        for (Enumeration<EntityAction> i = game.getActions(); i.hasMoreElements(); ) {
++            if ((i.nextElement() instanceof WeaponAttackAction waa) && isSpottedIndirectAttack(waa)
++                  && (waa.toHit(game).getValue() != TargetRoll.IMPOSSIBLE)) {
++                bindSpotterOf(waa);
++            }
++        }
++    }
++
++    /**
++     * Binds the spotter of an indirect attack, or refuses an attack that is impossible as declared. Core p.62
++     *
++     * @param namedSpotters the spotters the player named in this declaration, by target ({@link #spotKey})
++     * @return false if the attack is refused
++     */
++    private boolean declareIndirectAttack(WeaponAttackAction waa, Map<String, Entity> namedSpotters,
++          List<EntityAction> declaration) {
++        if (!isSpottedIndirectAttack(waa)) {
++            return true;
++        }
++        Entity attacker = game.getEntity(waa.getEntityId());
++        Targetable target = waa.getTarget(game);
++        Entity named = namedSpotters.get(spotKey(target.getTargetType(), target.getId()));
++        boolean namedNow = (named != null) && !named.isSpotting()
++              && Compute.canBeNamedSpotter(game, attacker, named, target);
++        if ((named != null) && !namedNow && !(named.isSpotting()
++              && Compute.sameSpotTarget(attacker, named.getSpotTarget(game), target))) {
++            // Core p.62: a named unit that may not spot makes the declaration invalid
++            LOGGER.warn("Indirect attack refused at declaration, its named spotter may not spot: {} for {}", named,
++                  waa);
++            Report report = new Report(3597);
++            report.subject = attacker.getId();
++            report.addDesc(attacker);
++            report.add(target.getDisplayName());
++            report.add("the named spotter " + named.getShortName() + " may not spot it");
++            addReport(report);
++            return false;
++        }
++        if (namedNow) { // tentative, so that the numbers are those with this spotter
++            named.setSpotting(true);
++            named.setSpotTarget(target.getTargetType(), target.getId());
++        }
++        ToHitData toHit = toHitAsDeclared(waa, declaration);
++        if (toHit.getValue() == TargetRoll.IMPOSSIBLE) {
++            if (namedNow) {
++                named.setSpotting(false);
++                named.setSpotTargetId(Entity.NONE);
++            }
++            LOGGER.warn("Indirect attack refused at declaration: {} ({})", waa, toHit.getDesc());
++            Report report = new Report(3597);
++            report.subject = attacker.getId();
++            report.addDesc(attacker);
++            report.add(target.getDisplayName());
++            report.add(toHit.getDesc());
++            addReport(report);
++            return false;
++        }
++        if (namedNow) {
++            announceSpotting(named, target);
++            attacker.setNamedSpotter(target, named.getId());
++        } else if ((named != null) && named.isSpotting() && Targetable.isSameTarget(named.getSpotTarget(game), target)) {
++            attacker.setNamedSpotter(target, named.getId());
++        } else {
++            bindSpotterOf(waa);
++        }
++        return true;
++    }
++
++    /**
++     * The attack's numbers with the torso twist and arm flip of the same declaration, which are otherwise applied only
++     * when the phase is resolved. The attacker is left as it was.
++     */
++    private ToHitData toHitAsDeclared(WeaponAttackAction waa, List<EntityAction> declaration) {
++        Entity attacker = game.getEntity(waa.getEntityId());
++        int facing = attacker.getSecondaryFacing();
++        boolean flipped = attacker.getArmsFlipped();
++        boolean twisted = attacker.getAlreadyTwisted();
++        try {
++            for (EntityAction ea : declaration) {
++                if (ea.getEntityId() != attacker.getId()) {
++                    continue;
++                }
++                if ((ea instanceof TorsoTwistAction twist) && !twisted && attacker.canChangeSecondaryFacing()) {
++                    attacker.setSecondaryFacing(twist.getFacing(), false);
++                } else if ((ea instanceof FlipArmsAction flip) && !twisted) {
++                    attacker.setArmsFlipped(flip.getIsFlipped(), false);
++                }
++            }
++            return waa.toHit(game);
++        } finally {
++            if (!twisted) {
++                attacker.setSecondaryFacing(facing, false);
++                attacker.setArmsFlipped(flipped, false);
++                attacker.setAlreadyTwisted(false);
++            }
++        }
++    }
++
++    /** The spot orders in this declaration for the player's own other units, by target. Core p.62 */
++    private Map<String, Entity> namedSpotters(Entity declaring, List<EntityAction> actions) {
++        Map<String, Entity> named = new HashMap<>();
++        for (EntityAction ea : actions) {
++            if ((ea instanceof SpotAction spot) && (spot.getEntityId() != declaring.getId())) {
++                Entity spotter = game.getEntity(spot.getEntityId());
++                if ((spotter != null) && (spotter.getOwnerId() == declaring.getOwnerId())) {
++                    String key = spotKey(spot.getTargetType(), spot.getTargetId());
++                    if (declaring instanceof Mek && declaring.getWeaponList().stream().anyMatch(w ->
++                          w.getType() instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon)
++                          && named.containsKey(key) && named.get(key) != spotter) {
++                        named.put(key, null); // ambiguous, even after a third name
++                    } else if (!named.containsKey(key)) {
++                        named.put(key, spotter);
++                    }
++                } else {
++                    LOGGER.warn("Spot order for a unit of another player ignored: {} in {}'s declaration", spot,
++                          declaring);
++                }
++            }
++        }
++        return named;
++    }
++
++    private static String spotKey(int targetType, int targetId) {
++        return targetType + ":" + targetId;
++    }
++
++    /** A unit spots one target per turn. Core p.62 */
++    private boolean acceptOwnSpotOrder(Entity entity, SpotAction spot) {
++        if (entity.isSpotting() && !Compute.sameSpotTarget(entity, entity.getSpotTarget(game),
++              game.getTarget(spot.getTargetType(), spot.getTargetId()))) {
++            LOGGER.warn("Spot order refused, {} already spots another target: {}", entity, spot);
++            return false;
++        }
++        return true;
++    }
++
++    /** True for a possible indirect attack that needs a spotter. */
++    private boolean isSpottedIndirectAttack(WeaponAttackAction waa) {
++        Entity attacker = game.getEntity(waa.getEntityId());
++        Targetable target = waa.getTarget(game);
++        if (!(attacker instanceof Mek) || (target == null)
++              || attacker.hasAbility(OptionsConstants.GUNNERY_OBLIQUE_ATTACKER)) {
++            return false; // other attackers keep their own spotting
++        }
++        WeaponMounted weapon = attacker.getWeapon(waa.getWeaponId());
++        return (weapon != null) && weapon.hasModes() && weapon.curMode().isIndirect()
++              && !spottedByNarc(attacker, weapon, target);
++    }
++
++    private void bindSpotterOf(WeaponAttackAction waa) {
++        Entity attacker = game.getEntity(waa.getEntityId());
++        Targetable target = waa.getTarget(game);
++        Entity spotter = Compute.findSpotter(game, attacker, target);
++        if ((spotter == null) || spotter.isEnemyOf(attacker)) {
++            return;
++        }
++        if (!spotter.isSpotting() && !Compute.hasTagged(spotter, target, game)) {
++            markSpotting(spotter, target);
++        }
++        // the attack keeps this spotter whoever else spots the target later
++        if (spotter.isSpotting()) {
++            attacker.setNamedSpotter(target, spotter.getId());
++        }
++    }
++
++    private void markSpotting(Entity spotter, Targetable target) {
++        spotter.setSpotting(true);
++        spotter.setSpotTarget(target.getTargetType(), target.getId());
++        announceSpotting(spotter, target);
++    }
++
++    private void announceSpotting(Entity spotter, Targetable target) {
++        entityUpdate(spotter.getId());
++        Report report = new Report(3596);
++        report.subject = spotter.getId();
++        report.addDesc(spotter);
++        report.add(target.getTargetType() == Targetable.TYPE_HEX_ARTILLERY ? "a hex for artillery" : target.getDisplayName());
++        addReport(report);
++    }
++
++    /** True if the weapon's ammunition homes on a Narc pod. */
++    private static boolean spottedByNarc(Entity attacker, WeaponMounted weapon, Targetable target) {
++        AmmoMounted ammo = weapon.getLinkedAmmo();
++        if (!(target instanceof Entity entityTarget) || (ammo == null)) {
++            return false;
++        }
++        EnumSet<Munitions> munition = ammo.getType().getMunitionType();
++        // as in ComputeToHit: a Narc pod under hostile ECM does not replace the spotter
++        return (munition.contains(Munitions.M_NARC_CAPABLE) || munition.contains(Munitions.M_ARAD))
++              && !ComputeECM.isAffectedByECM(attacker, target.getPosition(), target.getPosition())
++              && (entityTarget.isNarcedBy(attacker.getOwner().getTeam())
++              || entityTarget.isINarcedBy(attacker.getOwner().getTeam()));
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/common/EntityTest.java
++++ b/megamek/unittests/megamek/common/EntityTest.java
+@@ -1125,4 +1125,18 @@
+                   "Unit without a demolition charge cannot lay charges");
+         }
+     }
++
++    @Test
++    void namedSpottersAreBoundToIndividualTargets() {
++        Mek attacker = new BipedMek();
++        Mek first = new BipedMek();
++        first.setId(1);
++        Mek second = new BipedMek();
++        second.setId(2);
++        attacker.setNamedSpotter(first, 3);
++        assertEquals(Entity.NONE, attacker.getNamedSpotter(second));
++        attacker.setNamedSpotter(second, 4);
++        assertEquals(3, attacker.getNamedSpotter(first));
++        assertEquals(4, attacker.getNamedSpotter(second));
++    }
+ }
+--- a/megamek/unittests/megamek/common/ComputeTest.java
++++ b/megamek/unittests/megamek/common/ComputeTest.java
+@@ -73,6 +73,7 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.rules.RulesManager;
+ import megamek.common.units.*;
++import megamek.common.weapons.artillery.ArtilleryCannonWeapon;
+ import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+@@ -1187,4 +1188,26 @@
+             Game.rulesManager = previous;
+         }
+     }
++
++    @Test
++    void artillerySpotOrderDistinguishesHexAttackTypes() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek attacker = mock(Mek.class);
++            WeaponMounted cannon = mock(WeaponMounted.class);
++            ArtilleryCannonWeapon type = mock(ArtilleryCannonWeapon.class);
++            when(cannon.getType()).thenReturn(type);
++            when(attacker.getWeaponList()).thenReturn(List.of(cannon));
++            when(attacker.getGame()).thenReturn(game);
++            game.addEntity(attacker);
++            Coords hex = new Coords(1, 1);
++            HexTarget aim = new HexTarget(hex, Targetable.TYPE_HEX_ARTILLERY);
++            HexTarget clear = new HexTarget(hex, Targetable.TYPE_HEX_CLEAR);
++            assertTrue(Targetable.isSameTarget(clear, aim));
++            assertFalse(Compute.sameSpotTarget(attacker, clear, aim));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

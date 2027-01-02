@@ -1,0 +1,37 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -198,6 +198,12 @@
+                         continue;
+                     }
+ 
++                    // Core p.131: no vehicle or infantry Asset overloads a bridge that is not civilian
++                    if (coreStructure && (bridgeEl != Terrain.LEVEL_NONE) && (entityElev == bridgeEl)
++                          && ((entity instanceof Tank) || (entity instanceof Infantry))) {
++                        continue;
++                    }
++
+                     // Core buildings have no basement. The ground floor carries any load (pp.130-137).
+                     if (coreStructure && (entityElev == 0) && (bridgeEl == Terrain.LEVEL_NONE)) {
+                         continue;
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -495,4 +495,19 @@
+         path.addStep(MoveStepType.FORWARDS);
+         assertTrue(path.isMoveLegal());
+     }
++
++    @Test
++    void aTankCanCrossAMediumBridgeDespiteItsWeight() {
++        board("", "bridge:2:9;bridge_elev:2:9;bridge_cf:40", "");
++        Entity tank = MMTestUtilities.getEntityForUnitTesting("Bulldog Medium Tank", true);
++        assertNotNull(tank);
++        tank.setId(1);
++        tank.setOwner(game.getPlayer(0));
++        game.addEntity(tank);
++        tank.setPosition(SITE);
++        tank.setElevation(2);
++        tank.setDeployed(true);
++        IBuilding deck = game.getBoard().getBuildingAt(SITE);
++        assertFalse(manager.checkForCollapse(deck, SITE, false, new Vector<>()));
++    }
+ }

@@ -1,0 +1,93 @@
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -217,6 +217,14 @@
+     public abstract int getDFAElevation(Game game, int attackerId, int targetId, MoveStep step, Coords attackHex);
+ 
+     /**
++     * Is a roll during a move, and any fall from it, made with the facing the path has reached at that step? If false,
++     * the facing from before the move can apply. Core pp.46, 115
++     */
++    public boolean isPathFacingCommittedBeforeRolls() {
++        return false;
++    }
++
++    /**
+      * Shields can reduce the MP to effectively 0
+      *
+      * @param reduceMPbyShield what the shield reduction is
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -295,6 +295,12 @@
+         return attackerLevel - attackerHexLevel;
+     }
+ 
++    /** {@inheritDoc} Core pp.46, 115 */
++    @Override
++    public boolean isPathFacingCommittedBeforeRolls() {
++        return true;
++    }
++
+     /**
+      * Core rules max mp reduction by shield is to 1 movement.
+      *
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -3663,6 +3663,11 @@
+             curPos = step.getPosition();
+             if (!(step.isUsingMekJumpBooster() && step.isJumping())) {
+                 curFacing = step.getFacing();
++                // Core pp.46, 115: later rolls and falls of this move use the paid facing
++                if ((entity instanceof Mek) && Game.rulesManager.getRulesMovement().isPathFacingCommittedBeforeRolls()) {
++                    entity.setFacing(curFacing);
++                    entity.setSecondaryFacing(curFacing);
++                }
+             }
+             // check if a building PSR will be needed later, before setting the
+             // new elevation
+@@ -4822,6 +4827,11 @@
+ 
+             // moving backwards over elevation change
+             if ((entity instanceof Mek) && !movesAsVehicle && isBackwardLevelChange(step, curHex)) {
++                // Core p.115
++                if (Game.rulesManager.getRulesMovement().isPathFacingCommittedBeforeRolls()) {
++                    entity.setFacing(curFacing);
++                    entity.setSecondaryFacing(curFacing);
++                }
+ 
+                 // per TacOps, if the mek is walking backwards over an elevation change and
+                 // falls
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -9789,7 +9789,8 @@
+ 
+         int direction;
+         if (src.equals(dest)) {
+-            direction = Compute.d6() - 1;
++            direction = (entity instanceof Mek) ? Game.rulesManager.getRulesCharts().getFacingForFall()
++                  : Compute.d6() - 1;
+         } else {
+             direction = src.direction(dest);
+         }
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -382,6 +382,20 @@
+         assertEquals(1, path.getMpUsed());
+     }
+ 
++    @Test
++    void fallInPlaceOnOneHitsTheRear() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        Mek mek = placeWolverine(0);
++        PilotingRollData roll = new PilotingRollData(mek.getId(), 5, BASE_ROLL);
++        TWGameManager manager = spy(gameManager);
++        try (MockedStatic<Compute> dice = mockStatic(Compute.class, CALLS_REAL_METHODS)) {
++            dice.when(() -> Compute.d6(1)).thenReturn(1);
++            doReturn(new Vector<Report>()).when(manager).doEntityFall(mek, mek.getPosition(), 0, 3, roll, false, false);
++            manager.doEntityFallsInto(mek, mek.getPosition(), roll, false);
++            Mockito.verify(manager).doEntityFall(mek, mek.getPosition(), 0, 3, roll, false, false);
++        }
++    }
++
+     @Test
+     void actuatorsOnOneLegAddToOneRoll() {
+         game.setBoard(Board.createEmptyBoard(1, 1));

@@ -1,0 +1,46 @@
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -1896,7 +1896,8 @@
+     public boolean isAllUnderwater(Game game) {
+         for (MoveStep step : steps) {
+             Hex hex = game.getBoard(getFinalBoardId()).getHex(step.getPosition());
+-            if (!hex.containsTerrain(Terrains.WATER) || (step.getElevation() >= -entity.height())) {
++            // The path can still contain an illegal step beyond the edge of the board.
++            if ((hex == null) || !hex.containsTerrain(Terrains.WATER) || (step.getElevation() >= -entity.height())) {
+                 return false;
+             }
+         }
+--- a/megamek/unittests/megamek/common/MovePathTest.java
++++ b/megamek/unittests/megamek/common/MovePathTest.java
+@@ -34,6 +34,7 @@
+ package megamek.common;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.fail;
+ import static org.mockito.Mockito.doReturn;
+ import static org.mockito.Mockito.mock;
+@@ -42,6 +43,8 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+ import megamek.common.moves.MovePath;
+@@ -113,4 +116,14 @@
+         }
+ 
+     }
++
++    @Test
++    void testOffBoardStepIsNotUnderwater() {
++        Game game = new Game(Board.createEmptyBoard(1, 1));
++        MovePath path = new MovePath(game, mock(BipedMek.class));
++        MoveStep step = new MoveStep(path, MoveStepType.FORWARDS);
++        step.setPosition(new Coords(0, -1));
++        path.getStepVector().add(step);
++        assertFalse(path.isAllUnderwater(game));
++    }
+ }

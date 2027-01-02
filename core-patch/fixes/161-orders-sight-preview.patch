@@ -1,0 +1,180 @@
+--- a/megamek/src/megamek/client/Client.java
++++ b/megamek/src/megamek/client/Client.java
+@@ -143,6 +143,7 @@
+     protected final Game game = new Game();
+ 
+     private Set<BoardDimensions> availableSizes = new TreeSet<>();
++    private final Set<String> checkedSightLines = new HashSet<>();
+     private AbstractSkillGenerator skillGenerator;
+ 
+     // FIXME: Should ideally be located elsewhere; the client should handle data, not gfx or UI-related stuff:
+@@ -1682,6 +1683,18 @@
+         flushConn();
+     }
+ 
++    /**
++     * Core p.56: before an attack is declared, asks for the side of a line of sight along a hex border. Does nothing if
++     * there is no open choice, or if it was asked for this turn.
++     */
++    public void checkSightLine(int attackerId, int targetId) {
++        SplitSightLine open = SplitSightLine.open(game, attackerId, targetId);
++        if ((open != null) && checkedSightLines.add(open.round() + "/" + attackerId + "/" + targetId)) {
++            send(new Packet(PacketCommand.SIGHT_LINE_CHECK, attackerId, targetId));
++            flushConn();
++        }
++    }
++
+     public Set<BoardDimensions> getAvailableMapSizes() {
+         return availableSizes;
+     }
+--- a/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
++++ b/megamek/src/megamek/client/ui/panels/phaseDisplay/FiringDisplay.java
+@@ -84,11 +84,13 @@
+ import megamek.common.equipment.WeaponMounted;
+ import megamek.common.equipment.WeaponType;
+ import megamek.common.equipment.enums.BombType.BombTypeEnum;
++import megamek.common.event.GameCFREvent;
+ import megamek.common.event.GamePhaseChangeEvent;
+ import megamek.common.event.GameTurnChangeEvent;
+ import megamek.common.event.entity.GameEntityChangeEvent;
+ import megamek.common.game.Game;
+ import megamek.common.game.GameTurn;
++import megamek.common.net.enums.PacketCommand;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.turns.TriggerAPPodTurn;
+@@ -1930,6 +1932,9 @@
+     public void updateTarget() {
+         setFireEnabled(false);
+         Entity attacker = currentEntity();
++        if ((attacker != null) && (target instanceof Entity targetUnit) && isMyTurn()) {
++            clientgui.getClient().checkSightLine(attacker.getId(), targetUnit.getId());
++        }
+         // allow spotting
+         if ((attacker != null) && !attacker.isSpotting() && attacker.canSpot() && (target != null)
+               && game.getOptions().booleanOption(OptionsConstants.BASE_INDIRECT_FIRE)) {
+@@ -2285,6 +2290,15 @@
+         boolean isTarget = target.getId() == changedId;
+         boolean isAttacker = currentEntity == changedId;
+         if (isTarget || isAttacker) {
++            updateTarget();
++        }
++    }
++
++    /** Shows the to-hit number for a line of sight as soon as its side is chosen (Core p.56) */
++    @Override
++    public void gameClientFeedbackRequest(GameCFREvent event) {
++        if ((event.getCFRType() == PacketCommand.SIGHT_LINE_CHOSEN) && !isIgnoringEvents() && (target != null)
++              && game.getPhase().isFiring() && isMyTurn()) {
+             updateTarget();
+         }
+     }
+--- a/megamek/src/megamek/server/totalWarfare/SightLineChoices.java
++++ b/megamek/src/megamek/server/totalWarfare/SightLineChoices.java
+@@ -42,7 +42,9 @@
+ import megamek.common.board.Coords;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
+ import megamek.common.net.enums.PacketCommand;
++import megamek.common.net.packets.InvalidPacketDataException;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
+@@ -59,6 +61,26 @@
+ 
+     SightLineChoices(TWGameManager gameManager) {
+         this.gameManager = gameManager;
++    }
++
++    /** The player whose turn it is checks sight before declaring an attack */
++    void check(Packet packet, int connectionId) throws InvalidPacketDataException {
++        if (answerMillis <= 0) {
++            return;
++        }
++        Game game = gameManager.getGame();
++        Entity attacker = game.getEntity(packet.getIntValue(0));
++        int targetId = packet.getIntValue(1);
++        GameTurn turn = game.getTurn();
++        if ((attacker == null) || (turn == null) || !turn.isValid(connectionId, attacker, game)) {
++            return;
++        }
++        SplitSightLine open = SplitSightLine.open(game, attacker.getId(), targetId);
++        if (open != null) {
++            choose(open);
++        } else {
++            announce(attacker.getId(), targetId);
++        }
+     }
+ 
+     /** A direct attack on a unit whose sight was not checked before */
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -1246,6 +1246,9 @@
+                     break;
+                 case ENTITY_ATTACK:
+                     receiveAttack(packet, connectionId);
++                    break;
++                case SIGHT_LINE_CHECK:
++                    sightLineChoices.check(packet, connectionId);
+                     break;
+                 case ENTITY_PREPHASE:
+                     receivePrephase(packet, connectionId);
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerCFRPacketQueueTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerCFRPacketQueueTest.java
+@@ -38,6 +38,7 @@
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.junit.jupiter.api.Assertions.fail;
+ 
++import java.util.ArrayList;
+ import java.util.List;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ import java.util.concurrent.atomic.AtomicReference;
+@@ -46,6 +47,8 @@
+ import megamek.common.Player;
+ import megamek.common.SplitSightLine;
+ import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
+ import megamek.common.net.enums.PacketCommand;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.units.BipedMek;
+@@ -89,6 +92,38 @@
+             }
+             Thread.sleep(10);
+         }
++    }
++
++    @Test
++    void sightPreviewOnlyAnswersThePlayerOnTurn() throws Exception {
++        List<Packet> sent = new ArrayList<>();
++        TWGameManager manager = new TWGameManager() {
++            @Override
++            public void send(Packet packet) {
++                sent.add(packet);
++            }
++        };
++        Game game = manager.getGame();
++        Player player = new Player(1, "Attacker");
++        game.addPlayer(1, player);
++        Mek attacker = new BipedMek();
++        attacker.setId(1);
++        attacker.setOwner(player);
++        attacker.setDeployed(true);
++        game.addEntity(attacker);
++        game.setTurnVector(List.of(new GameTurn(1)));
++        game.resetTurnIndex();
++        game.changeToNextTurn();
++        Coords hex = new Coords(1, 1);
++        game.chooseSightLine(new SplitSightLine(game.getRoundCount(), 1, 2, 2, List.of(List.of(hex)), List.of(hex)),
++              List.of(hex));
++        manager.enableCoreSightFeedback(1000);
++        Packet request = new Packet(PacketCommand.SIGHT_LINE_CHECK, 1, 2);
++        manager.sightLineChoices.check(request, 2);
++        assertTrue(sent.isEmpty());
++        manager.sightLineChoices.check(request, 1);
++        assertEquals(PacketCommand.SIGHT_LINE_CHOSEN, sent.getFirst().command());
++        assertEquals(List.of(hex), sent.getFirst().getObject(3));
+     }
+ 
+     @Test

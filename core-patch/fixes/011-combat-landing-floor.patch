@@ -1,0 +1,33 @@
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -2828,6 +2828,13 @@
+             return retVal;
+         }
+ 
++        // A DFA lands from above, so the depth of the starting hex does not affect the landing.
++        // The building and bridge cases are handled below.
++        if (isMakingDfa() && (assumedElevation == 0) && !climb
++            && !next.containsTerrain(Terrains.BUILDING) && !next.containsTerrain(Terrains.BRIDGE)) {
++            return next.containsTerrain(Terrains.ICE) ? 0 : -next.depth();
++        }
++
+         // Special case for DFA attacks into water - we want to land on the bottom of the hex
+         if (isMakingDfa() &&
+             (assumedElevation == 0) &&
+--- a/megamek/unittests/megamek/common/EntityTest.java
++++ b/megamek/unittests/megamek/common/EntityTest.java
+@@ -260,6 +260,14 @@
+     }
+ 
+     @Test
++    void testDfaFromWaterToLand() {
++        Mek mek = new BipedMek();
++        mek.setDisplacementAttack(new DfaAttackAction(1, 2, new Coords(0, 1)));
++
++        assertEquals(0, mek.calcElevation(createWaterHexWithDepth(1), new Hex(0), 0, false));
++    }
++
++    @Test
+     public void testCalcElevationDuringDfaIntoWater() {
+         // Create a Mek that is capable of DFA
+         Mek mek = new BipedMek();

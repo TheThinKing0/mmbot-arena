@@ -1,0 +1,246 @@
+--- a/megamek/src/megamek/client/AbstractClient.java
++++ b/megamek/src/megamek/client/AbstractClient.java
+@@ -60,6 +60,7 @@
+ import megamek.common.event.player.GamePlayerDisconnectedEvent;
+ import megamek.common.event.player.GamePlayerPingEvent;
+ import megamek.common.force.Force;
++import megamek.common.game.Game;
+ import megamek.common.game.GameLog;
+ import megamek.common.game.InGameObject;
+ import megamek.common.loaders.MekFileParser;
+@@ -552,6 +553,9 @@
+                     getGame().receiveBoards((Map<Integer, Board>) packet.getObject(0));
+                     break;
+                 case ROUND_UPDATE:
++                    if (getGame() instanceof Game tw) {
++                        tw.readBuildingSightSeed(packet);
++                    }
+                     getGame().setCurrentRound(packet.getIntValue(0));
+                     break;
+                 case PHASE_CHANGE:
+--- a/megamek/src/megamek/client/bot/princess/Precognition.java
++++ b/megamek/src/megamek/client/bot/princess/Precognition.java
+@@ -237,6 +237,7 @@
+                     getGame().setTurnIndex(c.getIntValue(0), c.getIntValue(1));
+                     break;
+                 case ROUND_UPDATE:
++                    getGame().readBuildingSightSeed(c);
+                     getGame().setRoundCount(c.getIntValue(0));
+                     break;
+                 case SENDING_TURNS:
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -35,6 +35,7 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
++import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
+ 
+ /** Attacks on buildings and sight around them (Core Rulebook pp.56-58, 73, 124, 135-136) */
+@@ -66,4 +67,44 @@
+             default -> false;
+         };
+     }
++
++    /**
++     * Keep the same side of a divided sight line for all attacks by this unit on this hex this turn (Core p.56).
++     *
++     * @param round      round combined with the server sight seed
++     * @param attackerId firing unit
++     * @param building   target hex
++     * @param boardId    board containing the building
++     *
++     * @return whether the line uses the left side
++     */
++    static boolean isLeftOfBorder(int round, int attackerId, Coords building, int boardId) {
++        long mix = 0;
++        for (int part : new int[] { round, attackerId, boardId, building.getX(), building.getY() }) {
++            mix += part + 0x9E3779B97F4A7C15L;
++            mix = (mix ^ (mix >>> 30)) * 0xBF58476D1CE4E5B9L;
++            mix = (mix ^ (mix >>> 27)) * 0x94D049BB133111EBL;
++            mix ^= mix >>> 31;
++        }
++        return (mix & 1) == 0;
++    }
++
++    /**
++     * Intervening hexes of the same building can block sight between Meks inside it (Core pp.58, 135).
++     *
++     * @param game    current game
++     * @param first   observer
++     * @param second  target
++     * @param from    observer position
++     * @param to      target position
++     * @param boardId board containing the sight line
++     *
++     * @return whether the intervening building hexes must be checked
++     */
++    static boolean hexesOfOneBuildingBlock(Game game, @Nullable Entity first, @Nullable Entity second, Coords from,
++          Coords to, int boardId) {
++        return !from.equals(to) && CoreBipedBuildings.biped(first) && CoreBipedBuildings.biped(second)
++              && CoreBipedBuildings.active(game) && (CoreBipedBuildings.kind(game, from, boardId) > 0)
++              && (CoreBipedBuildings.kind(game, to, boardId) > 0);
++    }
+ }
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -104,6 +104,7 @@
+         public boolean targetEntity = true;
+         public boolean targetInfantry;
+         public boolean targetIsMek;
++        boolean targetIsCoreStructure;
+         private boolean anonymousHex;
+         public boolean attackerIsMek;
+         private boolean noAttackerCover;
+@@ -765,6 +766,7 @@
+               && (Game.rulesManager.getRulesUnits().proneMekHeight(a) > 0);
+         ai.noTargetCover = (target instanceof Mek t) && t.isProne()
+               && (Game.rulesManager.getRulesUnits().proneMekHeight(t) > 0);
++        ai.targetIsCoreStructure = ai.attackerIsMek && CoreBuildingAttacks.isStructureTarget(game, target);
+         if (ai.targetEntity) {
+             ai.targetId = target.getId();
+         }
+@@ -1246,7 +1248,9 @@
+         if (targetInBuilding &&
+               Compute.isInBuilding(game,
+                     ai.attackAbsHeight - game.getHex(ai.attackPos, ai.boardId).getLevel(),
+-                    ai.attackPos, ai.boardId)) {
++                    ai.attackPos, ai.boardId)
++              && !CoreBuildingAttacks.hexesOfOneBuildingBlock(game, game.getEntity(ai.attackerId),
++              game.getEntity(ai.targetId), ai.attackPos, ai.targetPos, ai.boardId)) {
+             los.setThruBldg(game.getBoard(ai.boardId).getBuildingAt(in.getFirst()));
+             // elevation differences count as building hexes passed through
+             los.buildingLevelsOrHexes += (Math.abs((ai.attackAbsHeight - ai.attackHeight) -
+@@ -1345,7 +1349,9 @@
+         if (targetInBuilding &&
+               Compute.isInBuilding(game,
+                     ai.attackAbsHeight - game.getHex(ai.attackPos, ai.boardId).getLevel(),
+-                    ai.attackPos, ai.boardId)) {
++                    ai.attackPos, ai.boardId)
++              && !CoreBuildingAttacks.hexesOfOneBuildingBlock(game, game.getEntity(ai.attackerId),
++              game.getEntity(ai.targetId), ai.attackPos, ai.targetPos, ai.boardId)) {
+             los.setThruBldg(game.getBoard(ai.boardId).getBuildingAt(in.getFirst()));
+             // elevation differences count as building hexes passed through
+             los.buildingLevelsOrHexes += (Math.abs((ai.attackAbsHeight - ai.attackHeight) -
+@@ -1539,6 +1545,9 @@
+                 useLeftPath = staysOnBoard(game, ai, in, useLeftPath);
+                 oneRoute = true;
+             }
++        } else if (ai.targetIsCoreStructure) {
++            useLeftPath = staysOnBoard(game, ai, in, CoreBuildingAttacks.isLeftOfBorder(
++                  game.getRoundCount() ^ game.getBuildingSightSeed(), ai.attackerId, ai.targetPos, ai.boardId));
+         }
+         if (ai.attackerIsMek && ai.anonymousHex && !ai.lowAltitude && megamek.common.compute.Compute.hasCannon(game)
+               && Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager) {
+--- a/megamek/src/megamek/common/game/Game.java
++++ b/megamek/src/megamek/common/game/Game.java
+@@ -98,6 +98,7 @@
+ import megamek.common.interfaces.PlanetaryConditionsUsing;
+ import megamek.common.interfaces.ReportEntry;
+ import megamek.common.loaders.MapSettings;
++import megamek.common.net.packets.Packet;
+ import megamek.common.options.GameOptions;
+ import megamek.common.options.IGameOptions;
+ import megamek.common.options.IOption;
+@@ -140,6 +141,25 @@
+      */
+     public UUID uuid = UUID.randomUUID();
+ 
++    /** Core p.56. Saved once per game. A save predating this field reads as zero. */
++    private int buildingSightSeed = uuid.hashCode();
++
++    /**
++     * @return the saved seed used by both clients and server for divided sight lines (Core p.56)
++     */
++    public int getBuildingSightSeed() {
++        return buildingSightSeed;
++    }
++
++    /**
++     * Use the server's seed. Older round updates contain only the round number.
++     *
++     * @param round round update packet
++     */
++    public void readBuildingSightSeed(Packet round) {
++        buildingSightSeed = round.getObject(1) instanceof Integer seed ? seed : 0;
++    }
++
+     /**
+      * Stores the version of MM, so that it can be serialized in saved games.
+      */
+@@ -1839,6 +1859,7 @@
+         heldBoosterCriticalSlots = null;
+         sightLines = null;
+         uuid = UUID.randomUUID();
++        buildingSightSeed = uuid.hashCode();
+ 
+         entityPosLookup.clear();
+         vOutOfGame.removeAllElements();
+--- a/megamek/src/megamek/server/GameManagerPacketHelper.java
++++ b/megamek/src/megamek/server/GameManagerPacketHelper.java
+@@ -43,9 +43,11 @@
+ import java.util.HashMap;
+ import java.util.List;
+ 
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.Player;
+ import megamek.common.Team;
+ import megamek.common.actions.EntityAction;
++import megamek.common.game.Game;
+ import megamek.common.game.IGame;
+ import megamek.common.game.InitiativeRoll;
+ import megamek.common.interfaces.PlanetaryConditionsUsing;
+@@ -76,6 +78,9 @@
+ 
+     /** @return A Packet instructing the Client to set the round number to the GameManager's game's current round. */
+     public Packet createCurrentRoundNumberPacket() {
++        if ((game() instanceof Game tw) && CoreBipedBuildings.active(tw)) {
++            return new Packet(ROUND_UPDATE, tw.getCurrentRound(), tw.getBuildingSightSeed());
++        }
+         return new Packet(ROUND_UPDATE, game().getCurrentRound());
+     }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -40,6 +40,7 @@
+ import java.util.List;
+ import java.util.Vector;
+ 
++import megamek.common.LosEffects;
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
+ import megamek.common.Report;
+@@ -445,4 +446,14 @@
+         new MovePathHandler(manager, unit, path, null).processMovement();
+         assertEquals(2, unit.heatFromExternal);
+     }
++
++    @Test
++    void anInterveningHexOfTheSameBuildingBlocksSight() {
++        String floors = ";bldg_cf:90;bldg_elev:3";
++        board("", "building:3:8" + floors, "building:3:9" + floors, "building:3:1" + floors, "");
++        Entity first = mek("Atlas AS7-D", 0, new Coords(0, 3));
++        Entity second = mek("Atlas AS7-D", 1, SITE);
++        assertEquals(game.getBoard().getBuildingAt(SITE), game.getBoard().getBuildingAt(first.getPosition()));
++        assertFalse(LosEffects.calculateLOS(game, first, second).canSee());
++    }
+ }
+--- a/megamek/unittests/megamek/common/actions/compute/HitTablesInsideBuildingTest.java
++++ b/megamek/unittests/megamek/common/actions/compute/HitTablesInsideBuildingTest.java
+@@ -111,12 +111,13 @@
+         when(options.intOption(OptionsConstants.ALLOWED_YEAR)).thenReturn(3151);
+         IOption rulesOption = mock(IOption.class);
+         when(rulesOption.booleanValue()).thenReturn(false);
+-        when(rulesOption.stringValue()).thenReturn(OptionsConstants.RULES_CORE);
++        // Buildings with floors inside are a Total Warfare case
++        when(rulesOption.stringValue()).thenReturn(OptionsConstants.RULES_TW);
+         when(options.getOption(anyString())).thenReturn(rulesOption);
+         game.setOptions(options);
+         game.addPlayer(0, player1);
+         game.addPlayer(1, player2);
+-        game.initializeRulesManager(OptionsConstants.RULES_CORE);
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
+ 
+         attacker = mek("Attacker", player1, 1, HEX_A);
+         laser = (WeaponMounted) attacker.addEquipment(mediumLaserType, Mek.LOC_CENTER_TORSO);

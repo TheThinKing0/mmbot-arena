@@ -1,0 +1,116 @@
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantHomingHandler.java
+@@ -36,6 +36,8 @@
+ 
+ import java.io.Serial;
+ import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.Iterator;
+ import java.util.List;
+ import java.util.Objects;
+ import java.util.Vector;
+@@ -52,6 +54,7 @@
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.AmmoType.AmmoTypeEnum;
++import megamek.common.equipment.INarcPod;
+ import megamek.common.game.Game;
+ import megamek.common.loaders.EntityLoadingException;
+ import megamek.common.net.packets.InvalidPacketDataException;
+@@ -157,6 +160,37 @@
+         }
+ 
+         // Core pp.182, 190 and 194. The designated target can also be a structure or a non-Mek.
++        boolean diverted = false;
++        if (coreHoming && toHit.getValue() != TargetRoll.IMPOSSIBLE) {
++            Coords intended = target.getPosition();
++            int boardId = target.getBoardId();
++            List<Entity> carriers = new ArrayList<>();
++            for (Entity unit : game.getEntitiesVector()) {
++                if (!(unit instanceof Mek) || unit.isDestroyed() || unit.isOffBoard()
++                      || unit.getPosition() == null || unit.getBoardId() != boardId
++                      || unit.getPosition().distance(intended) != 1 || unit.isUnderwater()) {
++                    continue;
++                }
++                Iterator<INarcPod> pods = unit.getINarcPodsAttached();
++                while (pods.hasNext()) {
++                    INarcPod pod = pods.next();
++                    if (pod.type() == INarcPod.NEMESIS && pod.team() != attackingEntity.getOwner().getTeam()) {
++                        carriers.add(unit);
++                        break;
++                    }
++                }
++            }
++            carriers.sort(Comparator.comparingInt(Entity::getId));
++            if (!carriers.isEmpty() && nemesisDraw(Compute.d6())) {
++                entityTarget = carriers.get(Compute.randomInt(carriers.size()));
++                target = entityTarget;
++                aaa.setTargetId(target.getId());
++                aaa.setTargetType(target.getTargetType());
++                toHit = new ToHitData(TargetRoll.AUTOMATIC_SUCCESS, "Nemesis pod");
++                diverted = true;
++            }
++        }
++
+         final boolean targetInBuilding = Compute.isInBuilding(game,
+               entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+@@ -279,7 +313,7 @@
+             }
+         }
+         int nCluster = 1;
+-        if ((entityTarget != null) && (entityTarget.getTaggedBy() != -1)) {
++        if (entityTarget != null && (diverted || entityTarget.getTaggedBy() != -1)) {
+             if (aaa.getCoords() != null && hits > 0) {
+                 toHit.setSideTable(entityTarget.sideTable(aaa.getCoords()));
+             }
+@@ -391,6 +425,10 @@
+         }
+         Report.addNewline(vPhaseReport);
+         return false;
++    }
++
++    static boolean nemesisDraw(int die) {
++        return die <= 3;
+     }
+ 
+     static boolean splashMek(boolean missed, boolean directTarget, boolean submerged, int elevation) {
+--- a/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
+@@ -45,6 +45,7 @@
+ import java.util.Vector;
+ import megamek.common.HexTarget;
+ import megamek.common.Player;
++import megamek.common.TagInfo;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.ArtilleryAttackAction;
+ import megamek.common.actions.WeaponAttackAction;
+@@ -56,6 +57,7 @@
+ import megamek.common.equipment.AmmoType.Munitions;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.INarcPod;
+ import megamek.common.equipment.Minefield;
+ import megamek.common.equipment.Mounted;
+ import megamek.common.equipment.WeaponMounted;
+@@ -238,4 +240,20 @@
+         arrowHandler(shot).handle(GamePhase.FIRING, new Vector<>());
+         assertEquals(10, shot.getEntity(game).heatBuildup);
+     }
++
++    @Test
++    void homingArrowDivertsToAnAdjacentNemesisPod() throws Exception {
++        ArtilleryAttackAction shot = arrowShot(Munitions.M_HOMING, 8);
++        Game game = gameManager.getGame();
++        Mek target = createMek(game, game.getPlayer(1), new Coords(2, 2));
++        Mek carrier = createMek(game, game.getPlayer(1), target.getPosition().translated(0));
++        carrier.attachINarcPod(new INarcPod(2, INarcPod.NEMESIS, Mek.LOC_CENTER_TORSO));
++        carrier.newRound(3);
++        game.addTagInfo(new TagInfo(shot.getEntityId(), Targetable.TYPE_ENTITY, target, false));
++        try (MockedStatic<Compute> rolls = mockStatic(Compute.class, CALLS_REAL_METHODS)) {
++            rolls.when(Compute::d6).thenReturn(3);
++            arrowHandler(shot).handle(GamePhase.FIRING, new Vector<>());
++        }
++        assertEquals(carrier.getId(), shot.getTargetId());
++    }
+ }

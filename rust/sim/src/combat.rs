@@ -419,7 +419,8 @@ pub fn apply_move_recorded(
     crate::ac6::declare_unjam(&mut mechs[mech_idx], &mv);
     // Before a unit is placed on the map, too: after a failure it chooses again, its entry hex included (Core pp.204, 224).
     let m = &mut mechs[mech_idx];
-    if mv.boost != 0 && m.alive && m.charge.is_none() && !crate::boosters::activate(m, mv.boost, rng) {
+    if mv.boost != 0 && m.alive && m.charge.is_none() && !crate::map_entry::chooses_again(board, m)
+        && !crate::boosters::activate(m, mv.boost, rng) {
         *paid = 0;
         return;
     }
@@ -1962,13 +1963,12 @@ pub fn apply_damage_from(
     if mech.is_tripod() && loc==crate::big_meks::CL {
         let armor=u32::from(mech.leg_armor(loc));
         let (lost,inside,_)=crate::armour6::absorb(crate::armour6::kind(mech),hit,armor,false,dmg);
-        let overflow=crate::big_meks::center_hit(mech,lost+inside,rng);
+        let overflow=crate::big_meks::center_hit(mech,lost+inside,board.floating_crits && through_armor_crit,rng);
         mech.damage_taken_this_phase=mech.damage_taken_this_phase.saturating_add((lost+inside-overflow) as u16);
         if !mech.leg_unusable(loc) && is_location_submerged(board,mech,loc)
             && (mech.leg_armor(loc)==0 || rng.roll_2d6()<=4) { flood_leg(mech,loc); }
-        // Core pp.91, 95. The extra check belongs to the rolled location,
-        // even when some of this damage continues on to the center torso.
-        if through_armor_crit && lost+inside>0 {
+        // Core p.95. A floating check follows excess damage into the center torso.
+        if through_armor_crit && lost+inside>0 && !(board.floating_crits && overflow>0) {
             crate::big_meks::center_check(mech,0,rng);
             through_armor_crit=false;
         }
@@ -2087,9 +2087,8 @@ pub fn apply_damage_from(
             break;
         } else {
             dmg -= cur_is;
-            // Core p.91. The check from the location table is separate from the penetration check. Only excess damage
-            // transfers inward.
-            if pending_tac {
+            // Core pp.91, 95. Check explosives here before carrying a floating critical inward with excess damage.
+            if pending_tac && !(board.floating_crits && dmg > 0 && inward_location(loc).is_some()) {
                 check_lost_section(board, mech, loc, immediate_con_roll, rng, true, tac_mod);
                 pending_tac = false;
             }
@@ -2721,7 +2720,7 @@ pub enum AimedShot {
     Impossible,
 }
 
-/// Core pp.67, 127: shots from under water at a 'Mech that stands in Depth 1 strike its legs only.
+/// Core pp.67, 127, 240: shots from under water at a partially submerged Mek strike its legs only.
 pub fn strikes_wet_legs(board: &Board, attacker: &Mech, target: &Mech, w_idx: usize) -> bool {
     is_location_submerged(board, attacker, attacker.weapons[w_idx].loc as usize) && (target.water_cover(water_under(board,target)) || target.is_superheavy() && water_under(board,target)==1)
         && !crate::table6::is_torpedo(attacker, w_idx)
@@ -3704,7 +3703,7 @@ pub(crate) fn resolve_fire(
                 apply_damage(target, loc, is_rear, per_hit_dmg, tac, cover, rng);
             }
         } else {
-            let wet_leg_target = wet && crate::bldsight6::water(board, target)==1 && !target.prone;
+            let wet_leg_target = wet && strikes_wet_legs(board, att_snap, target, w_idx);
             let ((loc,is_rear,tac),cover)=if let Some(a)=aim {
                 crate::los::count_rule(crate::los::RULE_AIMED_SHOT);
                 (crate::wet6::aimed_location(board, target,arc,a,partial_cover,wet_leg_target,rng),partial_cover&&target.is_leg(a))
@@ -4715,7 +4714,7 @@ fn cd_groups(board: &Board, mech: &mut Mech, points: u32, arc: Arc, table: Optio
             None => roll_on(board, mech, arc, rng),
         };
         let g = contact_damage(board, mech, loc, grp, 0, false);
-        // A death from above on a quad in Depth 1: leg hits are ignored (reading Q-R7, Core pp.77, 238).
+        // A death from above on a wading quad ignores covered leg hits (Core pp.77, 238, 240).
         let cover = table == Some(PhysTable::Punch) && crate::quad6::water_cover(board, mech);
         apply_damage_from(board, mech, loc, rear, g, PHYSICAL, tac, cover, false, rng);
     }

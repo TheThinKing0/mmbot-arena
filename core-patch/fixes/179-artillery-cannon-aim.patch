@@ -1,0 +1,135 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -104,6 +104,12 @@
+         if (linkedAmmo != null && !Game.rulesManager.getRulesWeapons()
+               .canFeedMunition(weaponEntity, weapon, linkedAmmo.getType())) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Incompatible ammunition technology base");
++        }
++        if (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && ae instanceof Mek
++              && (weaponType instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon
++              || weaponType instanceof megamek.common.weapons.artillery.ArrowIV)
++              && (aimingAt != Entity.LOC_NONE || !aimingMode.isNone())) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Core artillery cannot make an aimed shot");
+         }
+ 
+         if (target == null) {
+@@ -1994,6 +2000,15 @@
+         // without LOS, it is a short-range indirect attack that ignores LOS modifiers, TO:AR p.153
+         if (!losMods.cannotSucceed()) {
+             toHit.append(losMods);
++        } else if (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && ae instanceof Mek
++              && weaponType instanceof megamek.common.weapons.artillery.ArrowIV) {
++            Entity named = game.getEntity(ae.getNamedSpotter(target));
++            ToHitData mods = Compute.namedSpotterModifiers(game, ae, named, target);
++            if (mods == null) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Arrow IV needs a named spotter");
++            }
++            toHit.addModifier(1, "indirect Arrow IV");
++            toHit.append(mods);
+         }
+         toHit.append(Compute.getSecondaryTargetMod(game, ae, target));
+         if (Game.rulesManager.getRulesArtillery().usesCoreArtillery() && ae instanceof Mek && weapon != null
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHitIsImpossible.java
+@@ -1760,7 +1760,8 @@
+             // attack has the Oblique Attacker SPA
+             if (isIndirect
+                   && (spotter == null)
+-                  && !(weaponType instanceof ArtilleryCannonWeapon)
++                  && (!(weaponType instanceof ArtilleryCannonWeapon)
++                        || (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && attacker instanceof Mek))
+                   && !attacker.hasAbility(OptionsConstants.GUNNERY_OBLIQUE_ATTACKER)
+                   && !weaponType.hasFlag(WeaponType.F_MORTAR_TYPE_INDIRECT)) {
+                 return Messages.getString("WeaponAttackAction.NoSpotter");
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -7706,6 +7706,10 @@
+ 
+     public static boolean allowAimedShotWith(WeaponMounted weapon, AimingMode aimingMode) {
+         WeaponType weaponType = weapon.getType();
++        if (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager
++              && weapon.getEntity() instanceof Mek && weaponType instanceof ArtilleryCannonWeapon) {
++            return false; // Core pp.70,248: cannon shells are AE and F
++        }
+         boolean isWeaponInfantry = weaponType.hasFlag(WeaponType.F_INFANTRY);
+         boolean usesAmmo = (weaponType.getAmmoType() != AmmoTypeEnum.NA) && !isWeaponInfantry;
+         AmmoMounted ammo = usesAmmo ? weapon.getLinkedAmmo() : null;
+@@ -8259,7 +8263,8 @@
+               && LosEffects.calculateLOS(game, ae, target).canSee()
+               && (!game.getOptions().booleanOption(OptionsConstants.ADVANCED_DOUBLE_BLIND)
+               || Compute.canSee(game, ae, target))
+-              && !(weaponType instanceof ArtilleryCannonWeapon)
++              && (!(weaponType instanceof ArtilleryCannonWeapon)
++                    || (Game.rulesManager instanceof megamek.common.rules.core.CoreRulesManager && ae instanceof Mek))
+               && !weaponType.hasFlag(WeaponType.F_MORTAR_TYPE_INDIRECT)
+               && !(isLandedSpheroid && noseWeaponAimedAtGroundTarget);
+     }
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -12570,6 +12570,21 @@
+         Entity attacker = game.getEntity(waa.getEntityId());
+         Targetable target = waa.getTarget(game);
+         Entity named = namedSpotters.get(spotKey(target.getTargetType(), target.getId()));
++        if ((Game.rulesManager instanceof CoreRulesManager) && (attacker instanceof Mek)
++              && attacker.getEquipment(waa.getWeaponId()).getType()
++                    instanceof megamek.common.weapons.artillery.ArtilleryCannonWeapon) {
++            // The firing display can send the spot order on the observer's earlier turn.
++            if (named == null) {
++                named = Compute.findSpotter(game, attacker, target);
++                if ((named == null) || !named.isSpotting()) {
++                    return false;
++                }
++            }
++            if ((attacker.getNamedSpotter(target) != Entity.NONE)
++                  && (attacker.getNamedSpotter(target) != named.getId())) {
++                return false;
++            }
++        }
+         boolean namedNow = (named != null) && !named.isSpotting()
+               && Compute.canBeNamedSpotter(game, attacker, named, target);
+         if ((named != null) && !namedNow && !(named.isSpotting()
+--- a/megamek/unittests/megamek/common/ComputeArtilleryTest.java
++++ b/megamek/unittests/megamek/common/ComputeArtilleryTest.java
+@@ -34,6 +34,7 @@
+ package megamek.common;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.when;
+@@ -41,9 +42,16 @@
+ import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.enums.AimingMode;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.WeaponMounted;
++import megamek.common.exceptions.LocationFullException;
+ import megamek.common.game.Game;
++import megamek.common.rules.RulesManager;
++import megamek.common.rules.core.CoreRulesManager;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.Test;
+@@ -148,4 +156,17 @@
+         assertEquals(20, leadPos.getX());
+         assertEquals(7, leadPos.getY());
+     }
++
++    @Test
++    void artilleryCannonCannotAimAtAnImmobileTarget() throws LocationFullException {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            Mek mek = new BipedMek();
++            WeaponMounted cannon = (WeaponMounted) mek.addEquipment(EquipmentType.get("ISSniperCannon"), Entity.LOC_NONE);
++            assertFalse(Compute.allowAimedShotWith(cannon, AimingMode.IMMOBILE));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

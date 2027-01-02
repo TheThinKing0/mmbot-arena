@@ -1,0 +1,116 @@
+--- a/megamek/src/megamek/common/actions/ClubAttackAction.java
++++ b/megamek/src/megamek/common/actions/ClubAttackAction.java
+@@ -359,7 +359,8 @@
+         }
+ 
+         if (clubType.hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
+-              && !((Mek) ae).hasExtendedRetractableBlade()) {
++              && !((Mek) ae).hasExtendedRetractableBlade()
++              && !Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady()) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Blade is Retracted.");
+         }
+ 
+@@ -394,6 +395,8 @@
+ 
+         final boolean checkEachArm = Game.rulesManager.getRulesPhysical().checksHandPerArm();
+         if ((hasClaws && !checkEachArm)
++              || (clubType.hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
++                    && Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady())
+               || (clubType.hasFlag(MiscTypeFlag.S_BACKHOE))
+               || (clubType.hasFlag(MiscTypeFlag.S_BUZZSAW))
+               || (clubType.hasFlag(MiscTypeFlag.S_CHAINSAW))
+--- a/megamek/src/megamek/common/actions/PunchAttackAction.java
++++ b/megamek/src/megamek/common/actions/PunchAttackAction.java
+@@ -152,7 +152,8 @@
+               || ((ae.getGrappleSide() == Entity.GRAPPLE_RIGHT) && (arm == Mek.LOC_RIGHT_ARM))) {
+             return "grappled with punching arm";
+         }
+-        if ((ae instanceof Mek) && ((Mek) ae).hasExtendedRetractableBlade()) {
++        if ((ae instanceof Mek mek) && mek.hasExtendedRetractableBlade()
++              && !Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady()) {
+             return "Extended retractable blade";
+         }
+         // non-meks can't punch
+--- a/megamek/src/megamek/common/actions/PushAttackAction.java
++++ b/megamek/src/megamek/common/actions/PushAttackAction.java
+@@ -100,7 +100,8 @@
+             return Messages.getString("WeaponAttackAction.CantFireWhileCarryingCargo");
+         }
+ 
+-        if ((attacker instanceof Mek mek) && mek.hasExtendedRetractableBlade()) {
++        if ((attacker instanceof Mek mek) && mek.hasExtendedRetractableBlade()
++              && !Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady()) {
+             return "Extended retractable blade";
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -321,6 +321,13 @@
+     }
+ 
+     /**
++     * @return whether a retractable blade can attack without a mode change or a hand
++     */
++    public boolean isRetractableBladeAlwaysReady() {
++        return false;
++    }
++
++    /**
+      * @return whether a built-in weapon leaves room to pick up a club
+      */
+     public boolean isClubAllowedBesidePhysicalWeapon() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -432,6 +432,14 @@
+     }
+ 
+     /**
++     * {@inheritDoc} Core pp.82, 194-195 allow extension during the attack.
++     */
++    @Override
++    public boolean isRetractableBladeAlwaysReady() {
++        return true;
++    }
++
++    /**
+      * {@inheritDoc} Core p.77 keeps the attack's location table against a prone Mek one level up.
+      */
+     @Override
+--- a/megamek/src/megamek/common/units/MekWithArms.java
++++ b/megamek/src/megamek/common/units/MekWithArms.java
+@@ -191,7 +191,8 @@
+                   && (m.getType() instanceof MiscType)
+                   && m.getType().hasFlag(MiscType.F_CLUB)
+                   && m.getType().hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
+-                  && !m.curMode().equals("extended")) {
++                  && (!m.curMode().equals("extended")
++                        || Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady())) {
+                 return true;
+             }
+         }
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -37,6 +37,7 @@
+ import megamek.common.compute.Compute;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.EquipmentType;
++import megamek.common.equipment.MiscMounted;
+ import megamek.common.equipment.MiscType;
+ import megamek.common.game.Game;
+ import megamek.common.options.GameOptions;
+@@ -332,4 +333,15 @@
+ 
+         assertTrue(FindClubAction.canMekFindClub(game, attacker.getId()));
+     }
++
++    @Test
++    void retractedBladeCanAttack() throws Exception {
++        placeMeks("Archer ARC-2R", 0);
++        MiscMounted blade = (MiscMounted) attacker.addEquipment(EquipmentType.get("Retractable Blade"), Mek.LOC_NONE);
++        blade.setLocation(Mek.LOC_RIGHT_ARM);
++        blade.setModeImmediately("retracted");
++
++        ToHitData attack = ClubAttackAction.toHit(game, attacker.getId(), defender, blade, ToHitData.HIT_NORMAL, false);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, attack.getValue(), attack.getDesc());
++    }
+ }

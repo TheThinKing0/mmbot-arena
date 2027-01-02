@@ -1,0 +1,148 @@
+--- a/megamek/src/megamek/common/rules/RulesTerrain.java
++++ b/megamek/src/megamek/common/rules/RulesTerrain.java
+@@ -62,6 +62,16 @@
+     }
+ 
+     /**
++     * End Phases after which an Inferno IV fire in a hex that cannot burn goes out, counting that of the turn it
++     * started in. Core p.190 (errata)
++     *
++     * @return the number of turns, 0 for never
++     */
++    public int getInfernoIVBurnTurns() {
++        return 0;
++    }
++
++    /**
+      * @return whether starting fires burn immediately, ignition reveals hidden Meks, and Inferno IV
+      *       ignites its entire impact area (Core pp.123–124, 190, 230)
+      */
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTerrain.java
+@@ -56,6 +56,12 @@
+     @Override
+     public boolean isFireHeatForHexesEntered() {
+         return true;
++    }
++
++    /** {@inheritDoc} Core p.190 (errata) */
++    @Override
++    public int getInfernoIVBurnTurns() {
++        return 2;
+     }
+ 
+     /** {@inheritDoc} Core pp.123, 124 */
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -103,6 +103,7 @@
+ 
+         // Core p.123
+         boolean fixedFire = Game.rulesManager.getRulesTerrain().isFireFixedInItsHex();
++        int infernoIVTurns = Game.rulesManager.getRulesTerrain().getInfernoIVBurnTurns();
+ 
+         // Get the position map of all entities in the game.
+         Map<BoardLocation, List<Entity>> positionMap = game.getPositionMapMulti();
+@@ -171,6 +172,14 @@
+                           && !currentHex.isIgnitable()
+                           && (!fixedFire || currentHex.containsTerrain(Terrains.RUBBLE))) {
+                         gameManager.removeFire(boardId, currentCoords, "lack of fuel");
++                        continue;
++                    }
++
++                    // Core p.190 (errata)
++                    if ((infernoIVTurns > 0)
++                          && (currentHex.terrainLevel(Terrains.FIRE) == Terrains.FIRE_LVL_INFERNO_IV)
++                          && (currentHex.getFireTurn() >= infernoIVTurns) && !currentHex.coreFlammableHex()) {
++                        gameManager.removeFire(boardId, currentCoords, "Inferno IV fire in a hex that cannot burn");
+                         continue;
+                     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -7581,6 +7581,8 @@
+         sendChangedHex(coords);
+     }
+ 
++    private final Set<Coords> arrowFire = new LinkedHashSet<>();
++
+     /**
+      * deliver artillery smoke
+      *
+@@ -7660,10 +7662,17 @@
+      */
+     public Vector<Integer> deliverArtilleryInferno(Coords coords, Entity ae, int subjectId,
+           Vector<Report> vPhaseReport) {
++        return deliverArtilleryInferno(coords, ae, subjectId, vPhaseReport, false);
++    }
++
++    public Vector<Integer> deliverArtilleryInferno(Coords coords, Entity ae, int subjectId,
++          Vector<Report> vPhaseReport, boolean deferFire) {
+         Hex h = game.getBoard().getHex(coords);
+         Report r;
+         Vector<Integer> alreadyHit = new Vector<>();
+-        if (h != null) {
++        if (Game.rulesManager.getRulesTerrain().usesCoreFireEffects()) {
++            igniteInfernoIV(coords, deferFire, vPhaseReport);
++        } else if (h != null) {
+             // Unless there is a fire in the hex already, start one.
+             if (h.terrainLevel(Terrains.FIRE) < Terrains.FIRE_LVL_INFERNO_IV) {
+                 ignite(coords, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport);
+@@ -7698,7 +7707,9 @@
+                 continue;
+             }
+             h = game.getBoard().getHex(tempcoords);
+-            if (h != null) {
++            if (Game.rulesManager.getRulesTerrain().usesCoreFireEffects()) {
++                igniteInfernoIV(tempcoords, deferFire, vPhaseReport);
++            } else if (h != null) {
+                 // Unless there is a fire in the hex already, start one.
+                 if (h.terrainLevel(Terrains.FIRE) < Terrains.FIRE_LVL_INFERNO_IV) {
+                     ignite(tempcoords, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport);
+@@ -7725,6 +7736,26 @@
+             }
+         }
+         return alreadyHit;
++    }
++
++    /** Rain stops the fire, but units in the hex still take the heat. Core pp.123, 190. */
++    private void igniteInfernoIV(Coords coords, boolean deferFire, Vector<Report> reports) {
++        if (weatherPreventsFire()) {
++            return;
++        }
++        if (deferFire) {
++            arrowFire.add(coords);
++        } else {
++            fillWithInfernoIVFire(coords, reports);
++        }
++    }
++
++    /** Core pp.124, 190: any hex burns; a burning hex keeps its fire, and ice and snow stay. */
++    private void fillWithInfernoIVFire(Coords coords, Vector<Report> vPhaseReport) {
++        Hex hex = game.getBoard().getHex(coords);
++        if ((hex != null) && !hex.containsTerrain(Terrains.FIRE)) {
++            ignite(coords, 0, Terrains.FIRE_LVL_INFERNO_IV, vPhaseReport, true);
++        }
+     }
+ 
+     public void deliverScreen(Coords coords, Vector<Report> vPhaseReport) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -284,6 +284,18 @@
+     }
+ 
+     @Test
++    void infernoIVIgnitesTheImpactHexAndItsNeighborsWithoutTheFireOption() {
++        game.setBoard(Board.createEmptyBoard(3, 3));
++        game.getOptions().getOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_START_FIRE).setValue(false);
++        Coords center = new Coords(1, 1);
++
++        gameManager.deliverArtilleryInferno(center, null, Entity.NONE, new Vector<>());
++
++        assertEquals(Terrains.FIRE_LVL_INFERNO_IV, game.getBoard().getHex(center).terrainLevel(Terrains.FIRE));
++        assertTrue(game.getBoard().getHex(1, 0).containsTerrain(Terrains.FIRE));
++    }
++
++    @Test
+     void testAddControlWithAdvAtmosphericMergesIntoOneRollAero() {
+         AeroSpaceFighter aero = new AeroSpaceFighter();
+         game.addEntity(aero);

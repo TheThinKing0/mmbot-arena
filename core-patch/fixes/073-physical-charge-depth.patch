@@ -1,0 +1,90 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -243,6 +243,12 @@
+             if (te.isProne() && (levelTable.isEmpty() || (levelTable.getAsInt() == TargetRoll.IMPOSSIBLE))) {
+                 return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is prone");
+             }
++
++            // Core p.77
++            if (te.isUnderwater() && Game.rulesManager.getRulesPhysical().blocksSubmergedTarget()
++                  && (!srcHex.containsTerrain(Terrains.WATER) || (elevation + attackingEntity.height() >= 0))) {
++                return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
++            }
+         } else if (te instanceof Infantry) {
+             // Can't charge infantry unless vehicle has a front-mounted saw (TM pp.241-243)
+             if (!hasFrontMountedSaw(attackingEntity)) {
+@@ -348,7 +354,9 @@
+ 
+         // water partial cover?
+         if ((te.height() > 0) && (te.getElevation() == -1)
+-              && (targHex.terrainLevel(Terrains.WATER) == te.height())) {
++              && (targHex.terrainLevel(Terrains.WATER) == te.height())
++              && !((attackingEntity instanceof Mek)
++                    && Game.rulesManager.getRulesPhysical().isChargeIntoWaterOnStandardTable())) {
+             toHit.addModifier(1, Messages.getString("WeaponAttackAction.AeTargetHasPartialCover"));
+         }
+ 
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -152,6 +152,13 @@
+     public abstract int getLanceTarget();
+ 
+     /**
++     * @return whether a physical attack from above the water cannot reach a fully submerged Mek
++     */
++    public boolean blocksSubmergedTarget() {
++        return false;
++    }
++
++    /**
+      * Does the lance do anything special on a charge?
+      *
+      * @return true if the lance has special charge effects
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -211,6 +211,12 @@
+         return 9;
+     }
+ 
++    /** {@inheritDoc} Core pp.51, 77 */
++    @Override
++    public boolean blocksSubmergedTarget() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Lance can penetrate on a charge. Core p.194
+      */
+@@ -384,6 +390,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core pp.66, 77, 78 */
++    @Override
++    public boolean isChargeIntoWaterOnStandardTable() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Falls from above if the target is prone changes table. Core p.116
+      */
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -431,4 +431,17 @@
+         ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, position);
+         assertEquals(TargetRoll.IMPOSSIBLE, charge.toHit(game).getValue());
+     }
++
++    @Test
++    void chargeIntoShallowWaterUsesTheNormalTable() {
++        placeMeks("Wolverine WVR-6R", 0);
++        Coords position = defender.getPosition();
++        game.getBoard().setHex(position, new Hex(0, "water:1", null, position));
++        defender.setElevation(-1);
++        defender.setDone(true);
++
++        ToHitData hit = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, position).toHit(game);
++        assertNotEquals(TargetRoll.IMPOSSIBLE, hit.getValue(), hit.getDesc());
++        assertEquals(ToHitData.HIT_NORMAL, hit.getHitTable());
++    }
+ }

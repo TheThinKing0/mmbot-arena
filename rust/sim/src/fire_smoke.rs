@@ -287,6 +287,16 @@ pub fn declare_hex(board:&mut Board, units:&[Mech], declarations:&[WeaponDeclara
     if rows.iter().any(|r|r.attacker==h.attacker && r.w_idx==h.w_idx) {return Err("repeated mount");}
     if crate::area6::armed(a) {
         board.prepare_hex(units,h,rng)?;
+        // Core pp.62, 70. A standalone order can already supply the observer.
+        // With several observers the shooter still names one explicitly.
+        if h.x6().spotter == 0 && h.x6().kind == crate::bldfire6::AT_GROUND
+            && crate::area6::cannon(a.weapons[h.w_idx].wtype) && !hex_sight(board,a,h.hex).has_los {
+            let mut eyes=orders.iter().filter(|&&(s,t)| t==h.target() && units.get(s).is_some_and(|m| m.team==a.team));
+            if let (Some(&(s,_)),None)=(eyes.next(),eyes.next()) {
+                h.x6_mut().spotter=s as u8+1;
+                board.prepare_hex(units,h,rng)?;
+            }
+        }
     }
     rows.push(*h);
     if !crate::target6::representable(&rows) {return Err("conflicting hex spotters");}

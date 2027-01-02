@@ -1,0 +1,41 @@
+--- a/megamek/src/megamek/common/actions/compute/ComputeToHit.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeToHit.java
+@@ -60,6 +60,7 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.*;
+ import megamek.common.weapons.Weapon;
++import megamek.common.weapons.artillery.ArrowIV;
+ import megamek.common.weapons.attacks.InfantryAttack;
+ import megamek.common.weapons.battleArmor.clan.CLBALBX;
+ import megamek.common.weapons.bayWeapons.ScreenLauncherBayWeapon;
+@@ -1995,6 +1996,14 @@
+             toHit.append(losMods);
+         }
+         toHit.append(Compute.getSecondaryTargetMod(game, ae, target));
++        if (Game.rulesManager.getRulesArtillery().usesCoreArtillery() && ae instanceof Mek && weapon != null
++              && weaponType instanceof ArrowIV) {
++            toHit.append(Compute.getProneMods(game, ae, ae.getEquipmentNum(weapon)));
++            if (ae.isSpotting() && !ae.getCrew().hasActiveCommandConsole()
++                  && !Compute.hasTagged(ae, ae.getSpotTarget(game), game)) {
++                toHit.addModifier(+1, Messages.getString("WeaponAttackAction.AeSpotting"));
++            }
++        }
+         // actuator & sensor damage to attacker
+         if (weapon != null) {
+             toHit.append(Compute.getDamageWeaponMods(ae, weapon));
+--- a/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
++++ b/megamek/unittests/megamek/common/weapons/handlers/artillery/ArtilleryInFlightSaveGameTest.java
+@@ -256,4 +256,13 @@
+         }
+         assertEquals(carrier.getId(), shot.getTargetId());
+     }
++
++    @Test
++    void proneArrowFirerPaysTheUsualPenalty() throws Exception {
++        ArtilleryAttackAction shot = arrowShot(Munitions.M_STANDARD, 10);
++        Game game = gameManager.getGame();
++        int standing = shot.toHit(game).getValue();
++        shot.getEntity(game).setProne(true);
++        assertEquals(standing + 2, shot.toHit(game).getValue());
++    }
+ }

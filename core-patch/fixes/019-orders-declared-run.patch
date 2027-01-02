@@ -1,0 +1,234 @@
+--- a/megamek/src/megamek/common/moves/MovePath.java
++++ b/megamek/src/megamek/common/moves/MovePath.java
+@@ -105,6 +105,8 @@
+ 
+     // is this move path being done using careful movement?
+     private boolean careful = true;
++    /** Set before the first step. Core pp.44, 51 */
++    private boolean declaredRun = false;
+     private boolean gravityConcern = false;
+     private final float gravity;
+ 
+@@ -358,6 +360,14 @@
+             } catch (Exception ignored) {
+                 // N.B. the pathfinding will try steps off the map.
+                 step.setMovementType(EntityMovementType.MOVE_ILLEGAL);
++            }
++            // Core pp.44, 45, 51: a declared run holds from the first step, and a running Mek may not move backward
++            if (declaredRun && (getEntity() instanceof Mek)
++                  && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++                  && ((step.getMovementType(false) == EntityMovementType.MOVE_WALK)
++                  || (step.getMovementType(false) == EntityMovementType.MOVE_RUN))) {
++                step.setMovementType((step.isThisStepBackwards() || !step.isRunAllowed())
++                      ? EntityMovementType.MOVE_ILLEGAL : EntityMovementType.MOVE_RUN);
+             }
+         }
+ 
+@@ -1747,6 +1757,7 @@
+     protected void copyFields(MovePath copy) {
+         copy.steps = new Vector<>(steps);
+         copy.careful = careful;
++        copy.declaredRun = declaredRun;
+         copy.containedStepTypes = new HashSet<>(containedStepTypes);
+         // copy.fliesOverEnemy = fliesOverEnemy;
+         copy.cachedEntityState = cachedEntityState; // intentional pointer copy
+@@ -1975,6 +1986,18 @@
+ 
+     public boolean isCareful() {
+         return careful;
++    }
++
++    /**
++     * Declares the path a run. Core pp.44, 51. Ignored where the rules infer the mode from the MP spent. Steps already
++     * added are compiled again.
++     */
++    public void setDeclaredRun(boolean declaredRun) {
++        boolean changed = this.declaredRun != declaredRun;
++        this.declaredRun = declaredRun;
++        if (changed && !steps.isEmpty() && (getGame() != null) && (getEntity() != null)) {
++            compile(getGame(), getEntity(), false);
++        }
+     }
+ 
+     public void setCareful(boolean b) {
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -1066,6 +1066,12 @@
+             isRunProhibited = true;
+         }
+ 
++        // a continued Mek move keeps its declared walk
++        if ((entity instanceof Mek) && (entity.mpUsed > 0) && (entity.moved == EntityMovementType.MOVE_WALK)
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()) {
++            isRunProhibited = true;
++        }
++
+         elevation = entity.getElevation();
+         altitude = entity.getAltitude();
+         movementType = entity.moved;
+@@ -1774,6 +1780,14 @@
+ 
+         // guilty until proven innocent
+         movementType = EntityMovementType.MOVE_ILLEGAL;
++
++        // Core p.45: a running Mek may not move backward
++        if ((entity instanceof Mek) && isThisStepBackwards()
++              && Game.rulesManager.getRulesMovement().isMovementModeHeld(entity)
++              && (entity.moved == EntityMovementType.MOVE_RUN)
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()) {
++            return;
++        }
+ 
+         // Crushing buildings creates rubble, and Dropships can't drive on
+         // rubble, so they get stuck
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -108,6 +108,12 @@
+     public abstract int getMekRunMP(int badLegs, int walkMP, int runMP, boolean isQuad);
+ 
+     /**
++     * Is the walk or run chosen before moving, whatever MP are then spent? If true, the mode holds for the whole
++     * Movement Phase, also after a fall. If false, it follows the MP spent. Core p.51
++     */
++    public abstract boolean isMovementModeDeclaredBeforeMoving();
++
++    /**
+      * Can it change more than 1 level when missing a leg?
+      *
+      * @param mek the MEK to check
+@@ -203,4 +209,9 @@
+     public int reduceMovementWithShields(int reduceMPbyShield, int baseMP) {
+         return reduceMPbyShield;
+     }
++
++    /** Whether the unit has already chosen its movement mode this turn. */
++    public boolean isMovementModeHeld(Entity entity) {
++        return entity.mpUsed > 0;
++    }
+ }
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -94,6 +94,12 @@
+         return runMP;
+     }
+ 
++    /** {@inheritDoc} Core pp.44, 45, 51 */
++    @Override
++    public boolean isMovementModeDeclaredBeforeMoving() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc}
+      * Fully underwater hexes cost 2MP. Core p.51
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesMovement.java
+@@ -138,6 +138,12 @@
+         } else {
+             return walkMP;
+         }
++    }
++
++    /** {@inheritDoc} */
++    @Override
++    public boolean isMovementModeDeclaredBeforeMoving() {
++        return false;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -121,6 +121,8 @@
+     private int mpUsed;
+     private EntityMovementType moveType;
+     private EntityMovementType overallMoveType;
++    // the declared walk or run, or for a continued move the mode it continues
++    private EntityMovementType declaredMoveType;
+     private EntityMovementType lastStepMoveType;
+     private boolean firstStep;
+     private MoveStep prevStep = null;
+@@ -1179,6 +1181,9 @@
+         entity.setVectors(md.getFinalVectors());
+ 
+         overallMoveType = md.getLastStepMovementType();
++        boolean continuedMove = Game.rulesManager.getRulesMovement().isMovementModeHeld(entity)
++              && ((entity.moved == EntityMovementType.MOVE_WALK) || (entity.moved == EntityMovementType.MOVE_RUN));
++        declaredMoveType = continuedMove ? entity.moved : overallMoveType;
+ 
+         Hex startingHex = getGame().getHex(entity.getBoardLocation());
+         if (startingHex == null) {
+@@ -1305,6 +1310,13 @@
+         entity.setFacing(curFacing);
+         entity.setSecondaryFacing(curFacing);
+         entity.delta_distance = distance;
++        // a move cut short or continued after a fall keeps the declared run
++        if ((entity instanceof Mek) && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++              && (declaredMoveType == EntityMovementType.MOVE_RUN)
++              && ((moveType == EntityMovementType.MOVE_WALK) || ((moveType == EntityMovementType.MOVE_NONE)
++              && Game.rulesManager.getRulesMovement().isMovementModeHeld(entity)))) {
++            moveType = EntityMovementType.MOVE_RUN;
++        }
+         entity.moved = moveType;
+         entity.mpUsed = mpUsed;
+         if (md.isAllUnderwater(getGame())) {
+@@ -1948,7 +1960,7 @@
+                                        && (fellDuringMovement && !entity.isCarefulStand())
+                                        // Careful standing takes up the whole turn
+                                        && !turnOver
+-                                       && (entity.mpUsed < entity.getRunMP())
++                                       && (entity.mpUsed < continuationMPLimit())
+                                        && (overallMoveType != EntityMovementType.MOVE_JUMP);
+         if ((continueTurnFromFall
+              || continueTurnFromPBS
+@@ -5683,4 +5695,13 @@
+                     position,
+                     requiredTurns);
+     }
++
++    /** The MP a unit may have used and still get the rest of its move after a fall. Core pp.44, 51 */
++    private int continuationMPLimit() {
++        if (Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving()
++              && (entity.moved == EntityMovementType.MOVE_WALK)) {
++            return entity.getWalkMP();
++        }
++        return entity.getRunMP();
++    }
+ }
+--- a/megamek/unittests/megamek/common/rules/RulesMovementTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesMovementTest.java
+@@ -26,6 +26,7 @@
+ import megamek.common.GameBoardTestCase;
+ import megamek.common.battlefieldSupport.BFSAssetType;
+ import megamek.common.battlefieldSupport.BattlefieldSupportAsset;
++import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.enums.MoveStepType;
+ import megamek.common.game.Game;
+@@ -35,6 +36,7 @@
+ import megamek.common.rules.core.CoreRulesManager;
+ import megamek.common.rules.core.CoreRulesMovement;
+ import megamek.common.rules.totalwarfare.TWRulesMovement;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityMovementMode;
+ import megamek.common.units.EntityMovementType;
+@@ -159,4 +161,19 @@
+         assertFalse(core.reduceMaxElevation(mek));
+         assertFalse(total.reduceMaxElevation(mek));
+     }
++
++    @Test
++    void declaredRunUsesRunningModeOnTheFirstStep() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            getGame().setBoard(Board.createEmptyBoard(1, 2));
++            MovePath path = getMovePathFor(new BipedMek(), 0, EntityMovementMode.BIPED);
++            path.setDeclaredRun(true);
++            path.addStep(MoveStepType.FORWARDS);
++            assertEquals(EntityMovementType.MOVE_RUN, path.getLastStepMovementType());
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

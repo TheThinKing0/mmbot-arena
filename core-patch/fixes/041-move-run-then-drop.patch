@@ -1,0 +1,90 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -131,6 +131,7 @@
+     private MoveStep prevStep = null;
+     private boolean wasProne;
+     private boolean fellDuringMovement;
++    private boolean droppedToGround;
+     private boolean crashedDuringMovement;
+     private boolean dropshipStillUnloading;
+     private boolean detectedHiddenHazard;
+@@ -1368,6 +1369,13 @@
+             entity.setPassedThroughBoardId(location.boardId());
+         }
+ 
++        // Resolve the declared run before the voluntary drop. Failure replaces the drop with a fall. Core p.113
++        boolean rollsBeforeDrop = droppedToGround && (entity instanceof Mek) && entity.isProne()
++              && Game.rulesManager.getRulesMovement().isMovementModeDeclaredBeforeMoving();
++        if (rollsBeforeDrop) {
++            entity.setProne(false);
++        }
++
+         // if we ran with destroyed hip or gyro, we need a psr; with several, a failed one ends the sequence
+         if (entity.canFall()) {
+             for (PilotingRollData runningRoll : entity.checkRunningWithDamage(overallMoveType, md.getHexesMoved())) {
+@@ -1375,6 +1383,9 @@
+                     break;
+                 }
+             }
++        }
++        if (rollsBeforeDrop) {
++            entity.setProne(true);
+         }
+ 
+         // if we sprinted with MASC or a supercharger, then we need a PSR
+@@ -3206,6 +3217,7 @@
+                 entity.setProne(false);
+                 // entity.setHullDown(false);
+                 wasProne = false;
++                droppedToGround = false;
+                 getGame().resetPSRs(entity);
+                 entityFellWhileAttemptingToStand = !gameManager.doSkillCheckInPlace(entity, rollTarget);
+             }
+@@ -5296,6 +5308,7 @@
+                 if (rollTarget.getValue() == TargetRoll.CHECK_FALSE) {
+                     // Not being swarmed
+                     entity.setProne(true);
++                    droppedToGround = true;
+                     // check to see if we washed off infernos
+                     gameManager.checkForWashedInfernos(entity, curPos, step.getBoardId());
+                 } else {
+@@ -5310,6 +5323,7 @@
+                     }
+                     // roll failed, go prone but don't dislodge swarmers
+                     entity.setProne(true);
++                    droppedToGround = true;
+                     // check to see if we washed off infernos
+                     gameManager.checkForWashedInfernos(entity, curPos, step.getBoardId());
+                     break;
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -523,6 +523,29 @@
+         game.setTurnIndex(0, 0);
+     }
+ 
++    @Test
++    void droppingProneDoesNotCancelTheRunningCheck() {
++        game.setBoard(Board.createEmptyBoard(1, 8));
++        Mek mek = placeWolverine(7);
++        hitGyro(mek, 1);
++        startMovement();
++        MovePath path = new MovePath(game, mek);
++        for (int i = 0; i < 6; i++) {
++            path.addStep(MoveStepType.FORWARDS);
++        }
++        path.addStep(MoveStepType.GO_PRONE);
++        assertTrue(path.isMoveLegal());
++        MMRandom dice = mock(MMRandom.class, CALLS_REAL_METHODS);
++        when(dice.randomInt(6)).thenReturn(5);
++        Compute.setRNG(dice);
++        try {
++            new MovePathHandler(gameManager, mek, path, null).processMovement();
++            assertTrue(gameManager.getMainPhaseReport().stream().anyMatch(report -> report.messageId == 2180));
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
++        }
++    }
++
+     @Test
+     void quadCannotShiftAfterLosingALeg() {
+         game.setBoard(Board.createEmptyBoard(3, 3));

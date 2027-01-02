@@ -1,0 +1,250 @@
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -33,6 +33,8 @@
+ 
+ package megamek.server.totalWarfare;
+ 
++import java.math.BigDecimal;
++import java.math.RoundingMode;
+ import java.util.Arrays;
+ import java.util.Enumeration;
+ import java.util.HashMap;
+@@ -40,6 +42,7 @@
+ import java.util.Map;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.Hex;
+ import megamek.common.HitData;
+ import megamek.common.IndustrialElevator;
+@@ -55,6 +58,7 @@
+ import megamek.common.net.enums.PacketCommand;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.core.CoreBuildings;
+ import megamek.common.units.*;
+ import megamek.logging.MMLogger;
+ 
+@@ -363,9 +367,26 @@
+      */
+     void collapseBuilding(IBuilding bldg, Map<BoardLocation, List<Entity>> positionMap, Coords coords,
+           Vector<Report> vPhaseReport) {
++        collapseBuilding(bldg, positionMap, coords, vPhaseReport, CoreBipedBuildings.structureClass(getGame(),
++              coords, bldg.getBoardId()));
++    }
++
++    /**
++     * Resolve the collapse of a single hex, including the occupants above and below its roof (Core pp.136-137).
++     *
++     * @param bldg         affected structure
++     * @param positionMap  units grouped by board and hex
++     * @param coords       hex being checked
++     * @param vPhaseReport reports for the current phase
++     * @param coreKind     Core structure class, or zero for construction factor
++     */
++    void collapseBuilding(IBuilding bldg, Map<BoardLocation, List<Entity>> positionMap, Coords coords,
++          Vector<Report> vPhaseReport, int coreKind) {
+         // sometimes, buildings that reach CF 0 decide against collapsing,
+         // but we want them to go away anyway, as a building with CF 0 cannot stand
+         final int phaseCF = bldg.hasCFIn(coords) ? bldg.getPhaseCF(coords) : 0;
++        final int coreLevels = getGame().getHex(coords, bldg.getBoardId()).terrainLevel(Terrains.BLDG_ELEV);
++        final boolean isBridge = getGame().getHex(coords, bldg.getBoardId()).containsTerrain(Terrains.BRIDGE);
+ 
+         // an objective inside the building is destroyed with it
+         new ObjectiveDestructionHandler(gameManager).destroyObjectivesInCollapsedHex(coords, bldg.getBoardId());
+@@ -444,6 +465,16 @@
+                 // Calculate collapse damage for this entity.
+                 int damage = (int) Math.floor(bldg.getDamageFromScale() *
+                       Math.ceil((phaseCF * (numFloors - floor)) / 10.0));
++                // Core pp.136-137: half the Threshold for each level above the unit
++                final boolean coreCollapse = (coreKind > 0) && CoreBipedBuildings.biped(entity)
++                      && (isBelow(entity, isBridge, numFloors) || (entity.getElevation() == numFloors));
++                if (coreCollapse) {
++                    int above = (entity.getElevation() == numFloors) ? 0
++                          : isBridge ? 1 : Math.max(0, numFloors - (entity.height() + 1));
++                    // Core p.136
++                    damage = (coreKind == CoreBuildings.CIVILIAN) ? 0
++                          : inGravity(CoreBuildings.threshold(coreKind) / 2 * above);
++                }
+ 
+                 // Infantry suffer more damage.
+                 if (entity instanceof Infantry) {
+@@ -476,6 +507,9 @@
+                     } else {
+                         table = ToHitData.HIT_PUNCH;
+                     }
++                    if (coreCollapse) {
++                        table = ToHitData.HIT_NORMAL;
++                    }
+                     HitData hit = entity.rollHitLocation(table, ToHitData.SIDE_FRONT);
+                     hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL_NONATTACK);
+                     vPhaseReport.addAll(gameManager.damageEntity(entity, hit, next));
+@@ -508,16 +542,47 @@
+             getGame().getBoard(bldg.getBoardId()).collapseBuilding(coords);
+             disableIndustrialElevatorAt(coords, bldg.getBoardId());
+         }
+-        // if more than half of the hexes are gone, collapse all
+-        if (bldg.getCollapsedHexCount() > ((double) bldg.getOriginalHexCount() / 2.0)) {
++        // Core p.136
++        if ((coreKind == CoreBuildings.CIVILIAN) && (coreLevels < 4)) {
++            getGame().getHex(coords, bldg.getBoardId()).removeTerrain(Terrains.RUBBLE);
++            gameManager.sendChangedHex(coords, bldg.getBoardId());
++        }
++        // if more than half of the hexes are gone, collapse all (Core pp.135, 137: only a bridge)
++        if (((coreKind == 0) || isBridge)
++              && (bldg.getCollapsedHexCount() > ((double) bldg.getOriginalHexCount() / 2.0))) {
+             for (Enumeration<Coords> coordsEnum = bldg.getCoords(); coordsEnum.hasMoreElements(); ) {
+                 coords = coordsEnum.nextElement();
+-                collapseBuilding(bldg, getGame().getPositionMapMulti(), coords, vPhaseReport);
++                // A recursive collapse may already have removed this bridge hex.
++                if ((coreKind == 0) || bldg.isIn(coords)) {
++                    collapseBuilding(bldg, getGame().getPositionMapMulti(), coords, vPhaseReport);
++                }
+             }
+             if (bldg instanceof BuildingEntity buildingEntity) {
+                 vPhaseReport.addAll(gameManager.destroyEntity(buildingEntity, "building collapse"));
+             }
+         }
++    }
++
++    /**
++     * @param damage damage at standard gravity
++     *
++     * @return collapse damage multiplied by the gravity rating and rounded up (Core p.137)
++     */
++    private int inGravity(int damage) {
++        float gravity = getGame().getPlanetaryConditions().getGravity();
++        return new BigDecimal(Float.toString(gravity)).multiply(BigDecimal.valueOf(damage))
++              .setScale(0, RoundingMode.CEILING).intValueExact();
++    }
++
++    /**
++     * @param entity   unit being checked
++     * @param isBridge whether the structure is a bridge
++     * @param top      elevation of the roof or deck
++     *
++     * @return whether the unit is at ground level inside a building or below the deck, including underwater
++     */
++    private static boolean isBelow(Entity entity, boolean isBridge, int top) {
++        return isBridge ? (entity.getElevation() < top) : (entity.getElevation() == 0);
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -38,8 +38,11 @@
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import java.util.List;
++import java.util.Vector;
++
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
++import megamek.common.Report;
+ import megamek.common.actions.KickAttackAction;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.board.Coords;
+@@ -56,6 +59,7 @@
+ import megamek.common.rules.RulesManager;
+ import megamek.common.units.BuildingTarget;
+ import megamek.common.units.Entity;
++import megamek.common.units.IBuilding;
+ import megamek.common.units.Terrains;
+ import megamek.testUtilities.MMTestUtilities;
+ import megamek.utils.BoardLoader;
+@@ -214,4 +218,15 @@
+         assertTrue(path.isMoveLegal());
+         assertEquals(NORTH, path.getFinalCoords());
+     }
++
++    @Test
++    void losingTwoHexesLeavesTheThirdStanding() {
++        String floors = ";bldg_cf:15;bldg_elev:2";
++        board("building:1:8" + floors, "building:1:9" + floors, "building:1:1" + floors, "");
++        IBuilding building = game.getBoard().getBuildingAt(NORTH);
++        assertEquals(building, game.getBoard().getBuildingAt(SOUTH));
++        manager.collapseBuilding(building, game.getPositionMapMulti(), SOUTH, new Vector<Report>());
++        manager.collapseBuilding(building, game.getPositionMapMulti(), SITE, new Vector<Report>());
++        assertTrue(game.getBoard().getHex(NORTH).containsTerrain(Terrains.BUILDING));
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -130,8 +130,7 @@
+             }
+         }
+         Coords position = mover.getPosition();
+-        gameManager.collapseBuilding(game.getBoard(mover).getBuildingAt(coords), game.getPositionMapMulti(),
+-              coords, reports);
++        gameManager.collapseCoreHex(game.getBoard(mover).getBuildingAt(coords), coords, kind, reports);
+         return position.equals(mover.getPosition()) ? null : mover.getPosition();
+     }
+ 
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -31142,6 +31142,18 @@
+     }
+ 
+     /**
++     * Resolve a collapse using the class of the hex before the unit entered (Core pp.136-137).
++     *
++     * @param building     affected structure
++     * @param coords       hex being checked
++     * @param coreKind     Core structure class, or zero for construction factor
++     * @param vPhaseReport reports for the current phase
++     */
++    void collapseCoreHex(IBuilding building, Coords coords, int coreKind, Vector<Report> vPhaseReport) {
++        buildingCollapseHandler.collapseBuilding(building, game.getPositionMapMulti(), coords, vPhaseReport, coreKind);
++    }
++
++    /**
+      * Determine if the given building should collapse. If so, inflict the appropriate amount of damage on each entity
+      * in the building and update the clients. If the building does not collapse, determine if any entities crash
+      * through its floor into its basement. Again, apply appropriate damage.
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingCollapseHandlerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingCollapseHandlerTest.java
+@@ -67,7 +67,9 @@
+ import megamek.common.game.Game;
+ import megamek.common.game.IGame;
+ import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rolls.PilotingRollData;
++import megamek.common.rules.totalwarfare.TWRulesManager;
+ import megamek.common.units.AbstractBuildingEntity;
+ import megamek.common.units.BuildingEntity;
+ import megamek.common.units.BuildingTerrain;
+@@ -77,6 +79,7 @@
+ import megamek.common.units.Mek;
+ import megamek.common.units.SupportTank;
+ import megamek.common.units.Terrains;
++import org.junit.jupiter.api.AfterEach;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Nested;
+ import org.junit.jupiter.api.Test;
+@@ -110,8 +113,17 @@
+     private Board board;
+     private BuildingCollapseHandler collapseHandler;
+ 
++    private megamek.common.rules.RulesManager previousRules;
++
++    /** Several hexes of a building fall together only in Total Warfare; Core counts each hex for itself (p.131). */
++    @AfterEach
++    void restoreRules() {
++        Game.rulesManager = previousRules;
++    }
++
+     @BeforeEach
+     void beforeEach() {
++        previousRules = Game.rulesManager;
+         Player player = new Player(0, "Test");
+         gameManager = Mockito.spy(new TWGameManager());
+ 
+@@ -122,6 +134,8 @@
+         Mockito.doNothing().when(gameManager).sendChangedBuildings(any());
+ 
+         game = gameManager.getGame();
++        game.getOptions().getOption(OptionsConstants.RULES_SYSTEM).setValue(OptionsConstants.RULES_TW);
++        Game.rulesManager = new TWRulesManager();
+         game.addPlayer(0, player);
+ 
+         // Use the test board

@@ -1,0 +1,234 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -21407,6 +21407,7 @@
+         Vector<Report> reports = new Vector<>();
+         Report r;
+         cs.setHit(true);
++        combineSuperheavyAmmo(en, cs);
+         Mounted<?> mounted = cs.getMount();
+         EquipmentType eqType = mounted.getType();
+         boolean hitBefore = mounted.isHit();
+@@ -25036,11 +25037,26 @@
+      */
+     private Vector<Report> explodeEquipment(Entity en, int loc, int slot) {
+         CriticalSlot critSlot = en.getCritical(loc, slot);
++        boolean paired = combineSuperheavyAmmo(en, critSlot);
+         Vector<Report> reports = explodeEquipment(en, loc, critSlot.getMount());
+-        if (critSlot.getMount2() != null) {
++        if (!paired && (critSlot.getMount2() != null)) {
+             reports.addAll(explodeEquipment(en, loc, critSlot.getMount2()));
+         }
+         return reports;
++    }
++
++    // Core p.240. The damage resolver must see one slot, including when the
++    // first half was fired empty. Spend both before any secondary critical.
++    private static boolean combineSuperheavyAmmo(Entity en, CriticalSlot slot) {
++        if (!Game.rulesManager.getRulesExplosions().combineAmmoBins(en, slot)) {
++            return false;
++        }
++        Mounted<?> first = slot.getMount();
++        Mounted<?> second = slot.getMount2();
++        first.setShotsLeft(first.getHittableShotsLeft() + second.getHittableShotsLeft());
++        second.setShotsLeft(0);
++        second.setHit(true);
++        return true;
+     }
+ 
+     /**
+@@ -25313,7 +25329,9 @@
+                     continue;
+                 }
+                 // ignore empty, destroyed, or missing bins
+-                if (mounted.getHittableShotsLeft() == 0) {
++                if ((mounted.getHittableShotsLeft() == 0)
++                      && !(Game.rulesManager.getRulesExplosions().combineAmmoBins(entity, cs)
++                      && (cs.getMount2().getHittableShotsLeft() > 0))) {
+                     continue;
+                 }
+                 ammoCriticals.add(cs);
+@@ -29144,7 +29162,9 @@
+                         continue;
+                     }
+                     // ignore empty, destroyed, or missing bins
+-                    if (mounted.getHittableShotsLeft() == 0) {
++                    boolean paired = Game.rulesManager.getRulesExplosions().combineAmmoBins(entity, cs);
++                    if ((mounted.getHittableShotsLeft() == 0)
++                          && !(paired && (cs.getMount2().getHittableShotsLeft() > 0))) {
+                         continue;
+                     }
+                     // Find the most destructive undamaged ammo.
+@@ -29158,7 +29178,9 @@
+                           (mount2.getHittableShotsLeft() > 0)) {
+                         // must be for same weaponType, so rackSize stays
+                         ammoType = (AmmoType) mount2.getType();
+-                        newRack += ammoType.getDamagePerShot() * ammoType.getRackSize();
++                        if (!paired) {
++                            newRack += ammoType.getDamagePerShot() * ammoType.getRackSize();
++                        }
+                         newDamage += mount2.getExplosionDamage();
+                     }
+                 } else if ((mounted.getType() instanceof MiscType) && mounted.getType().hasFlag(MiscType.F_BOMB_BAY)) {
+@@ -29185,6 +29207,7 @@
+         // Did we find anything to explode?
+         if ((boomLoc != -1) && (boomSlot != -1)) {
+             CriticalSlot slot = entity.getCritical(boomLoc, boomSlot);
++            boolean paired = combineSuperheavyAmmo(entity, slot);
+             slot.setHit(true);
+             Mounted<?> equip = slot.getMount();
+             equip.setHit(true);
+@@ -29199,7 +29222,8 @@
+                         ((BombType) equip.getLinked().getType()).getBombType() == BombTypeEnum.INFERNO)) {
+                 entity.heat += Math.min(equip.getExplosionDamage(), 30);
+             }
+-            vDesc.addAll(explodeEquipment(entity, boomLoc, boomSlot));
++            vDesc.addAll(paired ? explodeEquipment(entity, boomLoc, equip)
++                  : explodeEquipment(entity, boomLoc, boomSlot));
+             r = new Report(5155);
+             r.indent();
+             r.subject = entity.getId();
+--- a/megamek/unittests/megamek/server/totalWarfare/EquipmentExplosionHandlerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/EquipmentExplosionHandlerTest.java
+@@ -39,9 +39,11 @@
+ 
+ import java.io.IOException;
+ import java.util.List;
++import java.util.Vector;
+ 
+ import megamek.common.CriticalSlot;
+ import megamek.common.Player;
++import megamek.common.Report;
+ import megamek.common.enums.GamePhase;
+ import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.EquipmentType;
+@@ -51,6 +53,8 @@
+ import megamek.common.game.Game;
+ import megamek.common.game.GameTurn;
+ import megamek.common.options.GameOptions;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.BipedMek;
+ import megamek.common.units.Entity;
+ import megamek.common.units.EntityClassTurn;
+@@ -62,6 +66,7 @@
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
++import org.mockito.Mockito;
+ 
+ /**
+  * The gamemaster's explode request runs the same server resolution a critical hit does, so these tests drive a
+@@ -310,4 +315,31 @@
+         }
+         return foundSlot;
+     }
++
++    @Test
++    void heatFindsAmmoInSecondHalfOfSuperheavySlot() throws Exception {
++        RulesManager saved = Game.rulesManager;
++        try {
++            Game game = gameManager.getGame();
++            game.initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek unit = new BipedMek();
++            unit.setWeight(150);
++            unit.setGame(game);
++            int loc = Mek.LOC_LEFT_TORSO;
++            EquipmentType ammo = EquipmentType.get("ISAC10 Ammo");
++            unit.addEquipment(ammo, ammo, loc, false, false);
++            CriticalSlot slot = unit.getCritical(loc, 0);
++            slot.getMount().setShotsLeft(0);
++            slot.getMount2().setShotsLeft(3);
++            TWGameManager manager = Mockito.spy(gameManager);
++            Mockito.doReturn(new Vector<Report>()).when(manager).explodeEquipment(unit, loc, slot.getMount());
++            manager.explodeAmmoFromHeat(unit);
++            Mockito.verify(manager).explodeEquipment(unit, loc, slot.getMount());
++            assertEquals(3, slot.getMount().getBaseShotsLeft());
++            assertEquals(0, slot.getMount2().getBaseShotsLeft());
++        } finally {
++            Game.rulesManager = saved;
++            saved.getRulesAmmo().updateAmmoBVs();
++        }
++    }
+ }
+--- a/megamek/src/megamek/common/rules/RulesExplosions.java
++++ b/megamek/src/megamek/common/rules/RulesExplosions.java
+@@ -36,6 +36,7 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.equipment.AmmoType;
+@@ -97,6 +98,13 @@
+     public abstract int explosionCASEIImod(boolean hasCaseII, boolean ammoExplosion);
+ 
+     /**
++     * @param unit the unit taking the hit
++     * @param slot the slot under consideration for a critical hit or a heat explosion
++     * @return whether both bins count as one explosion
++     */
++    public abstract boolean combineAmmoBins(Entity unit, CriticalSlot slot);
++
++    /**
+      * How much damage does this component deal when it explodes?
+      *
+      * @param mounted the mounted equipment
+--- a/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesExplosions.java
+@@ -35,9 +35,11 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.compute.Compute;
++import megamek.common.equipment.AmmoMounted;
+ import megamek.common.equipment.AmmoType;
+ import megamek.common.equipment.IArmorState;
+ import megamek.common.equipment.Mounted;
+@@ -232,6 +234,17 @@
+ 
+     /**
+      * {@inheritDoc}
++     * Identical rounds in one superheavy slot explode together (Core pp.96, 107, 240).
++     */
++    @Override
++    public boolean combineAmmoBins(Entity unit, CriticalSlot slot) {
++        return (unit instanceof Mek) && unit.isSuperHeavy()
++              && (slot.getMount() instanceof AmmoMounted first) && (slot.getMount2() instanceof AmmoMounted second)
++              && first.getType().equals(second.getType());
++    }
++
++    /**
++     * {@inheritDoc}
+      * A component explosion "does 2 points of damage, multiplied by the number of slots that item occupies" (Core p.96),
+      * for every explosive component.
+      */
+--- a/megamek/src/megamek/common/rules/totalwarfare/TWRulesExplosions.java
++++ b/megamek/src/megamek/common/rules/totalwarfare/TWRulesExplosions.java
+@@ -36,6 +36,7 @@
+ 
+ import java.util.Vector;
+ 
++import megamek.common.CriticalSlot;
+ import megamek.common.HitData;
+ import megamek.common.Report;
+ import megamek.common.compute.Compute;
+@@ -152,6 +153,15 @@
+ 
+ 
+     /**
++     * {@inheritDoc}
++     * Keep separate explosions for the two bins in a shared slot (IO:AE p.157).
++     */
++    @Override
++    public boolean combineAmmoBins(Entity unit, CriticalSlot slot) {
++        return false;
++    }
++
++    /**
+      * Pods are explosive if they have not shot yet
+      * @param mounted the mounted weapon
+      * @return false if it has already shot, otherwise true

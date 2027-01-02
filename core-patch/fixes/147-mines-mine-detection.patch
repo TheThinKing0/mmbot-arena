@@ -1,0 +1,133 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -85,6 +85,7 @@
+ import megamek.common.rolls.PilotingRollData;
+ import megamek.common.rolls.Roll;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreMines;
+ import megamek.common.turns.SpecificEntityTurn;
+ import megamek.common.units.*;
+ import megamek.common.weapons.TeleMissile;
+@@ -2166,6 +2167,20 @@
+             // Core p.204: held from a failed MASC or supercharger roll
+             gameManager.applyHeldBoosterCriticalSlots(entity);
+             entity.setDone(true);
++            if (CoreMines.applies(entity) && entity.hasBAP(true)
++                  && entity.getPosition() != null) {
++                Enumeration<Coords> mined = getGame().getMinedCoords();
++                while (mined.hasMoreElements()) {
++                    Coords at = mined.nextElement();
++                    if (CoreMines.detects(entity, at)) {
++                        for (Minefield field : getGame().getMinefields(at)) {
++                            if (field.getType() == Minefield.TYPE_CONVENTIONAL) {
++                                gameManager.revealMinefield(entity.getOwner(), field);
++                            }
++                        }
++                    }
++                }
++            }
+         }
+ 
+         if (dropshipStillUnloading) {
+--- a/megamek/src/megamek/common/rules/core/CoreMines.java
++++ b/megamek/src/megamek/common/rules/core/CoreMines.java
+@@ -36,11 +36,18 @@
+ import java.util.List;
+ import java.util.Vector;
+ 
++import megamek.common.Hex;
++import megamek.common.board.Board;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
++import megamek.common.compute.ComputeECM;
+ import megamek.common.compute.TurretFacing;
+ import megamek.common.equipment.Minefield;
++import megamek.common.equipment.MiscMounted;
++import megamek.common.equipment.MiscType;
+ import megamek.common.game.Game;
++import megamek.common.game.IGame;
++import megamek.common.interfaces.ILocationExposureStatus;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Mek;
+ import megamek.common.weapons.handlers.AreaEffectHelper;
+@@ -55,6 +62,10 @@
+         return enabled() && unit instanceof Mek;
+     }
+ 
++    public static boolean detects(int distance, int range) {
++        return range > 0 && distance <= range;
++    }
++
+     public static int scatterDistance(int margin) {
+         return (margin + 1) / 2;
+     }
+@@ -71,6 +82,39 @@
+         return Game.rulesManager.getRulesGame().allowMinefields(false);
+     }
+ 
++    public static boolean detects(Entity unit, Coords at) {
++        // Preplaced fields are indexed by coordinates on the primary board only.
++        if (unit.getBoardId() != IGame.DEFAULT_BOARD_ID
++              || unit.getGame() == null || unit.getPosition() == null || at == null
++              || !detects(unit.getPosition().distance(at), unit.getBAPRange())) {
++            return false;
++        }
++        Board board = unit.getGame().getBoard(unit);
++        Hex hex = board == null ? null : board.getHex(at);
++        if (hex == null) {
++            return false;
++        }
++        for (MiscMounted chip : unit.getMisc()) {
++            if (!chip.getType().hasFlag(MiscType.F_BAP) || chip.isInoperable() || chip.isModeTurnedOff()) {
++                continue;
++            }
++            boolean wet = unit.getLocationStatus(chip.getLocation()) == ILocationExposureStatus.WET;
++            if (wet != (hex.depth() > 0)) {
++                continue;
++            }
++            boolean bloodhound = chip.getType().hasFlag(MiscType.F_BLOODHOUND);
++            if (!jammed(unit, unit.getPosition(), bloodhound) && !jammed(unit, at, bloodhound)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private static boolean jammed(Entity unit, Coords at, boolean bloodhound) {
++        return bloodhound ? ComputeECM.isAffectedByAngelECM(unit, at, at)
++              : ComputeECM.isAffectedByECM(unit, at, at);
++    }
++
+     public static Coords scatter(Coords aim, int margin, Entity attacker, int weaponId) {
+         Coords end = Compute.scatter(aim, scatterDistance(margin));
+         return AreaEffectHelper.limitScatter(aim, end, attacker.getPosition(),
+--- a/megamek/unittests/megamek/common/units/ProbeRangeTest.java
++++ b/megamek/unittests/megamek/common/units/ProbeRangeTest.java
+@@ -36,11 +36,13 @@
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import megamek.common.equipment.EquipmentType;
+ import megamek.common.equipment.Sensor;
+ import megamek.common.game.Game;
+ import megamek.common.planetaryConditions.EMI;
++import megamek.common.rules.core.CoreMines;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -89,4 +91,13 @@
+     void testAClanActiveProbeStillReachesFiveHexes() throws Exception {
+         assertEquals(5, mekCarrying(Sensor.CLAN_AP).getBAPRange());
+     }
++
++    @Test
++    void bloodhoundFindsMinesAtEightHexesUnlessInterferenceDisablesIt() throws Exception {
++        Entity scout = mekCarrying(Sensor.BLOODHOUND);
++        assertTrue(CoreMines.detects(8, scout.getBAPRange()));
++        assertFalse(CoreMines.detects(9, scout.getBAPRange()));
++        scout.getGame().getPlanetaryConditions().setEMI(EMI.EMI);
++        assertFalse(CoreMines.detects(1, scout.getBAPRange()));
++    }
+ }

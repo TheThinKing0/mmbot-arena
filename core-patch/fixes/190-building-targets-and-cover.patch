@@ -1,0 +1,527 @@
+--- /dev/null
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -0,0 +1,69 @@
++package megamek.common;
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++
++import jakarta.annotation.Nullable;
++import megamek.common.board.Coords;
++import megamek.common.game.Game;
++import megamek.common.units.Targetable;
++
++/** Attacks on buildings and sight around them (Core Rulebook pp.56-58, 73, 124, 135-136) */
++public final class CoreBuildingAttacks {
++
++    private CoreBuildingAttacks() {}
++
++    /**
++     * @param game    current game
++     * @param coords  hex being checked
++     * @param boardId board containing the hex
++     *
++     * @return whether this location contains a building, wall or bridge covered by Core rules
++     */
++    public static boolean covers(Game game, @Nullable Coords coords, int boardId) {
++        return CoreBipedBuildings.structureClass(game, coords, boardId) > 0;
++    }
++
++    /**
++     * @param game   current game
++     * @param target target of the attack
++     *
++     * @return whether the attack names the structure itself, including a designation of the building
++     */
++    public static boolean isStructureTarget(Game game, @Nullable Targetable target) {
++        return (target != null) && switch (target.getTargetType()) {
++            case Targetable.TYPE_BUILDING, Targetable.TYPE_BLDG_IGNITE, Targetable.TYPE_HEX_IGNITE,
++                 Targetable.TYPE_BLDG_TAG -> covers(game, target.getPosition(), target.getBoardId());
++            default -> false;
++        };
++    }
++}
+--- a/megamek/src/megamek/common/CoreBipedBuildings.java
++++ b/megamek/src/megamek/common/CoreBipedBuildings.java
+@@ -38,9 +38,13 @@
+ import megamek.common.options.IOption;
+ import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreBuildings;
++import megamek.common.units.BipedMek;
+ import megamek.common.units.BuildingTerrain;
++import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
++import megamek.common.units.QuadMek;
+ import megamek.common.units.Terrains;
++import megamek.common.units.TripodMek;
+ 
+ /** Which units and hexes the Core building rules cover (Core Rulebook pp.130-137) */
+ public final class CoreBipedBuildings {
+@@ -65,6 +69,17 @@
+               && !game.getOptions().booleanOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_TAC_OPS_CLIMBING);
+     }
+ 
++    /**
++     * @param entity unit being checked
++     *
++     * @return whether this is a grounded biped, quad or tripod Mek, including superheavy Meks
++     */
++    public static boolean biped(Entity entity) {
++        return (entity != null) && ((entity.getClass() == BipedMek.class) || (entity.getClass() == QuadMek.class)
++              || (entity.getClass() == TripodMek.class))
++              && !entity.isAirborne();
++    }
++
+     /**
+      * Read the building type and any class marker on this board (Core p.131).
+      *
+@@ -200,4 +215,103 @@
+               ? CoreBuildings.boardClass(hex, structure.getBuildingType().getTypeValue()) : 0;
+     }
+ 
++    /**
++     * @param game   current game
++     * @param entity unit being checked
++     *
++     * @return the number of levels in the building occupied by this Mek, or zero
++     */
++    private static int levels(Game game, Entity entity) {
++        return biped(entity) && (kind(game, entity.getPosition(), entity.getBoardId()) != 0)
++              ? game.getHexOf(entity).terrainLevel(Terrains.BLDG_ELEV) : 0;
++    }
++
++    /**
++     * @param game     current game
++     * @param attacker attacking unit
++     * @param target   target of the attack
++     *
++     * @return whether the target is a Mek at ground level inside a building on the attacker's board
++     */
++    public static boolean inside(Game game, Entity attacker, Entity target) {
++        return biped(attacker) && biped(target) && (target.getElevation() == 0)
++              && (attacker.getBoardId() == target.getBoardId()) && active(game) && (levels(game, target) > 0);
++    }
++
++    /**
++     * A superheavy Mek needs three levels to hide it (Core pp.136, 241).
++     *
++     * @param game     current game
++     * @param attacker attacking unit
++     * @param target   target of the attack
++     *
++     * @return whether the building conceals the entire target
++     */
++    public static boolean full(Game game, Entity attacker, Entity target) {
++        return inside(game, attacker, target) && (levels(game, target) >= (target.height() + 1));
++    }
++
++    /**
++     * @param game   current game
++     * @param target target of the attack
++     *
++     * @return whether the standing target projects one level above the building (Core p.66)
++     */
++    public static boolean partly(Game game, Entity target) {
++        return !target.isProne() && (levels(game, target) == target.height());
++    }
++
++    /**
++     * @param game     current game
++     * @param attacker attacking unit
++     * @param target   target of the attack
++     *
++     * @return the attack modifier for a Mek inside a building (Core p.136)
++     */
++    public static int cover(Game game, Entity attacker, Entity target) {
++        if (!inside(game, attacker, target)) {
++            return 0;
++        }
++        return full(game, attacker, target) ? 2 : (partly(game, target) ? 1 : 0);
++    }
++
++    /**
++     * The top of a wall counts as a roof (Core p.131).
++     *
++     * @param game   current game
++     * @param entity unit being checked
++     *
++     * @return the roof height in this hex, or zero
++     */
++    private static int roof(Game game, Entity entity) {
++        return biped(entity) && ((kind(game, entity.getPosition(), entity.getBoardId()) != 0)
++              || (wallKind(game, entity.getPosition(), entity.getBoardId()) != 0))
++              ? game.getHexOf(entity).terrainLevel(Terrains.BLDG_ELEV) : 0;
++    }
++
++    /**
++     * Check sight between a unit inside a building and one on a roof (Core p.135).
++     *
++     * @param game           current game
++     * @param first          first unit
++     * @param second         second unit
++     * @param firstPosition  position used for the first unit
++     * @param secondPosition position used for the second unit
++     * @param boardId        board containing the hex
++     *
++     * @return whether the roof separates the two units
++     */
++    public static boolean blocks(Game game, Entity first, Entity second, Coords firstPosition, Coords secondPosition,
++          int boardId) {
++        if (!biped(first) || !biped(second) || (first.getBoardId() != boardId) || (second.getBoardId() != boardId)
++              || (firstPosition.distance(secondPosition) > 1) || !firstPosition.equals(first.getPosition())
++              || !secondPosition.equals(second.getPosition()) || !active(game)) {
++            return false;
++        }
++        int firstLevels = roof(game, first);
++        int secondLevels = roof(game, second);
++        return (firstLevels >= 2) && (secondLevels >= 2)
++              && (((first.getElevation() == 0) && (second.getElevation() == secondLevels))
++                    || ((second.getElevation() == 0) && (first.getElevation() == firstLevels)));
++    }
+ }
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -725,6 +725,16 @@
+             los.hasLoS = false;
+             los.targetLoc = (target == null) ? targetPosition : target.getPosition();
+             return los;
++        }
++
++        // Core p.135
++        if ((target instanceof Entity other) && CoreBipedBuildings.blocks(game, attacker, other,
++              attackerPosition, targetPosition, boardId)) {
++            LosEffects inside = new LosEffects();
++            inside.blocked = true;
++            inside.hasLoS = false;
++            inside.targetLoc = targetPosition;
++            return inside;
+         }
+ 
+         // Handle Low Atmosphere maps separately
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -40,6 +40,7 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.CriticalSlot;
+ import megamek.common.Hex;
+ import megamek.common.LosEffects;
+@@ -161,7 +162,7 @@
+ 
+             // target unit in building checks
+             final boolean targetInBuilding = Compute.isInBuilding(game, te);
+-            if (targetInBuilding) {
++            if (targetInBuilding && !CoreBipedBuildings.inside(game, ae, te)) {
+                 IBuilding TargBldg = game.getBoard(target).getBuildingAt(te.getPosition());
+ 
+                 // Can't target units in buildings (from the outside).
+@@ -239,6 +240,11 @@
+ 
+     protected static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target,
+           boolean deferWaterCover) {
++        setCommonModifiers(toHit, game, ae, target, deferWaterCover, true);
++    }
++
++    private static void setCommonModifiers(ToHitData toHit, Game game, Entity ae, Targetable target,
++          boolean deferWaterCover, boolean deferBuildingCover) {
+         boolean inSameBuilding = Compute.isInSameBuilding(game, ae, target);
+         int attackerId = ae.getId();
+         int targetId = target.getId();
+@@ -277,7 +283,16 @@
+         toHit.append(Compute.getAttackerTerrainModifier(game, attackerId));
+ 
+         // target terrain
+-        toHit.append(Compute.getTargetTerrainModifier(game, target, 0, inSameBuilding));
++        Entity occupant = target instanceof Entity entity ? entity : null;
++        boolean coreInterior = CoreBipedBuildings.inside(game, ae, occupant);
++        toHit.append(Compute.getTargetTerrainModifier(game, target, 0, inSameBuilding && !coreInterior));
++        if (coreInterior && (!deferBuildingCover || CoreBipedBuildings.full(game, ae, occupant))) {
++            // Core p.136
++            int cover = CoreBipedBuildings.cover(game, ae, occupant);
++            if (cover != 0) {
++                toHit.addModifier(cover, "target in building");
++            }
++        }
+ 
+         // RULES large targets check
+         int largeTarget = (game.getEntity(target.getId()) == null) ? 0 :
+--- a/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
++++ b/megamek/src/megamek/common/actions/compute/ComputeTerrainMods.java
+@@ -47,6 +47,7 @@
+ 
+ import jakarta.annotation.Nullable;
+ import megamek.client.ui.Messages;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.ECMInfo;
+ import megamek.common.Hex;
+ import megamek.common.LosEffects;
+@@ -183,8 +184,13 @@
+ 
+         // Base terrain calculations, not applicable when delivering minefields or bombs
+         // also not applicable in pointblank shots from hidden units
+-        ToHitData terrainModifier = Compute.getTargetTerrainModifier(game, target, eiPilotStatus, inSameBuilding,
+-              underWater);
++        // Core p.136: a one-level building gives partial cover instead
++        boolean coreOccupant = !underWater && CoreBipedBuildings.inside(game, attacker, entityTarget);
++        ToHitData terrainModifier = Compute.getTargetTerrainModifier(game, target, eiPilotStatus,
++              inSameBuilding && !coreOccupant, underWater);
++        if (coreOccupant && CoreBipedBuildings.full(game, attacker, entityTarget)) {
++            terrainModifier.addModifier(2, "fully inside building");
++        }
+ 
+         if (targetType != Targetable.TYPE_MINEFIELD_DELIVER
+               && targetType != Targetable.TYPE_SATURATION
+--- a/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/MissileWeaponHandler.java
+@@ -44,6 +44,7 @@
+ import java.util.List;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.RangeType;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+@@ -266,7 +267,9 @@
+             nMissilesModifier -= (int) Math.floor(getAeroSanityAMSHitsMod());
+         }
+ 
+-        if (allShotsHit()) {
++        if (scoresMaximumCluster()) {
++            missilesHit = fullRack(weaponType.getRackSize());
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(), nMissilesModifier,
+@@ -722,7 +725,10 @@
+         }
+         Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+               : null;
+-        final boolean targetInBuilding = Compute.isInBuilding(game, entityTarget);
++        // Core p.136
++        final boolean coreOccupant = CoreBipedBuildings.inside(game, attackingEntity, entityTarget)
++              && (weapon != null);
++        final boolean targetInBuilding = !coreOccupant && Compute.isInBuilding(game, entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+               && !(target instanceof Infantry)
+               && attackingEntity.getPosition().distance(target.getPosition()) <= 1;
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -47,6 +47,8 @@
+ import java.util.Vector;
+ 
+ import jakarta.annotation.Nullable;
++import megamek.common.CoreBipedBuildings;
++import megamek.common.CoreBuildingAttacks;
+ import megamek.common.Hex;
+ import megamek.common.HitData;
+ import megamek.common.LosEffects;
+@@ -873,8 +875,10 @@
+ 
+         Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+               : null;
+-        final boolean targetInBuilding = Compute.isInBuilding(game,
+-              entityTarget);
++        // Core p.136. Partial cover still sends leg hits to a one-level building.
++        final boolean coreOccupant = CoreBipedBuildings.inside(game, attackingEntity, entityTarget)
++              && (weapon != null);
++        final boolean targetInBuilding = !coreOccupant && Compute.isInBuilding(game, entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+               && !(target instanceof Infantry)
+               && attackingEntity.getPosition().distance(target.getPosition()) <= 1;
+@@ -2032,6 +2036,23 @@
+               : weaponType.getInfantryDamageClass();
+     }
+ 
++    /**
++     * @return whether every missile in the salvo hits the targeted structure (Core pp.73, 135)
++     */
++    protected final boolean scoresMaximumCluster() {
++        return CoreBuildingAttacks.isStructureTarget(game, target);
++    }
++
++    /**
++     * @param rackSize number of missiles in one rack
++     *
++     * @return the missile count for all firing troopers, counting a squad support weapon only once
++     */
++    protected final int fullRack(int rackSize) {
++        return ((attackingEntity instanceof BattleArmor squad) && (weapon.getLocation() == BattleArmor.LOC_SQUAD)
++              && !weapon.isSquadSupportWeapon()) ? rackSize * squad.getShootingStrength() : rackSize;
++    }
++
+     protected boolean allShotsHit() {
+         if ((((target.getTargetType() == Targetable.TYPE_BLDG_IGNITE) || (target
+               .getTargetType() == Targetable.TYPE_BUILDING)) && (nRange <= 1))
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
+@@ -370,7 +370,9 @@
+             }
+         }
+ 
+-        if (allShotsHit()) {
++        if (scoresMaximumCluster()) {
++            missilesHit = fullRack(rackSize);
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(rackSize,
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -53,6 +53,7 @@
+ import megamek.client.bot.princess.BehaviorSettings;
+ import megamek.client.ui.Messages;
+ import megamek.client.ui.clientGUI.tooltip.UnitToolTip;
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.*;
+ import megamek.common.actions.*;
+ import megamek.common.battleArmor.BattleArmor;
+@@ -13849,6 +13850,17 @@
+     }
+ 
+     /**
++     * @param target target of the attack
++     * @param toHit  attack roll and final hit table
++     *
++     * @return whether the kick table directs the hit into the building (Core p.136)
++     */
++    private boolean strikesBuildingInstead(Entity target, ToHitData toHit) {
++        return CoreBipedBuildings.partly(game, target)
++              && (toHit.getHitTable() == ToHitData.HIT_KICK);
++    }
++
++    /**
+      * Handle a punch attack
+      */
+     private void resolvePunchAttack(PhysicalResult pr, int lastEntityId) {
+@@ -13888,7 +13900,8 @@
+         }
+         final ToHitData toHit = paa.getArm() == PunchAttackAction.LEFT ? pr.toHit : pr.toHitRight;
+         int rollValue = paa.getArm() == PunchAttackAction.LEFT ? pr.roll.getIntValue() : pr.rollRight.getIntValue();
+-        final boolean targetInBuilding = Compute.isInBuilding(game, te);
++        final boolean coreInterior = CoreBipedBuildings.inside(game, ae, te);
++        final boolean targetInBuilding = !coreInterior && Compute.isInBuilding(game, te);
+         final boolean glancing = game.getOptions()
+               .booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_GLANCING_BLOWS) &&
+               (rollValue == toHit.getValue());
+@@ -13987,6 +14000,12 @@
+             return;
+         }
+ 
++        // Core p.136
++        if (coreInterior && strikesBuildingInstead(te, toHit) && (bldg != null)) {
++            addReport(damageBuilding(bldg, damage, target.getPosition()));
++            return;
++        }
++
+         // Targeting a building.
+         if ((target.getTargetType() == Targetable.TYPE_BUILDING) ||
+               (target.getTargetType() == Targetable.TYPE_FUEL_TANK)) {
+@@ -14197,7 +14216,8 @@
+         }
+         final ToHitData toHit = pr.toHit;
+         int rollValue = pr.roll.getIntValue();
+-        final boolean targetInBuilding = Compute.isInBuilding(game, te);
++        final boolean coreInterior = CoreBipedBuildings.inside(game, ae, te);
++        final boolean targetInBuilding = !coreInterior && Compute.isInBuilding(game, te);
+         final boolean glancing = game.getOptions()
+               .booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_GLANCING_BLOWS) &&
+               (rollValue == toHit.getValue());
+@@ -14290,6 +14310,12 @@
+                     addReport(buildingReport);
+                 }
+             }
++            return;
++        }
++
++        // Core p.136
++        if (coreInterior && strikesBuildingInstead(te, toHit) && (bldg != null)) {
++            addReport(damageBuilding(bldg, damage, target.getPosition()));
+             return;
+         }
+ 
+@@ -15762,7 +15788,8 @@
+         if (te != null) {
+             throughFront = Compute.isThroughFrontHex(ae.getPosition(), te);
+         }
+-        final boolean targetInBuilding = Compute.isInBuilding(game, te);
++        final boolean coreInterior = CoreBipedBuildings.inside(game, ae, te);
++        final boolean targetInBuilding = !coreInterior && Compute.isInBuilding(game, te);
+         final boolean glancing = game.getOptions()
+               .booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_GLANCING_BLOWS) &&
+               (rollValue == toHit.getValue());
+@@ -15954,6 +15981,12 @@
+                     applyZweihanderSelfDamage(ae, true, caa.getClub().getLocation());
+                 }
+             }
++            return;
++        }
++
++        // Core p.136
++        if (coreInterior && strikesBuildingInstead(te, toHit) && (bldg != null)) {
++            addReport(damageBuilding(bldg, damage, target.getPosition()));
+             return;
+         }
+ 
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -39,6 +39,7 @@
+ 
+ import megamek.common.MMRandom;
+ import megamek.common.Player;
++import megamek.common.actions.KickAttackAction;
+ import megamek.common.actions.WeaponAttackAction;
+ import megamek.common.board.Coords;
+ import megamek.common.compute.Compute;
+@@ -61,6 +62,7 @@
+ /** Map buildings with real terrain, movement and attack orders. */
+ class BuildingHexTest {
+     private static final Coords SITE = new Coords(0, 1);
++    private static final Coords SOUTH = new Coords(0, 2);
+     private static final String HEAVY = "building:3:0;bldg_cf:90;bldg_elev:2";
+ 
+     private final RulesManager previousRules = Game.rulesManager;
+@@ -159,4 +161,13 @@
+             Compute.setRNG(MMRandom.R_DEFAULT);
+         }
+     }
++
++    @Test
++    void aMekCanKickAnOccupantWithFullCover() {
++        board("", "building:1:0;bldg_cf:15;bldg_elev:2", "", "");
++        Entity attacker = mek("Wolverine WVR-6R", 0, SOUTH);
++        Entity target = mek("Atlas AS7-D", 1, SITE);
++        game.setPhase(GamePhase.PHYSICAL);
++        assertEquals(6, KickAttackAction.toHit(game, attacker.getId(), target, KickAttackAction.LEFT).getValue());
++    }
+ }

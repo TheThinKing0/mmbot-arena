@@ -1,0 +1,274 @@
+--- a/megamek/src/megamek/common/CoreBuildingAttacks.java
++++ b/megamek/src/megamek/common/CoreBuildingAttacks.java
+@@ -35,8 +35,12 @@
+ import jakarta.annotation.Nullable;
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Targetable;
++import megamek.common.units.Terrain;
++import megamek.common.units.Terrains;
++import megamek.server.SmokeCloud;
+ 
+ /** Attacks on buildings and sight around them (Core Rulebook pp.56-58, 73, 124, 135-136) */
+ public final class CoreBuildingAttacks {
+@@ -67,6 +71,41 @@
+             default -> false;
+         };
+     }
++
++    /**
++     * Smoke from a burning structure extends two levels above its roof or deck (Core pp.124, 136).
++     *
++     * @param game    current game
++     * @param hex     burning or intervening hex
++     * @param coords  position of the hex
++     * @param boardId board containing the hex
++     *
++     * @return height of the smoke above ground, or zero when the structure produces no smoke
++     */
++    public static int fireSmokeLevels(Game game, Hex hex, @Nullable Coords coords, int boardId) {
++        if (!hex.containsTerrain(Terrains.FIRE)
++              || CoreWeather.windy(game.getPlanetaryConditions())
++              || !covers(game, coords, boardId)) {
++            return 0;
++        }
++        return hex.terrainLevel(hex.containsTerrain(Terrains.BRIDGE)
++              ? Terrains.BRIDGE_ELEV : Terrains.BLDG_ELEV) + 2;
++    }
++
++    /**
++     * Two sources of light smoke give heavy smoke (Core p.124).
++     *
++     * @param smoke existing smoke level
++     *
++     * @return smoke level with one additional source of light smoke
++     */
++    public static int addLightSmoke(int smoke) {
++        return switch (smoke) {
++            case Terrain.LEVEL_NONE -> SmokeCloud.SMOKE_LIGHT;
++            case SmokeCloud.SMOKE_LIGHT -> SmokeCloud.SMOKE_HEAVY;
++            default -> smoke;
++        };
++    }
+ 
+     /**
+      * Keep the same side of a divided sight line for all attacks by this unit on this hex this turn (Core p.56).
+--- a/megamek/src/megamek/common/LosEffects.java
++++ b/megamek/src/megamek/common/LosEffects.java
+@@ -1821,6 +1821,10 @@
+             // Core p.121: no smoke in Wind
+             int smokeLevel = CoreWeather.windy(game.getPlanetaryConditions())
+                   ? Terrain.LEVEL_NONE : Compute.smokeLevelForSight(hex);
++            int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, coords, ai.boardId);
++            if (fireSmokeLevels > 0) {
++                smokeLevel = CoreBuildingAttacks.addLightSmoke(hex.terrainLevel(Terrains.SMOKE));
++            }
+             boolean hasFoliage = (woodsLevel != Terrain.LEVEL_NONE) || (jungleLevel != Terrain.LEVEL_NONE);
+ 
+             if (hasFoliage || smokeLevel != Terrain.LEVEL_NONE) {
+@@ -1903,10 +1907,7 @@
+                     if (smokeModifier > 0) {
+                         los.addInterveningSmoke(coords, smokeModifier);
+                     }
+-                    Entity attacker = game.getEntity(ai.attackerId);
+-                    if (attacker != null && attacker.hasBAP(true) && ai.attackPos.distance(coords) <= attacker.getBAPRange()) {
+-                        los.bapReduceSmoke += smokeModifier;
+-                    }
++                    los.bapReduceSmoke += probeSmokeReduction(game, ai, coords, smokeModifier);
+                     // Core pp.122, 124. Smoke reaches level two independently.
+                     // Low foliage was already tested at its own elevation above.
+                     if (!smokeCap || (foliageElev != 1)) {
+@@ -1923,6 +1924,14 @@
+                     if (smokeLevel != Terrain.LEVEL_NONE || hasFoliage) {
+                         logger.debug("    -> {} 2-level smoke/foliage does NOT affect LOS (below line)", coords);
+                     }
++                    int smokeTop = hexEl + fireSmokeLevels;
++                    if ((fireSmokeLevels > 0) && ((smokeTop > maxUnitHeight)
++                          || ((smokeTop > ai.attackAbsHeight) && attackerAdjacent)
++                          || ((smokeTop > ai.targetAbsHeight) && targetAdjacent))) {
++                        los.lightSmoke++;
++                        los.addInterveningSmoke(coords, 1);
++                        los.bapReduceSmoke += probeSmokeReduction(game, ai, coords, 1);
++                    }
+                 }
+ 
+                 // Ultra woods/jungle rise 3 levels above the hex level
+@@ -2011,6 +2020,20 @@
+     }
+ 
+     /**
++     * @param game          current game
++     * @param ai            attack being checked
++     * @param coords        smoke hex
++     * @param smokeModifier smoke penalty in this hex
++     *
++     * @return the part of the smoke penalty ignored by the active probe
++     */
++    private static int probeSmokeReduction(Game game, AttackInfo ai, Coords coords, int smokeModifier) {
++        Entity attacker = game.getEntity(ai.attackerId);
++        return (attacker != null) && attacker.hasBAP(true)
++              && (ai.attackPos.distance(coords) <= attacker.getBAPRange()) ? smokeModifier : 0;
++    }
++
++    /**
+      * Returns a LosEffects object representing the LOS effects of anything at the specified coordinate on a Low
+      * Altitude map.
+      */
+--- a/megamek/src/megamek/common/compute/Compute.java
++++ b/megamek/src/megamek/common/compute/Compute.java
+@@ -3479,11 +3479,20 @@
+      */
+     private static int targetSmokeModifier(Game game, Hex hex, @Nullable Entity entityTarget,
+           boolean underwaterWeapon) {
+-        boolean isAboveSmoke = (entityTarget == null)
+-              || (entityTarget.relHeight() + 1 > 2)
+-              || (smokeLevelForSight(hex) == Terrain.LEVEL_NONE);
+-        boolean isUnderwater = (entityTarget != null)
+-              && hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
++        if ((entityTarget == null) || CoreWeather.windy(game.getPlanetaryConditions())) {
++            return 0;
++        }
++        int height = topInTerrain(entityTarget);
++        int smoke = (height > 2) ? Terrain.LEVEL_NONE : smokeLevelForSight(hex);
++        int fireSmokeLevels = CoreBuildingAttacks.fireSmokeLevels(game, hex, entityTarget.getPosition(),
++              entityTarget.getBoardId());
++        if ((fireSmokeLevels > 0) && (height <= fireSmokeLevels)) {
++            // Core p.136: no smoke modifier inside a burning building
++            smoke = (entityTarget.getElevation() < hex.terrainLevel(Terrains.BLDG_ELEV)) ? Terrain.LEVEL_NONE
++                  : CoreBuildingAttacks.addLightSmoke(height > 2 ? Terrain.LEVEL_NONE : hex.terrainLevel(Terrains.SMOKE));
++        }
++        boolean isAboveSmoke = smoke == Terrain.LEVEL_NONE;
++        boolean isUnderwater = hex.containsTerrain(Terrains.WATER) && (hex.depth() > 0)
+               && (entityTarget.getElevation() < hex.getLevel());
+         if (isAboveSmoke || isUnderwater || underwaterWeapon) {
+             return 0;
+@@ -3503,7 +3512,6 @@
+         if (smokeRoom == 0) {
+             return 0;
+         }
+-        int smoke = smokeLevelForSight(hex);
+         return switch (getSmokeLevelForCover(smoke, smokeRoom)) {
+             case SmokeCloud.SMOKE_LIGHT -> 1;
+             case SmokeCloud.SMOKE_HEAVY -> 2;
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9122,6 +9122,17 @@
+      * Returns an entity's base piloting skill roll needed
+      */
+     public PilotingRollData getBasePilotingRoll(EntityMovementType moveType) {
++        return getBasePilotingRoll(moveType, false);
++    }
++
++    /**
++     * A forced entry is checked inside the destination before movement updates the position (Core pp.111, 133).
++     *
++     * @param moveType movement mode for this roll
++     * @param enteringBuilding whether the roll is for forced entry
++     * @return the base piloting roll with the applicable weather modifiers
++     */
++    public PilotingRollData getBasePilotingRoll(EntityMovementType moveType, boolean enteringBuilding) {
+         final int entityId = getId();
+ 
+         PilotingRollData roll;
+@@ -9196,7 +9207,7 @@
+         roll = addEntityBonuses(roll);
+ 
+         // add planetary condition modifiers
+-        roll = addConditionBonuses(roll, moveType);
++        roll = addConditionBonuses(roll, moveType, enteringBuilding);
+ 
+         if (isCarefulStand() && ((getWalkMP() - mpUsed) > 2)) {
+             roll.addModifier(-2, "careful stand");
+@@ -9246,6 +9257,11 @@
+      */
+     public PilotingRollData addConditionBonuses(PilotingRollData roll,
+                                                 EntityMovementType moveType) {
++        return addConditionBonuses(roll, moveType, false);
++    }
++
++    private PilotingRollData addConditionBonuses(PilotingRollData roll, EntityMovementType moveType,
++          boolean enteringBuilding) {
+         PlanetaryConditions conditions = game.getPlanetaryConditions();
+ 
+         if (moveType == EntityMovementType.MOVE_SPRINT || moveType == EntityMovementType.MOVE_VTOL_SPRINT) {
+@@ -9261,7 +9277,9 @@
+ 
+         // check wind conditions for all entities
+         int windMod = conditions.getWindPilotPenalty(this);
+-        if ((windMod != 0) && !isSpaceborne() && hasAllWeather) {
++        // Core p.121. Only the wind component is excluded, and only inside.
++        if ((windMod != 0) && !isSpaceborne() && hasAllWeather
++              && !enteringBuilding && !CoreBipedBuildings.inside(game, this, this)) {
+             roll.addModifier(windMod, conditions.getWind().toString());
+         }
+ 
+--- a/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/WeaponHandler.java
+@@ -1938,6 +1938,11 @@
+     }
+ 
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreBuildingAttacks.isStructureTarget(game, target)) {
++            // Core pp.123, 135
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+--- a/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/lrm/LRMHandler.java
+@@ -39,6 +39,7 @@
+ import java.util.Enumeration;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBuildingAttacks;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
+@@ -506,6 +507,11 @@
+ 
+     @Override
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreBuildingAttacks.isStructureTarget(game, target)) {
++            // Core pp.123, 135
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -456,4 +456,18 @@
+         assertEquals(game.getBoard().getBuildingAt(SITE), game.getBoard().getBuildingAt(first.getPosition()));
+         assertFalse(LosEffects.calculateLOS(game, first, second).canSee());
+     }
++
++    @Test
++    void smokeFromABurningBuildingReachesItsRoof() {
++        board("", HEAVY, "", "", "");
++        Entity attacker = mek("Wolverine WVR-6R", 0, new Coords(0, 4));
++        Entity target = mek("Atlas AS7-D", 1, SITE);
++        target.setElevation(2);
++        game.setPhase(GamePhase.FIRING);
++        WeaponMounted laser = attacker.getWeaponList().stream()
++              .filter(w -> "Medium Laser".equals(w.getType().getName()) && !w.isRearMounted()).findFirst().orElseThrow();
++        int weapon = attacker.getEquipmentNum(laser);
++        game.getBoard().getHex(SITE).addTerrain(new Terrain(Terrains.FIRE, Terrains.FIRE_LVL_NORMAL));
++        assertEquals(5, new WeaponAttackAction(attacker.getId(), target.getId(), weapon).toHit(game).getValue());
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/EntryResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/EntryResolver.java
+@@ -176,7 +176,7 @@
+                       : fell ? "entry.fell" : "entry.superheavy"));
+                 reports.add(report);
+             } else {
+-                PilotingRollData roll = mover.getBasePilotingRoll(moveType);
++                PilotingRollData roll = mover.getBasePilotingRoll(moveType, true);
+                 roll.addModifier(1, "forced building entry");
+                 if (gameManager.doSkillCheckWhileMoving(mover, 0, start, destination, roll, false) == 0) {
+                     return Entry.NOTHING;

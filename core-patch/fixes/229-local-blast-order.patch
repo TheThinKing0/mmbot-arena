@@ -1,0 +1,30 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -35665,7 +35665,12 @@
+             }
+ 
+             // get units in hex at the specified altitude (elevation + hex level for non-Aerospace) ignoring
++            // Resolve units sharing a hex in ID order.
+             List<Entity> victims = game.getEntitiesVector(coords, boardId, true);
++            if (coreArea && falloff != null && falloff.coreOrigin != null) {
++                victims = new ArrayList<>(victims);
++                victims.sort(Comparator.comparingInt(Entity::getId));
++            }
+             for (Entity entity : victims) {
+                 if (entity instanceof AbstractBuildingEntity) {
+                     continue;
+@@ -35820,7 +35825,14 @@
+               game,
+               false);
+ 
++        // Resolve the center first, then clockwise from the northwest hex.
+         Iterable<Map.Entry<Integer, Coords>> impacts = blastShape.keySet();
++        if (falloff != null && falloff.coreOrigin != null) {
++            List<Map.Entry<Integer, Coords>> ordered = new ArrayList<>(blastShape.keySet());
++            ordered.sort(Comparator.comparingInt(e -> centre.equals(e.getValue())
++                  ? 0 : 1 + (centre.direction(e.getValue()) + 1) % 6));
++            impacts = ordered;
++        }
+         for (Map.Entry<Integer, Coords> entry : impacts) {
+             Coords bCoords = entry.getValue();
+             int bLevel = entry.getKey();

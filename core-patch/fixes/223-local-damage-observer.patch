@@ -1,0 +1,24 @@
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -36155,6 +36155,12 @@
+         addReport(handleAttacks(false));
+     }
+ 
++    /** One non-TAG handler in the actual resolution stream. The test host records
++     * per-weapon losses around this call without replaying any dice or damage. */
++    protected boolean resolveDeclaredAttack(AttackHandler handler, Vector<Report> reports) {
++        return handler.handle(game.getPhase(), reports);
++    }
++
+     /**
+      * Phase-agnostic attack handler that returns a Vector of reports generated from its handled attacks.
+      *
+@@ -36243,7 +36249,7 @@
+                 boolean keep;
+                 coreStructureDamage().activate(aId);
+                 try {
+-                    keep = ah.handle(game.getPhase(), handleAttackReports);
++                    keep = resolveDeclaredAttack(ah, handleAttackReports);
+                 } finally {
+                     handleAttackReports.addAll(coreStructureDamage().finish());
+                 }

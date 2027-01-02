@@ -1,0 +1,45 @@
+--- a/megamek/src/megamek/common/actions/PhysicalAttackAction.java
++++ b/megamek/src/megamek/common/actions/PhysicalAttackAction.java
+@@ -114,6 +114,12 @@
+         // check range
+         if (Compute.effectiveDistance(game, ae, target) > 1) {
+             return "Target not in range";
++        }
++
++        // Core pp.76, 135, 146: a Mek strikes nothing in its own hex, so not the building it stands in or on
++        if ((target instanceof BuildingTarget) && CoreBipedBuildings.biped(ae)
++              && target.getPosition().equals(ae.getPosition()) && CoreBipedBuildings.active(game)) {
++            return "Target in the attacker's own hex";
+         }
+ 
+         // can't make a physical attack if you are evading
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -16381,6 +16381,12 @@
+                 reportCoveredLeg(ae, te, hit);
+                 return;
+             }
++            // Core p.136: a leg hit strikes the Level 1 building that the target stands in
++            if (coreInterior && CoreBipedBuildings.partly(game, te) && (bldg != null)
++                  && te.locationIsLeg(hit.getLocation())) {
++                addReport(damageBuilding(bldg, damage, target.getPosition()));
++                return;
++            }
+             hit.setGeneralDamageType(HitDamageType.DAMAGE_PHYSICAL);
+             r = new Report(4045);
+             r.subject = ae.getId();
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -420,4 +420,12 @@
+         WeaponAttackAction shot = new WeaponAttackAction(attacker.getId(), target.getId(), attacker.getEquipmentNum(gun));
+         assertTrue(shot.toHit(game).getValue() <= 12);
+     }
++
++    @Test
++    void aMekCannotStrikeItsOwnBuildingHex() {
++        board("", HEAVY, "", "");
++        Entity unit = mek("Wolverine WVR-6R", 0, SITE);
++        game.setPhase(GamePhase.PHYSICAL);
++        assertFalse(Compute.canPhysicalTarget(game, unit.getId(), new BuildingTarget(SITE, game.getBoard(), false)));
++    }
+ }

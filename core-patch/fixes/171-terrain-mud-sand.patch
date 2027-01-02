@@ -1,0 +1,145 @@
+--- a/megamek/src/megamek/client/ui/SharedUtility.java
++++ b/megamek/src/megamek/client/ui/SharedUtility.java
+@@ -319,6 +319,13 @@
+             Coords enteredFrom = md.getHexEnteredFrom(step, lastPos);
+             rollTarget = entity.checkRubbleMove(step, overallMoveType, curHex,
+                   enteredFrom, curPos, isLastStep, isPavementStep);
++            checkNag(rollTarget, nagReport, psrList);
++
++            rollTarget = entity.checkSandMove(step, overallMoveType, prevHex, lastElevation, curHex, lastPos, curPos,
++                  isPavementStep);
++            checkNag(rollTarget, nagReport, psrList);
++
++            rollTarget = entity.checkMudTurn(overallMoveType, step, md.getStepVector(), curHex);
+             checkNag(rollTarget, nagReport, psrList);
+ 
+             // check if we are moving recklessly
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -9669,6 +9669,60 @@
+               && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable());
+     }
+ 
++    /** The roll of a Mek that enters a sand hex on the ground with a level change (Core p.122). */
++    public PilotingRollData checkSandMove(MoveStep step, EntityMovementType moveType, Hex lastHex, int lastElevation,
++          Hex curHex, Coords lastPos, Coords curPos, boolean isPavementStep) {
++        PilotingRollData roll = getBasePilotingRoll(moveType);
++        if (!lastPos.equals(curPos) && (moveType != EntityMovementType.MOVE_JUMP) && !isPavementStep
++              && (this instanceof Mek) && canFall() && curHex.containsTerrain(Terrains.SAND)
++              && isOnGroundOf(curHex, step.getElevation())
++              && (lastHex.getLevel() + lastElevation != curHex.getLevel() + step.getElevation())
++              && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
++            addPilotingModifierForTerrain(roll, curPos, step.getBoardId());
++            roll.append(new PilotingRollData(getId(), 0, "entering sand with a level change"));
++            adjustDifficultTerrainPSRModifier(roll);
++        } else {
++            roll.addModifier(TargetRoll.CHECK_FALSE, "Check false: not entering sand with a level change");
++        }
++        return roll;
++    }
++
++    /**
++     * The roll of a running Mek that has changed its facing in a mud hex: one for the whole change, after its last
++     * hexside, and none for the facing chosen on standing up (Core p.124).
++     */
++    public PilotingRollData checkMudTurn(EntityMovementType moveType, MoveStep step, List<MoveStep> steps, Hex hex) {
++        PilotingRollData roll = getBasePilotingRoll(moveType);
++        boolean runs = (moveType == EntityMovementType.MOVE_RUN) || (moveType == EntityMovementType.MOVE_SPRINT);
++        if (runs && (this instanceof BipedMek) && Mek.isInMekMode(this) && !step.isProne()
++              && hex.containsTerrain(Terrains.MUD)
++              && isOnGroundOf(hex, step.getElevation())
++              && isEndOfFacingChange(step, steps)
++              && Game.rulesManager.getRulesTerrain().usesCoreTerrainTable()) {
++            roll.append(new PilotingRollData(getId(), -1, "changing facing in mud"));
++            adjustDifficultTerrainPSRModifier(roll);
++        } else {
++            roll.addModifier(TargetRoll.CHECK_FALSE, "Check false: no change of facing in mud");
++        }
++        return roll;
++    }
++
++    private static boolean isTurn(MoveStep step) {
++        return (step.getType() == MoveStepType.TURN_LEFT) || (step.getType() == MoveStepType.TURN_RIGHT);
++    }
++
++    private static boolean isEndOfFacingChange(MoveStep step, List<MoveStep> steps) {
++        int index = steps.indexOf(step);
++        if (!isTurn(step) || (index < 0) || ((index + 1 < steps.size()) && isTurn(steps.get(index + 1)))) {
++            return false;
++        }
++        while ((index >= 0) && isTurn(steps.get(index))) {
++            index--;
++        }
++        MoveStepType before = (index < 0) ? null : steps.get(index).getType();
++        return (before != MoveStepType.GET_UP) && (before != MoveStepType.CAREFUL_STAND);
++    }
++
+     /**
+      * Checks if the entity is moving into a hex that might cause it to bog down. If so, returns the target roll for the
+      * piloting skill check.
+--- a/megamek/src/megamek/common/units/Terrain.java
++++ b/megamek/src/megamek/common/units/Terrain.java
+@@ -317,7 +317,8 @@
+           @Nullable Entity entity) {
+         boolean coreTerrain = Game.rulesManager.getRulesTerrain().usesCoreTerrainTable();
+         boolean mek = isWalkingMek(entity, moveMode);
+-        if (mek && ((type == SWAMP) || ((type == JUNGLE) && (level < 3)) || (type == SNOW))
++        if (mek && ((type == SWAMP) || ((type == JUNGLE) && (level < 3)) || (type == SNOW)
++              || (type == MUD) || (type == SAND))
+               && coreTerrain) {
+             return;
+         }
+@@ -538,6 +539,9 @@
+                 if (e.hasAbility(OptionsConstants.PILOT_TM_SWAMP_BEAST)) {
+                     return 0;
+                 }
++                if (Mek.isInMekMode(e) && coreTerrain) {
++                    return 0;
++                }
+                 return 1;
+             case SWAMP:
+                 mp = 2;
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4165,6 +4165,19 @@
+                 } else {
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, curPos, rollTarget, true);
+                 }
++            }
++
++            // The Mek has entered the hex and falls there (Core pp.113, 115)
++            rollTarget = entity.checkSandMove(step, overallMoveType, prevHex, lastElevation, curHex, lastPos, curPos,
++                  isPavementStep);
++            if (rollTarget.getValue() != TargetRoll.CHECK_FALSE) {
++                gameManager.doSkillCheckWhileMoving(entity, step.getElevation(), curPos, curPos, rollTarget, true);
++            }
++
++            // One roll for each change of facing, after its last hexside (Core p.124)
++            rollTarget = entity.checkMudTurn(overallMoveType, step, md.getStepVector(), curHex);
++            if (entity.canFall() && (rollTarget.getValue() != TargetRoll.CHECK_FALSE)) {
++                gameManager.doSkillCheckWhileMoving(entity, lastElevation, curPos, curPos, rollTarget, true);
+             }
+ 
+             // check if we are using reckless movement
+--- a/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesTerrainTest.java
+@@ -136,4 +136,19 @@
+             Game.rulesManager = previous;
+         }
+     }
++
++    @Test
++    void mudCostsNoExtraMovementForAMekUnderCoreRules() {
++        Terrain terrain = new Terrain(Terrains.MUD, 1);
++        BipedMek mek = new BipedMek();
++        RulesManager previous = Game.rulesManager;
++        try {
++            Game.rulesManager = new CoreRulesManager();
++            assertEquals(0, terrain.movementCost(mek));
++            Game.rulesManager = new TWRulesManager();
++            assertEquals(1, terrain.movementCost(mek));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }

@@ -1,0 +1,189 @@
+--- a/megamek/src/megamek/common/compute/ComputeECM.java
++++ b/megamek/src/megamek/common/compute/ComputeECM.java
+@@ -552,7 +552,8 @@
+         // Loop through intervening coords, and find the worst effects
+         for (Coords c : coords) {
+             ECMInfo affectedInfo = null;
+-            if (c.equals(ae.getPosition()) && ae.isINarcedWith(INarcPod.ECM)) {
++            if (c.equals(ae.getPosition()) && (ae.isINarcedWith(INarcPod.ECM)
++                  || Game.rulesManager.getRulesTarget().isJammedByOwnStealthSystem(ae))) {
+                 affectedInfo = new ECMInfo(0, 1, ae.getOwner(), c);
+             }
+             for (ECMInfo ecmInfo : allEcmInfo) {
+@@ -641,6 +642,9 @@
+               || entity.isStealthOn() || entity.isTransported()) {
+             return null;
+         }
++        if (Game.rulesManager.getRulesTarget().suppressesECMField(entity)) {
++            return null;
++        }
+ 
+         // E(C)CM operates differently in space (SO pg 110)
+         if (entity.isSpaceborne()) {
+@@ -666,7 +670,8 @@
+         ecmComparator = new ECCMComparator();
+         for (MiscMounted m : entity.getMisc()) {
+             // Ignore if inoperable
+-            if (m.isInoperable()) {
++            if (m.isInoperable() && !(m.isMissing() && !m.isDestroyed() && !m.isBreached()
++                  && Game.rulesManager.getRulesTarget().keepsECMAfterLoss(entity, m.getLocation()))) {
+                 continue;
+             }
+             ECMInfo newInfo = null;
+--- a/megamek/src/megamek/common/rules/RulesTarget.java
++++ b/megamek/src/megamek/common/rules/RulesTarget.java
+@@ -143,10 +143,38 @@
+      */
+     public abstract int getBAPSmokeReduction(LosEffects los);
+ 
++    /**
++     * @param unit     the ECM carrier
++     * @param location the location of the missing suite
++     *
++     * @return true if the lost suite still works until the end of this phase
++     */
++    public boolean keepsECMAfterLoss(Entity unit, int location) {
++        return false;
++    }
++
+     /**
+      * @return whether aim depends on weapon type and the number of shots actually fired
+      */
+     public boolean usesSingleShotAim() {
++        return false;
++    }
++
++    /**
++     * @param unit the ECM carrier
++     *
++     * @return true if a signature system switches off its ECM field
++     */
++    public boolean suppressesECMField(Entity unit) {
++        return false;
++    }
++
++    /**
++     * @param unit the unit checking for interference
++     *
++     * @return true if its own stealth system acts as hostile ECM
++     */
++    public boolean isJammedByOwnStealthSystem(Entity unit) {
+         return false;
+     }
+ 
+--- a/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesEquipment.java
+@@ -55,6 +55,16 @@
+ import megamek.common.units.TripodMek;
+ 
+ public class CoreRulesEquipment extends RulesEquipment {
++    /**
++     * {@inheritDoc}
++     * Core pp.202, 209. Even a Bloodhound is affected by the carrier's stealth armor or Void-Signature System.
++     */
++    @Override
++    public boolean isBAPActive(boolean checkECM, MiscType type, Entity entity, Coords position) {
++        return !(checkECM && Game.rulesManager.getRulesTarget().isJammedByOwnStealthSystem(entity))
++              && super.isBAPActive(checkECM, type, entity, position);
++    }
++
+ 
+     /**
+      * {@inheritDoc}
+--- a/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesTarget.java
+@@ -138,11 +138,38 @@
+     }
+ 
+     /**
++     * {@inheritDoc}
++     * Core p.86.
++     */
++    @Override
++    public boolean keepsECMAfterLoss(Entity unit, int location) {
++        return (unit instanceof Mek) && unit.isLocationBlownOffThisPhase(location);
++    }
++
++    /**
+      * {@inheritDoc} A single shot may be aimed unless its type is AE, C or F (Core pp.70, 182-183).
+      */
+     @Override
+     public boolean usesSingleShotAim() {
+         return true;
++    }
++
++    /**
++     * {@inheritDoc}
++     * Core p.209.
++     */
++    @Override
++    public boolean suppressesECMField(Entity unit) {
++        return (unit instanceof Mek) && (unit.isNullSigOn() || unit.isVoidSigOn());
++    }
++
++    /**
++     * {@inheritDoc}
++     * Core pp.202, 209.
++     */
++    @Override
++    public boolean isJammedByOwnStealthSystem(Entity unit) {
++        return (unit instanceof Mek) && (unit.isStealthActive() || unit.isVoidSigActive());
+     }
+ 
+     /**
+--- a/megamek/unittests/megamek/common/rules/RulesUnitsTest.java
++++ b/megamek/unittests/megamek/common/rules/RulesUnitsTest.java
+@@ -31,10 +31,19 @@
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
++import java.util.List;
++
++import megamek.common.Player;
++import megamek.common.board.Coords;
++import megamek.common.compute.ComputeECM;
++import megamek.common.game.Game;
++import megamek.common.options.OptionsConstants;
+ import megamek.common.rules.core.CoreRulesUnits;
+ import megamek.common.rules.totalwarfare.TWRulesUnits;
++import megamek.common.units.Mek;
+ import org.junit.jupiter.api.DisplayName;
+ import org.junit.jupiter.api.Test;
++import org.mockito.Mockito;
+ 
+ @DisplayName("RulesUnits rules variants")
+ class RulesUnitsTest {
+@@ -76,4 +85,21 @@
+         assertTrue(core.getPhysicalTwistEnabled(), "Core rules allow torso twists in the physical phase.");
+         assertFalse(totalWarfare.getPhysicalTwistEnabled(), "Total Warfare does not enable the base RulesUnits torso twist override.");
+     }
++
++    @Test
++    void voidSignatureJamsTheMekItself() {
++        RulesManager previous = Game.rulesManager;
++        try {
++            new Game().initializeRulesManager(OptionsConstants.RULES_CORE);
++            Mek mek = Mockito.mock(Mek.class);
++            Coords hex = new Coords(0, 0);
++            Mockito.when(mek.getPosition()).thenReturn(hex);
++            Mockito.when(mek.getOwner()).thenReturn(new Player(1, "Pilot"));
++            assertFalse(ComputeECM.isAffectedByECM(mek, hex, hex, List.of()));
++            Mockito.when(mek.isVoidSigActive()).thenReturn(true);
++            assertTrue(ComputeECM.isAffectedByECM(mek, hex, hex, List.of()));
++        } finally {
++            Game.rulesManager = previous;
++        }
++    }
+ }
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -6735,7 +6735,8 @@
+                     (m.curMode().equals("ECM") ||
+                      m.curMode().equals("ECM & ECCM") ||
+                      m.curMode().equals("ECM & Ghost Targets"))) {
+-                    return !(m.isInoperable());
++                    return !m.isInoperable() || (m.isMissing() && !m.isDestroyed() && !m.isBreached()
++                          && Game.rulesManager.getRulesTarget().keepsECMAfterLoss(this, m.getLocation()));
+                 }
+             }
+         }

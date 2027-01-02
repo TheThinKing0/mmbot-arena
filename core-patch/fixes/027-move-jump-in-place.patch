@@ -1,0 +1,80 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -897,6 +897,15 @@
+             setHullDown(false);
+         }
+ 
++        // Pay for the first hex at takeoff, even if the Mek lands in place. Core p.50
++        if (isJumping() && Game.rulesManager.getRulesMovement().isJumpInPlaceAllowed(entity)) {
++            if ((type == MoveStepType.START_JUMP) && (getAvailableJumpMP(entity) > 0)) {
++                setMp(1);
++            } else if ((distance == 1) && (prev.getDistance() == 0) && (prev.getMpUsed() > 0) && (getMp() > 0)) {
++                setMp(getMp() - 1);
++            }
++        }
++
+         // Update the entity's total MP used.
+         addMpUsed(getMp());
+ 
+@@ -1381,7 +1390,8 @@
+                              elevation);
+             }
+             legal = false;
+-        } else if (isJumping() && (distance == 0)) {
++        } else if (isJumping() && (distance == 0)
++              && !(Game.rulesManager.getRulesMovement().isJumpInPlaceAllowed(getEntity()) && (getMpUsed() > 0))) {
+             // Can't jump zero hexes.
+             legal = false;
+         } else if (hasEverUnloaded &&
+--- a/megamek/src/megamek/common/rules/RulesMovement.java
++++ b/megamek/src/megamek/common/rules/RulesMovement.java
+@@ -222,6 +222,14 @@
+         return reduceMPbyShield;
+     }
+ 
++    /**
++     * May this unit jump into the hex it began the turn in, for 1 MP? If false, a jump of zero hexes is illegal. Core
++     * p.50
++     */
++    public boolean isJumpInPlaceAllowed(Entity entity) {
++        return false;
++    }
++
+     /** Whether the unit has already chosen its movement mode this turn. */
+     public boolean isMovementModeHeld(Entity entity) {
+         return entity.mpUsed > 0;
+--- a/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesMovement.java
+@@ -302,6 +302,12 @@
+         return Math.min(reduceMPbyShield, Math.max(0, baseMP - 1));
+     }
+ 
++    /** {@inheritDoc} Core p.50 */
++    @Override
++    public boolean isJumpInPlaceAllowed(Entity entity) {
++        return entity instanceof Mek;
++    }
++
+     /** Core p.204: a booster is activated when a run is declared. */
+     @Override
+     public boolean isMovementModeHeld(Entity entity) {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -342,6 +342,17 @@
+         assertFalse(path.isMoveLegal());
+     }
+ 
++    @Test
++    void jumpingInPlaceCostsOneMp() {
++        game.setBoard(Board.createEmptyBoard(1, 1));
++        MovePath path = new MovePath(game, placeWolverine(0));
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.TURN_RIGHT);
++
++        assertTrue(path.isMoveLegal());
++        assertEquals(1, path.getMpUsed());
++    }
++
+     private void startMovement() {
+         game.setCurrentRound(2);
+         game.getPlayer(0).setTeam(1);

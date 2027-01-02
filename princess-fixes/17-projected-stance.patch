@@ -316,7 +316,7 @@ diff --git a/megamek/src/megamek/common/LosEffects.java b/megamek/src/megamek/co
 diff --git a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 --- a/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
 +++ b/megamek/unittests/megamek/client/bot/princess/FireControlTest.java
-@@ -2680,6 +2680,12 @@
+@@ -2685,6 +2685,12 @@
                      any(Coords.class),
                      any(Coords.class),
                      anyBoolean());

@@ -113,7 +113,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
 
     /** With this attack under Core Rules (p.196), otherwise by the blade's mode. */
     public boolean isVibrobladeActive() {
-        return Game.rulesManager.getRulesPhysical().isVibrobladeActivatedPerAttack()
+        return Game.rulesManager.getRulesPhysical().declaresPhysicalWeapons()
               ? isVibrobladeActive : isInActiveMode(club);
     }
 
@@ -198,9 +198,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
             } else {
                 // when not active a vibro blade does normal sword damage
                 nDamage = (int) (Math.ceil(entity.getWeight() / 10.0) + 1.0);
-                if (Game.rulesManager.getRulesPhysical().isInactiveVibrobladeDamageCapped()) {
-                    nDamage = Math.min(nDamage, activeDamage);
-                }
+                nDamage = Game.rulesManager.getRulesPhysical().getInactiveBladeDamage(nDamage, activeDamage);
             }
         } else if (mType.hasFlag(MiscTypeFlag.S_CHAIN_WHIP)) {
             nDamage = 3;
@@ -330,7 +328,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
               || ae.getArmsFlipped() || !ae.canChangeSecondaryFacing()) {
             return false;
         }
-        for (int twist : new int[] { 1, 5 }) {
+        for (int twist = 1; twist < 6; twist++) {
             int torsoFacing = (ae.getFacing() + twist) % 6;
             if (ae.isValidSecondaryFacing(torsoFacing) && (toHit(game, attackerId, target, club,
                   ToHitData.HIT_NORMAL, false, torsoFacing).getValue() != TargetRoll.IMPOSSIBLE)) {
@@ -430,17 +428,17 @@ public class ClubAttackAction extends PhysicalAttackAction {
         final boolean armMounted = (club.getLocation() == Mek.LOC_LEFT_ARM
               || club.getLocation() == Mek.LOC_RIGHT_ARM);
 
-        final boolean handByArm = Game.rulesManager.getRulesPhysical().isHandOfThatArmDecisive();
-        if ((hasClaws && !handByArm)
+        final boolean checkEachArm = Game.rulesManager.getRulesPhysical().checksHandPerArm();
+        if ((hasClaws && !checkEachArm)
               || (clubType.hasFlag(MiscTypeFlag.S_RETRACTABLE_BLADE)
-              && Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady())
+                    && Game.rulesManager.getRulesPhysical().isRetractableBladeAlwaysReady())
               || (clubType.hasFlag(MiscTypeFlag.S_BACKHOE))
               || (clubType.hasFlag(MiscTypeFlag.S_BUZZSAW))
               || (clubType.hasFlag(MiscTypeFlag.S_CHAINSAW))
               || (clubType.hasFlag(MiscTypeFlag.S_COMBINE))
               || (clubType.hasFlag(MiscTypeFlag.S_DUAL_SAW))
               || (clubType.hasFlag(MiscTypeFlag.S_FLAIL))
-              || (clubType.hasFlag(MiscTypeFlag.S_LANCE) && !handByArm)
+              || (clubType.hasFlag(MiscTypeFlag.S_LANCE) && !checkEachArm)
               || (clubType.hasFlag(MiscTypeFlag.S_MINING_DRILL))
               || (clubType.hasFlag(MiscTypeFlag.S_PILE_DRIVER))
               || (clubType.hasFlag(MiscTypeFlag.S_ROCK_CUTTER))
@@ -471,8 +469,8 @@ public class ClubAttackAction extends PhysicalAttackAction {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Shoulder actuator destroyed");
             }
-            if (needsHand && (isHandLacking((Mek) ae, Mek.LOC_RIGHT_ARM, true, handByArm)
-                  || isHandLacking((Mek) ae, Mek.LOC_LEFT_ARM, true, handByArm))) {
+            if (needsHand && (isHandLacking((Mek) ae, Mek.LOC_RIGHT_ARM, true, checkEachArm)
+                  || isHandLacking((Mek) ae, Mek.LOC_LEFT_ARM, true, checkEachArm))) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Hand actuator destroyed");
             }
@@ -495,7 +493,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
             }
             if (armMounted
                   && needsHand
-                  && isHandLacking((Mek) ae, club.getLocation(), false, handByArm)) {
+                  && isHandLacking((Mek) ae, club.getLocation(), false, checkEachArm)) {
                 return new ToHitData(TargetRoll.IMPOSSIBLE,
                       "Hand actuator destroyed");
             }
@@ -503,17 +501,17 @@ public class ClubAttackAction extends PhysicalAttackAction {
 
         if ((bothArms ? (ae.hasRaisedShield(Mek.LOC_RIGHT_ARM) || ae.hasRaisedShield(Mek.LOC_LEFT_ARM))
               : ae.hasRaisedShield(club.getLocation()))
-              && Game.rulesManager.getRulesPhysical().isAttackWithShieldedLimbBarred()) {
+              && Game.rulesManager.getRulesPhysical().isShieldCoverageByArm()) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Arm is behind a raised shield");
         }
 
         if ((aimTable != ToHitData.HIT_NORMAL) && !hasHitTableChoice(clubType)
-              && Game.rulesManager.getRulesPhysical().isHitTableChoiceLimitedByWeapon()) {
+              && Game.rulesManager.getRulesPhysical().limitsHitTableChoice()) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Weapon cannot choose a hit location table");
         }
 
         if ((bothArms || armMounted) && ae.getArmsFlipped()
-              && Game.rulesManager.getRulesPhysical().isClubBarredWithReversedArms()) {
+              && Game.rulesManager.getRulesPhysical().blocksClubWithFlippedArms()) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Arms are flipped to the rear");
         }
 
@@ -572,7 +570,7 @@ public class ClubAttackAction extends PhysicalAttackAction {
 
         // Core p.77. A picked-up club doesn't have a location: use the right arm, as getDamageFor does
         int limb = (club.getLocation() == Entity.LOC_NONE) ? Mek.LOC_RIGHT_ARM : club.getLocation();
-        if (Game.rulesManager.getRulesPhysical().isClubAgainstSubmergedMekFromAboveBarred()
+        if (Game.rulesManager.getRulesPhysical().blocksSubmergedTarget()
               && (target instanceof Mek submerged) && submerged.isUnderwater()
               && (ae.getLocationStatus(limb) != ILocationExposureStatus.WET)) {
             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target is fully submerged");
@@ -718,11 +716,15 @@ public class ClubAttackAction extends PhysicalAttackAction {
               MiscTypeFlag.S_RETRACTABLE_BLADE, MiscTypeFlag.S_SWORD);
     }
 
-    private static boolean isHandLacking(Mek attacker, int arm, boolean bothArms, boolean handByArm) {
+    private static boolean isHandLacking(Mek attacker, int arm, boolean bothArms, boolean checkEachArm) {
         if (attacker.hasWorkingSystem(Mek.ACTUATOR_HAND, arm)) {
             return false;
         }
-        return !handByArm || (bothArms ? !attacker.hasClaw(arm) : attacker.hasSystem(Mek.ACTUATOR_HAND, arm));
+        if (!checkEachArm) {
+            return true;
+        }
+        // A club needs a grip on each side. A built-in weapon only needs a hand if the arm had one.
+        return bothArms ? !attacker.hasClaw(arm) : attacker.hasSystem(Mek.ACTUATOR_HAND, arm);
     }
 
     public int getLeagueAimingTable() {

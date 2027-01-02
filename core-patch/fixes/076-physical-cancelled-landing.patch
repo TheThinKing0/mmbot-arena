@@ -1,0 +1,171 @@
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -106,6 +106,15 @@
+     public abstract boolean phaseChangeShield();
+ 
+     /**
++     * Does a death from above attacker whose target was destroyed before the Physical Attack Phase land before that
++     * phase as from a normal jump, free to declare another attack? If false, it lands during the phase and makes no
++     * other attack. Core p.80
++     */
++    public boolean landsCancelledDfaEarly() {
++        return false;
++    }
++
++    /**
+      * What is the to-hit modifier for attacking when there is a shield on the arm.
+      *
+      * @param toHit    the to-hit data to modify
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -171,6 +171,12 @@
+         return true;
+     }
+ 
++    /** {@inheritDoc} Core p.80 */
++    @Override
++    public boolean landsCancelledDfaEarly() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Retractable blades can be extended for punches. Core p.194
+      */
+--- a/megamek/src/megamek/common/units/Entity.java
++++ b/megamek/src/megamek/common/units/Entity.java
+@@ -12108,10 +12108,15 @@
+             if (isCharging() && Game.rulesManager.getRulesPhysical().canChargeCancel()
+                 && getDisplacementAttack() instanceof ChargeAttackAction) {
+                 ChargeAttackAction chargeAttack = (ChargeAttackAction) getDisplacementAttack();
+-                if (!(chargeAttack.getTarget(game) instanceof Entity target)) {
++                Targetable chargeTarget = chargeAttack.getTarget(game);
++                // Core p.78: a target destroyed in the Ranged Attack Phase is no longer in the game
++                boolean targetRemoved = (chargeTarget == null)
++                    && (chargeAttack.getTargetType() == Targetable.TYPE_ENTITY);
++                if (!targetRemoved && !(chargeTarget instanceof Entity)) {
+                     return false;
+                 }
+-                if (target.isDestroyed() || target.isProne()) {
++                if (targetRemoved || ((Entity) chargeTarget).isDestroyed()
++                      || (((Entity) chargeTarget).isProne() && !chargeAttack.wasTargetProneAtDeclaration())) {
+                     Enumeration<AttackAction> gameDisplacementAttacks = game.getDisplacementAttacks();
+                     while (gameDisplacementAttacks != null && gameDisplacementAttacks.hasMoreElements()) {
+                         AttackAction attackAction = gameDisplacementAttacks.nextElement();
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -17664,6 +17664,74 @@
+     }
+ 
+     /**
++     * Core p.80: the attacker lands with only the rolls of a normal jump. A prone attacker, whose fall from a failed
++     * roll was deferred (p.79), then falls in the landing hex.
++     */
++    void landDfaAttackersOnGoneTargetsBeforePhysicalPhase() {
++        if (!Game.rulesManager.getRulesPhysical().landsCancelledDfaEarly()) {
++            return;
++        }
++        for (AttackAction pending : new ArrayList<>(game.getChargesVector())) {
++            if (!(pending instanceof DfaAttackAction dfaAttack)) {
++                continue;
++            }
++            Entity attacker = game.getEntity(dfaAttack.getEntityId());
++            if (!(attacker instanceof Mek) || attacker.isDoomed() || attacker.isDestroyed()) {
++                continue;
++            }
++            Targetable target = game.getTarget(dfaAttack.getTargetType(), dfaAttack.getTargetId());
++            boolean targetGone = (target == null)
++                  || ((target instanceof Entity targetEntity)
++                  && (targetEntity.isDestroyed() || targetEntity.isDoomed() || targetEntity.getCrew().isDead()));
++            if (!targetGone) {
++                continue;
++            }
++            Report report = new Report(4245);
++            report.subject = attacker.getId();
++            report.indent();
++            addReport(report);
++            boolean deferredFall = attacker.isProne();
++            attacker.setProne(false);
++            Board board = game.getBoard(attacker);
++            Coords landing = dfaAttack.getTargetPos();
++            Hex landingHex = board.getHex(landing);
++            int waterDepth = landingHex.containsTerrain(Terrains.ICE) ? 0 : landingHex.terrainLevel(Terrains.WATER);
++            attacker.setElevation((waterDepth > 0) ? -waterDepth
++                  : attacker.calcElevation(board.getHex(attacker.getPosition()), landingHex, 0, false));
++            attacker.setDisplacementAttack(null);
++            game.removeDisplacementAttack(dfaAttack);
++            if (waterDepth > 0) {
++                // Core p.50: the roll of a jump into water is made below
++                attacker.setPosition(landing);
++                addReport(doSetLocationsExposure(attacker, landingHex, false, attacker.getElevation()));
++            } else {
++                // displaced from the landing hex to itself, so that the levels jumped down are no fall (p.50)
++                addReport(doEntityDisplacement(attacker, landing, landing, null));
++            }
++            // Core p.111
++            for (PilotingRollData landingRoll : attacker.checkLandingWithDamage(EntityMovementType.MOVE_JUMP)) {
++                if (!doSkillCheckInPlace(attacker, landingRoll)) {
++                    break;
++                }
++            }
++            if (waterDepth > 0) {
++                // Core p.50
++                PilotingRollData waterRoll = attacker.checkWaterMove(waterDepth, EntityMovementType.MOVE_JUMP);
++                int landedElevation = attacker.getElevation();
++                attacker.setElevation(0);
++                if (doSkillCheckInPlace(attacker, waterRoll)) {
++                    attacker.setElevation(landedElevation);
++                }
++            }
++            if (deferredFall && !attacker.isProne()) {
++                // the deferred fall, from where it stands (0 levels, p.114)
++                addReport(doEntityFall(attacker, attacker.getBasePilotingRoll()));
++            }
++            entityUpdate(attacker.getId());
++        }
++    }
++
++    /**
+      * Get the Kick or Push PSR, modified by weight class
+      *
+      * @param psrEntity The <code>Entity</code> that should make a PSR
+--- a/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhaseEndManager.java
+@@ -212,6 +212,8 @@
+                 gameManager.resolveUnJams();
+                 gameManager.cleanupDestroyedNarcPods();
+                 gameManager.addReport(gameManager.resolvePilotingRolls());
++                // Core pp.80, 117: a cancelled death from above lands in this phase and shares its Consciousness Roll
++                gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
+                 gameManager.addReport(gameManager.resolveCrewConsciousness());
+                 gameManager.checkForFlawedCooling();
+                 // check phase report
+--- a/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWPhasePreparationManager.java
+@@ -205,6 +205,9 @@
+                 // Update visibility indications if using double-blind.
+                 if (gameManager.doBlind()) {
+                     gameManager.updateVisibilityIndicator(null);
++                }
++                if (phase.isPhysical()) {
++                    gameManager.landDfaAttackersOnGoneTargetsBeforePhysicalPhase();
+                 }
+                 gameManager.resetEntityPhase(phase);
+                 gameManager.checkForObservers();
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -459,4 +459,15 @@
+         ToHitData hit = ClubAttackAction.toHit(game, 1, defender, hatchet, ToHitData.HIT_NORMAL, false);
+         assertEquals(TargetRoll.IMPOSSIBLE, hit.getValue());
+     }
++
++    @Test
++    void removedChargeTargetAllowsAnotherPhysicalAttack() {
++        placeMeks("Wolverine WVR-6R", 0);
++        ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 3, new Coords(4, 5));
++        attacker.setDisplacementAttack(charge);
++        game.addDisplacementAttack(charge);
++
++        assertTrue(attacker.isEligibleForPhysical());
++        assertTrue(game.getChargesVector().isEmpty());
++    }
+ }

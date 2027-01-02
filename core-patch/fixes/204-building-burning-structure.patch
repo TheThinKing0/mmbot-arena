@@ -1,0 +1,434 @@
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -80,8 +80,10 @@
+     private int smokeIVEnds;
+     private boolean underlyingLightSmoke;
+ 
++    /** Core p.123, Flammable Hexes: a building hex burns whatever its terrain modification. */
+     public boolean coreFlammableHex() {
+-        return ((containsTerrain(Terrains.WOODS) || containsTerrain(Terrains.JUNGLE))
++        return containsTerrain(Terrains.BUILDING)
++              || ((containsTerrain(Terrains.WOODS) || containsTerrain(Terrains.JUNGLE))
+               && !containsTerrain(Terrains.ICE) && !containsTerrain(Terrains.BLACK_ICE)
+               && !containsTerrain(Terrains.MUD) && !containsTerrain(Terrains.SNOW)
+               && !containsTerrain(Terrains.SWAMP));
+--- a/megamek/src/megamek/common/weapons/handlers/FlamerHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/FlamerHandler.java
+@@ -41,6 +41,7 @@
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
+ import megamek.common.compute.ComputeSideTable;
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.EquipmentMode;
+@@ -50,6 +51,7 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
++import megamek.common.weapons.CoreHeatOnBuildings;
+ import megamek.common.weapons.FlamerHandlerHelper;
+ import megamek.common.weapons.Weapon;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -127,7 +129,20 @@
+     }
+ 
+     @Override
++    protected void handleBuildingDamage(Vector<Report> vPhaseReport, IBuilding bldg, int nDamage, Coords coords) {
++        super.handleBuildingDamage(vPhaseReport, bldg, nDamage, coords);
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            gameManager.recordBuildingFireHeat(target, subjectId, FlamerHandlerHelper.heatPoints(weaponType),
++                  vPhaseReport);
++        }
++    }
++
++    @Override
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+--- a/megamek/src/megamek/common/weapons/handlers/VehicleFlamerHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/VehicleFlamerHandler.java
+@@ -41,6 +41,7 @@
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
++import megamek.common.board.Coords;
+ import megamek.common.compute.ComputeSideTable;
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.EquipmentMode;
+@@ -50,6 +51,7 @@
+ import megamek.common.rolls.TargetRoll;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
++import megamek.common.weapons.CoreHeatOnBuildings;
+ import megamek.common.weapons.FlamerHandlerHelper;
+ import megamek.common.weapons.Weapon;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -149,7 +151,20 @@
+     }
+ 
+     @Override
++    protected void handleBuildingDamage(Vector<Report> vPhaseReport, IBuilding bldg, int nDamage, Coords coords) {
++        super.handleBuildingDamage(vPhaseReport, bldg, nDamage, coords);
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            gameManager.recordBuildingFireHeat(target, subjectId, FlamerHandlerHelper.heatPoints(weaponType),
++                  vPhaseReport);
++        }
++    }
++
++    @Override
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+--- a/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaCannonHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaCannonHandler.java
+@@ -56,6 +56,7 @@
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
++import megamek.common.weapons.CoreHeatOnBuildings;
+ import megamek.common.weapons.handlers.AmmoWeaponHandler;
+ import megamek.server.totalWarfare.TWGameManager;
+ 
+@@ -187,7 +188,7 @@
+             target = new BuildingTarget(coverLoc, game.getBoard(), false);
+             hits = calcHits(vPhaseReport);
+             // Plasma Cannons do double damage per-hit to buildings
+-            int nDamage = 2 * hits;
++            int nDamage = CoreHeatOnBuildings.isTarget(game, target) ? 0 : 2 * hits;
+             Vector<Report> buildingReport = gameManager.damageBuilding(coverBuilding, nDamage,
+                   " blocks the shot and takes ", coverLoc);
+             target = origTarget;
+@@ -234,7 +235,7 @@
+ 
+     @Override
+     protected int calcDamagePerHit() {
+-        if (target.tracksHeat()) {
++        if (PlasmaRifleHandler.takesPrintedDamage(game, target)) {
+             return 0;
+         }
+         boolean targetIsConventionalInfantry = target.isConventionalInfantry();
+@@ -259,7 +260,7 @@
+ 
+     @Override
+     protected int calculateNumCluster() {
+-        if (target.tracksHeat()) {
++        if (PlasmaRifleHandler.takesPrintedDamage(game, target)) {
+             bSalvo = false;
+             return 1;
+         }
+@@ -271,7 +272,7 @@
+     protected int calcHits(Vector<Report> vPhaseReport) {
+         // conventional infantry gets hit in one lump
+         // BAs can't mount Plasma Cannons
+-        if (target.isConventionalInfantry() || target.tracksHeat()) {
++        if (target.isConventionalInfantry() || PlasmaRifleHandler.takesPrintedDamage(game, target)) {
+             return 1;
+         } else if ((target instanceof BattleArmor battleArmorTarget) && battleArmorTarget.isFireResistant()) {
+             return 0;
+@@ -284,6 +285,10 @@
+ 
+     @Override
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report r = new Report(2270);
+@@ -349,6 +354,12 @@
+     @Override
+     protected void handleBuildingDamage(Vector<Report> vPhaseReport, IBuilding bldg, int nDamage,
+           Coords coords) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            super.handleBuildingDamage(vPhaseReport, bldg, nDamage, coords);
++            gameManager.recordBuildingFireHeat(target, subjectId, PlasmaRifleHandler.rollPlasmaHeat(weaponType),
++                  vPhaseReport);
++            return;
++        }
+         // Plasma weapons deal double damage to buildings.
+         super.handleBuildingDamage(vPhaseReport, bldg, nDamage * 2, coords);
+     }
+--- a/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaRifleHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/plasma/PlasmaRifleHandler.java
+@@ -54,6 +54,8 @@
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Mek;
++import megamek.common.units.Targetable;
++import megamek.common.weapons.CoreHeatOnBuildings;
+ import megamek.common.weapons.handlers.AmmoWeaponHandler;
+ import megamek.common.weapons.ppc.clan.CLPlasmaCannon;
+ import megamek.common.weapons.ppc.innerSphere.ISHeavyPlasmaRifle;
+@@ -98,9 +100,21 @@
+               : Compute.d6();
+     }
+ 
++    /**
++     * Plasma weapons deal their printed damage and heat to buildings as well as Meks (Core p.189).
++     *
++     * @param game   current game
++     * @param target target of the shot
++     *
++     * @return whether to use the printed damage instead of rolling damage
++     */
++    static boolean takesPrintedDamage(Game game, Targetable target) {
++        return target.tracksHeat() || CoreHeatOnBuildings.isTarget(game, target);
++    }
++
+     @Override
+     protected int calcDamagePerHit() {
+-        if (target.tracksHeat()) {
++        if (takesPrintedDamage(game, target)) {
+             int toReturn = weapon.getType().getDamage();
+             toReturn = applyGlancingBlowModifier(toReturn, false);
+             if (game.getOptions().booleanOption(OptionsConstants.ADVANCED_COMBAT_TAC_OPS_RANGE) &&
+@@ -118,7 +132,7 @@
+ 
+     @Override
+     protected int calculateNumCluster() {
+-        if (target.tracksHeat()) {
++        if (takesPrintedDamage(game, target)) {
+             bSalvo = false;
+             return 1;
+         }
+@@ -143,7 +157,7 @@
+     protected int calcHits(Vector<Report> vPhaseReport) {
+         int toReturn;
+         // against meks, 1 hit with 10 damage, plus heat
+-        if (target.tracksHeat()) {
++        if (takesPrintedDamage(game, target)) {
+             toReturn = 1;
+             // otherwise, 10+2d6 damage but fire-resistant BA armor gets no damage from heat, and half the normal
+             // one, so only 5 damage
+@@ -173,6 +187,10 @@
+ 
+     @Override
+     protected void handleIgnitionDamage(Vector<Report> vPhaseReport, IBuilding bldg, int hits) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            handleBuildingDamage(vPhaseReport, bldg, nDamPerHit * hits, target.getPosition());
++            return;
++        }
+         if (!bSalvo) {
+             // hits!
+             Report report = new Report(2270);
+@@ -247,6 +265,11 @@
+ 
+     @Override
+     protected void handleBuildingDamage(Vector<Report> vPhaseReport, IBuilding bldg, int nDamage, Coords coords) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            super.handleBuildingDamage(vPhaseReport, bldg, nDamage, coords);
++            gameManager.recordBuildingFireHeat(target, subjectId, rollPlasmaHeat(weaponType), vPhaseReport);
++            return;
++        }
+         // Plasma weapons deal double damage to buildings.
+         super.handleBuildingDamage(vPhaseReport, bldg, nDamage * 2, coords);
+     }
+--- a/megamek/src/megamek/common/weapons/handlers/srm/SRMInfernoHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/srm/SRMInfernoHandler.java
+@@ -37,6 +37,7 @@
+ import java.io.Serial;
+ import java.util.Vector;
+ 
++import megamek.common.CoreBipedBuildings;
+ import megamek.common.Report;
+ import megamek.common.ToHitData;
+ import megamek.common.actions.WeaponAttackAction;
+@@ -51,6 +52,7 @@
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Infantry;
+ import megamek.common.units.Targetable;
++import megamek.common.weapons.CoreHeatOnBuildings;
+ import megamek.common.weapons.DamageType;
+ import megamek.server.totalWarfare.TWGameManager;
+ 
+@@ -80,8 +82,9 @@
+         }
+         Entity entityTarget = (target.getTargetType() == Targetable.TYPE_ENTITY) ? (Entity) target
+               : null;
+-        final boolean targetInBuilding = Compute.isInBuilding(game,
+-              entityTarget);
++        // Core p.136: a miss does not hit the building the target is in
++        final boolean coreOccupant = CoreBipedBuildings.inside(game, attackingEntity, entityTarget);
++        final boolean targetInBuilding = !coreOccupant && Compute.isInBuilding(game, entityTarget);
+         final boolean bldgDamagedOnMiss = targetInBuilding
+               && !(target instanceof Infantry)
+               && attackingEntity.getPosition().distance(target.getPosition()) <= 1;
+@@ -182,6 +185,12 @@
+         if (bMissed) {
+             return false;
+         } // End missed-target
++
++        // Core pp.136, 192: 2 heat for each missile and no damage
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            gameManager.recordBuildingFireHeat(target, subjectId, 2 * hits, vPhaseReport);
++            return false;
++        }
+ 
+         // light inferno missiles all at once, if not missed
+         vPhaseReport.addAll(gameManager.deliverInfernoMissiles(attackingEntity,
+@@ -228,7 +237,11 @@
+             }
+         }
+ 
+-        if (allShotsHit()) {
++        if (CoreHeatOnBuildings.isTarget(game, target)) {
++            // Core pp.73, 135: the largest cluster result
++            missilesHit = weaponType.getRackSize()
++                  * ((attackingEntity instanceof BattleArmor squad) ? squad.getShootingStrength() : 1);
++        } else if (allShotsHit()) {
+             // We want buildings and large craft to be able to affect this number with AMS
+             // treat as a Streak launcher (cluster roll 11) to make this happen
+             missilesHit = Compute.missilesHit(weaponType.getRackSize(),
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -118,7 +118,8 @@
+         // ASSUMPTION: multi-hex buildings lose 2 CF in each burning hex
+         Vector<IBuilding> burningBuildings = new Vector<>();
+         // Copy the list; collapsing a building can remove it from the board's building vector.
+-        for (IBuilding building : new ArrayList<>(board.getBuildingsVector())) {
++        // Core p.135: fire does not weaken a building
++        for (IBuilding building : fixedFire ? List.<IBuilding>of() : new ArrayList<>(board.getBuildingsVector())) {
+             boolean burnedThisTurn = false;
+             // Copy the coords; collapsing a hex removes it from the building while we are walking its hexes.
+             for (Coords coords : new ArrayList<>(building.getCoordsList())) {
+--- a/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/BuildingCollapseHandler.java
+@@ -56,6 +56,7 @@
+ import megamek.common.enums.HitDamageType;
+ import megamek.common.equipment.GunEmplacement;
+ import megamek.common.equipment.MiscType;
++import megamek.common.game.Game;
+ import megamek.common.net.enums.PacketCommand;
+ import megamek.common.net.packets.Packet;
+ import megamek.common.rolls.PilotingRollData;
+@@ -549,6 +550,11 @@
+             getGame().getBoard(bldg.getBoardId()).collapseBuilding(coords);
+             disableIndustrialElevatorAt(coords, bldg.getBoardId());
+         }
++        // Core p.136: the collapse puts the fire out
++        if ((Game.rulesManager != null) && Game.rulesManager.getRulesTerrain().isFireFixedInItsHex()
++              && getGame().getHex(coords, bldg.getBoardId()).containsTerrain(Terrains.FIRE)) {
++            gameManager.removeFire(bldg.getBoardId(), coords, "the building is destroyed");
++        }
+         // Core p.136
+         if ((coreKind == CoreBuildings.CIVILIAN) && (coreLevels < 4)) {
+             getGame().getHex(coords, bldg.getBoardId()).removeTerrain(Terrains.RUBBLE);
+--- a/megamek/src/megamek/server/totalWarfare/CoreBuildingFire.java
++++ b/megamek/src/megamek/server/totalWarfare/CoreBuildingFire.java
+@@ -48,6 +48,7 @@
+ import megamek.common.rules.core.CoreWeather;
+ import megamek.common.units.Entity;
+ import megamek.common.units.Infantry;
++import megamek.common.units.Mek;
+ import megamek.common.units.Targetable;
+ import megamek.common.units.Terrains;
+ 
+@@ -166,4 +167,22 @@
+               || weather.isModerateRain() || weather.isHeavyRainOrDownpour()
+               || weather.isGustingRain() || weather.isLightningStorm();
+     }
++
++    /**
++     * A burning structure heats Meks inside and on top in the turn the fire starts (Core p.136).
++     *
++     * @param game   current game
++     * @param entity unit in the burning hex
++     * @param hex    hex containing the fire
++     *
++     * @return whether this fire heats the unit now
++     */
++    static boolean heats(Game game, Entity entity, Hex hex) {
++        if ((entity instanceof Mek)
++              && (CoreBipedBuildings.structureClass(game, entity.getPosition(), entity.getBoardId()) > 0)) {
++            int top = hex.containsTerrain(Terrains.BRIDGE) ? Terrains.BRIDGE_ELEV : Terrains.BLDG_ELEV;
++            return entity.getElevation() <= hex.terrainLevel(top);
++        }
++        return (hex.getFireTurn() > 0) && (entity.getElevation() <= 1);
++    }
+ }
+--- a/megamek/src/megamek/server/totalWarfare/HeatResolver.java
++++ b/megamek/src/megamek/server/totalWarfare/HeatResolver.java
+@@ -257,8 +257,7 @@
+             if (entity.tracksHeat() &&
+                   (entityHex != null) &&
+                   entityHex.containsTerrain(Terrains.FIRE) &&
+-                  (entityHex.getFireTurn() > 0) &&
+-                  (entity.getElevation() <= 1) &&
++                  CoreBuildingFire.heats(getGame(), entity, entityHex) &&
+                   (entity.getAltitude() == 0)) {
+                 int heatToAdd = entity.addOutsideHeat(5);
+                 report = new Report(5030);
+--- a/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/BuildingHexTest.java
+@@ -62,6 +62,7 @@
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Mek;
++import megamek.common.units.Terrain;
+ import megamek.common.units.Terrains;
+ import megamek.testUtilities.MMTestUtilities;
+ import megamek.utils.BoardLoader;
+@@ -333,4 +334,12 @@
+         Entity arriving = mek("Wolverine WVR-6R", 1, NORTH);
+         assertEquals(below, Compute.stackingViolation(game, arriving, SITE, 2, SITE, null, true, false));
+     }
++
++    @Test
++    void collapsingABurningHexExtinguishesTheFire() {
++        board("", HEAVY, "");
++        game.getBoard().getHex(SITE).addTerrain(new Terrain(Terrains.FIRE, Terrains.FIRE_LVL_NORMAL));
++        manager.collapseBuilding(game.getBoard().getBuildingAt(SITE), game.getPositionMapMulti(), SITE, new Vector<>());
++        assertFalse(game.getBoard().getHex(SITE).containsTerrain(Terrains.FIRE));
++    }
+ }
+--- a/megamek/unittests/megamek/server/BurningBuildingTest.java
++++ b/megamek/unittests/megamek/server/BurningBuildingTest.java
+@@ -50,6 +50,8 @@
+ import megamek.common.board.Coords;
+ import megamek.common.game.Game;
+ import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Terrains;
+ import megamek.server.totalWarfare.TWGameManager;
+@@ -88,9 +90,11 @@
+     private Board board;
+     private Vector<Report> reports;
+     private MockedStatic<Server> mockedServer;
++    private RulesManager previousRulesManager;
+ 
+     @BeforeEach
+     void beforeEach() {
++        previousRulesManager = Game.rulesManager;
+         // The collapse handler held inside the game manager sends packets of its own, so stand in a mock Server
+         // rather than stubbing single methods on the spy below.
+         mockedServer = mockStatic(Server.class);
+@@ -105,6 +109,7 @@
+         Mockito.doNothing().when(gameManager).sendChangedBuildings(any());
+ 
+         Game game = gameManager.getGame();
++        game.initializeRulesManager(OptionsConstants.RULES_TW);
+         // A fresh board per test: these tests burn the building down, which would leave a shared board collapsed.
+         board = BoardLoader.initializeBoard(BOARD_DATA);
+         game.setBoard(board);
+@@ -115,6 +120,7 @@
+     @AfterEach
+     void afterEach() {
+         mockedServer.close();
++        Game.rulesManager = previousRulesManager;
+     }
+ 
+     /** Sets the building hex alight and runs one End Phase of fire processing. */

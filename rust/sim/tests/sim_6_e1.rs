@@ -119,6 +119,22 @@ fn walking_on_with_boosters() {
 }
 
 #[test]
+fn stale_walk_on_cannot_add_a_supercharger_after_masc_fails() {
+    let mut g = waiting(unit(4, 0, true, true, 0));
+    g.board = Board::new_flat(17, 17);
+    g.board.switches = EquipmentSwitches::of(BOOSTED_WALK_ON);
+    g.mechs[0].pos = Coord::new(8, 16);
+    let first = *g.menu().iter().find(|c| c.boost == MASC && c.mp_spent == 8).unwrap();
+    let mut rng = dice(&[&|r| r == 2, &|r| r == 2]);
+    assert_eq!(g.play(first, &mut rng), 0);
+    let mut retry = *g.menu().iter().find(|c| c.mp_spent == 2 && c.dest == Coord::new(1, 15)).unwrap();
+    retry.boost = SUPERCHARGER;
+    assert_eq!(g.play(retry, &mut rng), 2);
+    assert!(!g.me().boosters[1].used);
+    assert_eq!(g.me().pos, Coord::new(1, 15));
+}
+
+#[test]
 fn a_success_walks_on_at_once() {
     let mut g = waiting(unit(4, 0, true, false, 0));
     let mv = *g.menu().iter().find(|c| c.boost == MASC && c.mp_spent == 8).unwrap();

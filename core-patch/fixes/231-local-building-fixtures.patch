@@ -1,0 +1,32 @@
+--- a/megamek/src/megamek/common/rules/core/CoreBuildings.java
++++ b/megamek/src/megamek/common/rules/core/CoreBuildings.java
+@@ -78,6 +78,10 @@
+         };
+     }
+ 
++    public static boolean isCoreClass(int kind) {
++        return (kind >= LIGHT && kind <= HARDENED) || kind == CIVILIAN || kind == CASTLE_BRIAN;
++    }
++
+     /**
+      * @param kind Core structure class
+      *
+@@ -150,6 +154,18 @@
+      * @return the heat needed per level to ignite this structure (Core p.136)
+      */
+     public static int fireHeatPerLevel(int kind) {
++        return switch (kind) {
++            case CIVILIAN -> 0;
++            case LIGHT -> 1;
++            case MEDIUM -> 2;
++            case HEAVY -> 3;
++            case HARDENED -> 4;
++            case CASTLE_BRIAN -> 5;
++            default -> throw new IllegalArgumentException("not a building class " + kind);
++        };
++    }
++
++    public static int destroyModifier(int kind) {
+         return switch (kind) {
+             case CIVILIAN -> 0;
+             case LIGHT -> 1;

@@ -1,0 +1,64 @@
+--- a/megamek/src/megamek/common/actions/ChargeAttackAction.java
++++ b/megamek/src/megamek/common/actions/ChargeAttackAction.java
+@@ -257,6 +257,11 @@
+         if (levelTable.isPresent() ? levelTable.getAsInt() == TargetRoll.IMPOSSIBLE
+               : (attackerElevation > targetHeight) || (attackerHeight < targetElevation)) {
+             return new ToHitData(TargetRoll.IMPOSSIBLE, "Target must be within 1 elevation level");
++        }
++
++        if (levelTable.isEmpty() && Game.rulesManager.getRulesPhysical().isChargeLimitedToOneLevel()
++              && (attackingEntity instanceof Mek) && (te instanceof Mek) && (Math.abs(levels) > 1)) {
++            return new ToHitData(TargetRoll.IMPOSSIBLE, "Target more than one level away");
+         }
+ 
+         // can't attack mek making a different displacement attack
+--- a/megamek/src/megamek/common/rules/RulesPhysical.java
++++ b/megamek/src/megamek/common/rules/RulesPhysical.java
+@@ -314,6 +314,14 @@
+     }
+ 
+     /**
++     * Is a charge limited to targets at most one level higher or lower? If false, the levels under the two units are
++     * not compared. Core p.77
++     */
++    public boolean isChargeLimitedToOneLevel() {
++        return false;
++    }
++
++    /**
+      * @return whether each arm must provide its own grip and only an installed hand can fail
+      */
+     public boolean checksHandPerArm() {
+--- a/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
++++ b/megamek/src/megamek/common/rules/core/CoreRulesPhysical.java
+@@ -423,6 +423,12 @@
+         return false;
+     }
+ 
++    /** {@inheritDoc} Core p.77, Different Levels Table */
++    @Override
++    public boolean isChargeLimitedToOneLevel() {
++        return true;
++    }
++
+     /**
+      * {@inheritDoc} Core pp.79, 82 distinguish a missing hand from a destroyed actuator.
+      */
+--- a/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
++++ b/megamek/unittests/megamek/common/actions/PhysicalAttackDamageTest.java
+@@ -420,4 +420,15 @@
+         assertEquals(Mek.LOC_CENTER_TORSO, center.getLocation());
+         assertTrue(center.isFallDamage());
+     }
++
++    @Test
++    void chargeCannotReachTwoLevelsUp() {
++        placeMeks("Wolverine WVR-6R", 0);
++        Coords position = defender.getPosition();
++        game.getBoard().setHex(position, new Hex(2, "", null, position));
++        defender.setDone(true);
++
++        ChargeAttackAction charge = new ChargeAttackAction(1, Targetable.TYPE_ENTITY, 2, position);
++        assertEquals(TargetRoll.IMPOSSIBLE, charge.toHit(game).getValue());
++    }
+ }

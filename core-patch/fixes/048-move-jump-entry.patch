@@ -1,0 +1,65 @@
+--- a/megamek/src/megamek/common/moves/MoveStep.java
++++ b/megamek/src/megamek/common/moves/MoveStep.java
+@@ -164,6 +164,7 @@
+     private boolean isUsingMASC;
+     private int targetNumberMASC; // psr
+     private boolean isUsingSupercharger;
++    private boolean isWalkOnPath = false;
+     private int targetNumberSupercharger; // psr
+     private boolean firstStep; // check if no previous
+     private boolean isTurning; // method
+@@ -276,6 +277,7 @@
+             isJumpingPath = path.isJumping();
+             isUsingMekJumpBooster = path.contains(MoveStepType.JUMP_MEK_MECHANICAL_BOOSTER);
+             isCarefulPath = path.isCareful();
++            isWalkOnPath = (type == MoveStepType.DEPLOY) || path.contains(MoveStepType.DEPLOY);
+             boardId = path.getFinalBoardId();
+         }
+ 
+@@ -4583,7 +4585,24 @@
+     }
+ 
+     private int getAvailableJumpMP(Entity entity) {
+-        return isUsingMekJumpBooster ? entity.getMechanicalJumpBoosterMP() : entity.getJumpMPWithTerrain();
++        if (isUsingMekJumpBooster) {
++            return entity.getMechanicalJumpBoosterMP();
++        }
++        int jumpMP = entity.getJumpMPWithTerrain();
++        // The server compiles the path again with the Mek already in the water
++        if (isWalkOnPath && (entity instanceof Mek mek) && (entity.getPosition() != null)
++              && (entity.getElevation() == 0) && Game.rulesManager.getRulesMovement().isWalkOnEnteredFromOffTheBoard()) {
++            Hex entryHex = entity.getGame().getBoard(entity.getBoardId()).getHex(entity.getPosition());
++            if ((entryHex != null) && !entryHex.containsTerrain(Terrains.ICE)) {
++                int depth = entryHex.terrainLevel(Terrains.WATER);
++                if (depth > 1) {
++                    return 0;
++                } else if (depth == 1) {
++                    return Math.min(jumpMP, mek.torsoJumpJets());
++                }
++            }
++        }
++        return jumpMP;
+     }
+ 
+     public int getElevation() {
+--- a/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
++++ b/megamek/unittests/megamek/server/totalWarfare/TWGameManagerTest.java
+@@ -627,6 +627,18 @@
+         assertNotNull(options.findAllowedFacings(0));
+     }
+ 
++    @Test
++    void jumpingOnFromDepthOneUsesOnlyTorsoJets() {
++        Mek mek = walkOnMek("water:1");
++        assertEquals(1, mek.torsoJumpJets());
++        MovePath path = new MovePath(game, mek);
++        path.addStep(MoveStepType.START_JUMP);
++        path.addStep(MoveStepType.DEPLOY);
++        assertTrue(path.isMoveLegal());
++        path.addStep(MoveStepType.FORWARDS);
++        assertFalse(path.isMoveLegal());
++    }
++
+     private Mek placeDevastator() {
+         game.setBoard(Board.createEmptyBoard(1, 12));
+         Mek mek = (Mek) MMTestUtilities.getEntityForUnitTesting("Devastator DVS-X10 MUSE EARTH", false);

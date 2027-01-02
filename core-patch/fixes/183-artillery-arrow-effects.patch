@@ -1,0 +1,176 @@
+--- a/megamek/src/megamek/common/Hex.java
++++ b/megamek/src/megamek/common/Hex.java
+@@ -76,6 +76,10 @@
+     private String theme;
+     private final String originalTheme;
+     private int fireTurn;
++    // Core pp.190–191. Three end phases including the impact turn. Keep pre-existing light smoke.
++    private int smokeIVEnds;
++    private boolean underlyingLightSmoke;
++
+     public boolean coreFlammableHex() {
+         return ((containsTerrain(Terrains.WOODS) || containsTerrain(Terrains.JUNGLE))
+               && !containsTerrain(Terrains.ICE) && !containsTerrain(Terrains.BLACK_ICE)
+@@ -83,6 +87,36 @@
+               && !containsTerrain(Terrains.SWAMP));
+     }
+ 
++    public boolean strikeSmokeIV() {
++        int base = Math.max(0, terrainLevel(Terrains.SMOKE));
++        if (base >= 2 || (base == 1 && containsTerrain(Terrains.FIRE))) {
++            return false;
++        }
++        if (smokeIVEnds == 0) {
++            underlyingLightSmoke = base == 1;
++        }
++        smokeIVEnds = 3;
++        addTerrain(new Terrain(Terrains.SMOKE, 2));
++        return true;
++    }
++
++    public boolean ageSmokeIV(boolean wind) {
++        if (smokeIVEnds == 0) {
++            return false;
++        }
++        smokeIVEnds = wind ? 0 : smokeIVEnds - 1;
++        if (smokeIVEnds == 2) {
++            return true; // publish the new age even while still heavy
++        }
++        if (terrainLevel(Terrains.SMOKE) > 2) {
++            return false; // another kind of smoke now occupies this hex
++        }
++        removeTerrain(Terrains.SMOKE);
++        if (!wind && (underlyingLightSmoke || smokeIVEnds > 0)) {
++            addTerrain(new Terrain(Terrains.SMOKE, 1));
++        }
++        return true;
++    }
+     //endregion Variable Declarations
+ 
+     //region Constructors
+@@ -670,7 +704,13 @@
+         for (Integer i : terrains.keySet()) {
+             terrainCopy[i] = new Terrain(terrains.get(i));
+         }
+-        return new Hex(level, terrainCopy, theme, coords);
++        Hex copy = new Hex(level, terrainCopy, theme, coords);
++        if (Game.rulesManager.getRulesTerrain().isFireFixedInItsHex()) {
++            copy.fireTurn = fireTurn;
++        }
++        copy.smokeIVEnds = smokeIVEnds;
++        copy.underlyingLightSmoke = underlyingLightSmoke;
++        return copy;
+     }
+ 
+     /**
+--- a/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
++++ b/megamek/src/megamek/common/weapons/handlers/artillery/ArtilleryWeaponDistantFireHandler.java
+@@ -485,7 +485,8 @@
+         }
+         if (ammoType.getMunitionType().contains(Munitions.M_INFERNO_IV)) {
+             handleArtilleryDriftMarker(targetPos, finalPos, artilleryAttackAction,
+-                  gameManager.deliverArtilleryInferno(finalPos, attackingEntity, subjectId, vPhaseReport));
++                  gameManager.deliverArtilleryInferno(finalPos, attackingEntity, subjectId, vPhaseReport,
++                              coreOrigin != null && phase.isFiring()));
+             return false;
+         }
+         if (ammoType.getMunitionType().contains(Munitions.M_VIBRABOMB_IV)) {
+@@ -494,7 +495,11 @@
+             return false;
+         }
+         if (ammoType.getMunitionType().contains(Munitions.M_SMOKE)) {
+-            gameManager.deliverArtillerySmoke(finalPos, vPhaseReport);
++            if (coreOrigin != null && phase.isFiring()) {
++                gameManager.deliverArrowSmoke(finalPos, vPhaseReport);
++            } else {
++                gameManager.deliverArtillerySmoke(finalPos, vPhaseReport);
++            }
+             return false;
+         }
+         if (ammoType.getMunitionType().contains(Munitions.M_LASER_INHIB)) {
+--- a/megamek/src/megamek/server/FireProcessor.java
++++ b/megamek/src/megamek/server/FireProcessor.java
+@@ -53,6 +53,7 @@
+ import megamek.common.planetaryConditions.Wind;
+ import megamek.common.planetaryConditions.WindDirection;
+ import megamek.common.rolls.TargetRoll;
++import megamek.common.rules.core.CoreWeather;
+ import megamek.common.units.Entity;
+ import megamek.common.units.IBuilding;
+ import megamek.common.units.Terrain;
+@@ -163,6 +164,9 @@
+                 Coords currentCoords = new Coords(currentXCoord, currentYCoord);
+                 Hex currentHex = board.getHex(currentXCoord, currentYCoord);
+ 
++                if (currentHex.ageSmokeIV(CoreWeather.windy(game.getPlanetaryConditions()))) {
++                    markHexUpdate(currentCoords, boardId);
++                }
+                 if (currentHex.containsTerrain(Terrains.FIRE)) {
+                     // If the woods have been cleared, or the building
+                     // has collapsed put non-inferno fires out.
+--- a/megamek/src/megamek/server/totalWarfare/TWGameManager.java
++++ b/megamek/src/megamek/server/totalWarfare/TWGameManager.java
+@@ -7634,8 +7634,23 @@
+         sendChangedHex(coords);
+     }
+ 
++    private final Set<Coords> arrowSmoke = new LinkedHashSet<>();
+     private final Set<Coords> arrowFire = new LinkedHashSet<>();
+ 
++    public void deliverArrowSmoke(Coords coords, Vector<Report> reports) {
++        if (CoreWeather.windy(game.getPlanetaryConditions())) {
++            return;
++        }
++        Report r = new Report(5185, Report.PUBLIC);
++        r.indent(2);
++        r.add(coords.getBoardNum());
++        reports.add(r);
++        arrowSmoke.add(coords);
++        for (int direction = 0; direction < 6; direction++) {
++            arrowSmoke.add(coords.translated(direction));
++        }
++    }
++
+     /**
+      * deliver artillery smoke
+      *
+@@ -13337,6 +13352,20 @@
+             reports.forEach(this::addReport);
+         }
+         hexIgnitionTotals.clear();
++        // Resolve the terrain only after every gun has fired (Core pp.86, 190).
++        for (Coords c : arrowFire) {
++            Vector<Report> reports = new Vector<>();
++            fillWithInfernoIVFire(c, reports);
++            reports.forEach(this::addReport);
++        }
++        arrowFire.clear();
++        for (Coords c : arrowSmoke) {
++            Hex hex = game.getBoard().getHex(c);
++            if (hex != null && hex.strikeSmokeIV()) {
++                sendChangedHex(c);
++            }
++        }
++        arrowSmoke.clear();
+     }
+ 
+     /** Rain prevents ignition even when the terrain can burn. Core p.123. */
+--- a/megamek/unittests/megamek/common/weapons/AreaEffectHelperTest.java
++++ b/megamek/unittests/megamek/common/weapons/AreaEffectHelperTest.java
+@@ -406,4 +406,16 @@
+         assertFalse(hasRevealReport, "Should not generate reveal report for visible unit");
+     }
+ 
++    @Test
++    void overlappingArrowSmokeKeepsTheOriginalExpiry() {
++        Hex hex = new Hex();
++        hex.addTerrain(new Terrain(Terrains.SMOKE, 1));
++        assertTrue(hex.strikeSmokeIV());
++        hex.ageSmokeIV(false);
++        assertFalse(hex.strikeSmokeIV());
++        hex.ageSmokeIV(false);
++        assertEquals(1, hex.terrainLevel(Terrains.SMOKE));
++        hex.ageSmokeIV(false);
++        assertEquals(1, hex.terrainLevel(Terrains.SMOKE));
++    }
+ }

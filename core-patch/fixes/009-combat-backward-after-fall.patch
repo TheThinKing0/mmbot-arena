@@ -1,0 +1,151 @@
+--- a/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
++++ b/megamek/src/megamek/server/totalWarfare/MovePathHandler.java
+@@ -4785,7 +4785,7 @@
+                 // invocation of processMovement, then it can't fall again.
+                 if ((entity instanceof Mek) && (curHex.getLevel() < getGame().getBoard(curBoardId)
+                                                                              .getHex(lastPos)
+-                                                                             .getLevel()) && !entity.hasFallen()) {
++                                                                             .getLevel()) && !entity.isProne()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity,
+@@ -4794,7 +4794,7 @@
+                                                         curPos,
+                                                         rollTarget,
+                                                         true);
+-                } else if ((entity instanceof Mek) && !entity.hasFallen()) {
++                } else if ((entity instanceof Mek) && !entity.isProne()) {
+                     rollTarget = entity.getBasePilotingRoll(overallMoveType);
+                     rollTarget.addModifier(0, "moving backwards over an elevation change");
+                     gameManager.doSkillCheckWhileMoving(entity, lastElevation, lastPos, lastPos, rollTarget, true);
+--- /dev/null
++++ b/megamek/unittests/megamek/server/totalWarfare/BackwardStepAfterStandingTest.java
+@@ -0,0 +1,128 @@
++/*
++ * Copyright (C) 2026 The MegaMek Team. All Rights Reserved.
++ *
++ * This file is part of MegaMek.
++ *
++ * MegaMek is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License (GPL),
++ * version 3 or (at your option) any later version,
++ * as published by the Free Software Foundation.
++ *
++ * MegaMek is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty
++ * of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++ * See the GNU General Public License for more details.
++ *
++ * A copy of the GPL should have been included with this project;
++ * if not, see <https://www.gnu.org/licenses/>.
++ *
++ * NOTICE: The MegaMek organization is a non-profit group of volunteers
++ * creating free software for the BattleTech community.
++ *
++ * MechWarrior, BattleMech, `Mech and AeroTech are registered trademarks
++ * of The Topps Company, Inc. All Rights Reserved.
++ *
++ * Catalyst Game Labs and the Catalyst Game Labs logo are trademarks of
++ * InMediaRes Productions, LLC.
++ *
++ * MechWarrior Copyright Microsoft Corporation. MegaMek was created under
++ * Microsoft's "Game Content Usage Rules"
++ * <https://www.xbox.com/en-US/developers/rules> and it is not endorsed by or
++ * affiliated with Microsoft.
++ */
++package megamek.server.totalWarfare;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.List;
++
++import megamek.common.MMRandom;
++import megamek.common.Player;
++import megamek.common.board.Board;
++import megamek.common.board.Coords;
++import megamek.common.compute.Compute;
++import megamek.common.enums.GamePhase;
++import megamek.common.enums.MoveStepType;
++import megamek.common.equipment.EquipmentType;
++import megamek.common.game.Game;
++import megamek.common.game.GameTurn;
++import megamek.common.moves.MovePath;
++import megamek.common.net.packets.Packet;
++import megamek.common.options.OptionsConstants;
++import megamek.common.rules.RulesManager;
++import megamek.common.units.Entity;
++import megamek.testUtilities.MMTestUtilities;
++import org.junit.jupiter.api.Test;
++
++class BackwardStepAfterStandingTest {
++
++    @Test
++    void backingDownAfterStanding() {
++        EquipmentType.initializeTypes();
++        RulesManager previous = Game.rulesManager;
++        TWGameManager host = new TWGameManager() {
++            @Override
++            public void send(Packet packet) {
++            }
++
++            @Override
++            public void send(int id, Packet packet) {
++            }
++
++            @Override
++            void sendReport() {
++            }
++        };
++        try {
++            Game game = host.getGame();
++            game.initializeRulesManager(OptionsConstants.RULES_TW);
++            game.getOptions().getOption(OptionsConstants.ADVANCED_GROUND_MOVEMENT_TAC_OPS_WALK_BACKWARDS)
++                  .setValue(true);
++            game.setBoard(Board.createEmptyBoard(1, 2));
++            game.getBoard().getHex(new Coords(0, 0)).setLevel(1);
++            game.setCurrentRound(2);
++            Player owner = new Player(0, "Seat");
++            owner.setTeam(1);
++            game.addPlayer(0, owner);
++            game.setupTeams();
++            Entity mek = MMTestUtilities.getEntityForUnitTesting("Locust LCT-1V", false);
++            mek.setOwner(owner);
++            game.addEntity(mek);
++            mek.setPosition(new Coords(0, 0));
++            mek.setFacing(0);
++            mek.setSecondaryFacing(0);
++            mek.setDeployed(true);
++            game.setPhase(GamePhase.MOVEMENT);
++            game.setTurnVector(List.of(new GameTurn(0), new GameTurn(0)));
++            game.setTurnIndex(0, 0);
++            mek.setFallen(true);
++            mek.setProne(true);
++            Compute.setRNG(new MMRandom() {
++                @Override
++                public int randomInt(int bound) {
++                    return bound - 1;
++                }
++
++                @Override
++                public float randomFloat() {
++                    return 0.5f;
++                }
++            });
++
++            MovePath path = new MovePath(game, mek);
++            path.addStep(MoveStepType.GET_UP);
++            path.addStep(MoveStepType.BACKWARDS);
++            assertTrue(path.isMoveLegal());
++            new MovePathHandler(host, mek, path, null).processMovement();
++
++            assertEquals(new Coords(0, 1), mek.getPosition());
++            assertEquals(1, host.getMainPhaseReport().stream()
++                  .filter(r -> ((r.messageId == 2195) || (r.messageId == 2200))
++                        && r.text().contains("moving backwards over an elevation change")).count());
++        } finally {
++            Compute.setRNG(MMRandom.R_DEFAULT);
++            Game.rulesManager = previous;
++        }
++    }
++}

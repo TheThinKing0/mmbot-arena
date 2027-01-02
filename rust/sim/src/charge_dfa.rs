@@ -118,14 +118,16 @@ pub fn dfa_target_submerged(board: &Board, t: &Mech) -> bool {
 
 /// Core p.77: a charge may target a standing 'Mech up to one level higher or lower, and a fully submerged one only
 /// from underwater.
-fn charge_levels_ok(board: &Board, from: Coord, target: &Mech) -> bool {
+fn charge_levels_ok(board: &Board, attacker: &Mech, from: Coord, target: &Mech) -> bool {
     let d = stands(board, target) - floor(board, from);
     if target.is_superheavy() && d!=0 {
         if crate::big_meks::contact(target.prone,i32::from(d),crate::combat::PhysicalKind::Charge).is_none(){return false;}
     } else if d.abs() > 1 {
         return false;
     }
-    !(crate::bldsight6::water(board, target) >= target.height_levels() && board.get(from).water < 2)
+    // Core pp.77, 240. The charger stands on the approach surface, even if it began the move prone.
+    let height = 2 + u8::from(attacker.is_superheavy());
+    !(crate::bldsight6::water(board, target) >= target.height_levels() && board.get(from).water < height)
 }
 
 /// Append unit `idx`'s charge and DFA entries to its move menu `out`. `sources` are extra approach paths; their
@@ -177,7 +179,7 @@ fn append_charges(board: &Board, mechs: &[Mech], idx: usize, targets: &[usize], 
         let ahead = c.dest.neighbor(c.facing);
         for &t in targets {
             let tm = &mechs[t];
-            if tm.pos != ahead || tm.prone && !(tm.is_superheavy() && floor(board,tm.pos)==floor(board,c.dest)-1) || !charge_levels_ok(board, c.dest, tm) {
+            if tm.pos != ahead || tm.prone && !(tm.is_superheavy() && floor(board,tm.pos)==floor(board,c.dest)-1) || !charge_levels_ok(board, m, c.dest, tm) {
                 continue;
             }
             // `has_records`: a search copy too, whose hexes are surfaces.
